@@ -1,5 +1,5 @@
 // The app the live test of desk/mac builds, looks at and acts in. The label shows what happened last. Started with
-// "cover x y width height" it only shows an empty window there.
+// "cover x y width height" it only shows an empty window there, with "sheet" the bare sheet is open.
 import AppKit
 
 final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate {
@@ -74,6 +74,10 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
         for v in [label, count, nothing, bare, ticker, card, delete, check, icon, field, loud, secret, scroll, pad] { view.addSubview(v) }
         window.orderFrontRegardless()
         window.makeFirstResponder(area)
+        if CommandLine.arguments.contains("sheet") {
+            self.bare(self)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.window.orderFrontRegardless() }   // a sheet puts it behind others
+        }
     }
 
     @objc func count(_ sender: Any) { presses += 1; label.stringValue = "Pressed \(presses)" }

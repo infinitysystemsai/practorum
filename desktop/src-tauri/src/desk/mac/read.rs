@@ -435,10 +435,9 @@ pub fn window(o: &Open, clock: &Clock) -> Result<Win, Fail> {
         }
         if let Some(i) = same.first().copied().filter(|_| f[2] > 1.0 && f[3] > 1.0) {
             clock.check()?;
-            let me = std::process::id() as i32;
             // layers from 20 up are the Dock, the menu bar and see-through overlays
             let above: Vec<Frame> = shown[..i].iter()
-                .filter(|w| (0..20).contains(&w.layer) && w.alpha > 0.95 && (w.pid != me || w.layer == 0)).map(|w| w.frame).collect();
+                .filter(|w| (0..20).contains(&w.layer) && w.alpha > 0.95).map(|w| w.frame).collect();
             return Ok(Win { el, wid: shown[i].wid, frame: f, covered: covered(f, &ax::displays(), &above) });
         }
     }

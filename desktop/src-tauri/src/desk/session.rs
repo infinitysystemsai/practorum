@@ -721,6 +721,7 @@ impl Desk {
         let id = crate::account::random_token().map_err(no)?;
         self.lock().mine(job)?.question = Some(Question { id: id.clone(), app, target, text, kept, why, answers, answer: None, until: job.until });
         job.question = Some(id);
+        self.driver.asks();
         self.world.changed();
         Ok(Step::Ask)
     }

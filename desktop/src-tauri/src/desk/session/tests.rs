@@ -325,6 +325,7 @@ fn a_risky_act_asks_every_time_and_goes_only_after_the_answer() {
     for n in 1..3 {
         let mut j = r.job("a", "press", press("1-2"));
         assert_eq!(r.desk.step(&mut j), Step::Ask);
+        assert_eq!(r.d.asked(), n + 1, "nothing points at an app while a question waits");
         assert_eq!(r.offered("a"), ["allow_once", "deny"]);
         assert!(r.question("a")["text"].as_str().unwrap().contains("press “Send” in “Notes”"), "{}", r.question("a"));
         assert_eq!(r.desk.picture("a").unwrap().arrow, Some([30.0, 25.0]), "the arrow is on the target");

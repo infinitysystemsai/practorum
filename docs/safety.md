@@ -181,6 +181,9 @@ each request, asks you, acts and answers. macOS only for now.
   a no. The judgement goes by words and can be wrong.
 - **Your own use of an app comes first.** While you work in the same app, the agent waits. If an act brings an app to the
   front, your app is put back. One chat at a time works in an app.
+- **A small green arrow** shows for a second where the agent presses, writes or scrolls in the background, when you can see
+  that place. It is only a sign: clicks go through it, and it is in no picture the agent gets. No arrow does not mean that
+  nothing was done: the chat lists each act.
 - **The mouse only after a yes.** Some apps ignore acts in the background. The agent may then ask for the mouse: it counts
   for that app and that turn, starts when you have not used mouse and keyboard for 3 seconds, and moving the mouse ends the
   agent's work in other apps for the turn.

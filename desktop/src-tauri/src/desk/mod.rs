@@ -21,6 +21,8 @@ use driver::Driver;
 use files::Folder;
 use session::{label, no, parse, Desk, Job, Known, Reply, Step, World, DEADLINE, POLL};
 
+#[cfg(target_os = "macos")]
+mod arrow;
 pub mod driver;
 mod files;
 pub mod gate;

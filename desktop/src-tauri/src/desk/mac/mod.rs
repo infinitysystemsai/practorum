@@ -16,6 +16,7 @@ use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
 use objc2_foundation::{NSBundle, NSString, NSURL};
 
+use super::arrow;
 use super::driver::{parse_combo, went_to, Act, AppId, Combo, Control, Dir, Driver, Fail, Outcome, Seen, Target};
 use super::risk::{is_text, line_break, presses, returns};
 use crate::computer::granted;
@@ -243,11 +244,9 @@ pub struct MacDriver {
 
 /// The processes with a window at this point of the screen, the top one first.
 fn pids_at(x: f64, y: f64) -> Vec<i32> {
-    let me = std::process::id() as i32;
     ax::windows().into_iter().filter(|w| {
         let f = w.frame;
-        // our own arrow lets clicks through
-        !(w.pid == me && w.layer > 0) && w.alpha > 0.0 && x >= f[0] && y >= f[1] && x < f[0] + f[2] && y < f[1] + f[3]
+        w.alpha > 0.0 && x >= f[0] && y >= f[1] && x < f[0] + f[2] && y < f[1] + f[3]
     }).map(|w| w.pid).collect()
 }
 
@@ -345,6 +344,8 @@ struct Found {
     /// The element of `target.default`.
     default: Option<(Ax, Control)>,
     win: Win,
+    /// The sheet or popover of that window what it hits is in.
+    sheet: Option<Frame>,
 }
 
 /// How an act is done, settled before anything in the app is touched.
@@ -422,6 +423,18 @@ fn way(act: &Act, el: Option<&Ax>, c: Option<&Control>, w: &Win, to: To, clock: 
     };
     clock.check()?;
     Ok(way)
+}
+
+/// Where on the screen the arrow shows this act; None: it has no place.
+fn point(act: &Act, f: &Found) -> Option<(f64, f64)> {
+    let w = f.win.frame;
+    let control = || f.target.control.as_ref().map(|c| arrow::middle(c.frame, w));
+    match act {
+        Act::Click(x, y) => Some((w[0] + x, w[1] + y)),
+        Act::Press(_) | Act::SetText(..) | Act::Scroll(Some(_), ..) => control(),
+        Act::Scroll(None, ..) => Some((w[0] + w[2] / 2.0, w[1] + w[3] / 2.0)),
+        Act::Type(_) | Act::Key(_) | Act::Open => None,
+    }
 }
 
 fn perform(o: &Open, act: &Act, way: &Way, f: &Found, web: bool, to: To) -> Result<(), Fail> {
@@ -668,6 +681,8 @@ impl MacDriver {
             let more = inside(&el, &f, s, self.max_nodes, clock)?;
             under.extend(more.into_iter().filter(|(e, _)| !under.iter().any(|(u, _)| u == e)).collect::<Vec<_>>());
         }
+        let sheet = chain.iter().find(|u| matches!(u.role.as_str(), "AXSheet" | "AXPopover"))
+            .and_then(|u| s.nodes.iter().find(|n| n.el == u.el)).map(|n| n.facts.frame);
         let dialog = dialog(o, &chain, s, self.max_nodes, clock)?;
         // the id stands for one element, so `act` can tell another one that looks the same
         let target = self.note(o, |n| {
@@ -687,7 +702,7 @@ impl MacDriver {
             t
         })?;
         let default = default.map(|d| d.0).zip(target.default.clone());
-        Ok(Found { el: control.map(|c| c.0), target, default, win: w })
+        Ok(Found { el: control.map(|c| c.0), target, default, win: w, sheet })
     }
 
     /// Directly before the real click: the point still hits what was judged.
@@ -786,7 +801,13 @@ impl MacDriver {
         if to != To::System && self.idle_in(o.app).is_some_and(|t| t < o.since.elapsed()) {
             return Err(Fail::LookAgain);
         }
-        perform(o, act, way, f, web, to).map_err(|f| f.began(None))?;
+        if let Some(point) = point(act, f).filter(|_| to != To::System) {
+            arrow::show(arrow::At { pid: o.app.pid, wid: f.win.wid, window: f.win.frame, sheet: f.sheet, point, ended: o.ended.clone() });
+        }
+        perform(o, act, way, f, web, to).map_err(|f| {
+            arrow::hide();
+            f.began(None)
+        })?;
 
         if secure && writes {
             return Ok(Outcome::NotKnown);   // what it changed is not readable
@@ -985,7 +1006,12 @@ impl Driver for MacDriver {
         })
     }
 
+    fn asks(&self) {
+        arrow::hide();
+    }
+
     fn release(&self, app: &AppId) {
+        arrow::hide();
         let Some(n) = self.notes().remove(&key_of(app)) else { return };
         n.ended.store(true, Relaxed);
         if let Some(flag) = n.woke.filter(|_| same_process(app.started, ax::started(app.pid))) {

@@ -359,6 +359,7 @@ impl Ax {
 }
 
 /// A window as the window server knows it.
+#[derive(Clone)]
 pub struct CgWin {
     /// "" without the Screen Recording permission.
     pub title: String,
@@ -369,8 +370,12 @@ pub struct CgWin {
     pub frame: Frame,
 }
 
-/// The windows on the screen, front to back.
+/// The windows on the screen, front to back, without our own arrow.
 pub fn windows() -> Vec<CgWin> {
+    crate::desk::arrow::left_out(all_windows())
+}
+
+pub fn all_windows() -> Vec<CgWin> {
     const ON_SCREEN_NO_DESKTOP: u32 = 1 | 16;
     let Some(all) = unsafe { own(CGWindowListCopyWindowInfo(ON_SCREEN_NO_DESKTOP, 0)) }.and_then(cast::<NSArray>) else { return vec![] };
     all.iter().filter_map(|w| {

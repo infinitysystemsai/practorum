@@ -6,6 +6,8 @@ use super::evidence::{differ, VALUE};
 use super::read::{covered, name_of, words};
 use super::*;
 
+mod arrow;
+
 const NEVER: AtomicBool = AtomicBool::new(false);
 const SCREEN: [Frame; 1] = [[0.0, 0.0, 1000.0, 800.0]];
 
@@ -286,13 +288,17 @@ const SECRET: &str = "open-sesame-42";
 struct TestApp {
     dir: PathBuf,
     id: String,
+    /// One at a time: they have the same name and stand at the same place.
+    _alone: MutexGuard<'static, ()>,
 }
 
 impl TestApp {
     fn build() -> TestApp {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _alone = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let id = format!("test.desk.p{}", std::process::id());
         // not in the temp folder: macOS does not list an app there as installed, so Act::Open could not start it
-        let app = TestApp { dir: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).join(&id), id };
+        let app = TestApp { dir: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).join(&id), id, _alone };
         let bin = app.bundle().join("Contents/MacOS");
         std::fs::create_dir_all(&bin).unwrap();
         guard(&app.dir);
@@ -318,16 +324,15 @@ impl TestApp {
         let old: Vec<i32> = copies(&self.id).iter().map(|a| a.pid).collect();
         let bundle = self.bundle();
         run("/usr/bin/open", &[&["-g", "-n", bundle.to_str().unwrap(), "--args"], args].concat(), PROGRAM, &NEVER).unwrap();
-        let fresh = || copies(&self.id).into_iter().find(|a| !old.contains(&a.pid));
-        assert!(wait(PROGRAM, || fresh().is_some()));
-        let app = fresh().unwrap();
+        let mut app = None;
+        wait(PROGRAM, || { app = copies(&self.id).into_iter().find(|a| !old.contains(&a.pid)); app.is_some() });
+        let app = app.expect("it runs");
         shown(&app);
         app
     }
     fn quit(&self) {
-        for a in copies(&self.id) {
-            unsafe { libc::kill(a.pid, libc::SIGKILL) };
-        }
+        // by the folder: the system's list of running apps comes late now and then
+        let _ = Command::new("/usr/bin/pkill").args(["-KILL", "-f"]).arg(self.bundle()).status();
         wait(PROGRAM, || copies(&self.id).is_empty());
     }
 }

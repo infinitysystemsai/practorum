@@ -105,6 +105,8 @@ pub trait Driver: Send + Sync {
     fn target(&self, app: &AppId, act: &Act) -> Result<Target, Fail>;
     /// Finds the target again first; when it no longer holds, LookAgain, and nothing is done.
     fn act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail>;
+    /// A question waits: nothing may still point at an app.
+    fn asks(&self) {}
     /// The session ended: an act still typing stops, and what was switched on in the app to read it is put back.
     fn release(&self, app: &AppId);
     fn activate(&self, app: &AppId) -> Result<(), Fail>;
@@ -140,6 +142,7 @@ pub mod fake {
         activated: Vec<AppId>,
         target: Target,
         released: Vec<AppId>,
+        asked: usize,
         clicked: Option<(Duration, Vec<i32>)>,
         pointer: Option<Option<(f64, f64)>>,
         hooks: Vec<Hook>,
@@ -208,6 +211,10 @@ pub mod fake {
         pub fn acts(&self) -> Vec<(AppId, Act, bool)> {
             self.st().acts.clone()
         }
+        /// How often it heard of a question.
+        pub fn asked(&self) -> usize {
+            self.st().asked
+        }
         pub fn released(&self) -> Vec<AppId> {
             self.st().released.clone()
         }
@@ -251,6 +258,9 @@ pub mod fake {
             let mut st = self.st();
             st.acts.push((app.clone(), act.clone(), front_mode));
             st.results.pop_front().unwrap_or(Ok(Outcome::Done))
+        }
+        fn asks(&self) {
+            self.st().asked += 1;
         }
         fn release(&self, app: &AppId) {
             self.starts("release");
