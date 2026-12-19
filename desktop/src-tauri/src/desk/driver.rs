@@ -56,6 +56,11 @@ pub struct Combo {
     pub key: String,
 }
 
+/// Private-use characters: macOS reports function keys as these.
+pub fn private_use(c: char) -> bool {
+    matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{ffffd}' | '\u{100000}'..='\u{10fffd}')
+}
+
 const MODS: [&str; 4] = ["ctrl", "alt", "shift", "cmd"];
 const KEYS: &[&str] = &["enter", "tab", "space", "delete", "escape", "left", "right", "down", "up", "home", "end", "pageup",
     "pagedown", "forwarddelete", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"];
@@ -63,6 +68,7 @@ const KEYS: &[&str] = &["enter", "tab", "space", "delete", "escape", "left", "ri
 /// `cmd+Shift+T`, `enter+shift`: modifiers in any place, exactly one key that is a known name or one character.
 /// The aliases are those of parse_combo in practorum/mac_mcp.py.
 pub fn parse_combo(combo: &str) -> Option<Combo> {
+    // only a plain space is dropped; any other white space stays in the part and makes it unknown
     let low = combo.to_lowercase().replace(' ', "");
     let mut mods = [false; 4];
     let mut key = None;
@@ -85,7 +91,11 @@ pub fn parse_combo(combo: &str) -> Option<Combo> {
             None => return None,
         }
     }
-    let key = key.filter(|k| k.chars().count() == 1 || KEYS.contains(&k.as_str()))?;
+    let one = |k: &str| {
+        let mut it = k.chars();
+        matches!((it.next(), it.next()), (Some(c), None) if !c.is_control() && !c.is_whitespace() && !private_use(c))
+    };
+    let key = key.filter(|k| one(k) || KEYS.contains(&k.as_str()))?;
     Some(Combo { ctrl: mods[0], alt: mods[1], shift: mods[2], cmd: mods[3], key })
 }
 
@@ -111,6 +121,18 @@ mod tests {
         assert_eq!(combo("shift+cmd+z"), combo("cmd+shift+z"));
         assert_eq!(combo("f5").key, "f5");
         assert_eq!(combo("a").key, "a");
+    }
+
+    #[test]
+    fn a_control_white_space_or_private_use_character_is_not_a_key() {
+        for c in ["\n", "\r", "\t", "\u{3}", "\u{f700}", "\u{f8ff}", "\u{a0}", "\u{2028}", "cmd+\n", "\u{85}", "\u{7f}",
+                  "enter\n", "\u{e000}", "\u{f0000}"] {
+            assert_eq!(parse_combo(c), None, "{c:?}");
+        }
+        // only a plain space around "+" is dropped
+        assert_eq!(combo(" cmd + a ").key, "a");
+        assert_eq!(parse_combo("cmd+\u{a0}"), None);
+        assert_eq!(parse_combo("cmd\t+a"), None);
     }
 
     #[test]

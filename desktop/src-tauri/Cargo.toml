@@ -30,8 +30,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 portable-pty = "0.9"
 # already built into the app through tauri; linear time in the text, for the palette's /regex/ search
 regex = "1"
-# NFKC and NFD of the risk words (already in the tree through url, same version)
-icu_normalizer = "2"
+# NFKC and NFD of the risk words (already in the tree through url; the features are the least that work, so Cargo.lock gains no package)
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 tauri-plugin-updater = "2"
 # the account's entitlement token: Ed25519 check and random PKCE verifiers (already built into the app through rustls)
 ring = "0.17"

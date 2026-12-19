@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
 use regex::Regex;
 
-use super::driver::{parse_combo, Act, Combo, Control, Effect};
+use super::driver::{parse_combo, private_use, Act, Combo, Control, Effect};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Risk {
@@ -30,7 +30,7 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| {
         r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order)|",
         r"confirm(?:s|ing)?|approv(?:e|es|ing|al)|merg(?:e|es|ing)|deploy(?:s|ing|ment)?|subscrib(?:e|es|ing)|",
         r"reset(?:s|ting)?|shar(?:e|es|ing)|install(?:s|ing)?|accept(?:s|ing)?|allow(?:s|ing)?|",
-        r"discard(?:s|ing)?|don['’]?t\s+save)\b"
+        r"discard(?:s|ing)?|(?:don'?t|do\s+not)\s+save)\b"
     ))
     .unwrap()
 });
@@ -84,13 +84,14 @@ static RISKY_I18N_PLAIN: LazyLock<Regex> = LazyLock::new(|| {
 static BACKS_OUT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)^(cancel|no|not now|dismiss|close|back|never mind|",
-        r"don['’]?t(\s+(delete|send|allow|remove|share|install|pay|buy))?|keep(\s+(editing|both|it|open))?|",
+        r"(?:don'?t|do\s+not)(\s+(delete|send|allow|remove|share|install|pay|buy))?|keep(\s+(editing|both|it|open))?|",
         r"cancelar|cerrar|no|annuler|fermer|non|abbrechen|schließen|nein|fechar|não|",
         r"отмена|отменить|закрыть|нет|إلغاء|الغاء|إغلاق|اغلاق|لا|रद्द करें|रद्द|बंद करें|नहीं|",
         r"取消|关闭|關閉|否|キャンセル|閉じる|いいえ|취소|닫기|아니요|아니오)$"
     ))
     .unwrap()
 });
+static MARKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Mn}").unwrap());
 // Accented words that say something safe but read as a risk word once the marks are stripped: "pagó" (paid), not "pago".
 static MARKED_SAFE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bpagó\b").unwrap());
 
@@ -112,7 +113,7 @@ fn lookalike(c: char) -> char {
         'р' | 'ρ' => 'p',
         'с' | 'ϲ' => 'c',
         'т' | 'τ' => 't',
-        'у' | 'υ' => 'y',
+        'у' | 'υ' => 'y', // 'υ' also reads as u, see risky_text
         'х' | 'χ' => 'x',
         'ѕ' => 's',
         'ԁ' => 'd',
@@ -128,7 +129,7 @@ fn lookalike(c: char) -> char {
 fn invisible(c: char) -> bool {
     matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
         | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
-        | '\u{feff}' | '\u{ffa0}')
+        | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
 // The text as a reader sees it: compatibility forms folded (fullwidth Ｓｅｎｄ, math 𝐒𝐞𝐧𝐝, ligatures), case folded
@@ -140,22 +141,24 @@ fn normalize(text: &str) -> String {
         .chars()
         .filter(|c| !invisible(*c))
         .map(|c| {
-            let sign = !c.is_ascii() && !c.is_alphabetic() && !is_mark(c);
-            if sign && nfkc.normalize(c.encode_utf8(&mut [0; 4])).chars().any(char::is_alphanumeric) { ' ' } else { c }
+            let sign = !c.is_ascii() && !c.is_alphabetic();
+            if matches!(c, '\u{2018}' | '\u{2019}' | '\u{2bc}') {
+                '\''
+            } else if sign && nfkc.normalize(c.encode_utf8(&mut [0; 4])).chars().any(char::is_alphanumeric) {
+                ' '
+            } else {
+                c
+            }
         })
         .collect();
     nfkc.normalize(&n).to_lowercase().replace('ß', "ss")
 }
 
-// Without combining marks, from an NFD copy: "sénd" and "submi̇t" (lowercased İ is i plus a dot) read as send and submit.
+// Without non-spacing marks, from an NFD copy: "sénd" and "submi̇t" (lowercased İ is i plus a dot) read as send and submit.
 // Marks stay in the other copy: accented words in the lists and Devanagari vowel signs need them.
 fn strip_marks(text: &str) -> String {
-    let d = DecomposingNormalizer::new_nfd().normalize(text).chars().filter(|c| !is_mark(*c)).collect::<String>();
-    ComposingNormalizer::new_nfc().normalize(&d).into_owned()
-}
-
-fn is_mark(c: char) -> bool {
-    matches!(c, '\u{300}'..='\u{36f}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
+    let d = DecomposingNormalizer::new_nfd().normalize(text);
+    ComposingNormalizer::new_nfc().normalize(&MARKS.replace_all(&d, "")).into_owned()
 }
 
 fn matches_any(text: &str) -> bool {
@@ -168,16 +171,27 @@ fn risky_text(text: &str) -> bool {
     let n = normalize(text).replace('_', " ");
     [n.clone(), strip_marks(&MARKED_SAFE.replace_all(&n, " "))]
         .iter()
-        .any(|t| matches_any(t) || matches_any(&t.chars().map(lookalike).collect::<String>()))
+        .any(|t| {
+            matches_any(t)
+                || matches_any(&t.chars().map(lookalike).collect::<String>())
+                || matches_any(&t.chars().map(|c| if c == 'υ' { 'u' } else { lookalike(c) }).collect::<String>())
+        })
 }
 
-// Bundle identifiers of apps where Return may send what was typed (browsers, mail, messengers).
-// Keep in step with SENDS in practorum/mac_mcp.py.
-const SENDS: &[&str] = &[
+// Bundle identifiers of browsers, mail apps and messengers, where Return may send what was typed. Keep in step with SENDS in
+// practorum/mac_mcp.py (the browsers are its first eight entries).
+const BROWSERS: &[&str] = &[
     "com.apple.safari", "com.google.chrome", "org.mozilla.firefox", "company.thebrowser.", "com.microsoft.edgemac",
-    "com.brave.browser", "com.operasoftware.", "com.vivaldi.", "com.apple.mail", "com.microsoft.outlook",
-    "com.readdle.smartemail", "com.apple.mobilesms", "com.tinyspeck.slackmacgap", "ru.keepcoder.telegram", "net.whatsapp.",
+    "com.brave.browser", "com.operasoftware.", "com.vivaldi.",
 ];
+const MESSAGING: &[&str] = &[
+    "com.apple.mail", "com.microsoft.outlook", "com.readdle.smartemail", "com.apple.mobilesms", "com.tinyspeck.slackmacgap",
+    "ru.keepcoder.telegram", "net.whatsapp.",
+];
+
+fn sends(app_id: &str) -> bool {
+    listed(BROWSERS, app_id) || listed(MESSAGING, app_id)
+}
 
 // Local editors where Return in a text field only adds a line or moves on. Code editors are not here on purpose: Return
 // in their terminal runs a command.
@@ -225,32 +239,50 @@ fn control(c: &Control, dialog_text: &str) -> Risk {
     if risky_text(name) { Risk::Risky("this may send, delete or pay for something") } else { dialog }
 }
 
+// The act has no known target. In a risky dialog that is Risky, not only Unsure: the user can switch Unsure off for a session.
+fn no_target(why: &'static str, dialog_text: &str) -> Risk {
+    top(Risk::Unsure(why), dialog_risky(dialog_text))
+}
+
 const PASSWORD: Risk = Risk::Risky("this types into a password field");
 
 // Return: sends in a messenger or mail app, presses the default button of a dialog, signs in from a password field,
 // runs a command in a code editor. Only a local editor's text field is known to be harmless.
 fn enter(target: Option<&Control>, dialog_text: &str, app_id: &str) -> Risk {
     let mut r = dialog_risky(dialog_text);
-    if listed(SENDS, app_id) {
+    if sends(app_id) {
         r = top(r, Risk::Risky("this may send something"));
     }
     match target {
-        None => top(r, Risk::Unsure("the focus is not known")),
+        None => top(r, no_target("the focus is not known", dialog_text)),
         Some(c) if c.secure => top(r, Risk::Risky("this may sign in")),
         Some(c) if is_text(c) => {
-            if listed(SENDS, app_id) || listed(LOCAL_EDITORS, app_id) { r } else { top(r, Risk::Unsure("Return may send or run something here")) }
+            if sends(app_id) || listed(LOCAL_EDITORS, app_id) { r } else { top(r, Risk::Unsure("Return may send or run something here")) }
         }
         Some(c) => top(r, control(c, dialog_text)),
     }
+}
+
+// Return, as typed: Cocoa and the terminal also read these as a line break.
+fn line_break(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{3}' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
 fn typed(text: &str, target: Option<&Control>, dialog_text: &str, app_id: &str) -> Risk {
     if target.is_some_and(|c| c.secure) {
         return PASSWORD;
     }
+    // a tab moves the focus and the next space presses a button; the agent can use Key for tab
+    if text.chars().any(|c| !line_break(c) && (c.is_control() || private_use(c))) {
+        return Risk::Risky("this text holds hidden keys");
+    }
     // single letters are shortcuts in web mail and other pages
-    let mut r = if target.is_some_and(is_text) { Risk::Plain } else { Risk::Unsure("typed letters may act as shortcuts here") };
-    if text.contains(['\n', '\r']) {
+    let mut r = match target {
+        Some(c) if is_text(c) => Risk::Plain,
+        Some(_) => Risk::Unsure("typed letters may act as shortcuts here"),
+        None => no_target("typed letters may act as shortcuts here", dialog_text),
+    };
+    if text.chars().any(line_break) {
         r = top(r, enter(target, dialog_text, app_id));
     }
     match target {
@@ -268,7 +300,7 @@ fn key(c: &Combo, target: Option<&Control>, dialog_text: &str, app_id: &str) -> 
     }
     let text = target.is_some_and(is_text);
     let unsure = Risk::Unsure("this key may do something here");
-    let in_text = |ok: bool| if ok && text { Risk::Plain } else { unsure };
+    let plain_in_text = if text { Risk::Plain } else { unsure };
     let only_cmd = c.cmd && !c.ctrl && !c.alt && !c.shift;
     let no_mods = !c.cmd && !c.ctrl && !c.alt;
     match k {
@@ -276,16 +308,18 @@ fn key(c: &Combo, target: Option<&Control>, dialog_text: &str, app_id: &str) -> 
         "space" if no_mods => match target {
             Some(t) if !text => control(t, dialog_text),
             Some(_) => Risk::Plain,
-            None => Risk::Unsure("the focus is not known"),
+            None => no_target("the focus is not known", dialog_text),
         },
-        "delete" | "forwarddelete" if text => Risk::Plain,
+        "delete" | "forwarddelete" if text && !c.cmd && !c.ctrl => Risk::Plain,
         "delete" | "forwarddelete" => Risk::Risky("this may delete something"),
         _ if arrow && !c.ctrl => Risk::Plain,
-        "tab" | "escape" | "home" | "end" | "pageup" | "pagedown" if no_mods && !c.ctrl => Risk::Plain,
-        "c" | "a" | "f" | "l" | "t" | "n" | "r" | "s" if only_cmd => Risk::Plain,
-        "v" | "x" | "z" if only_cmd => in_text(true),
-        "z" if c.cmd && c.shift && !c.ctrl && !c.alt => in_text(true),
-        _ if k.chars().count() == 1 && no_mods => in_text(true),
+        "tab" | "escape" | "home" | "end" | "pageup" | "pagedown" if no_mods => Risk::Plain,
+        "c" | "a" | "f" | "l" | "t" | "n" | "s" if only_cmd => Risk::Plain,
+        // Reload in a browser, but Reply in mail and Run in a code editor
+        "r" if only_cmd && listed(BROWSERS, app_id) => Risk::Plain,
+        "v" | "x" | "z" if only_cmd => plain_in_text,
+        "z" if c.cmd && c.shift && !c.ctrl && !c.alt => plain_in_text,
+        _ if k.chars().count() == 1 && no_mods => plain_in_text,
         _ => unsure,
     }
 }
@@ -294,9 +328,14 @@ pub fn risk(act: &Act, target: Option<&Control>, dialog_text: &str, effect: Effe
     let by_act = match act {
         Act::Press(_) | Act::Click(..) => match target {
             Some(c) => control(c, dialog_text),
-            None => Risk::Unsure("no known control is there"),
+            None => no_target("no known control is there", dialog_text),
         },
-        Act::SetText(..) if target.is_some_and(|c| c.secure) => PASSWORD,
+        Act::SetText(..) => match target {
+            None => no_target("no known control is there", dialog_text),
+            Some(c) if c.secure => PASSWORD,
+            Some(c) if is_text(c) => Risk::Plain,
+            Some(c) => top(Risk::Unsure("this is not a text field"), control(c, dialog_text)),
+        },
         Act::Type(t) => typed(t, target, dialog_text, app_id),
         Act::Key(combo) => match parse_combo(combo) {
             Some(c) => key(&c, target, dialog_text, app_id),
@@ -446,17 +485,17 @@ mod tests {
         let f = field(false);
         let b = ctl("Next");
         for k in ["left", "shift+right", "cmd+up", "alt+down", "tab", "escape", "home", "end", "pageup", "pagedown", "shift+tab",
-                  "cmd+c", "cmd+a", "cmd+f", "cmd+l", "cmd+t", "cmd+n", "cmd+r", "cmd+s"] {
+                  "cmd+c", "cmd+a", "cmd+f", "cmd+l", "cmd+t", "cmd+n", "cmd+s"] {
             assert_eq!(key(k, None, "", NOTES), Risk::Plain, "{k} unknown focus");
             assert_eq!(key(k, Some(&b), "", NOTES), Risk::Plain, "{k} on a button");
             assert_eq!(key(k, Some(&f), "", NOTES), Risk::Plain, "{k} in a field");
         }
         for k in ["a", "A", "shift+a", "z", " ", "cmd+v", "cmd+x", "cmd+z", "shift+cmd+z", "delete", "forwarddelete",
-                  "backspace", "alt+delete", "cmd+delete"] {
+                  "backspace", "alt+delete", "shift+delete"] {
             assert_eq!(key(if k == " " { "space" } else { k }, Some(&f), "", NOTES), Risk::Plain, "{k} in a field");
         }
         for k in ["a", "e", "cmd+v", "cmd+x", "cmd+z", "shift+cmd+z", "cmd+w", "cmd+q", "cmd+tab", "cmd+space", "ctrl+a", "alt+a",
-                  "cmd+home", "ctrl+left", "f5", "cmd+shift+n", "ctrl+tab"] {
+                  "cmd+home", "ctrl+left", "f5", "cmd+shift+n", "ctrl+tab", "cmd+r"] {
             assert!(is_unsure(key(k, None, "", NOTES)), "{k} unknown focus");
             assert!(is_unsure(key(k, Some(&b), "", NOTES)), "{k} on a button");
         }
@@ -593,5 +632,78 @@ mod tests {
         assert_eq!(risk(&Act::Open, None, "", Effect::None, NOTES), Risk::Plain);
         assert_eq!(risk(&Act::Scroll(None, Dir::Down, 3), None, DELETE_DIALOG, Effect::None, NOTES), Risk::Plain);
         assert!(is_risky(risk(&Act::Open, None, "", Effect::Pay, NOTES)));
+    }
+
+    #[test]
+    fn set_text_by_target() {
+        let set = |t: Option<&Control>, d: &str| risk(&Act::SetText("c1".into(), "x".into()), t, d, Effect::None, NOTES);
+        assert!(is_unsure(set(None, "")));
+        assert!(is_risky(set(None, DELETE_DIALOG)));
+        assert_eq!(set(Some(&field(false)), ""), Risk::Plain);
+        assert!(is_risky(set(Some(&field(true)), "")));
+        assert!(is_risky(set(Some(&Control { role: "AXCheckBox".into(), ..ctl("Share my location") }), "")));
+        assert!(is_unsure(set(Some(&ctl("Next")), "")));
+        assert!(is_unsure(set(Some(&ctl("")), "")));
+    }
+
+    #[test]
+    fn hidden_keys_in_typed_text() {
+        let f = field(false);
+        let ty = |t: &str| risk(&Act::Type(t.into()), Some(&f), "", Effect::None, NOTES);
+        for t in ["a\tb", "\t", "a\u{7f}", "a\u{1b}", "a\u{f700}", "a\u{e000}b", "a\u{f0000}", "a\u{8}"] {
+            assert!(is_risky(ty(t)), "{t:?}");
+        }
+        for t in ["a\u{3}", "a\u{85}b", "a\u{2028}", "a\u{2029}"] {
+            assert!(is_risky(risk(&Act::Type(t.into()), Some(&f), "", Effect::None, MAIL)), "{t:?} sends in mail");
+            assert_eq!(risk(&Act::Type(t.into()), Some(&f), "", Effect::None, "com.apple.TextEdit"), Risk::Plain, "{t:?}");
+        }
+        assert_eq!(ty("plain text, no tabs"), Risk::Plain);
+    }
+
+    #[test]
+    fn delete_with_cmd_or_ctrl_is_risky_everywhere() {
+        let f = field(false);
+        for k in ["cmd+delete", "ctrl+delete", "cmd+forwarddelete", "ctrl+backspace", "cmd+shift+delete"] {
+            assert!(is_risky(key(k, Some(&f), "", NOTES)), "{k}");
+        }
+        for k in ["delete", "shift+delete", "alt+delete", "alt+forwarddelete"] {
+            assert_eq!(key(k, Some(&f), "", NOTES), Risk::Plain, "{k}");
+        }
+    }
+
+    #[test]
+    fn no_known_target_in_a_risky_dialog_is_risky() {
+        let d = DELETE_DIALOG;
+        assert!(is_risky(risk(&Act::Press("c1".into()), None, d, Effect::None, NOTES)));
+        assert!(is_risky(risk(&Act::Click(1.0, 1.0), None, d, Effect::None, NOTES)));
+        assert!(is_risky(key("space", None, d, NOTES)));
+        assert!(is_risky(key("enter", None, d, NOTES)));
+        assert!(is_risky(risk(&Act::Type("a b".into()), None, d, Effect::None, NOTES)));
+        assert!(is_risky(risk(&Act::Type("a".into()), None, d, Effect::None, NOTES)));
+        assert!(is_risky(risk(&Act::SetText("c1".into(), "x".into()), None, d, Effect::None, NOTES)));
+        assert!(is_unsure(risk(&Act::Click(1.0, 1.0), None, "Saved.", Effect::None, NOTES)));
+    }
+
+    #[test]
+    fn reload_is_plain_only_in_browsers() {
+        for app in ["com.apple.Safari", "com.google.Chrome", "org.mozilla.firefox", "company.thebrowser.Browser"] {
+            assert_eq!(key("cmd+r", None, "", app), Risk::Plain, "{app}");
+        }
+        for app in [NOTES, MAIL, "com.microsoft.VSCode", "com.tinyspeck.slackmacgap", ""] {
+            assert!(is_unsure(key("cmd+r", None, "", app)), "{app}");
+        }
+        // the browsers still send on Return
+        assert!(is_risky(key("enter", Some(&field(false)), "", "com.apple.Safari")));
+    }
+
+    #[test]
+    fn folding_as_strong_as_the_source() {
+        for n in ["Sυbmit", "Bυy", "PAΥ", "أَرْسِل", "s\u{591}end", "Se\u{e0020}nd", "Se\u{e0101}nd", "Do not save", "Donʼt save",
+                  "Don‘t save", "Don’t save", "Se\u{300}\u{301}nd", "Ｄo not save"] {
+            assert!(is_risky(press(n, "", Effect::None)), "{n}");
+        }
+        for n in ["Don’t", "Donʼt send", "Do not delete"] {
+            assert_eq!(press(n, DELETE_DIALOG, Effect::None), Risk::Plain, "{n}");
+        }
     }
 }
