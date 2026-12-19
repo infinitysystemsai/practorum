@@ -1,8 +1,447 @@
-// Background mode: an agent works in the user's other apps. The gate decides which acts ask first.
-#![allow(dead_code)] // until the gate and the drivers use these
+// Background mode: an agent works in the user's other apps. A chat's tool files `desk/requests/d-<12 hex>.json` in the chat
+// folder; one thread here takes the files, a second one runs the requests one at a time (session.rs), and the answer goes to
+// `desk/responses/<same id>.json`. The agent can write everything in the chat folder, so nothing read from there gives it a
+// right: which turns run, which apps the user confirmed and every yes are known from this app alone.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))] // only a driver makes some of the values
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::io::{Read as _, Write as _};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::channel;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::{json, Map, Value};
+use tauri::{AppHandle, Emitter as _};
+
+use driver::Driver;
+use session::{no, parse, Desk, Job, Known, Reply, Step, World, POLL};
 
 pub mod driver;
 pub mod gate;
 #[cfg(target_os = "macos")]
 pub mod mac;
 pub mod risk;
+pub mod session;
+
+const REQUEST_MAX: u64 = 64 * 1024;
+const META_MAX: u64 = 4 << 20;
+/// A request older than this is not run: its agent gave up.
+const OLD: f64 = 60.0;
+const OPEN_MAX: usize = 8;
+
+/// A turn of a chat this app started, as it was started.
+#[derive(Clone, Debug)]
+struct Turn {
+    n: u64,
+    /// Seconds since 1970.
+    since: f64,
+    read_only: bool,
+    untrusted: bool,
+    cwd: String,
+}
+
+/// What the app knows, and the files.
+struct App {
+    root: PathBuf,
+    state: PathBuf,
+    start: Instant,
+    turns: Mutex<BTreeMap<String, Turn>>,
+    /// `desk-confirmed.json`: chat → its apps, for the chats where the user switched it on. Read once, before the first
+    /// turn: what something writes into the file later counts for nothing.
+    confirmed: Mutex<Option<Map<String, Value>>>,
+    /// How often the user switched something off. Changes under the lock of `confirmed`.
+    offs: AtomicU64,
+    /// The requests taken and not answered yet: chat and id.
+    open: Mutex<HashSet<(String, String)>>,
+    window: OnceLock<AppHandle>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn seconds() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+fn is_dir(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
+/// A file an agent may have put there: never through a link, never waiting on a pipe, never more than `max`.
+fn read_plain(p: &Path, max: u64) -> Option<Value> {
+    let mut o = fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(not(unix))]
+    crate::no_follow(&mut o);
+    let f = o.open(p).ok().filter(|f| f.metadata().is_ok_and(|m| m.is_file() && m.len() <= max))?;
+    let mut b = vec![];
+    f.take(max).read_to_end(&mut b).ok()?;
+    serde_json::from_slice(&b).ok()
+}
+
+/// A chat's file, read with that care.
+pub(crate) fn read_meta(dir: &Path) -> Option<Value> {
+    read_plain(&dir.join("meta.json"), META_MAX)
+}
+
+fn valid_rid(rid: &str) -> bool {
+    rid.len() == 14 && rid.starts_with("d-") && rid[2..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// What counts of the switch and the list: the chat's file can only take away from what the user confirmed.
+fn compare(confirmed: Option<&Value>, meta: &Value) -> Known {
+    let says: Vec<&str> = meta["computer"]["apps"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let field = |a: &Value, key: &str| a[key].as_str().unwrap_or("").to_string();
+    let yes: Vec<(String, String)> = confirmed.and_then(|c| c["apps"].as_array()).into_iter().flatten().map(|a| (field(a, "name"), field(a, "id"))).collect();
+    let is = |a: &(String, String), s: &str| a.0.to_lowercase() == s.to_lowercase() || (!a.1.is_empty() && a.1.eq_ignore_ascii_case(s));
+    let on = meta["computer"]["on"] == true;
+    Known {
+        on: on && confirmed.is_some(),
+        claims_on: on && confirmed.is_none(),
+        claims: says.iter().filter(|s| !yes.iter().any(|a| is(a, s))).map(|s| s.to_string()).collect(),
+        apps: yes.iter().filter(|a| says.iter().any(|s| is(a, s))).cloned().collect(),
+        ..Default::default()
+    }
+}
+
+fn is_track(meta: &Value) -> bool {
+    meta["track"].as_str().is_some_and(|t| !t.is_empty())
+}
+
+impl App {
+    fn new(root: PathBuf, state: PathBuf) -> App {
+        App { root, state, start: Instant::now(), turns: Mutex::default(), confirmed: Mutex::default(), offs: AtomicU64::new(0), open: Mutex::default(), window: OnceLock::new() }
+    }
+
+    fn turn_starts(&self, chat: &str, read_only: bool, meta: &Value) -> u64 {
+        static N: AtomicU64 = AtomicU64::new(1);
+        let turn = Turn {
+            n: N.fetch_add(1, Ordering::Relaxed),
+            since: seconds(),
+            read_only: read_only || is_track(meta),
+            untrusted: meta["untrusted"] == true || !meta.is_object(),
+            cwd: meta["cwd"].as_str().unwrap_or("").into(),
+        };
+        let n = turn.n;
+        lock(&self.turns).insert(chat.into(), turn);
+        n
+    }
+
+    fn turn_ends(&self, n: u64) {
+        lock(&self.turns).retain(|_, t| t.n != n);
+    }
+
+    fn with_confirmed<T>(&self, f: impl FnOnce(&Path, &mut Map<String, Value>) -> T) -> T {
+        let file = self.state.join("desk-confirmed.json");
+        let mut all = lock(&self.confirmed);
+        f(&file, all.get_or_insert_with(|| read_plain(&file, META_MAX).and_then(|v| v.as_object().cloned()).unwrap_or_default()))
+    }
+
+    fn confirmed(&self) -> Map<String, Value> {
+        self.with_confirmed(|_, all| all.clone())
+    }
+
+    /// The user switched computer use on for a chat with these apps: the name as typed, and the bundle id. `offs`: the count
+    /// when the user did that; a Stop since then wins.
+    fn allow(&self, chat: &str, apps: &[(String, String)], offs: u64) -> Result<(), String> {
+        self.with_confirmed(|file, all| {
+            if self.offs.load(Ordering::Relaxed) != offs {
+                return Err("computer use was switched off in the meantime".into());
+            }
+            let apps: Vec<Value> = apps.iter().map(|(name, id)| json!({ "name": name, "id": id })).collect();
+            all.insert(chat.into(), json!({ "apps": apps }));
+            let saved = crate::permissions::write_json(file, &Value::Object(all.clone()));
+            saved.inspect_err(|_| _ = all.remove(chat))
+        })
+    }
+
+    /// Off for one chat or all (None). It counts also when the file cannot be written.
+    fn forbid(&self, chat: Option<&str>) -> Result<(), String> {
+        self.with_confirmed(|file, all| {
+            self.offs.fetch_add(1, Ordering::Relaxed);
+            let before = all.len();
+            all.retain(|c, _| chat.is_some_and(|x| x != c));
+            if all.len() == before { Ok(()) } else { crate::permissions::write_json(file, &Value::Object(all.clone())) }
+        })
+    }
+
+    // ---------- files ----------
+
+    /// The folder `desk/<name>` of a chat, when every part of the way is a real folder.
+    fn folder(&self, chat: &str, name: &str) -> Option<PathBuf> {
+        let dir = crate::chat_dir(&self.root, chat).ok()?;
+        let desk = dir.join("desk");
+        let to = desk.join(name);
+        (is_dir(&dir) && is_dir(&desk) && is_dir(&to)).then_some(to)
+    }
+
+    /// The new requests of every chat that may have one, oldest first. Each file is taken once: renamed, then read.
+    fn take(&self) -> Vec<Request> {
+        let mut chats: HashSet<String> = self.confirmed().into_iter().map(|c| c.0).collect();
+        chats.extend(lock(&self.turns).keys().cloned());
+        let mut found = vec![];
+        for chat in chats {
+            let Some(dir) = self.folder(&chat, "requests") else { continue };
+            for f in fs::read_dir(&dir).into_iter().flatten().flatten().take(64) {
+                let p = f.path();
+                if p.extension().is_none_or(|x| x != "json") {
+                    continue;
+                }
+                let id = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+                let key = (chat.clone(), id.clone());
+                let plain = fs::symlink_metadata(&p).is_ok_and(|m| m.is_file() && m.len() <= REQUEST_MAX);
+                let taken = p.with_extension("taken");
+                if !plain || !valid_rid(&id) || lock(&self.open).contains(&key) || fs::rename(&p, &taken).is_err() {
+                    let _ = fs::remove_file(&p);   // a link goes, never what it points to
+                    continue;
+                }
+                let r = read_plain(&taken, REQUEST_MAX).unwrap_or_default();
+                let open = lock(&self.open).iter().filter(|o| o.0 == chat).count();
+                let turn = lock(&self.turns).get(&chat).cloned();
+                match check(&r, turn.as_ref(), open) {
+                    Ok(job) => {
+                        lock(&self.open).insert(key);
+                        found.push((r["at"].as_f64().unwrap_or(0.0), Request { id, job: job(&chat) }));
+                    }
+                    Err(why) => self.respond(&chat, &id, &no(why)),
+                }
+            }
+        }
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found.into_iter().map(|f| f.1).collect()
+    }
+
+    /// Writes the answer in one step, and forgets the request.
+    fn respond(&self, chat: &str, id: &str, r: &Reply) {
+        let mut v = json!({ "ok": r.ok, "text": r.text });
+        if let Some(i) = &r.image {
+            v["image"] = json!(crate::run_settings::base64(i));
+        }
+        if r.stop {
+            v["stop"] = json!(true);
+        }
+        if let Some(req) = self.folder(chat, "requests") {
+            let _ = fs::create_dir(req.with_file_name("responses"));
+            let _ = fs::remove_file(req.join(format!("{id}.taken")));
+        }
+        if let Some(dir) = self.folder(chat, "responses") {
+            let tmp = dir.join(format!("{id}.json.tmp"));
+            let _ = fs::remove_file(&tmp);
+            // create_new: never through something that was put there
+            let written = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).and_then(|mut f| f.write_all(v.to_string().as_bytes()));
+            let _ = written.and_then(|()| fs::rename(&tmp, dir.join(format!("{id}.json"))));
+        }
+        lock(&self.open).remove(&(chat.to_string(), id.to_string()));
+    }
+}
+
+/// Whether a request is one to run: filed in the turn that runs now, not long ago, with a call that exists.
+fn check(r: &Value, turn: Option<&Turn>, open: usize) -> Result<impl FnOnce(&str) -> Job, String> {
+    let turn = turn.ok_or("Practorum runs no turn of this chat, so its agent may not use other apps.")?.clone();
+    let now = seconds();
+    if !r["at"].as_f64().is_some_and(|at| at >= turn.since && (now - at).abs() <= OLD) {
+        return Err("This request is too old. Ask again.".into());
+    }
+    if open >= OPEN_MAX {
+        return Err("Too many requests wait already. Wait for their answers.".into());
+    }
+    let call = parse(r["tool"].as_str().unwrap_or(""), &r["args"]).map_err(|why| format!("Practorum refused the request: {why}."))?;
+    Ok(move |chat: &str| Job::new(chat, turn.n, call))
+}
+
+impl World for App {
+    fn now(&self) -> Duration {
+        self.start.elapsed()
+    }
+    fn sleep(&self, d: Duration) {
+        std::thread::sleep(d);
+    }
+    fn turns(&self) -> Vec<(String, u64)> {
+        lock(&self.turns).iter().map(|(c, t)| (c.clone(), t.n)).collect()
+    }
+    fn known(&self, chat: &str) -> Known {
+        let turn = lock(&self.turns).get(chat).cloned();
+        let meta = crate::chat_dir(&self.root, chat).ok().and_then(|d| read_meta(&d)).unwrap_or_default();
+        let confirmed = self.with_confirmed(|_, all| all.get(chat).cloned());
+        let trusted = |t: &Turn| !t.untrusted && crate::permissions::chat_untrusted_in(&self.state, &t.cwd, false) == Ok(false);
+        Known {
+            title: meta["title"].as_str().unwrap_or("").into(),
+            read_only: turn.as_ref().is_none_or(|t| t.read_only) || is_track(&meta),
+            trusted: turn.as_ref().is_some_and(trusted) && meta["untrusted"] != true,
+            ..compare(confirmed.as_ref(), &meta)
+        }
+    }
+    fn granted(&self) -> (bool, bool) {
+        #[cfg(target_os = "macos")]
+        return crate::computer::granted();
+        #[cfg(not(target_os = "macos"))]
+        (false, false)
+    }
+    fn note(&self, chat: &str, text: &str) {
+        let Ok(dir) = crate::chat_dir(&self.root, chat) else { return };
+        let log = dir.join("messages.jsonl");
+        let _guard = crate::state_lock();   // a stopped turn is closed under it
+        if !fs::symlink_metadata(&log).is_ok_and(|m| m.is_file()) {
+            return;
+        }
+        // a line after its end would open a turn that is over
+        if crate::with_messages(&dir, |_, all| all.last().is_none_or(|m| crate::event(m) == Some("turn_done"))) {
+            return;
+        }
+        let mut o = fs::OpenOptions::new();
+        o.append(true);
+        crate::no_follow(&mut o);
+        let line = format!("{}\n", json!({ "event": "notice", "kind": "computer", "text": text }));
+        let _ = o.open(&log).and_then(|mut f| f.write_all(line.as_bytes()));
+    }
+    fn changed(&self) {
+        if let Some(w) = self.window.get() {
+            let _ = w.emit("desk-changed", ());
+        }
+    }
+    /// Answers nobody fetched may hold pictures.
+    fn over(&self, chat: &str) {
+        let Some(dir) = self.folder(chat, "responses") else { return };
+        for f in fs::read_dir(dir).into_iter().flatten().flatten() {
+            if f.file_name().to_str().and_then(|n| n.split_once('.')).is_some_and(|(id, _)| valid_rid(id)) {
+                let _ = fs::remove_file(f.path());
+            }
+        }
+    }
+}
+
+// ---------- threads ----------
+
+struct Request {
+    id: String,
+    job: Job,
+}
+
+/// One round: each chat's oldest request goes as far as it can.
+fn work(desk: &Arc<Desk>, app: &App, open: &mut Vec<Request>) {
+    let mut seen = HashSet::new();
+    open.retain_mut(|r| {
+        if !seen.insert(r.job.chat.clone()) {
+            return true;
+        }
+        let step = catch_unwind(AssertUnwindSafe(|| desk.step(&mut r.job))).unwrap_or_else(|_| {
+            desk.reset(Some(&r.job.chat));   // what it left half done is not known
+            Step::Answer(no("Something went wrong in Practorum. It is not known if anything was done. Look with see before you go on."))
+        });
+        if let Step::Answer(a) = &step {
+            app.respond(&r.job.chat, &r.id, a);
+        }
+        !matches!(step, Step::Answer(_))
+    });
+}
+
+static APP: LazyLock<Arc<App>> = LazyLock::new(|| Arc::new(App::new(crate::chats_root(), crate::state_dir())));
+
+/// None: this system has no driver, and nothing is watched.
+static DESK: LazyLock<Option<Arc<Desk>>> = LazyLock::new(|| driver().map(|d| Arc::new(Desk::new(d, APP.clone()))));
+
+fn driver() -> Option<Arc<dyn Driver>> {
+    #[cfg(target_os = "macos")]
+    return Some(Arc::new(mac::MacDriver::new()));
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// Called once, before the app starts any turn.
+pub fn start(window: AppHandle) {
+    let Some(desk) = DESK.as_ref() else { return };
+    let _ = APP.window.set(window);
+    APP.confirmed();
+    let (send, receive) = channel();
+    std::thread::spawn(move || loop {
+        for r in catch_unwind(|| APP.take()).unwrap_or_default() {
+            let _ = send.send(r);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    });
+    // its own thread: files are taken also while the driver runs, so a tool is never told that Practorum is closed
+    std::thread::spawn(move || {
+        let mut open = vec![];
+        loop {
+            open.extend(receive.recv_timeout(POLL).ok().into_iter().chain(receive.try_iter()));
+            work(desk, &APP, &mut open);
+            if open.is_empty() {
+                let _ = catch_unwind(AssertUnwindSafe(|| desk.tidy()));
+            }
+        }
+    });
+}
+
+/// A turn of this chat is about to start. `meta`: the chat's file as it is now. Gives the number for `turn_ends`.
+pub(crate) fn turn_starts(chat: &str, read_only: bool, meta: &Value) -> u64 {
+    APP.turn_starts(chat, read_only, meta)
+}
+
+/// The turn that was started last in this chat folder.
+pub(crate) fn turn_of(dir: &Path) -> Option<u64> {
+    let chat = dir.file_name()?.to_str()?;
+    lock(&APP.turns).get(chat).map(|t| t.n)
+}
+
+pub(crate) fn turn_ends(n: u64) {
+    APP.turn_ends(n);
+}
+
+/// For `switched_on`: asked when the user's click arrives.
+pub(crate) fn offs() -> u64 {
+    APP.offs.load(Ordering::Relaxed)
+}
+
+/// The user confirmed computer use with these apps for a chat, in the app. Every yes of the old list ends.
+pub(crate) fn switched_on(chat: &str, names: &[String], offs: u64) -> Result<(), String> {
+    let Some(desk) = DESK.as_ref() else { return Ok(()) };
+    let apps: Vec<(String, String)> = names.iter().map(|n| (n.clone(), desk.id_of(n))).collect();
+    let saved = APP.allow(chat, &apps, offs);
+    desk.reset(Some(chat));
+    saved
+}
+
+pub(crate) fn switched_off(chat: &str) -> Result<(), String> {
+    let Some(desk) = DESK.as_ref() else { return Ok(()) };
+    let saved = APP.forbid(Some(chat));
+    desk.reset(Some(chat));   // after it, so no question of this chat opens again
+    saved
+}
+
+/// The user's Stop for one chat or all (None). Waits for no driver.
+pub(crate) fn stop(chat: Option<&str>) -> Result<(), String> {
+    let Some(desk) = DESK.as_ref() else { return Ok(()) };
+    desk.stop(chat);
+    APP.forbid(chat)
+}
+
+// ---------- commands ----------
+
+/// The user's answer to a question of `desk_status`.
+#[tauri::command(async)]
+pub fn desk_answer(id: String, answer: String) -> Result<(), String> {
+    DESK.as_ref().ok_or("this question is not open any more")?.answer(&id, &answer)
+}
+
+/// Which chat works in which app, how, and what it waits for: `question` is what the user must answer, if anything.
+#[tauri::command(async)]
+pub fn desk_status() -> Vec<Value> {
+    DESK.as_ref().map(|d| d.status()).unwrap_or_default()
+}
+
+/// The newest picture a chat's agent took, with the point it acts on. Kept in memory only.
+#[tauri::command(async)]
+pub fn desk_picture(chat: String) -> Option<Value> {
+    let (jpeg, arrow) = DESK.as_ref()?.picture(&chat)?;
+    Some(json!({ "jpeg_base64": crate::run_settings::base64(&jpeg), "arrow": arrow }))
+}
+
+#[cfg(test)]
+mod tests;

@@ -479,7 +479,7 @@ fn field(el: &Ax) -> Option<(String, Option<(usize, usize)>)> {
     let answers = || (ax::odd(), ax::missed());
     let before = answers();
     facts(el).ok().filter(|f| !f.secure)?;
-    let now = (el.text("AXValue")?, el.range("AXSelectedTextRange"));
+    let now = (ax::value_text(el.get("AXValue"))?, el.range("AXSelectedTextRange"));
     (before == answers()).then_some(now)
 }
 
@@ -507,6 +507,7 @@ impl MacDriver {
     /// The app, when we may read it and it is still the same process; a web app is woken once. `new`: this may start a
     /// session; an act does not, it belongs to the session its target came from.
     fn enter<'a>(&self, app: &'a AppId, new: bool) -> Result<Open<'a>, Fail> {
+        let since = Instant::now();
         if !granted().1 {
             return Err(Fail::Permission("Accessibility"));
         }
@@ -525,7 +526,7 @@ impl MacDriver {
             }
             all.get(&key_of(app)).ok_or_else(stopped)?.ended.clone()
         };
-        let o = Open { app, ax, ended };
+        let o = Open { app, ax, ended, since };
         if self.note(&o, |n| n.web)?.is_none() {
             let flag = wake_flag(&app.id, is_electron(app.pid));
             if flag.map_or(Ok(true), |f| self.wake(&o, f))? {
@@ -772,6 +773,10 @@ impl MacDriver {
             self.same_spot(o, act, (*x, *y), f, before)?;
         }
         let web = self.note(o, |n| n.web.flatten().is_some())?;
+        // the gate looked at the user before the reading, which took time
+        if to != To::System && self.idle_in(o.app).is_some_and(|t| t < o.since.elapsed()) {
+            return Err(Fail::LookAgain);
+        }
         perform(o, act, way, f, web, to)?;
 
         if secure && writes {
@@ -991,6 +996,14 @@ impl Driver for MacDriver {
             Some(_) => Some(ax::idle().unwrap_or_default()),
             None => Some(Duration::ZERO),   // not known who is in front: as if the user typed right now
         }
+    }
+
+    fn switched(&self) -> Duration {
+        ax::switched().unwrap_or_default()
+    }
+
+    fn pointer(&self) -> Option<(f64, f64)> {
+        ax::pointer()
     }
 
     fn locked(&self) -> bool {

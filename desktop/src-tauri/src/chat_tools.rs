@@ -443,7 +443,7 @@ pub fn chat_tool(id: String, tool: String, engine: String, model: Option<String>
             cmd.arg(format!("{flag}={v}"));
         }
     }
-    launch_chat(cmd, &chats_root(), &id, String::new())
+    launch_chat(cmd, &chats_root(), &id, String::new(), true)
 }
 
 /// The folder `/cwd <typed>` names: `~/x` under `home`, a relative path under `base`; it must be a folder.

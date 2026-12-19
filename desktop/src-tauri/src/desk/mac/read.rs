@@ -19,6 +19,7 @@ pub struct Open<'a> {
     pub ax: Ax,
     /// Set by `release`: the session ended, whatever runs stops.
     pub ended: Arc<AtomicBool>,
+    pub since: Instant,
 }
 
 impl Open<'_> {

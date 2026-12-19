@@ -120,6 +120,15 @@ pub fn text_of(o: Retained<AnyObject>) -> Option<String> {
     cast::<NSString>(o).map(|s| string(&s))
 }
 
+/// What a field holds: an empty one answers "no value". None: an odd answer.
+pub fn value_text(answer: Result<Retained<AnyObject>, i32>) -> Option<String> {
+    const NO_VALUE: i32 = -25212;
+    match answer {
+        Err(NO_VALUE) => Some(String::new()),
+        r => r.ok().and_then(text_of),
+    }
+}
+
 pub fn num_of(o: Retained<AnyObject>) -> Option<f64> {
     cast::<NSNumber>(o).map(|n| n.doubleValue())
 }
@@ -400,11 +409,22 @@ pub fn front_pid() -> Option<i32> {
     (ok && pid > 0).then_some(pid)
 }
 
+fn since(event: u32) -> Option<Duration> {
+    const HID: i32 = 1;
+    Duration::try_from_secs_f64(unsafe { CGEventSourceSecondsSinceLastEventType(HID, event) }).ok()
+}
+
 /// Time since the last input of any kind on the keyboard or pointer.
 pub fn idle() -> Option<Duration> {
-    const HID: i32 = 1;
     const ANY: u32 = u32::MAX;
-    Duration::try_from_secs_f64(unsafe { CGEventSourceSecondsSinceLastEventType(HID, ANY) }).ok()
+    since(ANY)
+}
+
+/// Time since the user last pressed the left button, or a key such as cmd.
+pub fn switched() -> Option<Duration> {
+    const LEFT_DOWN: u32 = 1;
+    const FLAGS_CHANGED: u32 = 12;
+    Some(since(LEFT_DOWN)?.min(since(FLAGS_CHANGED)?))
 }
 
 /// When a process started, in microseconds since 1970, from the system.

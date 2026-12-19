@@ -1,14 +1,17 @@
-// Computer use (practorum/mac_mcp.py): a chat's switch and app list, and the stop that kills its server.
-// Off by default; never on in a folder that is not trusted. The server reads the switch before every action.
+// Computer use: a chat's switch and app list, and the stop. Off by default; never on in a folder that is not trusted.
+// The switch is kept twice: in the chat's file, which the server (practorum/mac_mcp.py) reads before every action, and in the
+// app's own copy of what the user confirmed here, which is what counts for background mode (desk).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
 use super::chat_tools::update_meta;
-use super::desk::gate::never;
+use super::desk::{self, gate::never};
 use super::{chat_dir, chats_root, permissions, read_json, read_pid, state_dir};
 
 const MAX_APPS: usize = 20;
@@ -20,9 +23,17 @@ pub(crate) fn denied(app: &str) -> bool {
 
 /// Turn computer use on or off for a chat and set the apps it may operate. Any change ends "allow for this
 /// session"; turning it off also stops a running server.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_chat_computer(id: String, on: bool, apps: Vec<String>) -> Result<Value, String> {
-    set_in(&chats_root(), &state_dir(), &id, on, apps)
+    let offs = desk::offs();
+    // off counts first, whatever happens to the chat's file; on counts only once that file took it
+    let off = if on { Ok(()) } else { desk::switched_off(&id) };
+    let c = set_in(&chats_root(), &state_dir(), &id, on, apps)?;
+    if on {
+        let names: Vec<String> = c["apps"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect();
+        desk::switched_on(&id, &names, offs)?;
+    }
+    off.map(|()| c)
 }
 
 pub(crate) fn set_in(root: &Path, state: &Path, id: &str, on: bool, apps: Vec<String>) -> Result<Value, String> {
@@ -111,32 +122,53 @@ pub fn open_privacy_pane(pane: String) -> Result<(), String> {
     Ok(())
 }
 
-/// The stop: kill the computer-use server of one chat, or of every chat (None), and turn the switch off.
-/// Returns how many chats it stopped.
-#[tauri::command]
+/// The stop for one chat, or for every chat (None): its agent does nothing more in other apps, its server ends, and the
+/// switch is off in both places. Returns how many chats it stopped.
+#[tauri::command(async)]
 pub fn stop_computer(id: Option<String>) -> Result<usize, String> {
-    stop_in(&chats_root(), id.as_deref())
+    let off = desk::stop(id.as_deref());
+    let n = stop_in(&chats_root(), id.as_deref())?;
+    off.map(|()| n)
 }
 
+/// What of the stop may take time, all chats at once: a server that does not end, or a chat's file that something holds.
+const STOP: Duration = Duration::from_millis(800);
+
 pub(crate) fn stop_in(root: &Path, id: Option<&str>) -> Result<usize, String> {
+    let until = Instant::now() + STOP;
     let dirs: Vec<PathBuf> = match id {
         Some(i) => vec![chat_dir(root, i)?],
         None => fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).collect(),
     };
-    let mut n = 0;
+    let (send, done) = channel();
+    let mut started = 0;
     for dir in dirs {
-        let Some(meta) = read_json(&dir.join("meta.json")) else { continue };
+        let Some(meta) = desk::read_meta(&dir) else { continue };
         let on = meta["computer"]["on"].as_bool().unwrap_or(false);
-        let killed = stop_server(&dir);
-        let _ = fs::remove_file(dir.join("computer-ok"));
-        if on {
-            update_meta(&dir, |m| {
-                if let Some(c) = m.get_mut("computer").and_then(Value::as_object_mut) {
-                    c.insert("on".into(), json!(false));
-                }
-            })?;
+        if !on && !dir.join("computer.pid").exists() {
+            let _ = fs::remove_file(dir.join("computer-ok"));
+            continue;
         }
-        n += usize::from(on || killed);
+        started += 1;
+        let send = send.clone();
+        std::thread::spawn(move || {
+            let killed = stop_server(&dir);
+            let _ = fs::remove_file(dir.join("computer-ok"));
+            let off = if !on { Ok(()) } else {
+                update_meta(&dir, |m| {
+                    if let Some(c) = m.get_mut("computer").and_then(Value::as_object_mut) {
+                        c.insert("on".into(), json!(false));
+                    }
+                })
+            };
+            let _ = send.send(off.map(|()| on || killed));
+        });
+    }
+    let mut n = 0;
+    for _ in 0..started {
+        let one = done.recv_timeout(until.saturating_duration_since(Instant::now()))
+            .map_err(|_| "Stopped, but a chat's switch could not be turned off yet")?;
+        n += usize::from(one?);
     }
     Ok(n)
 }
@@ -231,6 +263,17 @@ mod tests {
         fs::write(state.join("trusted.json"), Value::Object(trusted).to_string()).unwrap();
         assert!(set_in(&root, &state, "ab12", true, vec![]).unwrap_err().contains("not trusted"));
         assert!(set_in(&root, &state, "../x", true, vec![]).is_err());
+    }
+
+    #[test]
+    fn the_stop_does_not_wait_for_a_chat_whose_file_is_held() {
+        let (root, _) = chat("held", json!({"id": "ab12", "computer": {"on": true, "apps": []}}));
+        let held = fs::File::open(root.join("ab12")).unwrap();
+        held.lock().unwrap();
+        let t = Instant::now();
+        assert!(stop_in(&root, None).unwrap_err().contains("could not be turned off"));
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        held.unlock().unwrap();
     }
 
     #[test]

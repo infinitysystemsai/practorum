@@ -1,0 +1,274 @@
+use super::driver::fake::FakeDriver;
+use super::driver::{AppId, Seen};
+use super::*;
+
+struct Place {
+    app: Arc<App>,
+    dir: PathBuf,
+}
+
+/// A chat `ab12` with a trusted turn; computer use on for Notes, in the app and in the chat's file.
+fn place() -> Place {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let base = std::env::temp_dir().join(format!("practorum-desk-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let _ = fs::remove_dir_all(&base);
+    let dir = base.join("chats/ab12");
+    fs::create_dir_all(dir.join("desk/requests")).unwrap();
+    fs::create_dir_all(base.join("state")).unwrap();
+    fs::write(dir.join("messages.jsonl"), "{\"event\":\"turn_start\"}\n").unwrap();
+    let p = Place { app: Arc::new(App::new(base.join("chats"), base.join("state"))), dir };
+    p.meta(json!({"id": "ab12", "title": "T", "cwd": "", "computer": {"on": true, "apps": ["Notes"]}}));
+    p.app.allow("ab12", &[("Notes".into(), "com.apple.Notes".into())], 0).unwrap();
+    p.app.turn_starts("ab12", false, &json!({"cwd": ""}));
+    p
+}
+
+fn rid(n: u32) -> String {
+    format!("d-{n:012x}")
+}
+
+impl Place {
+    fn meta(&self, v: Value) {
+        fs::write(self.dir.join("meta.json"), v.to_string()).unwrap();
+    }
+    fn file(&self, name: &str, v: Value) {
+        fs::write(self.dir.join("desk/requests").join(name), v.to_string()).unwrap();
+    }
+    fn ask(&self, n: u32, tool: &str, args: Value) {
+        self.file(&format!("{}.json", rid(n)), json!({"id": rid(n), "tool": tool, "args": args, "at": seconds(), "turn": 1.0}));
+    }
+    fn answer(&self, n: u32) -> Option<Value> {
+        read_plain(&self.dir.join("desk/responses").join(format!("{}.json", rid(n))), 4 << 20)
+    }
+    fn refused(&self, n: u32) -> String {
+        let a = self.answer(n).unwrap_or_else(|| panic!("no answer to {n}"));
+        assert_eq!(a["ok"], false);
+        a["text"].as_str().unwrap().to_string()
+    }
+}
+
+#[test]
+fn a_request_is_taken_once_and_answered_once() {
+    let p = place();
+    p.ask(2, "see", json!({"app": "Notes"}));
+    let mut earlier = json!({"tool": "setup", "args": {}, "at": seconds() - 5.0, "chat": "cd34"});
+    p.app.turns.lock().unwrap().get_mut("ab12").unwrap().since -= 100.0;
+    p.file(&format!("{}.json", rid(1)), earlier.clone());
+    let got = p.app.take();
+    assert_eq!(got.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), [rid(1), rid(2)], "oldest first");
+    assert!(got.iter().all(|r| r.job.chat == "ab12"), "the folder says which chat, not the file");
+    assert!(p.app.take().is_empty() && p.dir.join(format!("desk/requests/{}.taken", rid(1))).exists());
+    // the same id again while it is open: dropped
+    earlier["at"] = json!(seconds());
+    p.file(&format!("{}.json", rid(1)), earlier);
+    assert!(p.app.take().is_empty());
+    let r = Reply { ok: true, text: "hi".into(), image: Some(Arc::new(vec![1, 2, 3, 4])), stop: false };
+    p.app.respond("ab12", &rid(1), &r);
+    assert_eq!(p.answer(1).unwrap(), json!({"ok": true, "text": "hi", "image": "AQIDBA=="}));
+    p.app.respond("ab12", &rid(2), &Reply { stop: true, ..no("x") });
+    assert_eq!(p.answer(2).unwrap(), json!({"ok": false, "text": "x", "stop": true}));
+    let left: Vec<_> = fs::read_dir(p.dir.join("desk/requests")).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_bad_old_or_homeless_request_is_refused() {
+    let p = place();
+    p.ask(1, "eval", json!({}));
+    p.ask(2, "see", json!({"app": "Notes", "approved": true}));
+    let at = |n: u32, at: Value| p.file(&format!("{}.json", rid(n)), json!({"tool": "setup", "args": {}, "at": at}));
+    p.app.turns.lock().unwrap().get_mut("ab12").unwrap().since -= 1000.0;
+    at(3, json!(seconds() - 61.0));
+    at(4, json!(seconds() + 100.0));
+    at(5, json!("now"));
+    p.file(&format!("{}.json", rid(6)), json!("x".repeat(70_000)));
+    fs::write(p.dir.join(format!("desk/requests/{}.json", rid(7))), "{").unwrap();
+    for bad in ["d-1.json", "b-000000000001.json", "d-00000000000G.json"] {
+        p.file(bad, json!({"tool": "setup", "args": {}, "at": seconds()}));
+    }
+    assert!(p.app.take().is_empty());
+    for (n, why) in [(1, "tool"), (2, "only these"), (3, "old"), (4, "old"), (5, "old"), (7, "old")] {
+        assert!(p.refused(n).contains(why), "{n}: {}", p.refused(n));
+    }
+    assert!(p.answer(6).is_none(), "too large to look at");
+    assert!(fs::read_dir(p.dir.join("desk/requests")).unwrap().next().is_none());
+    // filed in an earlier turn
+    at(8, json!(seconds() - 2.0));
+    p.app.turn_starts("ab12", false, &json!({"cwd": ""}));
+    assert!(p.app.take().is_empty() && p.refused(8).contains("old"));
+    // no turn runs
+    p.app.turn_ends(p.app.turns()[0].1);
+    p.ask(9, "setup", json!({}));
+    assert!(p.app.take().is_empty() && p.refused(9).contains("turn"));
+}
+
+#[test]
+fn only_so_many_requests_are_open_at_once() {
+    let p = place();
+    (1..=10).for_each(|n| p.ask(n, "setup", json!({})));
+    assert_eq!(p.app.take().len(), OPEN_MAX);
+    assert_eq!((1..=10).filter(|n| p.answer(*n).is_some_and(|a| a["text"].as_str().unwrap().contains("Too many"))).count(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn links_and_pipes_are_never_followed() {
+    use std::os::unix::fs::symlink;
+    let p = place();
+    let out = p.dir.parent().unwrap().parent().unwrap().join("out");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("r.json"), json!({"tool": "setup", "args": {}, "at": seconds()}).to_string()).unwrap();
+    symlink(out.join("r.json"), p.dir.join(format!("desk/requests/{}.json", rid(1)))).unwrap();
+    assert!(p.app.take().is_empty() && out.join("r.json").exists() && p.answer(1).is_none());
+    // the answers' folder, a planted temp file, and the whole desk folder
+    symlink(&out, p.dir.join("desk/responses")).unwrap();
+    p.ask(2, "eval", json!({}));
+    assert!(p.app.take().is_empty());
+    fs::remove_file(p.dir.join("desk/responses")).unwrap();
+    fs::create_dir(p.dir.join("desk/responses")).unwrap();
+    symlink(out.join("stolen"), p.dir.join(format!("desk/responses/{}.json.tmp", rid(3)))).unwrap();
+    p.ask(3, "eval", json!({}));
+    assert!(p.app.take().is_empty() && p.refused(3).contains("tool"));
+    fs::rename(p.dir.join("desk"), out.join("desk")).unwrap();
+    symlink(out.join("desk"), p.dir.join("desk")).unwrap();
+    p.ask(4, "setup", json!({}));
+    assert!(p.app.take().is_empty() && out.join("desk/requests").join(format!("{}.json", rid(4))).exists());
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 2, "nothing new");
+    // a pipe in the place of the chat's file does not hold us up
+    fs::remove_file(p.dir.join("meta.json")).unwrap();
+    let c = std::ffi::CString::new(p.dir.join("meta.json").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    assert!(!p.app.known("ab12").on);
+}
+
+#[test]
+fn the_chats_file_takes_away_and_never_gives() {
+    let yes = json!({"apps": [{"name": "Notes", "id": "com.apple.Notes"}, {"name": "com.apple.mail", "id": "com.apple.mail"}, {"name": "Foo", "id": ""}]});
+    let file = |on: bool, apps: Value| json!({"computer": {"on": on, "apps": apps}});
+    let names = |k: &Known| k.apps.iter().map(|a| a.0.clone()).collect::<Vec<_>>();
+    let k = compare(Some(&yes), &file(true, json!(["notes", "COM.apple.mail", "Foo"])));
+    assert!(k.on && !k.claims_on && k.claims.is_empty());
+    assert_eq!(names(&k), ["Notes", "com.apple.mail", "Foo"]);
+    // an agent adds an app
+    let k = compare(Some(&yes), &file(true, json!(["Notes", "Safari", 3, "com.apple.Notes"])));
+    assert_eq!((names(&k), k.claims.clone()), (vec!["Notes".to_string()], vec!["Safari".to_string()]));
+    let k = compare(Some(&yes), &file(false, json!(["Notes"])));
+    assert!(!k.on && !k.claims_on);
+    let k = compare(None, &file(true, json!(["Notes"])));
+    assert!(!k.on && k.claims_on && k.apps.is_empty() && k.claims == ["Notes"]);
+    for odd in [json!(null), json!({}), json!({"computer": "on"}), json!({"computer": {"on": "true", "apps": "Notes"}})] {
+        assert!(!compare(Some(&yes), &odd).on, "{odd}");
+    }
+}
+
+#[test]
+fn what_the_user_confirmed_outlives_the_app_but_not_an_edit_while_it_runs() {
+    let p = place();
+    let file = p.app.state.join("desk-confirmed.json");
+    let again = || App::new(p.app.root.clone(), p.app.state.clone());
+    assert_eq!(again().confirmed().get("ab12"), Some(&json!({"apps": [{"name": "Notes", "id": "com.apple.Notes"}]})));
+    fs::write(&file, json!({"ab12": {"apps": [{"name": "Safari", "id": "com.apple.Safari"}]}}).to_string()).unwrap();
+    assert_eq!(p.app.known("ab12").apps, [("Notes".to_string(), "com.apple.Notes".to_string())]);
+    p.app.allow("cd34", &[], 0).unwrap();
+    assert_eq!(again().confirmed().len(), 2, "what the app knows is written whole");
+    p.app.forbid(Some("ab12")).unwrap();
+    assert!(!p.app.known("ab12").on && p.app.known("ab12").claims_on);
+    p.app.forbid(None).unwrap();
+    assert!(again().confirmed().is_empty());
+}
+
+#[test]
+fn a_yes_that_was_on_its_way_when_the_user_said_stop_does_not_count() {
+    let p = place();
+    let then = p.app.offs.load(Ordering::Relaxed);
+    p.app.forbid(None).unwrap();
+    assert!(p.app.allow("ab12", &[], then).is_err());
+    assert!(p.app.confirmed().is_empty());
+    p.app.allow("ab12", &[], then + 1).unwrap();
+}
+
+#[test]
+fn the_turn_says_whether_it_may_write_and_where_it_works() {
+    let p = place();
+    let k = p.app.known("ab12");
+    assert!(k.on && k.trusted && !k.read_only && k.title == "T");
+    let start = |read_only: bool, meta: Value| {
+        p.app.turn_starts("ab12", read_only, &meta);
+        p.app.known("ab12")
+    };
+    assert!(start(true, json!({"cwd": ""})).read_only);
+    assert!(start(false, json!({"cwd": "", "track": "t1"})).read_only);
+    assert!(!start(false, json!({"cwd": "", "untrusted": true})).trusted);
+    // a folder: only with the user's trust; what the agent writes into the file since does not count
+    let folder = p.app.state.parent().unwrap().join("repo");
+    fs::create_dir_all(&folder).unwrap();
+    assert!(!start(false, json!({"cwd": folder})).trusted);
+    crate::permissions::set_trust_in(&p.app.state, folder.to_str().unwrap(), Some(true)).unwrap();
+    assert!(p.app.known("ab12").trusted);
+    crate::permissions::set_trust_in(&p.app.state, folder.to_str().unwrap(), Some(false)).unwrap();
+    assert!(!p.app.known("ab12").trusted);
+    // the file can still take away
+    assert!(start(false, json!({"cwd": ""})).trusted);
+    p.meta(json!({"cwd": "", "untrusted": true, "track": "x", "computer": {"on": true, "apps": ["Notes"]}}));
+    let k = p.app.known("ab12");
+    assert!(!k.trusted && k.read_only);
+}
+
+#[test]
+fn the_end_of_an_old_turn_does_not_end_the_next_one() {
+    let p = place();
+    let old = p.app.turns()[0].1;
+    let new = p.app.turn_starts("ab12", false, &json!({"cwd": ""}));
+    p.app.turn_ends(old);
+    assert_eq!(p.app.turns(), [("ab12".to_string(), new)]);
+    p.app.turn_ends(new);
+    assert!(p.app.turns().is_empty() && !p.app.known("ab12").trusted);
+}
+
+#[test]
+fn a_note_goes_into_the_running_turn_only() {
+    let p = place();
+    let log = || fs::read_to_string(p.dir.join("messages.jsonl")).unwrap();
+    p.app.note("ab12", "hi");
+    assert!(log().ends_with("{\"event\":\"notice\",\"kind\":\"computer\",\"text\":\"hi\"}\n"), "{}", log());
+    fs::write(p.dir.join("messages.jsonl"), "{\"event\":\"turn_done\"}\n").unwrap();
+    p.app.note("ab12", "late");
+    assert!(!log().contains("late"), "a closed turn stays closed");
+}
+
+#[test]
+fn what_is_left_of_a_turn_is_removed() {
+    let p = place();
+    fs::create_dir_all(p.dir.join("desk/responses")).unwrap();
+    p.app.respond("ab12", &rid(1), &no("x"));
+    fs::write(p.dir.join("desk/responses/other.txt"), "").unwrap();
+    p.app.over("ab12");
+    let left: Vec<_> = fs::read_dir(p.dir.join("desk/responses")).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["other.txt"]);
+}
+
+#[test]
+fn a_chat_is_served_in_order_and_a_panic_ends_only_its_request() {
+    let p = place();
+    let notes = AppId { name: "Notes".into(), id: "com.apple.Notes".into(), pid: 100, started: 7 };
+    let d = Arc::new(FakeDriver::default().with_app(notes.clone()));
+    d.set_seen(&notes, Seen { jpeg: vec![1], controls: vec![], covered: false, left_out: false });
+    let desk = Arc::new(Desk::new(d.clone(), p.app.clone()));
+    p.ask(1, "see", json!({"app": "Notes"}));
+    p.ask(2, "setup", json!({}));
+    let mut open = p.app.take();
+    open.sort_by(|a, b| a.id.cmp(&b.id));
+    work(&desk, &p.app, &mut open);
+    assert!(open.len() == 2 && p.answer(2).is_none(), "the second waits for the first");
+    let q = desk.status()[0]["question"]["id"].as_str().unwrap().to_string();
+    desk.answer(&q, "allow_app").unwrap();
+    d.on("see", |_| panic!("the driver broke (this panic is part of the test)"));
+    work(&desk, &p.app, &mut open);
+    assert!(p.refused(1).contains("went wrong"));
+    work(&desk, &p.app, &mut open);
+    assert!(open.is_empty() && p.answer(2).unwrap()["ok"] == true);
+    p.ask(3, "see", json!({"app": "Notes"}));
+    let mut open = p.app.take();
+    work(&desk, &p.app, &mut open);
+    assert_eq!(open.len(), 1, "asks again: a yes does not outlive a panic");
+}

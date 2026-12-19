@@ -88,6 +88,10 @@ pub trait Driver: Send + Sync {
     fn activate(&self, app: &AppId) -> Result<(), Fail>;
     /// None: the app is not in front; else the time since the user's last input. In front, input time unknown: Some(ZERO).
     fn idle_in(&self, app: &AppId) -> Option<Duration>;
+    /// The time since the user last did what can bring another app forward, a click or a shortcut. Not known: ZERO.
+    fn switched(&self) -> Duration;
+    /// Where the user's pointer is on the screen. None: not known.
+    fn pointer(&self) -> Option<(f64, f64)>;
     fn locked(&self) -> bool;
 }
 
@@ -111,7 +115,12 @@ pub mod fake {
         activated: Vec<AppId>,
         target: Target,
         released: Vec<AppId>,
+        switched: Option<Duration>,
+        pointer: (f64, f64),
+        hooks: Vec<Hook>,
     }
+
+    type Hook = (&'static str, Box<dyn FnOnce(&FakeDriver) + Send>);
 
     #[derive(Default)]
     pub struct FakeDriver(Mutex<State>);
@@ -119,6 +128,30 @@ pub mod fake {
     impl FakeDriver {
         fn st(&self) -> std::sync::MutexGuard<'_, State> {
             self.0.lock().unwrap()
+        }
+        /// Do `f` when the next `call` ("see", "target", "act", "release") starts: what happens in the world meanwhile.
+        pub fn on(&self, call: &'static str, f: impl FnOnce(&FakeDriver) + Send + 'static) {
+            self.st().hooks.push((call, Box::new(f)));
+        }
+        fn starts(&self, call: &str) {
+            let mut st = self.st();
+            let Some(i) = st.hooks.iter().position(|h| h.0 == call) else { return };
+            let f = st.hooks.remove(i).1;
+            drop(st);
+            f(self);
+        }
+        /// The user clicked, or used a shortcut, this long ago. Not set: long ago.
+        pub fn set_switched(&self, ago: Duration) {
+            self.st().switched = Some(ago);
+        }
+        pub fn set_pointer(&self, at: (f64, f64)) {
+            self.st().pointer = at;
+        }
+        /// The app ended and runs again as `now`, or does not run any more.
+        pub fn set_app(&self, now: AppId) {
+            let mut st = self.st();
+            st.apps.retain(|a| a.id != now.id);
+            st.apps.push(now);
         }
         /// An app `resolve` finds by its name or bundle id.
         pub fn with_app(self, app: AppId) -> Self {
@@ -166,9 +199,11 @@ pub mod fake {
             self.st().front.clone()
         }
         fn see(&self, app: &AppId) -> Result<Seen, Fail> {
+            self.starts("see");
             self.st().seen.get(&app.id.to_lowercase()).cloned().ok_or_else(|| Fail::Other("nothing scripted to see".into()))
         }
         fn target(&self, app: &AppId, act: &Act) -> Result<Target, Fail> {
+            self.starts("target");
             let st = self.st();
             let dialog = st.target.dialog.clone();
             match act {
@@ -182,6 +217,7 @@ pub mod fake {
             }
         }
         fn act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail> {
+            self.starts("act");
             if !target.holds(&self.target(app, act)?) {
                 return Err(Fail::LookAgain);
             }
@@ -190,6 +226,7 @@ pub mod fake {
             st.results.pop_front().unwrap_or(Ok(Outcome::Done))
         }
         fn release(&self, app: &AppId) {
+            self.starts("release");
             self.st().released.push(app.clone());
         }
         fn activate(&self, app: &AppId) -> Result<(), Fail> {
@@ -201,6 +238,12 @@ pub mod fake {
         fn idle_in(&self, app: &AppId) -> Option<Duration> {
             let st = self.st();
             (st.front.as_ref() == Some(app)).then(|| st.idle.unwrap_or_default())
+        }
+        fn switched(&self) -> Duration {
+            self.st().switched.unwrap_or(Duration::MAX)
+        }
+        fn pointer(&self) -> Option<(f64, f64)> {
+            Some(self.st().pointer)
         }
         fn locked(&self) -> bool {
             self.st().locked

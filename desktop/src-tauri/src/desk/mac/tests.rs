@@ -28,6 +28,16 @@ fn a_window_is_covered_only_when_no_part_on_a_screen_is_left() {
 }
 
 #[test]
+fn a_field_with_no_value_is_empty_and_an_odd_answer_is_not() {
+    let obj = |o: objc2::rc::Retained<NSString>| objc2::rc::Retained::into_super(objc2::rc::Retained::into_super(o));
+    assert_eq!(ax::value_text(Err(-25212)), Some(String::new()));
+    assert_eq!(ax::value_text(Ok(obj(NSString::from_str("a b")))), Some("a b".into()));
+    for code in [-25200, -25201, -25202, -25204, -25205] {
+        assert_eq!(ax::value_text(Err(code)), None, "{code}");
+    }
+}
+
+#[test]
 fn which_flag_wakes_which_app() {
     assert_eq!(wake_flag("com.tinyspeck.slackmacgap", true), Some("AXManualAccessibility"));
     for id in ["com.google.Chrome", "com.google.Chrome.canary", "com.brave.Browser", "com.microsoft.edgemac", "com.vivaldi.Vivaldi",

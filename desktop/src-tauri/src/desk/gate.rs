@@ -45,6 +45,9 @@ impl Procs {
             self.0.push(Self::key(app));
         }
     }
+    fn remove(&mut self, app: &AppId) {
+        self.0.retain(|k| *k != Self::key(app));
+    }
     fn has(&self, app: &AppId) -> bool {
         self.0.contains(&Self::key(app))
     }
@@ -64,12 +67,22 @@ impl Session {
     pub fn new(apps: Vec<String>) -> Self {
         Session { apps, ..Default::default() }
     }
+    pub fn is_for(&self, apps: &[String]) -> bool {
+        self.apps == apps
+    }
     fn listed(&self, app: &AppId) -> bool {
         self.apps.iter().any(|a| a.to_lowercase() == app.id.to_lowercase())
     }
     /// "Allow in this app"
     pub fn allow_app(&mut self, app: &AppId) {
         self.yes.add(app);
+    }
+    /// An app that did not run was opened: the yes goes to the process that runs now, and none is left for the next one.
+    pub fn opened(&mut self, was: &AppId, now: Option<&AppId>) {
+        if self.yes.has(was) {
+            self.yes.remove(was);
+            now.into_iter().for_each(|n| self.yes.add(n));
+        }
     }
     /// "Allow unnamed clicks in this app for this session"
     pub fn allow_unnamed(&mut self, app: &AppId) {

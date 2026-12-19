@@ -792,6 +792,7 @@ fn spawn_engine_with(mut cmd: Command, dir: &Path, pid_name: &str, input: Option
         keep_awake(child.id());
     }
     let stdin = child.stdin.take();
+    let turn = (pid_name == "chat.pid").then(|| desk::turn_of(dir)).flatten();
     let run = (pid_name == "run.pid").then(|| dir.to_path_buf());
     let mut closed = CLOSED_ENGINES.lock().unwrap_or_else(|e| e.into_inner());
     // feed stdin and wait off-thread: a finished child must not stay a zombie while the app lives
@@ -805,6 +806,9 @@ fn spawn_engine_with(mut cmd: Command, dir: &Path, pid_name: &str, input: Option
             return;
         }
         let _ = child.wait();
+        if let Some(n) = turn {
+            desk::turn_ends(n);
+        }
         if let Some(p) = mcp {
             let _ = fs::remove_file(p);   // the secrets live no longer than the engine
         }
@@ -2442,8 +2446,8 @@ fn new_chat_in(root: &Path, engine: String, model: Option<String>, cwd: Option<S
 pub(crate) const TURN_RUNNING: &str = "a turn is already running in this chat";
 pub(crate) const SIDE_EDITING: &str = "a side question is still editing this folder: wait for it or stop it";
 
-/// Open a turn in the thread, then start the engine on it with the message on stdin.
-fn launch_chat(mut cmd: Command, root: &Path, id: &str, message: String) -> Result<(), String> {
+/// Open a turn in the thread, then start the engine on it with the message on stdin. `read_only`: the turn may change nothing.
+fn launch_chat(mut cmd: Command, root: &Path, id: &str, message: String, read_only: bool) -> Result<(), String> {
     let dir = chat_dir(root, id)?;
     let env = engine_env(Some(&dir));
     let _guard = state_lock();
@@ -2460,7 +2464,9 @@ fn launch_chat(mut cmd: Command, root: &Path, id: &str, message: String) -> Resu
     append_message(&dir, json!({"event": "turn_start"})).map_err(|_| "no such chat")?;
     // `--message -`: a message that starts with "-" must not be parsed as an option
     cmd.arg("--store").arg(root).arg("--id").arg(id).arg("--message").arg("-");
+    let turn = desk::turn_starts(id, read_only, &desk::read_meta(&dir).unwrap_or_default());
     spawn_engine(cmd, &dir, "chat.pid", Some(message), env).inspect_err(|e| {
+        desk::turn_ends(turn);
         // no engine will close this turn
         let _ = append_message(&dir, json!({"event": "error", "text": e}));
         let _ = append_message(&dir, json!({"event": "turn_done"}));
@@ -2625,6 +2631,8 @@ fn send_chat(id: String, message: String, engine: String, model: Option<String>,
     if spec {
         cmd.arg("--spec");
     }
+    // as chat_level in practorum/engine/cli_agent.py: a level it does not know is off
+    let read_only = spec || !matches!(autonomy.as_deref(), Some("low" | "medium" | "high" | "full"));
     if let Some(a) = autonomy.filter(|s| !s.is_empty()) {
         cmd.arg("--autonomy").arg(a);
     }
@@ -2638,7 +2646,7 @@ fn send_chat(id: String, message: String, engine: String, model: Option<String>,
     if let Some(left) = tracks::chat_budget(&state_dir(), &chats_root(), &meta)? {
         cmd.arg("--max-usd").arg(format!("{left:.4}"));
     }
-    launch_chat(cmd, &chats_root(), &id, message)
+    launch_chat(cmd, &chats_root(), &id, message, read_only)
 }
 
 #[tauri::command(async)]
@@ -2863,6 +2871,7 @@ pub fn run() {
                 }
             }
             watch::start(app.handle().clone());
+            desk::start(app.handle().clone());   // before anything starts a turn
             std::thread::spawn(|| {   // wave 12-chat: a closed-app tick under way ends first; from then on it leaves loops to us
                 if let Some(lock) = background::hold_app_lock(&state_dir(), true) {
                     let _ = APP_LOCK.set(lock);
@@ -2992,6 +3001,7 @@ pub fn run() {
             readiness::print_page, readiness::readiness_criteria, readiness::set_readiness_criteria,
             worktrees::disk_space, diagnostics::network_check,
             computer::computer_permissions, computer::open_privacy_pane,
+            desk::desk_answer, desk::desk_status, desk::desk_picture,
             stats::plan_limits, diagnostics::update_cli,
             // end of wave 7
             // wave 8-sessions: its own commands
@@ -3994,7 +4004,7 @@ mod tests {
         let dir = root.join(&id);
         fs::write(dir.join("messages.jsonl"), "{\"event\":\"turn_start\"}\n{\"event\":\"user\",\"text\":\"hi\"}\n{\"event\":\"turn_done\"}\n").unwrap();
         fs::write(dir.join("tail.json"), r#"{"text":"old words"}"#).unwrap();
-        launch_chat(engine_py(&failing_home()), &root, &id, "again".into()).unwrap();
+        launch_chat(engine_py(&failing_home()), &root, &id, "again".into(), false).unwrap();
         assert!(!dir.join("tail.json").exists(), "the restarted turn must not show the dead one's text");
     }
 
@@ -4081,12 +4091,12 @@ mod tests {
         fs::write(dir.join("messages.jsonl"), "{\"event\":\"turn_start\"}\n").unwrap();
         let mut engine = fake_engine();
         fs::write(dir.join("chat.pid"), engine.id().to_string()).unwrap();
-        assert_eq!(launch_chat(engine_py(&failing_home()), &root, &id, "again".into()),
+        assert_eq!(launch_chat(engine_py(&failing_home()), &root, &id, "again".into(), false),
                    Err("a turn is already running in this chat".to_string()));
         chat_tools::steer_in(&root, &id, "use tabs").unwrap();
         assert_eq!(fs::read_dir(dir.join("steer")).unwrap().count(), 1);
         append_message(&dir, json!({"event": "turn_done"})).unwrap();
-        launch_chat(engine_py(&failing_home()), &root, &id, "next".into()).unwrap();
+        launch_chat(engine_py(&failing_home()), &root, &id, "next".into(), false).unwrap();
         engine.kill().unwrap();
         engine.wait().unwrap();
     }
@@ -4101,10 +4111,10 @@ mod tests {
         let mut side = fake_engine();
         fs::write(dir.join("side.pid"), side.id().to_string()).unwrap();
         fs::write(dir.join("side.level"), "high").unwrap();
-        assert_eq!(launch_chat(engine_py(&failing_home()), &root, &id, "go".into()),
+        assert_eq!(launch_chat(engine_py(&failing_home()), &root, &id, "go".into(), false),
                    Err("a side question is still editing this folder: wait for it or stop it".to_string()));
         fs::write(dir.join("side.level"), "off").unwrap();
-        launch_chat(engine_py(&failing_home()), &root, &id, "go".into()).unwrap();
+        launch_chat(engine_py(&failing_home()), &root, &id, "go".into(), false).unwrap();
         side.kill().unwrap();
         side.wait().unwrap();
     }
@@ -4334,13 +4344,31 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         let dir = root.join("0f");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("messages.jsonl"), "").unwrap();
-        assert_eq!(launch_chat(engine_py(&failing_home()), &root, "..", "hi".into()), Err("bad chat id".to_string()));
-        launch_chat(engine_py(&failing_home()), &root, "0f", "hi".into()).unwrap();
+        assert_eq!(launch_chat(engine_py(&failing_home()), &root, "..", "hi".into(), false), Err("bad chat id".to_string()));
+        launch_chat(engine_py(&failing_home()), &root, "0f", "hi".into(), false).unwrap();
         assert_eq!(fs::read_to_string(dir.join("messages.jsonl")).unwrap(), "{\"event\":\"turn_start\"}\n");
         let pid = read_pid(&dir.join("chat.pid")).unwrap();
         assert!(wait_for(10, || chat_state(&dir).2), "the turn is reported as died");
         assert!(wait_for(10, || unsafe { libc::kill(pid, 0) } != 0), "the finished child was reaped, not left a zombie");
         assert!(wait_for(10, || fs::read_to_string(dir.join("engine.log")).unwrap().contains("cannot remove")));
+    }
+
+    #[test]
+    fn the_app_knows_a_turn_from_its_start_to_the_end_of_its_engine() {
+        let root = tmp("chat-turn");
+        let dir = root.join("de5c01");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("messages.jsonl"), "").unwrap();
+        fs::write(dir.join("meta.json"), "{}").unwrap();
+        let mut engine = Command::new("sh");
+        engine.args(["-c", "while [ ! -e \"$1/go\" ]; do sleep 0.02; done"]);   // $1: the folder after --store
+        launch_chat(engine, &root, "de5c01", "hi".into(), false).unwrap();
+        assert!(desk::turn_of(&dir).is_some());
+        fs::write(root.join("go"), "").unwrap();
+        assert!(wait_for(10, || desk::turn_of(&dir).is_none()));
+        // one that does not start leaves none
+        assert!(launch_chat(Command::new("/no/such/engine"), &root, "de5c01", "hi".into(), false).is_err());
+        assert!(desk::turn_of(&dir).is_none());
     }
 
     #[test]
@@ -4831,7 +4859,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         fs::write(dir.join("messages.jsonl"), "").unwrap();
         let mut cmd = engine_py(&engine_home());
         cmd.arg("chat").arg("--engine").arg("fake");
-        launch_chat(cmd, &root, "0f", "--help me".into()).unwrap();
+        launch_chat(cmd, &root, "0f", "--help me".into(), false).unwrap();
 
         let (messages, running, died) = chat_state(&dir);
         assert_eq!(messages[0], json!({"event": "turn_start"}));
