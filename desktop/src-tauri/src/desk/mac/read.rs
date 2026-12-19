@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::ax::{self, Ax, Frame};
+use super::evidence::VALUE;
 use crate::desk::driver::{AppId, Control, Fail, NO_DIALOG_TEXT};
 use crate::desk::risk::is_text;
 
@@ -159,7 +160,7 @@ impl Facts {
         Control { id, role: self.role.clone(), name: self.name.clone(), secure: self.secure, can_press: self.press,
                   frame: [x - origin[0], y - origin[1], w, h] }
     }
-    fn is_text(&self) -> bool {
+    pub fn is_text(&self) -> bool {
         is_text(&self.control(String::new(), [0.0; 4]))
     }
     /// A group without a name shows nothing itself; it comes and goes with the focus and the pointer.
@@ -169,7 +170,7 @@ impl Facts {
     /// One line that changes when what the element shows changes.
     fn line(&self, origin: Frame) -> String {
         let [x, y, w, h] = self.frame;
-        format!("{} {:?} {:?} {:?} {:.0} {:.0} {w:.0} {h:.0}", self.role, self.name, self.value, self.state, x - origin[0], y - origin[1])
+        format!("{} {:?} {:?} {:.0} {:.0} {w:.0} {h:.0}{VALUE}{}", self.role, self.name, self.state, x - origin[0], y - origin[1], self.value)
     }
 }
 
@@ -232,8 +233,8 @@ pub struct Node {
 
 pub struct Tree {
     nodes: Vec<Node>,
-    /// Elements that were gone, or said so, when they were asked, with their parent's place.
-    unread: Vec<(Ax, usize)>,
+    /// Elements that were gone, or said so, when they were asked.
+    unread: Vec<Ax>,
     /// Too large, or too slow for the time there was.
     partial: bool,
 }
@@ -249,7 +250,7 @@ fn tree(root: &Ax, max: usize, keep: Duration, clock: &Clock) -> Result<Tree, Fa
             break;
         }
         let Ok(mut f) = facts(&el) else {
-            t.unread.push((el, up));
+            t.unread.push(el);
             continue;
         };
         let mut kids = std::mem::take(&mut f.kids);
@@ -287,7 +288,7 @@ fn part(el: &Ax, s: &Snap, max: usize, clock: &Clock) -> Result<Vec<Node>, Fail>
             out.push(Node { up, ..n.clone() });
         }
     }
-    if s.unread.iter().any(|(_, up)| place[*up].is_some()) { Err(Fail::LookAgain) } else { Ok(out) }
+    Ok(out)
 }
 
 /// What a control says besides its own name: the labels, pictures and named things in it.
@@ -388,20 +389,18 @@ pub struct Snap {
     /// What each element and each window title says, to tell whether an act changed something.
     /// None: it is there and shows nothing, or did not say.
     pub lines: HashMap<Ax, Option<String>>,
-    /// Elements that were gone when they were asked, with their parent's place in `nodes`.
-    unread: Vec<(Ax, usize)>,
-    /// The window has too much in it to read whole, or is too slow.
+    /// The window has too much in it to read whole, or is too slow, or something in it was gone each time it was asked.
     pub partial: bool,
     /// Something did not answer: what is in it is not known at all.
     pub cut: bool,
-    pub focus: Option<Ax>,
+    /// None: not readable, which is not "no focus".
+    pub focus: Option<Option<Ax>>,
 }
 
 impl Snap {
     /// Whether what is missing from one of the two readings, or new in it, came or went between them.
     pub fn comparable(&self, now: &Snap) -> bool {
-        let unread = |s: &Snap| s.unread.iter().map(|(e, _)| e.clone()).collect::<HashSet<_>>();
-        !(self.cut || self.partial || now.cut || now.partial) && unread(self) == unread(now)
+        !(self.cut || self.partial || now.cut || now.partial)
     }
 }
 
@@ -462,18 +461,26 @@ pub fn snap(o: &Open, max: usize, clock: &Clock) -> Result<Snap, Fail> {
     let win = window(o, clock);
     clock.check()?;
     // a window too large to read still leaves time for what the act hits and for an open dialog
+    let read = |w: &Win| tree(&w.el, max, clock.left() / 3, clock);
     let Tree { nodes, unread, partial } = match &win {
-        Ok(w) => tree(&w.el, max, clock.left() / 3, clock)?,
+        Ok(w) => {
+            let t = read(w)?;
+            // an element that went away while the window was read is not in the next reading
+            if t.unread.is_empty() || t.partial || !clock.answered() { t } else { read(w)? }
+        }
         Err(_) => Tree { nodes: vec![], unread: vec![], partial: false },
     };
+    let partial = partial || !unread.is_empty();
     if o.ax.is_hung() {
         return Err(o.no_answer());
     }
     let origin = win.as_ref().map_or([0.0; 4], |w| w.frame);
     lines.extend(nodes.iter().map(|n| (n.el.clone(), n.facts.says().then(|| n.facts.line(origin)))));
-    lines.extend(unread.iter().map(|(e, _)| (e.clone(), None)));
+    lines.extend(unread.into_iter().map(|e| (e, None)));
+    let odd = ax::odd();
     let focus = o.focus();
-    Ok(Snap { win, modal, nodes, lines, unread, partial, cut: !clock.answered(), focus })
+    let focus = (odd == ax::odd()).then_some(focus);
+    Ok(Snap { win, modal, nodes, lines, partial, cut: !clock.answered(), focus })
 }
 
 /// The text of every dialog the control is in or that is open in the window: titles and labels, not buttons and not what

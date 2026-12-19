@@ -117,6 +117,7 @@ final class Pad: NSView {
 
 final class Card: NSView {
     var hit: () -> Void = {}
+    override var acceptsFirstResponder: Bool { true }
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
     override func accessibilityLabel() -> String? { "Open" }

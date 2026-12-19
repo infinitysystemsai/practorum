@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use super::super::driver::{Effect, NO_DIALOG_TEXT};
 use super::super::risk::{risk, Risk};
+use super::evidence::{differ, VALUE};
 use super::read::{covered, name_of, words};
 use super::*;
 
@@ -166,16 +167,39 @@ fn typing_is_done_only_when_all_of_it_is_where_the_caret_was() {
     assert_eq!(typed_changed("ab", Some((2, 0)), "XYab", "XY"), None, "somewhere else");
     assert_eq!(typed_changed("ab", None, "abXY", "XY"), None);
     assert_eq!(typed_changed("ab", Some((9, 9)), "abXY", "XY"), None);
+    // a chat field is empty before and after sending: an agent told "no change" would send again
+    assert_eq!(typed_changed("", Some((0, 0)), "", "hello\n"), None);
+    assert_eq!(typed_changed("", Some((0, 0)), "", "hello\u{2028}"), None);
+}
+
+#[test]
+fn only_two_answers_that_were_read_can_differ() {
+    assert!(differ(&Some(1), &Some(2)));
+    assert!(!differ(&Some(1), &Some(1)));
+    assert!(!differ(&Some(1), &None) && !differ(&None, &Some(1)) && !differ::<i32>(&None, &None));
 }
 
 #[test]
 fn typing_in_an_unknown_field_is_done_only_when_the_text_shows_up() {
-    let m = |v: &[(i32, &str)]| v.iter().map(|(k, t)| (*k, Some(format!("AXTextArea {t:?}")))).collect::<HashMap<_, _>>();
-    let before = m(&[(1, "start"), (2, "10:01")]);
-    let show = |after: &_| shows(std::slice::from_ref(&before), &before, after, "a\nb");
-    assert_eq!(show(&m(&[(1, "starta\nb"), (2, "10:01")])), Some(true));
-    assert_eq!(show(&m(&[(1, "startab"), (2, "10:02")])), None);
-    assert_eq!(show(&before), None);
+    // (which, where and how it is called, what it holds)
+    let m = |v: &[(i32, &str, &str)]| v.iter().map(|(k, l, t)| (*k, Some(format!("{l}{VALUE}{t}")))).collect::<HashMap<_, _>>();
+    let before = m(&[(1, "area 45", "start"), (2, "clock", "10:01")]);
+    let show = |after, text| shows(std::slice::from_ref(&before), &before, after, text);
+    assert_eq!(show(m(&[(1, "area 45", "startab\r\ncd"), (2, "clock", "10:01")]), "ab\ncd"), Some(true));
+    assert_eq!(show(m(&[(1, "area 45", "startabcd"), (2, "clock", "10:02")]), "ab\ncd"), None);
+    assert_eq!(show(before.clone(), "start"), None, "it was there before");
+    assert_eq!(show(m(&[(7, "area 45", "start"), (2, "clock", "10:01")]), "start"), None, "the same one made anew");
+    // a clock, a place, a name and something new show it too
+    assert_eq!(show(m(&[(1, "area 45", "start"), (2, "clock", "10:02")]), "2"), None);
+    assert_eq!(show(m(&[(1, "area 45", "start"), (2, "clock", "12:34.5")]), "12:34.5"), None, "only digits and signs");
+    assert_eq!(show(m(&[(1, "area 45", "startabc"), (2, "clock", "10:01")]), "abc"), None, "too short");
+    assert_eq!(show(m(&[(1, "area hello", "start"), (2, "clock", "10:01")]), "hello"), None);
+    assert_eq!(show(m(&[(1, "area 45", "start"), (2, "clock", "10:01"), (3, "label", "hello")]), "hello"), None);
+    // one that moved by itself before, and one that did not say what it held
+    let other = m(&[(1, "area 45", "stop"), (2, "clock", "10:01")]);
+    let after = m(&[(1, "area 45", "starthello"), (2, "clock", "10:01")]);
+    assert_eq!(shows(&[other], &before, after.clone(), "hello"), None);
+    assert_eq!(shows(&[], &HashMap::from([(1, None)]), after, "hello"), None);
 }
 
 #[test]
@@ -476,6 +500,15 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     let by_id = d.target(&app, &press_of(&s, "Open")).unwrap();
     assert_eq!(by_id.under.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Delete everything"], "also without a point");
     assert!(matches!(risk(&press_of(&s, "Open"), &by_id, Effect::None, &app.id), Risk::Risky(_)));
+    // Space and Return press what has the focus; a letter does not
+    let held = Ax::app(app.pid).unwrap().el("AXFocusedUIElement").unwrap();
+    d.notes().values().flat_map(|n| &n.controls).find(|(c, _)| c.name == "Open").unwrap().1.set_flag("AXFocused", true);
+    for (act, count) in [(Act::Key("space".into()), 1), (Act::Key("enter".into()), 1), (Act::Type("a b".into()), 1), (Act::Type("ab".into()), 0)] {
+        let t1 = d.target(&app, &act).unwrap();
+        assert_eq!((t1.control.as_ref().unwrap().name.as_str(), t1.under.len()), ("Open", count), "{act:?}");
+        assert_eq!(matches!(risk(&act, &t1, Effect::None, &app.id), Risk::Risky(_)), count > 0, "{act:?}");
+    }
+    held.set_flag("AXFocused", true);
     let point = d.target(&app, &middle(s.controls.iter().find(|c| c.secure).unwrap())).unwrap();
     assert!(point.control.unwrap().secure && point.under.is_empty());
 
@@ -672,6 +705,19 @@ fn acts_in_a_page(web: &Web, flag: &str) {
     println!("the row says {:?}", target.under.iter().map(|c| &c.name).collect::<Vec<_>>());
     assert!(matches!(risk(&item, &target, Effect::None, &app.id), Risk::Risky(_)));
     row("press a row", &item, "item");
+    d.notes().values().flat_map(|n| &n.controls).find(|(c, _)| Act::Press(c.id.clone()) == item).unwrap().1.set_flag("AXFocused", true);
+    sleep(Duration::from_millis(300));
+    let space = Act::Key("space".into());
+    let target = d.target(app, &space).unwrap();
+    println!("Space on the row: {:?}, under {:?}, {:?}", target.control, target.under.iter().map(|c| &c.name).collect::<Vec<_>>(),
+             risk(&space, &target, Effect::None, &app.id));
+    // a chat field: empty again once it was sent
+    let chat = Act::SetText(pick(&s, "Message").id.clone(), "".into());
+    println!("the chat field gets the focus: {:?}", go(&d, app, &chat));
+    let r = go(&d, app, &Act::Type("hello there\n".into()));
+    println!("| type and send | {r:?} | {} | |", web.says());
+    assert!(wait(Duration::from_millis(1500), || web.says().starts_with("sent: hello there")), "{}", web.says());
+    assert_eq!(r, Ok(Outcome::NotKnown), "sent, and the field is as empty as before");
     let area = s.controls.iter().find(|c| c.role == "AXWebArea").unwrap().id.clone();
     row("scroll the page", &Act::Scroll(Some(area), Dir::Down, 2), "scrolled");
     row("scroll", &Act::Scroll(None, Dir::Up, 3), "scrolled");

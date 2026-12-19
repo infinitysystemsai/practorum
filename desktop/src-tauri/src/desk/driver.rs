@@ -42,14 +42,16 @@ pub struct Target {
     /// None: not known.
     pub control: Option<Control>,
     /// A press or a click: everything between the point and `control`, from the inside out, and the named things inside
-    /// `control`. Empty for a password field.
+    /// `control`. Space and Return outside a text field: the same for what has the focus; Return: also what is inside
+    /// `default`. Nothing from inside a password field.
     pub under: Vec<Control>,
     /// A key or typed text: the button Return presses in that window.
     pub default: Option<Control>,
     /// The text of the sheet or dialog the control is in, or that is open in the window; "" when there is none. An open
     /// dialog that shows no text says NO_DIALOG_TEXT.
     pub dialog: String,
-    /// The window has too much in it to read whole: something may be open in it that is not known here.
+    /// The window was not read whole, it has too much in it or a part did not answer: something may be open in it that is
+    /// not known here.
     pub partial: bool,
 }
 

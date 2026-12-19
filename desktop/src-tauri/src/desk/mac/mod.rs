@@ -17,10 +17,10 @@ use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorks
 use objc2_foundation::{NSBundle, NSString, NSURL};
 
 use super::driver::{parse_combo, Act, AppId, Combo, Control, Dir, Driver, Fail, Outcome, Seen, Target};
-use super::risk::{is_text, line_break};
+use super::risk::{is_text, line_break, presses, returns};
 use crate::computer::granted;
 use ax::{Ax, Frame, To};
-use evidence::{at_rest, bare, evidence, outcome, renamed, set_changed, shows, typed_changed, Lines};
+use evidence::{at_rest, bare, differ, evidence, one_break, outcome, renamed, set_changed, shows, typed_changed, Lines};
 use read::{default_button, dialog, facts, hit, inside, is_holder, out_of_secure, snap, stopped, sure_facts, ups, window, Clock, Facts, Open, Snap, Win};
 
 mod ax;
@@ -473,10 +473,14 @@ fn perform(o: &Open, act: &Act, way: &Way, f: &Found, web: bool, to: To) -> Resu
     Ok(())
 }
 
-// The text and the caret of a field; facts() never reads a secure one.
+// The text and the caret of a field that is not secure. None: one answer was odd or missing, and an empty text would look
+// like a change.
 fn field(el: &Ax) -> Option<(String, Option<(usize, usize)>)> {
-    let f = facts(el).ok().filter(|f| !f.secure)?;
-    Some((f.value, el.range("AXSelectedTextRange")))
+    let answers = || (ax::odd(), ax::missed());
+    let before = answers();
+    facts(el).ok().filter(|f| !f.secure)?;
+    let now = (el.text("AXValue")?, el.range("AXSelectedTextRange"));
+    (before == answers()).then_some(now)
 }
 
 impl Default for MacDriver {
@@ -579,7 +583,10 @@ impl MacDriver {
         // each frame of a page may be a page of its own
         let frames: Vec<Frame> = s.nodes.iter().filter(|n| n.facts.role == "AXWebArea").map(|n| n.facts.frame).collect();
         if covered && frames.len() > 1 {
-            frames.into_iter().for_each(|f| o.ax.nudge(f));
+            for f in frames {
+                clock.check()?;
+                o.ax.nudge(f);
+            }
             fresh();
             s = snap(o, self.max_nodes, clock)?;
         }
@@ -624,20 +631,33 @@ impl MacDriver {
                 match o.sure_focus(clock)?.map(|el| ups(&el, clock)).transpose()?.and_then(|up| out_of_secure(up).into_iter().next()) {
                     Some(u) => {
                         let f = sure_facts(&u.el, clock)?;
-                        (Some(u.el.clone()), (!is_holder(&f.role)).then_some((u.el, f)), vec![])
+                        let at = Some(u.el.clone());
+                        if !is_holder(&f.role) {
+                            (at, Some((u.el, f)), vec![])
+                        } else if presses(act) && f.press && f.role != "AXWebArea" {
+                            (at, None, vec![(u.el, f)])   // a row of a web page: no known control, but Space presses it
+                        } else {
+                            (at, None, vec![])
+                        }
                     }
                     None => (None, None, vec![]),
                 }
             }
             Act::Scroll(None, ..) | Act::Open => (None, None, vec![]),
         };
-        if let (Act::Press(_) | Act::Click(..), Some((el, f))) = (act, &control) {
-            let more = inside(el, f, s, self.max_nodes, clock)?;
+        let chain = at.map(|e| ups(&e, clock)).transpose()?.unwrap_or_default();
+        let keys = matches!(act, Act::Type(_) | Act::Key(_));
+        let default = if keys { default_button(o, &chain, clock)? } else { None };
+        let mut pressed: Vec<One> = match act {
+            Act::Press(_) | Act::Click(..) => control.iter().cloned().collect(),
+            _ if presses(act) => control.iter().chain(&under).filter(|(_, f)| !f.is_text()).cloned().collect(),
+            _ => vec![],
+        };
+        pressed.extend(default.clone().filter(|_| returns(act)));
+        for (el, f) in pressed {
+            let more = inside(&el, &f, s, self.max_nodes, clock)?;
             under.extend(more.into_iter().filter(|(e, _)| !under.iter().any(|(u, _)| u == e)).collect::<Vec<_>>());
         }
-        let chain = at.map(|e| ups(&e, clock)).transpose()?.unwrap_or_default();
-        let returns = matches!(act, Act::Type(_) | Act::Key(_));
-        let default = if returns { default_button(o, &chain, clock)? } else { None };
         let dialog = dialog(o, &chain, s, self.max_nodes, clock)?;
         // the id stands for one element, so `act` can tell another one that looks the same
         let target = self.note(o, |n| {
@@ -694,7 +714,7 @@ impl MacDriver {
         let way = way(act, el, found.target.control.as_ref(), &found.win, to, &clock)?;
 
         // from here on the app is touched; a refusal puts it back
-        let (focus, front) = (before.focus.clone(), ax::front_pid().filter(|p| front_mode && *p != app.pid));
+        let (focus, front) = (before.focus.clone().flatten(), ax::front_pid().filter(|p| front_mode && *p != app.pid));
         // a web page presses without it, and may name a row anew when it gets the focus
         let web = self.note(&o, |n| n.web.flatten().is_some())?;
         let needs_focus = matches!(way, Way::SetText(_) | Way::PageKeys(_)) || (matches!(way, Way::Press(_)) && !web);
@@ -739,7 +759,8 @@ impl MacDriver {
         let (el, c) = (f.el.as_ref(), f.target.control.as_ref());
         let secure = c.is_some_and(|c| c.secure);
         let writes = matches!(act, Act::SetText(..) | Act::Type(_));
-        let text = el.filter(|_| (writes || matches!(act, Act::Key(_))) && c.is_some_and(is_text)).and_then(|e| Some((e, field(e)?)));
+        let in_field = (writes || matches!(act, Act::Key(_))) && c.is_some_and(is_text);
+        let text = el.filter(|_| in_field).and_then(|e| Some((e, field(e)?)));
         // the control once more: reading the dialog and the field took time
         if let (Some(el), Some(c)) = (el, c) {
             if !c.same(&sure_facts(el, clock)?.control(c.id.clone(), f.win.frame)) {
@@ -758,35 +779,39 @@ impl MacDriver {
         }
         let Ok(then) = self.note(o, |n| std::mem::take(&mut n.lines)) else { return Ok(Outcome::NotKnown) };
         let focus_counts = matches!(way, Way::Click(..) | Way::Key(_));
-        let only_field = match act {
-            Act::SetText(..) => true,
-            Act::Type(_) => text.is_some(),
-            _ => false,
-        };
         let t = Instant::now();
         let then: Vec<_> = then.into_iter().map(|t| renamed(&before.lines, t)).collect();
         let (then_bare, before_bare) = (then.iter().map(bare).collect::<Vec<_>>(), bare(&before.lines));
         // since when only numbers differ, and how they stood a moment later, when a scroll has come to its end
         let (mut ticked, mut stood): (Option<Instant>, Option<(Instant, Lines<Ax>)>) = (None, None);
-        let mut changed;
+        let (mut changed, mut unread);
         loop {
             if web {
                 o.ax.nudge(f.win.frame);
             }
             let field = text.as_ref().and_then(|(e, was)| field(e).map(|now| (was, now)));
+            // the field holds what it held before: what was typed may have been sent
+            let sent = matches!((act, &field), (Act::Type(t), Some((was, now))) if t.chars().any(line_break) && one_break(&was.0) == one_break(&now.0));
+            let only_field = match act {
+                Act::SetText(..) => true,
+                Act::Type(_) => text.is_some() && !sent,
+                _ => false,
+            };
+            unread = in_field && field.is_none();
             changed = match (act, field) {
                 (Act::SetText(_, want), Some((was, now))) => set_changed(&was.0, &now.0, want),
                 (Act::Type(t), Some((was, now))) => typed_changed(&was.0, was.1, &now.0, t),
-                (_, Some((was, now))) => Some(now != *was),
+                (_, Some((was, now))) => Some(now.0 != was.0 || differ(&now.1, &was.1)),
                 _ => None,
             };
             if changed != Some(true) && !only_field {
                 // what is missing from a reading would look like a change
                 changed = self.read(o, &o.clock(READ)).ok().filter(|s| before.comparable(s)).and_then(|s| {
                     if let Act::Type(t) = act {
-                        return shows(&then, &before.lines, &s.lines, t);
+                        // it shows without the Return that sent it; in a field that is not known it must all be there
+                        return shows(&then, &before.lines, s.lines, if sent { t.trim_matches(line_break) } else { t });
                     }
-                    if focus_counts && s.focus != before.focus {
+                    if focus_counts && differ(&s.focus, &before.focus) {
                         return Some(true);
                     }
                     let lines = renamed(&before.lines, s.lines);
@@ -813,7 +838,7 @@ impl MacDriver {
             }
             sleep(Duration::from_millis(80));
         }
-        if secure {
+        if secure || unread {
             changed = changed.filter(|c| *c);
         }
         let hidden = || window(o, &o.clock(READ)).map_or(true, |w| w.covered);

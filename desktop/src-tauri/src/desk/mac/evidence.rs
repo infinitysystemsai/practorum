@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 use crate::desk::driver::Outcome;
+use crate::desk::risk::line_break;
 
 /// `changed`: None when nothing could be read back. A covered Chromium or Electron window reports old text.
 pub fn outcome(changed: Option<bool>, covered_web: bool) -> Outcome {
@@ -30,11 +31,19 @@ pub fn evidence<K: Hash + Eq>(then: &[Lines<K>], before: &Lines<K>, after: &Line
     changed.any(|k| then.iter().all(|t| t.get(k) == before.get(k))).then_some(true)
 }
 
+/// Whether two answers differ. None: not readable, which is no change.
+pub fn differ<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if a != b)
+}
+
 pub fn one_break(t: &str) -> String {
     t.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 pub type Lines<K> = HashMap<K, Option<String>>;
+
+/// In the line of an element: what comes after it is the element's value.
+pub const VALUE: char = '\0';
 
 /// A line without its numbers: no clock or counter, no place or size.
 pub fn words_of(line: &str) -> String {
@@ -76,11 +85,12 @@ pub fn set_changed(was: &str, now: &str, want: &str) -> Option<bool> {
     if now == want || now == was { Some(now != was) } else { None }
 }
 
-/// The old text with the new one where the caret or the selection was (counted in UTF-16 units). None: something else.
+/// The old text with the new one where the caret or the selection was (counted in UTF-16 units). None: something else, or
+/// the old text after a line break, which may have sent the new one.
 pub fn typed_changed(was: &str, caret: Option<(usize, usize)>, now: &str, text: &str) -> Option<bool> {
     let [old, new, text] = [was, now, text].map(one_break);
     if old == new {
-        return Some(false);
+        return if text.chars().any(line_break) { None } else { Some(false) };
     }
     let (at, len) = caret?;
     let units: Vec<u16> = was.encode_utf16().collect();
@@ -89,11 +99,14 @@ pub fn typed_changed(was: &str, caret: Option<(usize, usize)>, now: &str, text: 
     (new == want).then_some(true)
 }
 
-/// Typed where the focus is not known: an element that stood still now shows the text. Anything else proves nothing.
-pub fn shows<K: Hash + Eq>(then: &[Lines<K>], before: &Lines<K>, after: &Lines<K>, text: &str) -> Option<bool> {
-    // the lines are written the same way
-    let text = format!("{text:?}");
-    let text = &text[1..text.len() - 1];
-    let has = |r: &Lines<K>, k: &K| matches!(r.get(k), Some(Some(l)) if l.contains(text));
-    after.keys().any(|k| has(after, k) && !has(before, k) && then.iter().all(|t| t.get(k) == before.get(k))).then_some(true)
+/// Typed where no field can be read back: the value of an element that was there and stood still now holds the text.
+/// Nothing else is proof, and a text as short as a clock's or a counter's shows up by itself.
+pub fn shows<K: Hash + Eq + Clone>(then: &[Lines<K>], before: &Lines<K>, after: Lines<K>, text: &str) -> Option<bool> {
+    let text = one_break(text);
+    if text.trim().chars().count() < 4 || !text.chars().any(char::is_alphabetic) {
+        return None;
+    }
+    let has = |l: &Option<String>| Some(one_break(l.as_ref()?.split_once(VALUE)?.1).contains(&text));
+    let new = |k: &K, l| has(l) == Some(true) && before.get(k).and_then(has) == Some(false);
+    renamed(before, after).iter().any(|(k, l)| new(k, l) && then.iter().all(|t| t.get(k) == before.get(k))).then_some(true)
 }

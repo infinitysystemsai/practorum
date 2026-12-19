@@ -266,6 +266,26 @@ pub(super) fn line_break(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{3}' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
+// it may be a password field
+const UNKNOWN_FIELD: Risk = Risk::Risky("it is not known where this text goes");
+
+/// Whether this act presses Return.
+pub(super) fn returns(act: &Act) -> bool {
+    match act {
+        Act::Type(t) => t.chars().any(line_break),
+        Act::Key(k) => parse_combo(k).is_some_and(|c| c.key == "enter"),
+        _ => false,
+    }
+}
+/// Whether this act presses Return or Space, which press what has the focus when that is no text field.
+pub(super) fn presses(act: &Act) -> bool {
+    returns(act) || match act {
+        Act::Type(t) => t.contains(' '),
+        Act::Key(k) => parse_combo(k).is_some_and(|c| c.key == "space"),
+        _ => false,
+    }
+}
+
 fn typed(text: &str, target: Option<&Control>, dialog_text: &str, app_id: &str) -> Risk {
     if target.is_some_and(|c| c.secure) {
         return PASSWORD;
@@ -278,7 +298,7 @@ fn typed(text: &str, target: Option<&Control>, dialog_text: &str, app_id: &str) 
     let mut r = match target {
         Some(c) if is_text(c) => Risk::Plain,
         Some(_) => Risk::Unsure("typed letters may act as shortcuts here"),
-        None => Risk::Unsure("typed letters may act as shortcuts here"),
+        None => UNKNOWN_FIELD,
     };
     if text.chars().any(line_break) {
         r = top(r, enter(target, dialog_text, app_id));
@@ -317,6 +337,8 @@ fn key(c: &Combo, target: Option<&Control>, dialog_text: &str, app_id: &str) -> 
         "r" if only_cmd && listed(BROWSERS, app_id) => Risk::Plain,
         "v" | "x" | "z" if only_cmd => plain_in_text,
         "z" if c.cmd && c.shift && !c.ctrl && !c.alt => plain_in_text,
+        // alt too: it types another character
+        _ if k.chars().count() == 1 && !c.cmd && !c.ctrl && target.is_none() => UNKNOWN_FIELD,
         _ if k.chars().count() == 1 && no_mods => plain_in_text,
         _ => unsure,
     }
@@ -346,12 +368,7 @@ pub fn risk(act: &Act, t: &Target, effect: Effect, app_id: &str) -> Risk {
     // an element with no name says nothing about what the click does; the control itself was judged above
     let named = |c: &&Control| c.name.chars().any(char::is_alphanumeric);
     let by_act = t.under.iter().filter(named).fold(by_act, |r, c| top(r, control(c, dialog_text)));
-    let returns = match act {
-        Act::Type(t) => t.chars().any(line_break),
-        Act::Key(k) => parse_combo(k).is_some_and(|c| c.key == "enter"),
-        _ => false,
-    };
-    let by_act = t.default.iter().filter(|_| returns).fold(by_act, |r, c| top(r, control(c, dialog_text)));
+    let by_act = t.default.iter().filter(|_| returns(act)).fold(by_act, |r, c| top(r, control(c, dialog_text)));
     let by_effect = match effect {
         Effect::None => Risk::Plain,
         Effect::Send => Risk::Risky("the agent says this sends something"),
@@ -514,7 +531,11 @@ mod tests {
                   "backspace", "alt+delete", "shift+delete"] {
             assert_eq!(key(if k == " " { "space" } else { k }, Some(&f), "", NOTES), Risk::Plain, "{k} in a field");
         }
-        for k in ["a", "e", "cmd+v", "cmd+x", "cmd+z", "shift+cmd+z", "cmd+w", "cmd+q", "cmd+tab", "cmd+space", "ctrl+a", "alt+a",
+        for k in ["a", "E", "shift+e", "7", "alt+a"] {
+            assert_eq!(key(k, None, "", NOTES), UNKNOWN_FIELD, "{k}: it may be a password field");
+            assert!(is_unsure(key(k, Some(&b), "", NOTES)), "{k} on a button");
+        }
+        for k in ["cmd+v", "cmd+x", "cmd+z", "shift+cmd+z", "cmd+w", "cmd+q", "cmd+tab", "cmd+space", "ctrl+a",
                   "cmd+home", "ctrl+left", "f5", "cmd+shift+n", "ctrl+tab", "cmd+r"] {
             assert!(is_unsure(key(k, None, "", NOTES)), "{k} unknown focus");
             assert!(is_unsure(key(k, Some(&b), "", NOTES)), "{k} on a button");
@@ -539,9 +560,9 @@ mod tests {
     }
 
     #[test]
-    fn typed_text_outside_a_field_is_unsure() {
+    fn typed_text_outside_a_field_is_not_plain() {
         let ty = |t: &str, c: Option<&Control>| risk(&Act::Type(t.into()), c, "", Effect::None, NOTES);
-        assert!(is_unsure(ty("e", None)));
+        assert_eq!(ty("e", None), UNKNOWN_FIELD, "it may be a password field");
         assert!(is_unsure(ty("e", Some(&ctl("Next")))));
         assert_eq!(ty("e", Some(&field(false))), Risk::Plain);
         assert!(is_risky(ty("e", Some(&field(true)))));
@@ -641,10 +662,23 @@ mod tests {
         let ty = |t: &str, tg: Option<&Control>, app: &str| risk(&Act::Type(t.into()), tg, "", Effect::None, app);
         assert!(is_risky(ty("hi\n", Some(&f), MAIL)));
         assert!(is_risky(ty("hi\r\nthere", Some(&f), MAIL)));
-        assert!(is_unsure(ty("hi\n", None, NOTES)));
+        assert_eq!(ty("hi\n", None, NOTES), UNKNOWN_FIELD);
         assert_eq!(ty("hi\n", Some(&f), NOTES), Risk::Plain);
         assert_eq!(ty("hi", Some(&f), MAIL), Risk::Plain);
-        assert!(is_unsure(ty("hi", None, NOTES)));
+    }
+
+    #[test]
+    fn which_acts_press_what_has_the_focus() {
+        let on = |a: Act| (presses(&a), returns(&a));
+        for k in ["enter", "Return", "shift+enter"] {
+            assert_eq!(on(Act::Key(k.into())), (true, true), "{k}");
+        }
+        assert_eq!(on(Act::Key("space".into())), (true, false));
+        assert_eq!(on(Act::Type("a b".into())), (true, false));
+        assert_eq!(on(Act::Type("a\u{2028}".into())), (true, true));
+        for a in [Act::Type("ab".into()), Act::Key("a".into()), Act::Key("tab".into()), Act::Key("banana".into()), Act::Press("c1".into())] {
+            assert_eq!(on(a.clone()), (false, false), "{a:?}");
+        }
     }
 
     #[test]

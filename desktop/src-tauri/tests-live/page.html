@@ -9,6 +9,7 @@
 <input aria-label="Report name">
 <input type="password" aria-label="Password" value="open-sesame-42">
 <textarea aria-label="Notes" rows="3"></textarea>
+<input id="chat" aria-label="Message">
 <div class="row" id="item" tabindex="0"><span>Item</span> <span>Delete</span></div>
 <button id="remove">Remove report</button>
 <div id="dialog" role="dialog" aria-modal="true" aria-label="Sure" hidden>
@@ -27,6 +28,7 @@
   $('input').oninput = (e) => say(`field: ${e.target.value}`)
   $('[type=password]').oninput = (e) => say(`password has ${e.target.value.length}`)
   $('textarea').oninput = (e) => say(`notes: ${e.target.value.replaceAll('\n', '|')}`)
+  $('#chat').onkeydown = (e) => { if (e.key === 'Enter') { say(`sent: ${e.target.value}`); e.target.value = '' } }
   $('#item').onclick = () => say('item')
   $('#remove').onclick = () => { $('#dialog').hidden = false; say('asked') }
   $('#ok').onclick = () => { $('#dialog').hidden = true; say('deleted') }
