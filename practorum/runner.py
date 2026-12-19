@@ -121,15 +121,17 @@ def _int(v) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
 
 
-def _spent(space) -> float:
-    """The cost in USD the usage records of a run folder add up to (Codex reports none)."""
-    total = 0.0
+def _spent(space) -> tuple[float, bool]:
+    """The cost in USD the usage records of a run folder add up to, and whether a part of it is an estimate."""
+    total, estimated = 0.0, False
     for d in (space.sessions.iterdir() if space.sessions.is_dir() else []):
         try:
-            total += sum(float(r.get("cost_usd") or 0) for r in space.read_records(d.name) if r.get("event") == "usage")
+            used = [r for r in space.read_records(d.name) if r.get("event") == "usage"]
+            total += sum(float(r.get("cost_usd") or 0) for r in used)
+            estimated |= any(r.get("cost_estimated") is True for r in used)
         except (OSError, ValueError, TypeError):
             continue
-    return total
+    return total, estimated
 
 
 def _evidence(space, name: str) -> Path:
@@ -274,11 +276,12 @@ class Practorum:
             orch = tree.add(role="orchestrator", title=title)
             self.budget.start()
             self._space = space
-            self.budget.used_usd = _spent(space)   # what this run folder already cost (planning, earlier builds)
+            self._no_price_said = False
+            self.budget.used_usd, self.budget.estimated = _spent(space)   # what this run folder already cost (planning, earlier builds)
             # and the steps it used: a resume goes on counting (only the time budget starts again)
             self.budget.used_steps = _int((space.meta() or {}).get("used_steps"))
             self.budget.on_steps = lambda n: space.update_meta(used_steps=n)
-            space.on_record = self._count
+            space.on_record = lambda rec: self._count(rec, space, orch)
             why = gitutil.blocker(self.repo)
             if why:
                 raise RunFailed(f"{why}, then start again")
@@ -339,11 +342,15 @@ class Practorum:
                       failed_feature=feature, reason=reason,
                       budget_remaining=self.budget.remaining())
 
-    def _count(self, rec: dict) -> None:
+    def _count(self, rec: dict, space, orch: str) -> None:
         """Each record of the run: its cost counts at once, and once the cost cap is passed the next record of any
         agent stops it (its sink raises, and the CLI is stopped), not only the next stage."""
         if rec.get("event") == "usage":
-            self.budget.add_cost(rec.get("cost_usd"))
+            self.budget.add_cost(rec.get("cost_usd"), rec.get("cost_estimated") is True)
+            if rec.get("no_price") and self.budget.max_usd and not self._no_price_said:
+                self._no_price_said = True
+                space.append_record(orch, {"event": "warning", "text":
+                                           f"no price for {rec['no_price']}: the dollar limit cannot stop this run"})
         self.budget.check_cost()
 
     def _on_branch(self, feature: str | None = None) -> None:

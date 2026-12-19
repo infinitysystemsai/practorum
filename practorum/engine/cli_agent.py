@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .. import connectors, permissions as perms, procs, providers, runsecrets, sandbox as sandboxing, skills as skill_list
+from .. import connectors, permissions as perms, prices, procs, providers, runsecrets, sandbox as sandboxing, skills as skill_list
 from ..contract import Contract, Feature, Check, test_files_error
 from . import UsageLimit
 
@@ -433,7 +433,7 @@ def _claude_events_of(obj: dict) -> list[dict]:
 
 
 def _usage_event(u: dict, cost=None) -> dict:
-    """What one agent call used. `cost_usd` is the CLI's own API-price figure (absent for Codex)."""
+    """What one agent call used. `cost_usd` is the CLI's own API-price figure (Codex gives none: CliAgentEngine._priced)."""
     ev = {"event": "usage",
           "input_tokens": int(u.get("input_tokens") or 0),
           "cached_tokens": int(u.get("cache_read_input_tokens") or u.get("cached_input_tokens") or 0),
@@ -742,6 +742,26 @@ def codex_retired() -> dict:
     return out
 
 
+def _codex_session(session_id: str) -> tuple[str, str] | None:
+    """The (model, provider) of a Codex session's last turn, from the record Codex keeps of it (`codex exec` does not
+    print them); None without one."""
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    files = list(home.glob(f"sessions/*/*/*/rollout-*-{session_id}.jsonl")) if re.fullmatch(r"[0-9a-fA-F-]{36}", session_id or "") else []
+    model = provider = ""
+    try:
+        with open(files[0], encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"turn_context"' in line or '"session_meta"' in line:
+                    o = json.loads(line)
+                    if o.get("type") == "turn_context":
+                        model = str(o["payload"].get("model") or "")
+                    elif o.get("type") == "session_meta":
+                        provider = str(o["payload"].get("model_provider") or "")
+    except (OSError, ValueError, LookupError, AttributeError, TypeError):
+        return None
+    return (model, provider) if model and provider else None
+
+
 def fallback_for(role: str) -> str:
     """The Claude fallback models for a role (build, plan, chat) from Settings -> Model sources, kept in
     <state>/fallback-models.json; "" for none or for a value that is not a list of model ids."""
@@ -1037,6 +1057,7 @@ class CliAgentEngine:
         self.computer: dict | None = None   # {"dir", "log"}: this chat turn may use this Mac (practorum/mac_mcp.py)
         self.browser: dict | None = None    # {"dir", "read_only"}: this chat turn may use the Browser panel (practorum/browser_mcp.py)
         self.side = False                   # a side question's turn: SIDE_TOOLS only, nothing that asks or outlives it
+        self._resumed = False               # a chat turn that goes on from an earlier session (see _priced)
         self.last_message_id = ""           # the CLI's id of the last agent message streamed (claude)
         self.built = False                  # plan calls read a tree builds wrote (a re-plan): see _built_tree
         model = RETIRED.get(model or "", model)
@@ -1345,16 +1366,38 @@ class CliAgentEngine:
             said = r.stderr.strip()[-600:] or _error_field(r.stdout)
             raise limit_error(said) or RuntimeError(f"{self.name} exited {r.returncode}: {text[-240:]}")
         if sink:   # what the call used, from the same JSON the CLI printed
+            sid = ""
             for line in r.stdout.splitlines():
                 try:
                     obj = json.loads(line)
                 except ValueError:
                     continue
                 if isinstance(obj, dict):
-                    for ev in _normalize(self.backend.stream_kind, obj)[0]:
+                    evs, s, _ = _normalize(self.backend.stream_kind, obj)
+                    sid = s or sid
+                    for ev in evs:
                         if ev["event"] == "usage":
-                            sink(ev)
+                            sink(self._priced(ev, obj, sid))
         return self.backend.parse(r.stdout)
+
+    def _priced(self, ev: dict, obj: dict, sid: str) -> dict:
+        """A Codex usage event with its cost estimated from the tokens (practorum/prices.py): `cost_usd` and
+        `cost_estimated`; without a price, `no_price` names the model. `obj` is the line it came from."""
+        if ev["event"] != "usage" or "cost_usd" in ev or self.backend.stream_kind != "codex-json":
+            return ev
+        model, provider = self.model or "", "openai"
+        if str(self._source or "").startswith("@"):   # a model source of the user's own has its own prices
+            model, provider = self._source, ""
+        elif obj.get("model"):   # the app server says what the turn ran on (codex_app.py)
+            model, provider = str(obj["model"]), obj.get("provider")
+        elif self._resumed:   # exec counts a resumed session from its start, so these are not this turn's tokens
+            provider = ""
+        else:
+            model, provider = _codex_session(sid) or (model, provider)
+        cost = prices.estimate(model, obj["usage"]) if provider == "openai" else None
+        if cost is None:
+            return {**ev, "no_price": model or "the default model"}
+        return {**ev, "cost_usd": round(cost, 6), "cost_estimated": True}
 
     def plan(self, brief: str, cwd: str | Path | None = None, sink=None) -> Contract:
         """Plan the brief. With `ask` set, the planner may first ask the user up to 3 questions (their
@@ -1539,7 +1582,7 @@ class CliAgentEngine:
                 evs, s, f = _normalize(kind, obj)
                 for ev in evs:
                     if sink:
-                        sink(ev)
+                        sink(self._priced(ev, obj, sid))
                 if s:
                     sid = s
                 if f is not None:
@@ -1643,6 +1686,7 @@ class CliAgentEngine:
 
         `raw` sends the message as it is (a CLI command such as /compact must stay first).
         """
+        self._resumed = bool(resume_id)
         prompt = message
         raw = raw or message.startswith("/")   # a CLI command (a skill) must stay first; the level still holds
         if self.track:   # an orchestrator only reads and files requests, whatever level the app sent

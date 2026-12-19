@@ -20,8 +20,9 @@ class Budget:
     max_seconds: float = 1800.0
     used_steps: int = 0
     started: float = 0.0
-    max_usd: float = 0.0     # 0: no cost cap. Summed from the usage records' cost_usd (Codex reports none)
+    max_usd: float = 0.0     # 0: no cost cap. Summed from the usage records' cost_usd
     used_usd: float = 0.0
+    estimated: bool = False  # a part of used_usd is an estimate from tokens (practorum/prices.py)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
     # called with used_steps after each change: the runner keeps it in the run, so a resume goes on counting
     on_steps: Callable[[int], None] | None = field(default=None, repr=False, compare=False)
@@ -48,14 +49,16 @@ class Budget:
         if self.on_steps:
             self.on_steps(self.used_steps)
 
-    def add_cost(self, usd) -> None:
+    def add_cost(self, usd, estimated: bool = False) -> None:
         if isinstance(usd, (int, float)) and usd > 0:
             with self._lock:   # parallel workers report usage at once
                 self.used_usd += float(usd)
+                self.estimated |= estimated
 
     def check_cost(self) -> None:
         if self.max_usd and self.used_usd > self.max_usd:
-            raise BudgetExceeded(f"cost budget exceeded (${self.used_usd:.2f} of ${self.max_usd:.2f})")
+            raise BudgetExceeded(f"cost budget exceeded (${self.used_usd:.2f} of ${self.max_usd:.2f}"
+                                 + (", estimated at API prices)" if self.estimated else ")"))
 
     def check(self) -> None:
         self.check_cost()
