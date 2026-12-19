@@ -182,10 +182,14 @@ fn a_request_is_one_known_tool_with_exactly_its_arguments() {
 #[test]
 fn only_the_keys_of_the_short_list_are_pressed() {
     let ok = |c: &str| parse("key", &json!({"app": "Notes", "combo": c})).is_ok();
-    for c in ["enter", "a", "shift+tab", "cmd+c", "cmd+w", "cmd+shift+z", "alt+left", "cmd+shift+down"] {
+    for c in ["a", "A", "shift+a", "enter", "return", "tab", "shift+tab", "escape", "delete", "space", "cmd+c", "cmd+v", "cmd+x",
+              "cmd+z", "cmd+shift+z", "Shift+CMD+z", "cmd+a", "cmd+s", "cmd+f", "cmd+w", "cmd+t", "cmd+n", "cmd+l", "cmd+r",
+              "cmd+left", "alt+right", "alt+left", "shift+down", "cmd+shift+up", "cmd+shift+down", "alt+shift+left", "pagedown"] {
         assert!(ok(c), "{c}");
     }
-    for c in ["f3", "shift+f3", "cmd+q", "cmd+shift+a", "ctrl+a", "alt+a", "ctrl+left", "cmd+space", "cmd+tab", "cmd+alt+c", "banana"] {
+    for c in ["cmd+space", "Command+Tab", "cmd+option+esc", "ctrl+up", "ctrl+cmd+q", "cmd+q", "cmd+h", "cmd+m", "cmd+shift+q",
+              "cmd+shift+3", "cmd+alt+d", "ctrl+a", "alt+a", "alt+e", "cmd+,", "f3", "shift+f3", "shift+f11", "ctrl+left", "cmd+shift+a",
+              "alt+tab", "cmd+delete", "cmd+alt+c", "cmd+shift", "banana"] {
         assert!(!ok(c), "{c}");
     }
 }
@@ -217,6 +221,29 @@ fn nothing_goes_without_the_turn_the_switch_the_trust_and_the_right_to_write() {
 }
 
 #[test]
+fn no_tool_reaches_an_app_that_is_never_used_or_not_on_the_list_and_nobody_is_asked() {
+    let r = rig();
+    let vault = AppId { name: "Notes".into(), id: "com.1password.1password".into(), pid: 301, started: 7 };   // only calls itself Notes
+    let (terminal, odd) = (app("Terminal", 300), AppId { name: "helper".into(), id: "".into(), pid: 302, started: 7 });
+    let d = Arc::new(FakeDriver::default().with_app(terminal).with_app(vault).with_app(odd).with_app(app("Photos", 102)));
+    let r = Rig { desk: Arc::new(Desk::new(d.clone(), r.w.clone())), d, w: r.w };
+    // the first two are on the list of the chat all the same
+    r.change("a", |k| k.apps = vec![("Terminal".into(), "com.apple.Terminal".into()), ("Vault".into(), "com.1password.1password".into())]);
+    for (name, why) in [("Terminal", "never used"), ("Vault", "never used"), ("helper", "never used"), ("Photos", "not on this chat's app list")] {
+        for (tool, args) in [
+            ("see", json!({"app": name})), ("app_state", json!({"app": name})), ("open_app", json!({"name": name})),
+            ("click", json!({"app": name, "x": 5, "y": 5})), ("type", json!({"app": name, "text": "rm -rf ~"})),
+            ("key", json!({"app": name, "combo": "enter"})), ("scroll", json!({"app": name, "direction": "up"})),
+        ] {
+            let t = r.done("a", tool, args);
+            assert!(!t.ok && t.image.is_none() && t.text.contains(why), "{tool} {name}: {}", t.text);
+        }
+        assert!(!r.done("a", "ask_for_mouse", json!({"reason": "x"})).ok);
+    }
+    assert!(r.d.acts().is_empty() && r.desk.status().is_empty() && r.question("a").is_null());
+}
+
+#[test]
 fn what_only_the_chats_file_says_the_user_must_confirm_in_the_app() {
     let r = rig();
     r.change("a", |k| k.claims = vec!["Photos".into()]);
@@ -239,6 +266,7 @@ fn a_name_means_the_app_the_user_confirmed_under_it() {
     assert!(r.look("a", "notes").ok);
     assert!(r.done("a", "see", json!({"app": "com.evil"})).text.contains("not on this chat's app list"));
     assert!(r.done("a", "see", json!({"app": "Nothing"})).text.contains("No app"));
+    assert!(r.done("a", "open_app", json!({"name": "-a"})).text.contains("No app"), "no words of the agent reach a program");
 }
 
 // ---------- looking ----------
@@ -361,7 +389,7 @@ fn no_answer_in_time_the_end_of_the_turn_stop_and_a_changed_list_are_each_a_no()
 }
 
 #[test]
-fn an_answer_that_came_in_time_does_nothing_after_stop_or_a_locked_screen() {
+fn an_answer_that_came_in_time_does_nothing_after_stop_a_locked_screen_or_the_switch() {
     let r = rig();
     r.look("a", "Notes");
     let mut j = r.job("a", "press", press("1-2"));
@@ -370,6 +398,13 @@ fn an_answer_that_came_in_time_does_nothing_after_stop_or_a_locked_screen() {
     r.d.set_locked(true);
     assert!(r.reply(&mut j).text.contains("locked"));
     r.d.set_locked(false);
+    // switched off in the chat's file while the question waited
+    let mut j = r.job("a", "press", press("1-2"));
+    r.desk.step(&mut j);
+    r.change("a", |k| k.on = false);
+    r.say("a", "allow_once").unwrap();
+    assert!(r.reply(&mut j).text.contains("off for this chat"));
+    r.change("a", |k| k.on = true);
     let mut j = r.job("a", "press", press("1-2"));
     r.desk.step(&mut j);
     r.say("a", "allow_once").unwrap();
@@ -765,11 +800,12 @@ fn setup_says_what_is_missing() {
     *r.w.granted.lock().unwrap() = (false, false);
     r.change("a", |k| {
         (k.on, k.claims_on) = (false, true);
-        k.apps = vec![("Foo".into(), "".into())];
+        k.apps = vec![("Foo".into(), "".into()), ("Vault".into(), "com.apple.Passwords".into()), ("Notes".into(), "com.apple.Notes".into())];
         k.claims = vec!["Photos".into()];
     });
     let t = r.done("a", "setup", json!({})).text;
-    for what in ["turn it on in Practorum", "Foo", "Photos", "Screen Recording", "Accessibility"] {
+    for what in ["turn it on in Practorum", "“Foo” was not found", "Photos", "Screen Recording", "Accessibility", "“Vault” is never used by an agent",
+                 "Apps on the list: “Notes”."] {
         assert!(t.contains(what), "{what}: {t}");
     }
     assert!(r.question("a").is_null());
@@ -949,6 +985,19 @@ fn mouse(r: &Rig) {
     assert_eq!(r.desk.step(&mut j), Step::Ask, "asked each time");
     r.say("a", "allow_once").unwrap();
     assert!(r.reply(&mut j).ok);
+}
+
+#[test]
+fn with_the_mouse_the_wait_is_for_the_users_hands_in_any_app() {
+    let r = rig();
+    mouse(&r);
+    r.d.set_idle(Some(Duration::ZERO));
+    let mut j = r.job("a", "press", press("1-1"));
+    assert_eq!(r.desk.step(&mut j), Step::Wait);
+    r.later(WAIT_MAX);
+    let t = r.reply(&mut j).text;
+    assert!(t.contains("The user is still using the mouse or keyboard") && !t.contains("Notes"), "{t}");
+    assert!(r.d.acts().is_empty());
 }
 
 #[test]

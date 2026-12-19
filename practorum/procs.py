@@ -84,8 +84,8 @@ def _tell(line: str) -> None:
 
 # waits for the engine's word on the pipe `fd`, then becomes the command; the pipe's end with no word (the engine died
 # before it told the watcher) ends it before the command runs. On macOS a child counts as part of the app that started
-# it and may use that app's Accessibility and Screen Recording grants; with `disclaim` (argv[2] is "1") the command is
-# started through posix_spawn as a process that answers for itself. SETEXEC makes that a replacement of this process,
+# it and may use that app's Accessibility and Screen Recording grants; so there the command is started through
+# posix_spawn as a process that answers for itself. SETEXEC makes that a replacement of this process,
 # like execv, so descriptors Python marked non-inheritable stay closed and signals and masks pass on as they do there.
 # A step that does not work stops the command (127): it never starts with the grant.
 _GATE = """import os, sys
@@ -99,7 +99,7 @@ for n in ("SIGPIPE", "SIGXFSZ"):   # Python ignores these at its start; a comman
     if hasattr(signal, n):
         signal.signal(getattr(signal, n), signal.SIG_DFL)
 try:
-    if sys.argv[2] == "1" and sys.platform == "darwin":
+    if sys.platform == "darwin":
         import ctypes
         c = ctypes.CDLL(None)
         sp = c.posix_spawn
@@ -115,24 +115,23 @@ try:
                    dc(ctypes.byref(attr), 1)):
             if rc:
                 raise OSError(rc, os.strerror(rc))
-        args = sys.argv[4:]
+        args = sys.argv[3:]
         argv = (ctypes.c_char_p * (len(args) + 1))(*map(os.fsencode, args), None)
         env = [k + b"=" + v for k, v in os.environb.items()]
         envp = (ctypes.c_char_p * (len(env) + 1))(*env, None)
-        rc = sp(None, os.fsencode(sys.argv[3]), None, ctypes.byref(attr), argv, envp)   # returns only on failure
+        rc = sp(None, os.fsencode(sys.argv[2]), None, ctypes.byref(attr), argv, envp)   # returns only on failure
         raise OSError(rc, os.strerror(rc))
-    os.execv(sys.argv[3], sys.argv[4:])
+    os.execv(sys.argv[2], sys.argv[3:])
 except (OSError, AttributeError, ImportError) as e:
-    sys.stderr.write(f"{sys.argv[4]}: {getattr(e, 'strerror', None) or e}\\n")
+    sys.stderr.write(f"{sys.argv[3]}: {getattr(e, 'strerror', None) or e}\\n")
     os._exit(127)
 """
 
 
-def spawn(argv: list[str], *, keep_permissions: bool = False, **kw) -> subprocess.Popen:
+def spawn(argv: list[str], **kw) -> subprocess.Popen:
     """`Popen(argv, **kw)` in a session of its own, told to the watcher before `argv` runs: it waits in a gate until
     then, so an engine killed in between leaves nothing running. Raises FileNotFoundError as Popen does. On macOS the
-    command does not use the app's Accessibility and Screen Recording grants, unless `keep_permissions` (a chat turn
-    that may drive this Mac, whose tools ask the user first)."""
+    command does not use the app's Accessibility and Screen Recording grants."""
     watch()
     exe = argv[0]
     if os.sep not in exe:
@@ -141,7 +140,7 @@ def spawn(argv: list[str], *, keep_permissions: bool = False, **kw) -> subproces
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), argv[0])
     r, w = os.pipe()
     try:
-        p = subprocess.Popen([sys.executable, "-I", "-S", "-c", _GATE, str(r), "" if keep_permissions else "1", exe, *argv],
+        p = subprocess.Popen([sys.executable, "-I", "-S", "-c", _GATE, str(r), exe, *argv],
                              pass_fds=(r,), start_new_session=True, **kw)
     except BaseException:
         os.close(w)

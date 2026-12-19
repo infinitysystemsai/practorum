@@ -1,6 +1,6 @@
 // Computer use: a chat's switch and app list, and the stop. Off by default; never on in a folder that is not trusted.
-// The switch is kept twice: in the chat's file, which the server (practorum/mac_mcp.py) reads before every action, and in the
-// app's own copy of what the user confirmed here, which is what counts for background mode (desk).
+// The switch is kept twice: in the chat's file, and in the app's own copy of what the user confirmed here. The copy is what
+// counts (desk); the file, which an agent can write, can only take away from it.
 
 use std::fs;
 use std::io::ErrorKind::{NotADirectory, NotFound};
@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use super::chat_tools::update_meta;
 use super::desk::{self, gate::never};
-use super::{chat_dir, chats_root, permissions, read_json, read_pid, state_dir};
+use super::{chat_dir, chats_root, permissions, read_json, state_dir};
 
 const MAX_APPS: usize = 20;
 
@@ -22,8 +22,7 @@ pub(crate) fn denied(app: &str) -> bool {
     !app.is_empty() && never(app, app)
 }
 
-/// Turn computer use on or off for a chat and set the apps it may operate. Any change ends "allow for this
-/// session"; turning it off also stops a running server.
+/// Turn computer use on or off for a chat and set the apps it may operate. Any change ends every yes the user gave.
 #[tauri::command(async)]
 pub fn set_chat_computer(id: String, on: bool, apps: Vec<String>) -> Result<Value, String> {
     let offs = desk::offs();
@@ -62,17 +61,14 @@ pub(crate) fn set_in(root: &Path, state: &Path, id: &str, on: bool, apps: Vec<St
         return Err(format!("at most {MAX_APPS} apps"));
     }
     if on {
-        // shortcut: the server drives apps through macOS's accessibility and screenshot APIs; Linux has no single
+        // shortcut: the driver works through macOS's accessibility and screenshot APIs; Linux has no single
         // equivalent across X11 and Wayland, so it stays off there until one is built
         if cfg!(not(target_os = "macos")) { return Err("computer use works on macOS only for now".into()) }
         let was = meta["untrusted"].as_bool().unwrap_or(false);
         if permissions::chat_untrusted_in(state, meta["cwd"].as_str().unwrap_or(""), was)? {
             return Err("this chat's folder is not trusted, so the agent may not use this Mac".into());
         }
-    } else {
-        stop_server(&dir);
     }
-    let _ = fs::remove_file(dir.join("computer-ok"));
     let c = json!({ "on": on, "apps": list });
     update_meta(&dir, |m| { m.insert("computer".into(), c.clone()); })?;
     Ok(c)
@@ -95,8 +91,7 @@ pub(crate) fn granted() -> (bool, bool) {
     unsafe { (CGPreflightScreenCaptureAccess(), AXIsProcessTrusted()) }
 }
 
-/// Whether macOS lets the app record the screen and control the computer. Automation (System Events) cannot be read
-/// without asking, so it is not here.
+/// Whether macOS lets the app record the screen and control the computer.
 #[tauri::command]
 pub fn computer_permissions() -> Value {
     #[cfg(target_os = "macos")]
@@ -123,8 +118,8 @@ pub fn open_privacy_pane(pane: String) -> Result<(), String> {
     Ok(())
 }
 
-/// The stop for one chat, or for every chat (None): its agent does nothing more in other apps, its server ends, and the
-/// switch is off in both places. Returns how many chats it stopped.
+/// The stop for one chat, or for every chat (None): its agent does nothing more in other apps, and the switch is off in
+/// both places. Returns how many chats it stopped.
 #[tauri::command(async)]
 pub fn stop_computer(id: Option<String>) -> Result<usize, String> {
     let off = desk::stop(id.as_deref());
@@ -132,7 +127,7 @@ pub fn stop_computer(id: Option<String>) -> Result<usize, String> {
     off.map(|()| n)
 }
 
-/// What of the stop may take time, all chats at once: a server that does not end, or a chat's file that something holds.
+/// What of the stop may take time, all chats at once: a chat's file that something holds.
 const STOP: Duration = Duration::from_millis(800);
 
 pub(crate) fn stop_in(root: &Path, id: Option<&str>) -> Result<usize, String> {
@@ -150,32 +145,27 @@ pub(crate) fn stop_in(root: &Path, id: Option<&str>) -> Result<usize, String> {
             // a file that is there and cannot be read counts as on
             None => !fs::symlink_metadata(dir.join("meta.json")).is_err_and(|e| matches!(e.kind(), NotFound | NotADirectory)),
         };
-        if !on && !dir.join("computer.pid").exists() {
-            let _ = fs::remove_file(dir.join("computer-ok"));
+        if !on {
             continue;
         }
         started += 1;
         let send = send.clone();
         std::thread::spawn(move || {
-            let killed = stop_server(&dir);
-            let _ = fs::remove_file(dir.join("computer-ok"));
-            let off = if !on { Ok(()) } else {
-                update_meta(&dir, |m| {
-                    if let Some(c) = m.get_mut("computer").and_then(Value::as_object_mut) {
-                        c.insert("on".into(), json!(false));
-                    }
-                })
-            };
+            let off = update_meta(&dir, |m| {
+                if let Some(c) = m.get_mut("computer").and_then(Value::as_object_mut) {
+                    c.insert("on".into(), json!(false));
+                }
+            });
             let off = off.map_err(|e| if meta.is_some() { e } else {
                 format!("Stopped, but the file of the chat {} could not be read, so its switch may still be on", dir.file_name().unwrap_or_default().display())
             });
-            let _ = send.send(off.map(|()| on || killed));
+            let _ = send.send(off);
         });
     }
     let (mut n, mut late, mut errors) = (0, 0, vec![]);
     for _ in 0..started {
         match done.recv_timeout(until.saturating_duration_since(Instant::now())) {
-            Ok(Ok(one)) => n += usize::from(one),
+            Ok(Ok(())) => n += 1,
             Ok(Err(e)) => errors.push(e),
             Err(_) => late += 1,
         }
@@ -184,34 +174,6 @@ pub(crate) fn stop_in(root: &Path, id: Option<&str>) -> Result<usize, String> {
         errors.push(format!("Stopped, but the switch of {late} chat(s) could not be turned off yet"));
     }
     if errors.is_empty() { Ok(n) } else { Err(errors.join("\n")) }
-}
-
-/// Kill a chat's computer-use server, only while its pid is still that server. True when one was running.
-fn stop_server(dir: &Path) -> bool {
-    let file = dir.join("computer.pid");
-    let Some(pid) = read_pid(&file).filter(|&p| server_alive(p)) else { return false };
-    #[cfg(not(unix))]
-    let _ = pid;   // computer use is macOS-only: no server runs here
-    #[cfg(unix)]
-    for signal in [libc::SIGTERM, libc::SIGKILL] {
-        unsafe { libc::kill(pid, signal) };
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        if !server_alive(pid) {
-            break;
-        }
-    }
-    let _ = fs::remove_file(file);
-    true
-}
-
-fn server_alive(pid: i32) -> bool {
-    #[cfg(unix)]
-    if pid <= 1 || unsafe { libc::kill(pid, 0) } != 0 {
-        return false;
-    }
-    Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains("mac_mcp.py"))
-        .unwrap_or(false)
 }
 
 #[cfg(all(test, unix))]
@@ -260,9 +222,6 @@ mod tests {
         let old = || vec!["Shortcuts".into(), "com.apple.shortcuts".into(), "Notes".into()];
         assert_eq!(set_in(&root, &state, "ab12", false, old()).unwrap(), json!({"on": false, "apps": ["Shortcuts", "Notes"]}));
         assert!(set_in(&root, &state, "ab12", true, old()).unwrap_err().contains("deny list"));
-        fs::write(root.join("ab12/computer-ok"), "").unwrap();
-        set_in(&root, &state, "ab12", true, vec!["Notes".into()]).unwrap();
-        assert!(!root.join("ab12/computer-ok").exists(), "a change ends allow-for-this-session");
         // an untrusted chat or folder: never on; a folder nobody decided on asks first
         fs::write(root.join("ab12/meta.json"), json!({"id": "ab12", "cwd": "", "untrusted": true}).to_string()).unwrap();
         assert!(set_in(&root, &state, "ab12", true, vec![]).unwrap_err().contains("not trusted"));
@@ -308,12 +267,8 @@ mod tests {
 
     #[test]
     fn the_stop_reaches_a_chat_whose_file_cannot_be_read() {
-        // a program whose command line looks like the server's
         let (root, _) = chat("odd", json!({}));
-        let script = root.join("mac_mcp.py");
-        fs::write(&script, "while :; do sleep 0.05; done").unwrap();
-        let dir = root.join("ab12");
-        let file = dir.join("meta.json");
+        let file = root.join("ab12/meta.json");
         let on = json!({"id": "ab12", "computer": {"on": true, "apps": []}});
         let secret = root.join("secret.json");
         fs::write(&secret, on.to_string()).unwrap();
@@ -326,51 +281,25 @@ mod tests {
                 "large" => fs::write(&file, large.to_string()).unwrap(),
                 _ => {}
             }
-            let mut server = Command::new("sh").arg(&script).spawn().unwrap();
-            fs::write(dir.join("computer.pid"), server.id().to_string()).unwrap();
-            fs::write(dir.join("computer-ok"), "").unwrap();
-            let t = Instant::now();
-            let reaped = std::thread::spawn(move || server.wait().unwrap());   // else it stays a zombie that ps shows
             let r = stop_in(&root, Some("ab12"));
-            let ended = (0..200).any(|_| {
-                std::thread::sleep(Duration::from_millis(10));
-                reaped.is_finished()
-            });
-            if !ended {
-                stop_server(&dir);
-            }
-            assert!(ended && t.elapsed() < Duration::from_secs(3) && !dir.join("computer-ok").exists(), "{what}");
             match what {
                 "link" | "broken" => assert!(r.unwrap_err().contains("could not be read"), "{what}"),
-                _ => assert_eq!(r, Ok(1), "{what}"),
+                "large" => {
+                    assert_eq!(r, Ok(1));
+                    let m = read_json(&file).unwrap();
+                    assert!(m["computer"]["on"] == false && m["pad"] == large["pad"], "switched off, and nothing lost");
+                }
+                _ => assert_eq!(r, Ok(0)),
             }
         }
         assert!(fs::read_to_string(&secret).unwrap().contains("true"), "nothing is written through the link");
-        fs::write(&file, large.to_string()).unwrap();
-        stop_in(&root, None).unwrap();
-        let m = read_json(&file).unwrap();
-        assert!(m["computer"]["on"] == false && m["pad"] == large["pad"], "switched off, and nothing lost");
     }
 
     #[test]
-    fn the_stop_kills_only_a_computer_use_server_and_turns_the_switch_off() {
+    fn the_stop_turns_the_switch_off_and_counts_the_chats_that_were_on() {
         let (root, _) = chat("stop", json!({"id": "ab12", "computer": {"on": true, "apps": ["Notes"]}}));
-        // a stand-in for the server: a process whose command line names mac_mcp.py
-        let mut child = Command::new("python3").args(["-c", "import time; time.sleep(30)", "mac_mcp.py"]).spawn().unwrap();
-        fs::write(root.join("ab12/computer.pid"), child.id().to_string()).unwrap();
-        fs::write(root.join("ab12/computer-ok"), "").unwrap();
-        let alive = (0..50).any(|_| { std::thread::sleep(std::time::Duration::from_millis(20)); server_alive(child.id() as i32) });
-        assert!(alive);
         assert_eq!(stop_in(&root, None).unwrap(), 1);
-        assert!(child.wait().is_ok());
-        assert!(!root.join("ab12/computer.pid").exists() && !root.join("ab12/computer-ok").exists());
         assert_eq!(read_json(&root.join("ab12/meta.json")).unwrap()["computer"], json!({"on": false, "apps": ["Notes"]}));
-        // a pid that is not such a server is never signalled
-        let mut other = Command::new("sleep").arg("30").spawn().unwrap();
-        fs::write(root.join("ab12/computer.pid"), other.id().to_string()).unwrap();
         assert_eq!(stop_in(&root, Some("ab12")).unwrap(), 0);
-        assert!(other.try_wait().unwrap().is_none());
-        let _ = other.kill();
-        let _ = other.wait();
     }
 }

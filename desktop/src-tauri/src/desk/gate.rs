@@ -100,12 +100,12 @@ impl Session {
     }
 }
 
-// Parts of app names the agent never operates. Same list as DENY in practorum/mac_mcp.py.
+// Parts of app names the agent never operates: they run commands, change the system or hold secrets.
 const NEVER_NAMES: &[&str] = &["terminal", "iterm", "warp", "ghostty", "kitty", "alacritty", "wezterm", "system settings",
     "system preferences", "keychain", "password", "1password", "bitwarden", "lastpass", "dashlane", "keepass", "enpass",
     "securityagent", "coreautha", "loginwindow", "script editor", "automator", "practorum"];
-// Bundle ids, lower case; an entry ending in "." is a vendor prefix. The first block is DENY_IDS in practorum/mac_mcp.py with
-// every Practorum build. The second is the windows macOS opens to ask the user something: Practorum's own questions are
+// Bundle ids, lower case; an entry ending in "." is a vendor prefix. The first block is the same apps, with every
+// Practorum build. The second is the windows macOS opens to ask the user something: Practorum's own questions are
 // shown by them, so an agent must not answer them.
 const NEVER_IDS: &[&str] = &["com.apple.terminal", "com.googlecode.iterm2", "dev.warp.", "com.mitchellh.ghostty",
     "net.kovidgoyal.kitty", "org.alacritty", "io.alacritty", "com.github.wez.wezterm", "com.apple.systempreferences",

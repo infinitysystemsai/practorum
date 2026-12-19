@@ -334,7 +334,6 @@ const KEYS: &[&str] = &["enter", "tab", "space", "delete", "escape", "left", "ri
     "pagedown", "forwarddelete", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"];
 
 /// `cmd+Shift+T`, `enter+shift`: modifiers in any place, exactly one key that is a known name or one character.
-/// The aliases are those of parse_combo in practorum/mac_mcp.py.
 pub fn parse_combo(combo: &str) -> Option<Combo> {
     // only a plain space is dropped; any other white space stays in the part and makes it unknown
     let low = combo.to_lowercase().replace(' ', "");

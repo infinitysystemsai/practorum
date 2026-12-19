@@ -71,12 +71,12 @@ boundary: do not run work you do not trust with the sandbox as your only guard.
 **macOS permissions of the app.** macOS lets a program use the Accessibility and Screen Recording permission of the app
 that started it, even in the sandbox. So the programs the engine starts (agent CLIs, checks, setup commands and
 services) start without them: they cannot click or type in other apps, or read their windows, because Practorum may.
-Their own permission, if you gave it one, still counts. If that cannot be set up, the program does not start. One
-exception: the agent CLI in a chat with **computer use** on (below). Other macOS permissions (folders such as
-Documents, Full Disk Access, Automation, Local Network) probably follow the same rule, so macOS may ask for them again
-in the agent's name. Not covered yet: git, with the hooks, filters and signing programs that a trusted repo's own config
-names (the engine's commits and the app's Commit button), a worktree's cleanup command, a model source's key helper,
-the Terminal panel, a connector's test, and plugin and skill commands.
+Their own permission, if you gave it one, still counts. If that cannot be set up, the program does not start. This is
+also so in a chat with **computer use** on (below): there the app itself acts, never the agent's programs. Other macOS
+permissions (folders such as Documents, Full Disk Access, Automation, Local Network) probably follow the same rule, so
+macOS may ask for them again in the agent's name. Not covered yet: git, with the hooks, filters and signing programs
+that a trusted repo's own config names (the engine's commits and the app's Commit button), a worktree's cleanup
+command, a model source's key helper, the Terminal panel, a connector's test, and plugin and skill commands.
 
 ## Agent questions
 
@@ -151,47 +151,51 @@ planner decides and lists what it settled in `assumptions`. A waiting plan shows
 
 ## Computer use (off by default)
 
-> **Warning.** With computer use on, an agent sees your screen and clicks, types and scrolls in other apps on
-> your Mac, as you. A wrong click can send a message, delete something or buy something. Turn it on only for a task
-> that needs it, list only the apps it needs, read each request before you allow it, and stay at the Mac.
+> **Warning.** With computer use on, an agent looks at and works in other apps on your Mac, as you. A wrong click can send
+> a message, delete something or buy something, and pictures of the apps go to the AI provider of the chat. List only the
+> apps the task needs, and read each question before you allow it.
 
-The `claude` CLI (2.1.345) has a computer-use server of its own, but it is turned on from its interactive `/mcp`
-menu, asks for access in its terminal UI and only serves `claude`; it was not used (and not tried). Practorum has its
-own: `practorum/mac_mcp.py`, a stdlib MCP server with `screenshot`, `click`, `type`, `key`, `scroll` and `open_app`. It
-uses only tools macOS ships (no helper binary is built or signed): `screencapture -l` and `sips` for screenshots
-of one window (scaled to points; the reply gives the window's corner on the screen), `osascript` with JavaScript for
-Automation for the pointer, the front app, the windows on the screen with their owners' bundle identifiers, clicks
-and scrolling (CoreGraphics events), System Events for typing and keys, and `open -b` for apps. The real driver has never been run by the tests or by hand.
+The agent works **in the background**: you keep the mouse, the keyboard and the app in front. It gets a small server
+(`practorum/desk_mcp.py`) that only files requests in the chat's folder. The app (`desktop/src-tauri/src/desk`) checks
+each request, asks you, acts and answers. macOS only for now.
 
-The guards:
-- **Per chat, off by default.** The monitor button in the chat header → **Let the agent use this Mac**. Only
-  `chat_turn` adds the server, so runs, automations, side chats and session tools never get it; nor does a chat in a
-  folder you do not trust (refused when you turn it on, and again by the server), nor a read-only turn (Plan first,
-  Auto: Off). The server reads the switch before every action.
-- **An app list per chat**, and a **deny list** that wins over it: terminals (Terminal, iTerm, Warp, Ghostty, kitty,
-  Alacritty, WezTerm), System Settings, Keychain Access, Passwords and other password managers (1Password, Bitwarden,
-  LastPass, Dashlane, KeePassXC, Enpass), Script Editor, Automator, Shortcuts, the system's password and login
-  prompts, and Practorum itself (`dev.practorum.desktop`). Apps are told apart by **bundle identifier**, not by the name
-  they show: an app list entry is an app's name (resolved to its identifier) or an identifier such as
-  `com.apple.Safari`; an app without one is refused. Clicks and scrolls are judged by the window under the point,
-  typing and keys by the app in front.
-- **Screenshots show one window**: the frontmost window of an app on the list (`screencapture -l <window>`), never
-  the whole screen, so a denied or unlisted app, the menu bar or a notification is not in the image. With no
-  listed app's window on the screen, it is refused.
-- **Keys are an allowlist**: plain keys and Shift+key, cmd+c/v/x/z/shift+z/a/s/f/w/t/n/l/r, and the arrows with
-  cmd/alt/shift. Anything else with ctrl, alt or cmd, and the function keys, is refused.
-- **You approve each action** (a card in the chat: Allow, Allow for this session, Deny). "For this session" lasts
-  until you change the settings or stop it. After you answer in Practorum, the server brings the app back and checks it
-  is still the target, or refuses and asks for a new screenshot.
-- **Every action shows in the chat** as a line (done, refused or failed).
-- **Stop**: the Stop button in the bar under the chat header (this chat), ⌘. anywhere in Practorum (every chat),
-  or move the mouse (the agent stops for the rest of the turn). Stop kills the server and turns the switch off.
-- **macOS permissions**: the first time, macOS asks to let Practorum record the screen (Screen Recording), control the
-  Mac (Accessibility) and send keystrokes through System Events (Automation); the dialog in the chat says so.
-- **The limit of these guards.** In a chat with computer use on, the agent CLI and every command it runs can use
-  Practorum's Accessibility and Screen Recording permission directly, without the app list or your answer. A program
-  such a chat leaves running keeps the permission until it ends. Commands still follow the chat's access level. Give
-  Practorum these permissions only while you use this.
+- **Per chat, off by default.** The monitor button in the chat header → **Let the agent use this Mac**. Only a turn of this
+  chat that the app started can use it: no run, automation or side chat, no chat in a folder you do not trust, and no
+  read-only turn (Plan first, Auto: Off). Nothing happens while the screen is locked. The app keeps its own copy of the
+  switch and the app list, and the chat's file can only take away from it. A chat that had it on in an older version must be
+  switched off and on once.
+- **An app list per chat.** Apps are told apart by **bundle identifier**, not by the name they show. A list entry is an
+  app's name, resolved to its identifier when you save the list, or an identifier such as `com.apple.Safari`. The agent
+  sees only a window of a listed app, never the whole screen.
+- **A never list that wins over it**: terminals, System Settings, Keychain Access, Passwords and other password managers,
+  Script Editor, Automator, Shortcuts, the Installer, the windows in which macOS asks you something, and Practorum itself.
+- **The first use of each app asks you**, also for a look. A yes counts until you press Stop, change the settings or quit
+  Practorum, and only until that app quits.
+- **Risky acts ask every time**: what sends, deletes or pays, and text for a password field. The app judges this by the
+  control, its window, an open dialog and the app, and by what the agent says; the agent can only make an act more risky. An
+  act it cannot judge, such as a click on a control without a name, asks too, and you may allow those for an app at once. A
+  yes counts for exactly what the question shows: if the target changes, the app asks again. No answer within ten minutes is
+  a no. The judgement goes by words and can be wrong.
+- **Your own use of an app comes first.** While you work in the same app, the agent waits. If an act brings an app to the
+  front, your app is put back. One chat at a time works in an app.
+- **The mouse only after a yes.** Some apps ignore acts in the background. The agent may then ask for the mouse: it counts
+  for that app and that turn, starts when you have not used mouse and keyboard for 3 seconds, and moving the mouse ends the
+  agent's work in other apps for the turn.
+- **Keys are a short list**: plain keys and Shift+key, cmd+c/v/x/z/shift+z/a/s/f/w/t/n/l/r, and the arrows with
+  cmd/alt/shift. Function keys and all other shortcuts are refused.
+- **Acts and questions are noted in the chat**, with the answer; looks and refused requests are not. A secret text is left out.
+- **Stop**: the Stop button in the bar under the chat header (this chat), or ⌘. anywhere in Practorum (every chat). The
+  agent does nothing more in other apps in that turn, every yes is gone and the switch is off.
+- **macOS permissions**: Practorum needs Accessibility (to read and use controls) and Screen Recording (for pictures). It
+  does not need Automation any more. The agent's programs do not get these permissions.
+
+What stays open:
+- An agent that runs without a sandbox runs as you. It can write the app's saved copy of the switch and the list
+  (`~/.practorum/desk-confirmed.json`): that counts only after Practorum is started again, and the first use of each app
+  still asks you. It can also file requests in the folder of another chat that has computer use on and a turn running.
+- Text in an app can try to give the agent orders. It is marked as data, but only the guards above hold for sure.
+- The live tests ran in the background against a test app, Chrome and an Electron app. The mode with the real mouse was
+  not run yet.
 
 ## Run guards
 

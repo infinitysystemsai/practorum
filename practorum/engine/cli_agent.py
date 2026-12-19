@@ -958,14 +958,13 @@ def _forget(proc) -> None:
     procs.untrack(proc.pid)
 
 
-def _start(argv: list[str], *, keep_permissions: bool = False, **kw) -> subprocess.Popen:
+def _start(argv: list[str], **kw) -> subprocess.Popen:
     """Start an agent CLI in a session of its own, listed in _GROUPS and with the watcher (procs.track), which ends it
     if the engine dies first (a SIGKILL). Once the engine is stopping (cli.py `_stop`) none starts: a judge call or a
     retry after a Stop raises the interrupt the stop unwinds with."""
     if procs.stopping.is_set():
         raise KeyboardInterrupt
-    proc = procs.spawn(argv, keep_permissions=keep_permissions, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                       errors="replace", **kw)
+    proc = procs.spawn(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", **kw)
     try:
         _GROUPS.add(proc.pid)
         if procs.stopping.is_set():   # the stop signalled _GROUPS between the check above and the add
@@ -998,8 +997,8 @@ def _call(argv: list[str], cwd: str, stdin: str | None, timeout: float, env: dic
 _CODEX_APP = Path(__file__).with_name("codex_app.py")   # a chat turn through `codex app-server` (needs only the stdlib)
 WRITE_TOOLS = ("Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "PowerShell", "Task", "Agent", "Workflow",
                "CronCreate", "CronDelete", "RemoteTrigger", "ScheduleWakeup", "EnterWorktree", "ExitWorktree", "Skill")
-MAC = "practorum_mac"   # the computer-use server (practorum/mac_mcp.py): only for a chat the user turned it on for
-_MAC_SCRIPT = Path(__file__).resolve().parents[1] / "mac_mcp.py"
+MAC = "practorum_mac"   # the computer-use server (practorum/desk_mcp.py): only for a chat the user turned it on for
+_DESK_SCRIPT = Path(__file__).resolve().parents[1] / "desk_mcp.py"
 BROWSER = "practorum_browser"   # the Browser panel tools (practorum/browser_mcp.py): only while a chat's panel is open
 _BROWSER_SCRIPT = Path(__file__).resolve().parents[1] / "browser_mcp.py"
 BROWSER_READ = ("snapshot", "console", "requests", "list_tabs")   # its tools that only read; navigate, click and type act
@@ -1019,7 +1018,7 @@ class CliAgentEngine:
         self.track: dict | None = None
         self.read_dirs: list[str] = []      # folders outside the working one it reads without asking (claude)
         self.max_usd = 0.0                  # most a chat turn may spend (claude; 0: no cap)
-        self.computer: dict | None = None   # {"dir", "log"}: this chat turn may use this Mac (practorum/mac_mcp.py)
+        self.computer: dict | None = None   # {"dir"}: this chat turn may use this Mac (practorum/desk_mcp.py)
         self.browser: dict | None = None    # {"dir", "read_only"}: this chat turn may use the Browser panel (practorum/browser_mcp.py)
         self.side = False                   # a side question's turn: SIDE_TOOLS only, nothing that asks or outlives it
         self.last_message_id = ""           # the CLI's id of the last agent message streamed (claude)
@@ -1135,11 +1134,12 @@ class CliAgentEngine:
         w = self.track or {}
         return {"command": sys.executable,
                 "args": ["-I", str(_WS_SCRIPT), "--dir", str(w["dir"]), "--chats", str(w.get("chats") or "")]}
-    def _mac_server(self) -> dict:
-        c = self.computer or {}
-        return {"command": sys.executable,
-                "args": ["-I", str(_MAC_SCRIPT), "--dir", str(c["dir"]), "--log", str(c["log"]),
-                         "--timeout", str(int(self.build_timeout // 2))]}
+
+    def _desk_server(self) -> dict:
+        """The tools for the user's other apps. `timeout` (ms) is for the claude CLI: longer than the server waits for
+        the app (630 s), also when the user set a shorter MCP_TOOL_TIMEOUT."""
+        return {"command": sys.executable, "args": ["-I", str(_DESK_SCRIPT), "--dir", str((self.computer or {})["dir"])],
+                "timeout": 660_000}
 
     def _browser_server(self) -> dict:
         b = self.browser or {}
@@ -1164,7 +1164,7 @@ class CliAgentEngine:
         if self.track:
             ask[WS] = self._ws_server()
         if self.computer:
-            ask[MAC] = self._mac_server()
+            ask[MAC] = self._desk_server()
         if self.browser:
             ask[BROWSER] = self._browser_server()
         try:
@@ -1233,7 +1233,7 @@ class CliAgentEngine:
                 out += ["-c", f"{pre}.env_vars={json.dumps(names)}"]
             if name in ask:   # a question (or a start) waits longer than Codex's 60 s tool timeout, and exec mode
                 # cancels every tool call that needs an approval: these tools only ask the user or file a request
-                # the app checks (the computer-use server asks before each action itself), so pre-approve them
+                # the app checks (and asks the user about, for computer use), so pre-approve them
                 out += ["-c", f"{pre}.tool_timeout_sec={int(self.build_timeout)}",
                         "-c", f'{pre}.default_tools_approval_mode="approve"']
         if env:
@@ -1428,7 +1428,7 @@ class CliAgentEngine:
         argv = one_settings(argv)
         # its own session: a stop reaches all it started; one byte that is not UTF-8 must not end the reader
         proc = _start(argv, cwd=str(cwd or "."), env={**(base or os.environ), **env} if env else base,
-                      stdin=subprocess.PIPE if stdin_data is not None else None, keep_permissions=bool(self.computer))
+                      stdin=subprocess.PIPE if stdin_data is not None else None)
         lines: queue.Queue = queue.Queue()
         err_tail = [""]
 
@@ -1649,7 +1649,7 @@ class CliAgentEngine:
                 argv += ["--allowedTools=" + ",".join([f"mcp__{ASK}__ask_user"]
                                                       + ([f"mcp__{ASK}__propose_automation"] if self.ask.get("propose") else [])
                                                       + ([f"mcp__{WS}__{t}" for t in WS_TOOLS] if self.track else []))]
-                if self.computer:   # its server asks the user before each action itself
+                if self.computer:   # the app asks the user itself
                     argv += [f"--allowedTools=mcp__{MAC}"]
                 level = chat_level(autonomy, spec, untrusted)   # the level chat_argv ran it at
                 if self.browser:   # reading never asks; below High its actions ask the user first, like any other tool

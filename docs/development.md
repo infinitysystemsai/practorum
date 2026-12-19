@@ -24,7 +24,7 @@ Tests and the code layout.
       sandbox.py      confine a command's file writes (sandbox-exec, bwrap)
       ask_mcp.py      MCP server: the agent asks the user, the app answers
       track_mcp.py  MCP server: a track lead agent's tools (start work through the app, tasks, logbook)
-      mac_mcp.py      MCP server: computer use for a chat that turned it on (guards, approvals, macOS tools)
+      desk_mcp.py     MCP server: computer use for a chat that turned it on (files requests; the app, desktop/src-tauri/src/desk, decides and acts)
       wiki.py         docs for a repo from one read-only agent call, kept outside the repo
       github.py       pull request for a run, through your own `gh`
       review.py       a pull request walkthrough: one read-only reviewer call

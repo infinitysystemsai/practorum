@@ -604,7 +604,7 @@ def handle(asker: Asker, msg: dict) -> dict:
 
 
 def serve(asker: Asker, inp=None, out=None, handler=None) -> None:
-    """Answer JSON-RPC requests line by line; `handler` replaces this server's tools (the computer-use server)."""
+    """Answer JSON-RPC requests line by line; `handler` replaces this server's tools (practorum/desk_mcp.py)."""
     inp, out = inp or sys.stdin, out or sys.stdout
     handler = handler or (lambda msg: handle(asker, msg))
     lock = threading.Lock()

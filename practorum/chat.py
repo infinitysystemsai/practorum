@@ -403,7 +403,7 @@ def _point_track(store: ChatStore, meta: dict, engine) -> None:
 
 
 def computer_allowed(meta: dict, spec: bool = False, autonomy: str = "high") -> bool:
-    """Computer use (practorum/mac_mcp.py) only where the user turned it on for this chat, never in an untrusted folder,
+    """Computer use (practorum/desk_mcp.py) only where the user turned it on for this chat, never in an untrusted folder,
     and never in a read-only turn (spec mode, autonomy Off)."""
     c = meta.get("computer") if isinstance(meta.get("computer"), dict) else {}
     return bool(c.get("on")) and not meta.get("untrusted") and not spec and autonomy != "off"
@@ -417,10 +417,11 @@ def _point_computer(store: ChatStore, cid: str, engine, spec: bool, autonomy: st
     if not computer_allowed(meta, spec, autonomy):
         engine.computer = None
         return ""
-    engine.computer = {"dir": str(store._dir(cid)), "log": str(store._dir(cid) / "messages.jsonl")}
+    engine.computer = {"dir": str(store._dir(cid))}
     apps = ", ".join(meta["computer"].get("apps") or []) or "none yet"
-    return ("\n\n(You may use the practorum_mac tools to see and operate these apps on the user's Mac: " + apps
-            + ". The user approves each action, and some apps are never allowed.)")
+    return ("\n\n(You may use the practorum_mac tools to see and work in these apps on the user's Mac: " + apps
+            + ". You work in the background, so the user keeps the mouse and the app in front. Practorum asks the user at "
+            "the first use of each app and before each risky act, and some apps are never allowed.)")
 
 
 def _point_browser(store: ChatStore, cid: str, engine, spec: bool, autonomy: str) -> str:

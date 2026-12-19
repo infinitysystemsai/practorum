@@ -9,10 +9,10 @@ import { t } from "@/lib/i18n"
 import { invoke, type Computer } from "@/lib/tauri"
 import { toastError, errorText } from "@/lib/errors"
 
-// what practorum/mac_mcp.py never operates, in words (the list there decides)
+// what an agent never operates, in words (the list in desktop/src-tauri/src/desk/gate.rs decides)
 const NEVER = "Terminal and other terminals, System Settings, Keychain Access, password managers, Script Editor, Automator and Practorum itself"
 
-/** Stop computer use in every chat: kills each server and turns the switch off. */
+/** Stop computer use in this chat, or in every chat: its agent does nothing more in other apps, and the switch is off. */
 export async function stopComputer(id?: string) {
   try { const n = await invoke<number>("stop_computer", { id: id ?? null }); toast(n ? t("Stopped: the agent no longer uses this Mac") : t("Computer use was not running")) }
   catch (e) { toast.error(t("Could not stop computer use: {error}", { error: errorText(e) })) }

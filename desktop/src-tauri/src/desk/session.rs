@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::driver::{parse_combo, private_use, Act, AppId, Combo, Control, Dir, Driver, Effect, Fail, Outcome, Target};
-use super::gate::{access, decide, Now, Session as Gate, Verdict};
+use super::gate::{access, decide, never, Now, Session as Gate, Verdict};
 use super::risk::{invisible, line_break, returns, risk, Risk};
 
 #[cfg(test)]
@@ -199,7 +199,7 @@ pub fn parse(tool: &str, args: &Value) -> Result<Call, String> {
     Ok(Call::Act(name, act, effect))
 }
 
-/// The same short list as key_allowed in practorum/mac_mcp.py.
+/// The only keys an agent may press.
 fn key_allowed(c: &Combo) -> bool {
     let k = c.key.as_str();
     if k.len() > 1 && k.starts_with('f') && k[1..].bytes().all(|b| b.is_ascii_digit()) {
@@ -843,12 +843,13 @@ impl Desk {
                 out.push(format!("macOS does not allow Practorum {what}. Ask the user to allow it in System Settings."));
             }
         }
-        let may: Vec<String> = known.apps.iter().filter(|a| !a.1.is_empty()).map(|a| quoted(&a.0)).collect();
+        let (never, may): (Vec<_>, Vec<_>) = known.apps.iter().filter(|a| !a.1.is_empty()).map(|a| (quoted(&a.0), never(&a.0, &a.1))).partition(|a| a.1);
+        out.extend(never.iter().map(|a| format!("{} is never used by an agent.", a.0)));
         if out.is_empty() {
             out.push("Nothing is missing.".into());
         }
         if !may.is_empty() {
-            out.push(format!("Apps on the list: {}.", may.join(", ")));
+            out.push(format!("Apps on the list: {}.", may.iter().map(|a| a.0.as_str()).collect::<Vec<_>>().join(", ")));
         }
         yes(out.join("\n"))
     }
@@ -959,7 +960,9 @@ impl Desk {
         let now = self.world.now();
         let since = job.waits.get_or_insert((now, target)).0;
         if now.saturating_sub(since) >= WAIT_MAX {
-            return Err(no(format!("The user uses {} now. Try again later.", quoted(&app.name))));
+            let hands = self.lock().mine(job)?.gate.in_front_mode(app);
+            let what = if hands { "is still using the mouse or keyboard".into() } else { format!("uses {} now", quoted(&app.name)) };
+            return Err(no(format!("The user {what}. Try again later.")));
         }
         if self.lock().mine(job)?.waits.replace(app.clone()).is_none() {
             self.world.changed();

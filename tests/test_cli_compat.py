@@ -18,7 +18,7 @@ from practorum.engine import cli_agent as ca, codex_app
 
 PKG = Path(ca.__file__).resolve().parents[1]
 SOURCES = [PKG / "engine" / "cli_agent.py", PKG / "providers.py"]   # where argv for claude and codex is built
-MCP_SCRIPTS = [PKG / n for n in ("ask_mcp.py", "track_mcp.py", "mac_mcp.py", "browser_mcp.py")]
+MCP_SCRIPTS = [PKG / n for n in ("ask_mcp.py", "track_mcp.py", "desk_mcp.py", "browser_mcp.py")]
 
 # added inline by CliAgentEngine (connectors, permission rules, chat limits) or by a model source (providers.cli_config)
 CLAUDE_INLINE = {"--mcp-config", "--allowedTools", "--disallowedTools", "--tools", "--permission-prompt-tool",

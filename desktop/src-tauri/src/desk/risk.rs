@@ -181,8 +181,7 @@ fn risky_text(text: &str) -> bool {
         })
 }
 
-// Bundle identifiers of browsers, mail apps and messengers, where Return may send what was typed. Keep in step with SENDS in
-// practorum/mac_mcp.py (the browsers are its first eight entries).
+// Bundle identifiers of browsers, mail apps and messengers, where Return may send what was typed.
 const BROWSERS: &[&str] = &[
     "com.apple.safari", "com.google.chrome", "org.mozilla.firefox", "company.thebrowser.", "com.microsoft.edgemac",
     "com.brave.browser", "com.operasoftware.", "com.vivaldi.",

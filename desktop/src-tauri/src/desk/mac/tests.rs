@@ -148,6 +148,17 @@ fn an_element_made_anew_is_the_one_it_replaces() {
 }
 
 #[test]
+fn a_click_is_a_point_of_the_window_that_was_seen() {
+    let win = [700.0, 300.0, 400.0, 200.0];   // its place on the screen does not count
+    for (x, y) in [(0.0, 0.0), (399.9, 199.9)] {
+        assert!(in_picture(win, x, y), "{x} {y}");
+    }
+    for (x, y) in [(400.0, 5.0), (5.0, 200.0), (-1.0, 5.0), (5000.0, 5.0), (f64::NAN, 5.0)] {
+        assert!(!in_picture(win, x, y), "{x} {y}");
+    }
+}
+
+#[test]
 fn a_press_with_the_pointer_lands_only_on_what_was_judged() {
     let c = |n: &str| Control { id: "1".into(), role: "AXStaticText".into(), name: n.into(), secure: false, can_press: false, frame: [0.0; 4] };
     let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();

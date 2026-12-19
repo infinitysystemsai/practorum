@@ -63,6 +63,11 @@ fn lands(name: &str, under: &[Control], way: &[String]) -> bool {
     way.iter().all(|n| !n.chars().any(char::is_alphanumeric) || n == name || under.iter().any(|u| u.name == *n))
 }
 
+/// A click is a point of the window, never one beside it.
+fn in_picture(window: Frame, x: f64, y: f64) -> bool {
+    (0.0..window[2]).contains(&x) && (0.0..window[3]).contains(&y)
+}
+
 fn same_process(started: u64, now: Option<u64>) -> bool {
     now == Some(started)
 }
@@ -624,7 +629,7 @@ impl MacDriver {
                 if then.el != w.el || (then.frame[2] - w.frame[2]).abs() > 1.0 || (then.frame[3] - w.frame[3]).abs() > 1.0 {
                     return Err(Fail::LookAgain);
                 }
-                if !(0.0..w.frame[2]).contains(x) || !(0.0..w.frame[3]).contains(y) {
+                if !in_picture(w.frame, *x, *y) {
                     return Err(Fail::Other("that point is outside the picture".into()));
                 }
                 match hit(o, &w.el, w.frame[0] + x, w.frame[1] + y, clock)? {
