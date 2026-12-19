@@ -464,6 +464,35 @@ class PlantedAnswerTest(MergeCase):
             if f.exists():
                 self.assertIsNone(runner._answer(self.repo, f, "c1")[0], name)
 
+    def planted(self, root) -> Path:
+        f = Path(root) / "run-x" / "merge" / "f1.json"
+        f.parent.mkdir(parents=True)
+        f.write_text(json.dumps({"ok": True, "note": "", "commit": "c1"}))
+        return f
+
+    def test_an_answer_out_of_a_submodule_does_not_count(self):
+        for n, at in enumerate(("run-x/merge", "run-x")):   # a submodule is one entry in the list of tracked files
+            f = self.planted(self.repo / f"runs{n}")
+            self.assertTrue(runner._answer(self.repo, f, "c1")[0]["ok"])
+            _git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},runs{n}/{at}")
+            self.assertIsNone(runner._answer(self.repo, f, "c1")[0], at)
+
+    def test_an_answer_behind_a_link_made_during_the_run_does_not_count(self):
+        self.planted(self.repo.parent / "outside")
+        (self.repo / "runs").symlink_to(self.repo.parent / "outside")
+        self.assertIsNone(runner._answer(self.repo, self.repo / "runs" / "run-x" / "merge" / "f1.json", "c1")[0])
+
+    def test_an_answer_that_another_checkout_tracks_does_not_count(self):
+        other = self.repo.parent / "other"
+        other.mkdir()
+        _init_repo(other)
+        f = self.planted(other / "runs")
+        self.assertTrue(runner._answer(self.repo, f, "c1")[0]["ok"])
+        _git(other, "add", "-f", "runs/run-x/merge/f1.json")
+        self.assertIsNone(runner._answer(self.repo, f, "c1")[0])
+        g = self.planted(self.repo.parent / "none")   # in no repo at all
+        self.assertTrue(runner._answer(self.repo, g, "c1")[0]["ok"])
+
     def test_a_run_folder_behind_a_link_of_the_repo_is_refused(self):
         outside = self.repo.parent / "outside"
         outside.mkdir()

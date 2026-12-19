@@ -183,7 +183,7 @@ def _answer(repo: Path, file: Path, commit: str) -> tuple[dict | None, str]:
         return None, ""
     except (OSError, ValueError):
         got = None
-    if file.is_symlink() or file.parent.is_symlink():   # it may lead to where a sandboxed command can write
+    if file.is_symlink() or file.parent.is_symlink() or _behind_link(repo, file):   # it may lead to where a sandboxed command can write
         return None, "it is behind a link"
     if _tracked(repo, file):   # a merge or a pull brought it: anybody who can commit could have written it
         return None, "git tracks the file, so a commit brought it and not you (take .practorum out of git)"
@@ -201,14 +201,21 @@ def _folded(path) -> str:
 
 
 def _tracked(repo: Path, file: Path) -> bool:
-    """Does `repo` track `file`? Yes when git cannot say. Never asked from the file's own folder: a commit can bring
-    another repo there, which would answer."""
-    top = gitutil.run(repo, "rev-parse", "--show-toplevel")
-    listed = gitutil.run(repo, "ls-files", "-z", "--full-name", "--", ":/", errors="replace")
-    if top.returncode != 0 or listed.returncode != 0:
-        return True
-    real, root = _folded(os.path.realpath(file)), _folded(os.path.realpath(top.stdout.rstrip("\n"))) + "/"
-    return real.startswith(root) and real.removeprefix(root) in map(_folded, listed.stdout.split("\0"))
+    """Does `repo`, or the one the run folder is in, track `file` or a folder around it (a submodule)? Yes when git cannot
+    say. Never asked from inside the run folder: a commit can bring another repo there, which would answer."""
+    real = _folded(os.path.realpath(file))
+    for at in (repo, file.parent.parent.parent):
+        git = lambda *args: gitutil.run(at, "-c", "safe.bareRepository=explicit", *args, errors="replace", env={"LC_ALL": "C"})
+        top, listed = git("rev-parse", "--show-toplevel"), git("ls-files", "-z", "--full-name", "--", ":/")
+        if at != repo and "not a git repository" in top.stderr:
+            continue   # a run folder outside every repo
+        if top.returncode != 0 or listed.returncode != 0:
+            return True
+        root = _folded(os.path.realpath(top.stdout.rstrip("\n"))) + "/"
+        rel = Path(real.removeprefix(root)) if real.startswith(root) else None
+        if rel and {str(rel), *map(str, rel.parents)} & set(map(_folded, listed.stdout.split("\0"))):
+            return True
+    return False
 
 
 def _behind_link(repo: Path, root: Path) -> bool:
