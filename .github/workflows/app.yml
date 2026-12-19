@@ -71,6 +71,16 @@ jobs:
           $env:APP = "$env:LOCALAPPDATA\Practorum\practorum.exe"
           node desktop/tests/app-e2e.mjs
 
+      # shortcut: not yet blocking; some tests start Unix tools (sh, ps) as stand-ins. Read its list before a release.
+      - name: Core tests, with WSL
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        working-directory: desktop/src-tauri
+        env:
+          WSL_UTF8: 1
+        run: cargo test --lib
+
       - if: always()
         uses: actions/upload-artifact@v4
         with:
