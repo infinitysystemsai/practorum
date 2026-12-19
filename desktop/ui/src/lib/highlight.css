@@ -1,0 +1,10 @@
+/* Syntax colors from the theme's text colors, so they keep their contrast in both themes. */
+.hljs-keyword, .hljs-selector-tag, .hljs-meta .hljs-keyword, .hljs-doctag { color: var(--chart-4); }
+.hljs-string, .hljs-regexp, .hljs-addition, .hljs-selector-attr, .hljs-template-tag { color: var(--brand); }
+.hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet, .hljs-variable.language_ { color: var(--warning); }
+.hljs-title, .hljs-section, .hljs-name, .hljs-selector-id, .hljs-selector-class, .hljs-type, .hljs-built_in { color: var(--info); }
+.hljs-comment, .hljs-quote, .hljs-meta { color: var(--muted-foreground); font-style: italic; }
+.hljs-attr, .hljs-attribute, .hljs-property { color: var(--warning); }
+.hljs-deletion { color: var(--destructive); }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 600; }

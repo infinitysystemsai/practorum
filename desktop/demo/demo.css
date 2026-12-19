@@ -1,0 +1,9 @@
+/* The demo shows one run: the sidebar is there for the look but does nothing, the window's tools are hidden, and of
+   the plan's choices only Approve is left. A finished run can be reviewed in its Changes tab; pushing it and opening
+   a PR is not part of the demo. */
+#sidebar { pointer-events: none; user-select: none; }
+main header button, [aria-label="More actions"], #approve-yes ~ button, .comment-feature,
+#review-run, div:has(> #open-pr) { display: none !important; }
+/* the app's window has its traffic lights there; the demo is a page, so they are drawn */
+body::before { content: ""; position: fixed; left: 14px; top: 17px; width: 12px; height: 12px; border-radius: 50%; z-index: 50; pointer-events: none;
+  background: #ff5f57; box-shadow: 20px 0 #febc2e, 40px 0 #28c840; }

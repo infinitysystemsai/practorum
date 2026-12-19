@@ -1,0 +1,60 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Practorum",
+  "version": "0.2.0",
+  "identifier": "dev.practorum.desktop",
+  "build": {
+    "frontendDist": "../ui/dist",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": "npm --prefix ui run dev",
+    "beforeBuildCommand": "npm --prefix ui run build && node scripts/notices.mjs"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "macOSPrivateApi": true,
+    "windows": [
+      {
+        "title": "Practorum",
+        "width": 1120,
+        "height": 760,
+        "minWidth": 720,
+        "minHeight": 520,
+        "transparent": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 16, "y": 26 }
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src http://127.0.0.1:*; connect-src 'self' ipc: http://ipc.localhost; frame-src http://localhost:* http://127.0.0.1:*"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "../../practorum/*.py": "engine/practorum/",
+      "../../practorum/*.json": "engine/practorum/",
+      "../../practorum/engine/*.py": "engine/practorum/engine/",
+      "../../practorum/starter_skills/advisory-remediation/SKILL.md": "engine/practorum/starter_skills/advisory-remediation/SKILL.md",
+      "../../practorum/starter_skills/fault-line/SKILL.md": "engine/practorum/starter_skills/fault-line/SKILL.md",
+      "../../practorum/starter_skills/document-files/SKILL.md": "engine/practorum/starter_skills/document-files/SKILL.md",
+      "../../practorum/starter_skills/autoresearch/SKILL.md": "engine/practorum/starter_skills/autoresearch/SKILL.md"
+    },
+    "macOS": {
+      "signingIdentity": "-",
+      "entitlements": "Entitlements.plist"
+    },
+    "copyright": "Copyright 2026 Infinity Systems LLC"
+  },
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": ["practorum"] } }
+  }
+}

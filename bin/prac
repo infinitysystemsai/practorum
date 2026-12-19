@@ -1,0 +1,5 @@
+#!/bin/sh
+# `prac`: the Practorum command line (same as `python3 -m practorum.cli`). Link it into your PATH, e.g.
+#   ln -s "$PWD/bin/prac" /usr/local/bin/prac
+here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m practorum.cli "$@"

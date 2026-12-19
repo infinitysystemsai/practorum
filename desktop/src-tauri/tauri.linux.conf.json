@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "title": "Practorum",
+        "width": 1120,
+        "height": 760,
+        "minWidth": 720,
+        "minHeight": 520
+      }
+    ]
+  },
+  "bundle": {
+    "targets": ["deb", "rpm", "appimage"],
+    "linux": {
+      "deb": {
+        "depends": ["bubblewrap", "libsecret-tools"],
+        "recommends": ["lsof", "libnotify-bin"],
+        "files": { "/etc/apparmor.d/practorum-bwrap": "linux/practorum-bwrap.apparmor" },
+        "postInstallScript": "linux/postinst.sh",
+        "preRemoveScript": "linux/prerm.sh"
+      },
+      "rpm": {
+        "depends": ["bubblewrap", "libsecret"],
+        "recommends": ["lsof", "libnotify"]
+      }
+    }
+  }
+}

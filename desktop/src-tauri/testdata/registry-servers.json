@@ -1,0 +1,194 @@
+{
+ "servers": [
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "com.0xpi.sdsentry/sds-lookup",
+    "description": "SDS lookup, GHS pictograms, HazCom dates; customers: list my chemicals, sheets due, PPE, hazards.",
+    "title": "SDSentry: Safety Data Sheet Lookup, GHS Pictograms & HazCom",
+    "version": "1.3.1",
+    "websiteUrl": "https://sdsentry.0xpi.com",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://sdsentry.0xpi.com/mcp-sds",
+      "headers": [
+       {
+        "description": "Optional: Bearer <SDSentry access token> for the signed-in binder tools (list_my_chemicals, sheets_due_for_review, ppe_for_chemical, hazards_for_chemical). Public tools need none.",
+        "isSecret": true,
+        "name": "Authorization"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-04T02:09:19.680231Z",
+     "publishedAt": "2026-11-04T02:09:19.680231Z",
+     "updatedAt": "2026-11-04T02:09:19.680231Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "com.lihaila/dissentry",
+    "description": "Multi-model AI fact-checker (Community Notes for AI) and second opinion across LLM families.",
+    "title": "Dissentry",
+    "repository": {
+     "url": "https://github.com/Lihaila/dissentry",
+     "source": "github"
+    },
+    "version": "0.10.7",
+    "websiteUrl": "https://dissentry.lihaila.com/mcp",
+    "icons": [
+     {
+      "src": "https://dissentry.lihaila.com/icon-192.png",
+      "mimeType": "image/png",
+      "sizes": [
+       "192x192"
+      ]
+     }
+    ],
+    "packages": [
+     {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "dissentry",
+      "version": "0.10.7",
+      "runtimeHint": "npx",
+      "transport": {
+       "type": "stdio"
+      },
+      "packageArguments": [
+       {
+        "isRequired": true,
+        "type": "positional",
+        "value": "mcp"
+       }
+      ],
+      "environmentVariables": [
+       {
+        "description": "Optional OpenRouter API key (not needed if models are already configured via npx dissentry in ~/.dissentry/data.json).",
+        "isSecret": true,
+        "name": "OPENROUTER_API_KEY"
+       }
+      ]
+     }
+    ],
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://dissentry.lihaila.com/v1/mcp"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-23T13:55:02.133286Z",
+     "publishedAt": "2026-11-23T13:55:02.133286Z",
+     "updatedAt": "2026-11-23T13:55:02.133286Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "com.mcparmory/sentry",
+    "description": "Track errors, manage performance alerts, and configure dashboards and monitors",
+    "repository": {
+     "url": "https://github.com/mcparmory/registry",
+     "source": "github"
+    },
+    "version": "1.0.2",
+    "packages": [
+     {
+      "registryType": "pypi",
+      "identifier": "mcparmory-sentry",
+      "version": "1.0.2",
+      "runtimeHint": "uvx",
+      "transport": {
+       "type": "stdio"
+      }
+     },
+     {
+      "registryType": "oci",
+      "identifier": "ghcr.io/mcparmory/sentry:1.0.2",
+      "runtimeHint": "docker",
+      "transport": {
+       "type": "stdio"
+      }
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-05-12T12:49:09.609234Z",
+     "publishedAt": "2026-05-12T12:49:09.609234Z",
+     "updatedAt": "2026-05-12T12:49:09.609234Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "com.regsentry/tracking-inspector",
+    "description": "Inspect authorized website tracking, compare consent observations, and get remediation guidance.",
+    "title": "RegSentry Website Tracking Inspector",
+    "version": "2.0.0",
+    "websiteUrl": "https://regsentry.com/agents",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://regsentry.com/mcp"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-10-29T18:14:43.782909Z",
+     "publishedAt": "2026-10-29T18:14:43.782909Z",
+     "updatedAt": "2026-10-29T18:14:43.782909Z",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "com.srofia/sentryfi",
+    "description": "SentryFi Wi-Fi safety app (App Store, Google Play): who is on my Wi-Fi, public Wi-Fi risk.",
+    "title": "SentryFi - Wi-Fi Safety",
+    "version": "1.0.0",
+    "websiteUrl": "https://srofia.com/sentryfi",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://sentryfi.mcp.srofia.com/mcp"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "statusChangedAt": "2026-11-09T21:08:02.725446Z",
+     "publishedAt": "2026-11-09T21:08:02.725446Z",
+     "updatedAt": "2026-11-09T21:08:02.725446Z",
+     "isLatest": true
+    }
+   }
+  }
+ ],
+ "metadata": {
+  "nextCursor": "com.srofia/sentryfi:1.0.0",
+  "count": 5
+ }
+}

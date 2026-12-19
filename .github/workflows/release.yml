@@ -1,0 +1,118 @@
+name: release
+
+# Builds the macOS app and puts it on a draft GitHub release.
+# Signing, notarization and updates turn on by themselves when their secrets exist (see docs/release.md).
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write   # create the draft release and upload to it
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            desktop/ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Install
+        run: npm ci --prefix desktop && npm ci --prefix desktop/ui
+
+      # An empty variable still counts as set for the bundler (it would try to sign with an empty
+      # certificate), so only the secrets that exist are passed on.
+      - name: Signing, notarization and updater settings
+        env:
+          S_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          S_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          S_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          S_APPLE_ID: ${{ secrets.APPLE_ID }}
+          S_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          S_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          S_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          S_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          S_APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          S_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          S_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          UPDATER_PUBKEY: ${{ vars.UPDATER_PUBKEY }}
+          # releases go to this repo unless RELEASES_REPO names another one (which then needs RELEASES_TOKEN)
+          REPO: ${{ vars.RELEASES_REPO || github.repository }}
+        run: |
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD \
+                   APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+            val=$(printenv "S_$v" || true)
+            if [ -n "$val" ]; then
+              { echo "$v<<__END_OF_VALUE__"; echo "$val"; echo "__END_OF_VALUE__"; } >> "$GITHUB_ENV"
+            fi
+          done
+          if [ -n "$S_APPLE_API_PRIVATE_KEY" ]; then
+            printf '%s\n' "$S_APPLE_API_PRIVATE_KEY" > "$RUNNER_TEMP/AuthKey.p8"
+            echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
+          fi
+          if [ -n "${{ vars.RELEASES_REPO }}" ]; then
+            { echo "REL_OWNER=${REPO%%/*}"; echo "REL_REPO=${REPO#*/}"; echo "REL_COMMITISH=main"; } >> "$GITHUB_ENV"
+            echo "Releases go to $REPO."
+          fi
+          if [ -n "$S_APPLE_CERTIFICATE" ]; then echo "Signing with the Developer ID certificate."; else echo "No certificate: ad-hoc signature, not notarized."; fi
+          # updates: the public key turns the updater on in the app; the private key signs the update
+          if [ -n "$UPDATER_PUBKEY" ]; then
+            jq -n --arg key "$UPDATER_PUBKEY" --arg url "https://github.com/$REPO/releases/latest/download/latest.json" \
+              '{bundle: {createUpdaterArtifacts: true}, plugins: {updater: {pubkey: $key, endpoints: [$url], requireSignedVersion: true}}}' \
+              > "$RUNNER_TEMP/updater.json"
+            echo "TAURI_ARGS=--config $RUNNER_TEMP/updater.json" >> "$GITHUB_ENV"
+            echo "Updater on."
+          else
+            echo "No UPDATER_PUBKEY variable: built without updates."
+          fi
+
+      # The app ships its own Python (fetch-python.sh, run again by the build through tauri.python.conf.json, which then
+      # finds it ready). The bundler signs only the app's own binary, so with a certificate every binary of that Python
+      # is signed here first (hardened runtime, timestamp), or notarization refuses the app. The certificate goes in a
+      # keychain of its own that is deleted before the bundler imports it again.
+      - name: Bundled Python
+        run: |
+          if [ -n "${APPLE_CERTIFICATE:-}" ] && [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            kc="$RUNNER_TEMP/python-sign.keychain-db"
+            pw=$(openssl rand -hex 16)
+            security create-keychain -p "$pw" "$kc"
+            security set-keychain-settings -lut 3600 "$kc"
+            security unlock-keychain -p "$pw" "$kc"
+            printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/python-sign.p12"
+            security import "$RUNNER_TEMP/python-sign.p12" -k "$kc" -P "${APPLE_CERTIFICATE_PASSWORD:-}" -T /usr/bin/codesign
+            rm -f "$RUNNER_TEMP/python-sign.p12"
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$pw" "$kc" >/dev/null
+            security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+            desktop/scripts/fetch-python.sh
+            security delete-keychain "$kc"
+          else
+            desktop/scripts/fetch-python.sh
+          fi
+
+      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        env:
+          # another repo needs a token that can write to it (RELEASES_TOKEN); this repo's own token cannot
+          GITHUB_TOKEN: ${{ vars.RELEASES_REPO && secrets.RELEASES_TOKEN || secrets.GITHUB_TOKEN }}
+        with:
+          owner: ${{ env.REL_OWNER }}
+          repo: ${{ env.REL_REPO }}
+          releaseCommitish: ${{ env.REL_COMMITISH }}
+          projectPath: desktop
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
+          releaseName: Practorum __VERSION__
+          releaseBody: Download the .dmg, open it and drag Practorum to Applications.
+          releaseDraft: true
+          args: --config ${{ github.workspace }}/desktop/src-tauri/tauri.python.conf.json ${{ env.TAURI_ARGS }}

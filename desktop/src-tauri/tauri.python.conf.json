@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeBuildCommand": "sh scripts/fetch-python.sh && npm --prefix ui run build && node scripts/notices.mjs"
+  },
+  "bundle": {
+    "resources": {
+      "python/": "python/"
+    }
+  }
+}

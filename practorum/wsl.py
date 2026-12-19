@@ -1,0 +1,76 @@
+"""Windows: the app starts the engine inside WSL 2 as `python3 -m practorum.wsl <module> <args...>`
+(desktop/src-tauri/src/wsl.rs), so builds run on Linux with the bubblewrap sandbox.
+
+Before the module runs: each argument that is a Windows path (C:\\x, \\\\wsl.localhost\\Ubuntu\\x, or one after
+`--name=`) becomes its WSL path; the engine leads its own process group and writes its pid where PRACTORUM_WSL_PID
+says (the app stops it by signalling that group, as it does on macOS and Linux); and PATH becomes the login shell's,
+so agent CLIs installed through the user's shell profile are found.
+"""
+from __future__ import annotations
+
+import contextlib
+import os
+import pwd
+import re
+import runpy
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+_DRIVE = re.compile(r"([A-Za-z]):[\\/](.*)", re.S)
+_WSL_SHARE = re.compile(r"\\\\wsl(?:\$|\.localhost)\\[^\\]+(\\.*)?", re.I | re.S)
+_OPTION = re.compile(r"(--[\w-]+=)(.*)", re.S)
+LOGIN_WAIT = 4   # seconds a login shell gets to print its PATH, as the app gives one on macOS and Linux
+
+
+def to_wsl(arg: str) -> str:
+    """The WSL path of a Windows path, as `wslpath -a` gives it (desktop/src-tauri/src/wsl.rs `to_wsl` is the same);
+    any other text as it is.
+    shortcut: assumes the default mount root (/mnt); read /etc/wsl.conf if someone changes automount.root."""
+    if m := _OPTION.fullmatch(arg):
+        return m.group(1) + to_wsl(m.group(2))
+    if arg.startswith("\\\\?\\"):   # the long-path prefix a canonical Windows path carries
+        arg = "\\\\" + arg[8:] if arg[4:8].upper() == "UNC\\" else arg[4:]
+    if m := _DRIVE.fullmatch(arg):
+        return f"/mnt/{m.group(1).lower()}/" + m.group(2).replace("\\", "/")
+    if m := _WSL_SHARE.fullmatch(arg):
+        return (m.group(1) or "\\").replace("\\", "/")
+    return arg
+
+
+def _login_path() -> str | None:
+    """The PATH the user's login shell sets up (its profile adds ~/.local/bin, nvm and the like), or None."""
+    try:
+        shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
+        p = subprocess.Popen([shell, "-ilc", 'printf "__FP__%s__FP__" "$PATH"'], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    except (OSError, KeyError):
+        return None
+    try:
+        out, _ = p.communicate(timeout=LOGIN_WAIT)
+    except subprocess.TimeoutExpired:   # a profile that hangs: end it with all it started
+        with contextlib.suppress(OSError):
+            os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        return None
+    m = re.search(r"__FP__(.*?)__FP__", out, re.S)
+    return m.group(1) if m and m.group(1) else None
+
+
+def main(argv: list[str]) -> None:
+    if not argv or not argv[0].startswith("practorum."):
+        sys.exit("usage: python3 -m practorum.wsl practorum.<module> [args...]")
+    module, args = argv[0], [to_wsl(a) for a in argv[1:]]
+    with contextlib.suppress(OSError):   # already a group (and session) leader: nothing to do
+        os.setpgid(0, 0)
+    if pid_file := os.environ.pop("PRACTORUM_WSL_PID", ""):
+        Path(pid_file).write_text(str(os.getpid()))
+    if path := _login_path():
+        os.environ["PATH"] = path
+    sys.argv = [module, *args]
+    runpy.run_module(module, run_name="__main__", alter_sys=True)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

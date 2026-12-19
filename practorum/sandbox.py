@@ -1,0 +1,495 @@
+"""Sandbox: let a command write only in its worktree, the temp folders and the tool caches.
+
+Reads and running programs stay allowed; file writes are confined. The network stays open unless the user's
+sandbox settings (`<state>/sandbox.json`) set it to "limited": then only that proxy's port and the ports of the run's
+services on localhost are reachable (no name lookups), and through a small CONNECT proxy in this process the model host
+and the user's hosts (macOS only; Linux refuses a limited build). macOS uses
+`sandbox-exec` with a profile, Linux uses `bwrap` (the whole tree read-only, the roots bound writable).
+Elsewhere, or when neither tool is there, `kind()` is "" and `wrap` leaves the command as it is.
+
+What may be written besides the roots a caller gives (see docs/safety.md, Sandbox):
+  temp folders  $TMPDIR, /tmp, /private/tmp, /private/var/folders; and /dev (/dev/null, ttys)
+  tool caches   ~/.cache, ~/Library/Caches, ~/.npm, ~/.cargo/registry, ~/.cargo/git
+  sign-in       ~/Library/Keychains/login.keychain-db (macOS) or ~/.claude/.credentials.json (Linux), for the agent
+                CLI only (`signin`): the claude CLI saves a refreshed sign-in there. Every other sandboxed command
+                (checks, setup commands, services) may not read ~/Library/Keychains or run /usr/bin/security, which
+                reads any item that tool saved; nor may the agent CLI when the user saved a long-lived sign-in token,
+                which it then gets in its environment.
+A QA pass's recording and its browser's socket (`qa_root()`) are closed to every command but that pass's own, even
+where the state folder is under a temp folder.
+~/.claude and ~/.claude.json are left out on purpose: the CLI runs without saving to them, and the settings
+and hooks there run unsandboxed later.
+"""
+from __future__ import annotations
+import functools
+import json
+import os
+import re
+import select
+import socket
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+
+
+def kind() -> str:
+    """The sandbox this machine has: "sandbox-exec", "bwrap" or "" (none, or a bwrap that cannot make its namespace)."""
+    if sys.platform == "darwin" and os.access(SANDBOX_EXEC, os.X_OK):
+        return "sandbox-exec"
+    if sys.platform.startswith("linux") and bwrap_works():
+        return "bwrap"
+    return ""
+
+
+def wsl() -> bool:
+    """Whether this Linux is WSL, where Windows programs start from inside it."""
+    return bool(os.environ.get("WSL_DISTRO_NAME")) or os.path.exists("/proc/sys/fs/binfmt_misc/WSLInterop")
+
+
+def windows_drives(info: str = "/proc/self/mountinfo") -> list[str]:
+    """Where WSL mounts the Windows drives (drvfs): /mnt/<letter>, unless /etc/wsl.conf moves them."""
+    try:
+        lines = open(info, "rb").read().splitlines()
+    except OSError:
+        return []
+    out = []
+    for a, _, b in (l.partition(b" - ") for l in lines):
+        # a line: `<id> <parent> <dev> <root> <mount point> <options> ... - <type> <source> <super options>`; the
+        # kernel writes space, tab, newline and backslash in the mount point as \ooo, and the rest as raw bytes
+        kind, source, opts = (b.split() + [b"", b"", b""])[:3]
+        if kind == b"drvfs" or source.startswith(b"drvfs") or (kind == b"9p" and any(o.startswith(b"aname=drvfs") for o in opts.split(b","))):
+            out.append(os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), a.split()[4])))
+    return out
+
+
+DEB_BWRAP = "/usr/lib/practorum/bwrap"
+
+
+def bwrap() -> str:
+    """The bwrap to run: the .deb's own copy (desktop/src-tauri/linux/postinst.sh), which its AppArmor profile lets make
+    user namespaces on Ubuntu 24.04+, else the one on PATH."""
+    return DEB_BWRAP if os.access(DEB_BWRAP, os.X_OK) else "bwrap"
+
+
+@functools.cache
+def bwrap_works() -> bool:
+    """Whether bwrap is there and may make its namespace here (Ubuntu 24.04+ refuses an unconfined program that;
+    the app's Settings show the command that allows it)."""
+    try:
+        return subprocess.run([bwrap(), "--ro-bind", "/", "/", "--", "true"], capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+_HOST = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$")
+
+
+def host_port(h: str) -> str:
+    """"host:port" for a host, a host:port or a URL (port 443 unless given); ValueError for anything else."""
+    s = str(h).strip().lower()
+    if s in ("localhost:*", "127.0.0.1:*"):   # opt-in: any local port (a test's own server; a local relay too)
+        return "localhost:*"
+    m = re.match(r"^(https?)://([^/?#]*)(?:[/?#].*)?$", s)
+    s = m.group(2) if m else s
+    host, _, port = s.rpartition(":") if re.search(r":\d+$", s) else (s, "", "80" if m and m.group(1) == "http" else "443")
+    if not _HOST.match(host) or len(host) > 253 or not (port.isdigit() and 0 < int(port) < 65536):
+        raise ValueError(f"{h!r} is not a host name (like api.example.com or api.example.com:8443)")
+    return f"{host}:{int(port)}"
+
+
+# under home, never writable from a sandbox besides its hidden folders (shell, agent and tool settings, keys, the app's
+# state): what macOS keeps and starts, and programs on PATH
+_KEEP = ("Library", "bin", "Applications")
+
+
+def _within(a: str, b: str) -> bool:
+    return a == b or a.startswith(b.rstrip("/") + "/")
+
+
+def _user_folder(p, writable: bool) -> str:
+    """A folder from the user's settings, resolved; ValueError for one that would weaken the sandbox. A writable one
+    that is not there now (an unmounted volume) is "": skipped, so it does not stop every sandboxed command."""
+    from .worker import state_dir
+    # case-folded: this Mac's disk takes ~/library for ~/Library
+    real, home = _real(p), os.path.realpath(Path.home())
+    real_, home_ = real.casefold(), home.casefold()
+    if '"' in real or "\\" in real:   # it goes into the profile's regex
+        raise ValueError(f"{p}: a folder name with a quote or backslash is not taken")
+    if real == "/" or _within(home_, real_):
+        raise ValueError(f"{p}: not the whole disk or the home folder")
+    if writable:
+        top = os.path.relpath(real_, home_).split("/")[0] if _within(real_, home_) else ""
+        vol = real.split("/")[3:] if _within(real_, "/volumes") else []
+        if not (top or vol):
+            raise ValueError(f"{p}: an extra writable folder must be inside the home folder or a volume")
+        if top.startswith(".") or top in {k.casefold() for k in _KEEP} or _within(real_, os.path.realpath(state_dir()).casefold()):
+            raise ValueError(f"{p}: a hidden folder of the home folder, ~/Library, ~/bin, ~/Applications or the app's "
+                             "state holds settings or programs that run outside the sandbox")
+        if not os.path.lexists(real):
+            return ""
+        if not os.path.isdir(real):
+            raise ValueError(f"{p}: not a folder on this Mac")
+    return real
+
+
+def _git_regex(folder: str, name: str = ".git") -> str:
+    """A sandbox-exec regex for any `name` (folder or file, in any case: this Mac's disk does not tell .GIT from .git)
+    at any depth under `folder`."""
+    any_case = "".join(f"[{c.lower()}{c.upper()}]" if c.isalpha() else re.escape(c) for c in name)
+    return "^" + re.sub(r"([.^$*+?()\[\]{}|])", r"\\\1", folder) + r"/(.*/)?" + any_case + "(/|$)"
+
+
+def _git_inside(folder: str, cap: int = 20000, names: tuple = (".git",)) -> list[str]:
+    """Every entry named one of `names` under `folder` (for bwrap, which has no regex); RuntimeError past `cap` entries."""
+    found, seen = [], 0
+    for d, subs, files in os.walk(folder):
+        seen += len(subs) + len(files)
+        if seen > cap:
+            raise RuntimeError(f"{folder} is too large to check for git checkouts: remove it from the sandbox's writable folders")
+        found += [os.path.join(d, n) for n in names if n in subs or n in files]
+        subs[:] = [x for x in subs if x not in names]
+    return found
+
+
+def _outside_hooks(folder: str, depth: int = 3) -> list[str]:
+    """The hooks folder of each checkout up to `depth` levels under `folder` that keeps its hooks outside its `.git`
+    (core.hooksPath, as husky sets): the `.git` protection does not cover it, and the user's own commits run it."""
+    found, level = [], [folder]
+    for _ in range(depth + 1):
+        deeper = []
+        for d in level:
+            try:
+                entries = list(os.scandir(d))
+            except OSError:
+                continue
+            if any(e.name.lower() == ".git" for e in entries):   # a checkout: its own folders are not searched further
+                r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", d, "rev-parse", "--path-format=absolute",
+                                    "--git-path", "hooks"], capture_output=True, text=True, timeout=10)
+                hooks = os.path.realpath(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else ""
+                if hooks and not re.search(r"/\.git(/|$)", hooks, re.I):
+                    found.append(hooks)
+                continue
+            deeper += [e.path for e in entries if e.is_dir(follow_symlinks=False) and not e.name.startswith(".")
+                       and e.name != "node_modules"]
+        level = deeper
+    return found
+
+
+# what git runs or takes its settings from in a git folder; its objects, refs and FETCH_HEAD stay writable for a fetch
+_GIT_RUNS = ("hooks", "config", "config.worktree", "commondir")
+# folders of packages and build output, searched for no git folder
+_NOT_SEARCHED = {"node_modules", "__pycache__", ".venv", "venv", ".tox", ".gradle", "target"}
+
+
+def _bare_inside(folder: str, depth: int = 6, budget: float = 3.0) -> list[str]:
+    """The hooks and settings (_GIT_RUNS) of each git folder not named .git up to `depth` levels under `folder` (as git
+    tells one: a HEAD file with objects and refs folders, or with a commondir file): a bare repository (Go's, SwiftPM's
+    or Cargo's git cache too) or a separate git folder has no `.git` for the protection above, and its hooks and config
+    run when git is used on it. RuntimeError when the search takes more than `budget` seconds."""
+    found, level, end = [], [folder], time.monotonic() + budget
+    for _ in range(depth + 1):
+        deeper = []
+        for d in level:
+            if time.monotonic() > end:
+                raise RuntimeError(f"{folder} is too large to check for git folders: name a smaller folder inside it "
+                                   "in the sandbox's writable folders")
+            j = lambda x: os.path.join(d, x)
+            if os.path.isfile(j("HEAD")) and (all(os.path.isdir(j(x)) for x in ("objects", "refs")) or os.path.isfile(j("commondir"))):
+                found += [os.path.join(os.path.realpath(d), x) for x in _GIT_RUNS]
+                continue
+            try:
+                deeper += [e.path for e in os.scandir(d) if e.is_dir(follow_symlinks=False) and e.name.lower() != ".git"
+                           and e.name not in _NOT_SEARCHED]
+            except OSError:
+                continue
+        level = deeper
+    return found
+
+
+def _on_the_way(p: str, roots: list[str], prefixes: list[str]) -> list[str]:
+    """The folders above `p` that a sandboxed command may rename (inside one of `roots`, or under one of `prefixes`; a
+    root no other root covers cannot be): renaming one would move `p` out from under a rule that names its path."""
+    out, d = [], os.path.dirname(p)
+    while d not in ("/", ""):
+        if any(_within(d, r) and d != r for r in roots) or any(d.startswith(x) for x in prefixes):
+            out.append(d)
+        d = os.path.dirname(d)
+    return out
+
+
+def settings() -> dict:
+    """The user's sandbox settings: {"network": "open" | "limited", "hosts": [host:port, ...], "writable": [...],
+    "hidden": [...]} (folders resolved). A file that is there but not valid is refused (ValueError), never read as open."""
+    from .worker import state_dir   # here: the worker imports this module
+    p = state_dir() / "sandbox.json"
+    if not p.is_file():
+        return {"network": "open", "hosts": [], "writable": [], "hidden": []}
+    try:
+        data = json.loads(p.read_text())
+        net = data.get("network", "open")
+        if net not in ("open", "limited"):
+            raise ValueError(f"network is {net!r}, not open or limited")
+        return {"network": net, "hosts": [host_port(x) for x in data.get("hosts") or []],
+                "writable": [f for f in (_user_folder(x, True) for x in data.get("writable") or []) if f],
+                "hidden": [_user_folder(x, False) for x in data.get("hidden") or []]}
+    except (ValueError, AttributeError, TypeError, OSError) as e:
+        raise ValueError(f"{p} is not valid: {e}") from None
+
+
+class _Proxy(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allowed: frozenset
+
+
+class _Tunnel(socketserver.BaseRequestHandler):
+    """One CONNECT to an allowed host:port, piped both ways; anything else gets a refusal and is closed."""
+    def handle(self):
+        try:
+            self._handle(self.request)
+        except OSError:   # a side that hangs up or stalls ends the tunnel
+            pass
+
+    def _handle(self, c):
+        c.settimeout(10)
+        head = b""
+        while b"\r\n\r\n" not in head and len(head) < 8192:
+            part = c.recv(4096)
+            if not part:
+                return
+            head += part
+        line = head.split(b"\r\n", 1)[0].decode("latin-1")
+        m = re.match(r"^CONNECT (\S+) HTTP/1\.[01]$", line)
+        if not m:
+            return c.sendall(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n")
+        try:
+            target = host_port(m.group(1)) if ":" in m.group(1) else ""
+        except ValueError:
+            target = ""
+        if target not in self.server.allowed:
+            return c.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+        host, port = target.rsplit(":", 1)
+        try:
+            up = socket.create_connection((host, int(port)), timeout=10)
+        except OSError:
+            return c.sendall(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+        with up:
+            c.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            rest = head.split(b"\r\n\r\n", 1)[1]
+            if rest:
+                up.sendall(rest)
+            c.settimeout(None)
+            up.settimeout(None)
+            while True:
+                ready, _, _ = select.select([c, up], [], [], 600)
+                if not ready:
+                    return
+                for s in ready:
+                    data = s.recv(65536)
+                    if not data:
+                        return
+                    (up if s is c else c).sendall(data)
+
+
+_proxies: dict[frozenset, int] = {}
+_lock = threading.Lock()
+
+
+def proxy_port(hosts: list[str]) -> int:
+    """The port of this process's proxy for exactly `hosts` (host:port each), started on first use."""
+    key = frozenset(host_port(h) for h in hosts)
+    with _lock:
+        if key not in _proxies:
+            srv = _Proxy(("127.0.0.1", 0), _Tunnel)
+            srv.allowed = key
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            _proxies[key] = srv.server_address[1]
+        return _proxies[key]
+
+
+_service_ports: list[int] = []   # the ports of the services this engine started (services.running), while they run
+
+
+@contextmanager
+def service_port(port: int):
+    """While inside, a limited sandbox may connect to localhost:`port` (a service this run started)."""
+    with _lock:
+        _service_ports.append(int(port))
+    try:
+        yield
+    finally:
+        with _lock:
+            _service_ports.remove(int(port))
+
+
+def _real(p) -> str:
+    """The resolved absolute path; a relative path or one with control characters is refused."""
+    s = str(p)
+    if not os.path.isabs(s) or any(ord(ch) < 32 or ord(ch) == 127 for ch in s):
+        raise ValueError(f"cannot sandbox with the path {s!r}: it must be absolute, on one line")
+    return os.path.realpath(s)
+
+
+def _defaults(home: Path, signin: bool = False) -> tuple[list[str], list[str]]:
+    """(folders, path prefixes) every sandboxed command may write; `signin`: the agent CLI's, which saves its sign-in."""
+    folders = [os.environ.get("TMPDIR") or "/tmp", "/tmp", "/private/tmp", "/private/var/folders", "/dev",
+               home / ".cache", home / "Library/Caches", home / ".npm", home / ".cargo/registry", home / ".cargo/git"]
+    if signin and sys.platform.startswith("linux"):   # Linux has no Keychain: the claude CLI refreshes its sign-in in this file
+        folders.append(Path(_agent_homes()[0]) / ".credentials.json")
+    # the keychain is one database file plus temp files saved beside it, so a prefix, not a folder. A save renames a new
+    # file over it, which no rule can tell from replacing or removing it: so only the agent CLI gets it
+    return [_real(f) for f in folders], [_real(home / "Library/Keychains/login.keychain-db")] if signin else []
+
+
+def _agent_homes() -> list[str]:
+    """The claude and codex CLIs' folders, where they keep sign-ins in files (codex always, claude on Linux)."""
+    return [_real(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"),
+            _real(os.environ.get("CODEX_HOME") or Path.home() / ".codex")]
+
+
+def _hidden(home: Path) -> list[str]:
+    """Key folders a sandboxed command may not read (the rules editor's "Keep secret files from the agent"): the
+    agent's Read rules do not cover a shell `cat`, this does. A build never needs them: its commits run outside."""
+    from .permissions import switches   # here: permissions reaches the worker, which imports this module
+    return [_real(home / d) for d in (".ssh", ".gnupg")] if switches()["deny_secret_reads"] else []
+
+
+def qa_root() -> Path:
+    """Where QA passes keep their recordings and the browser broker's socket (`<state>/qa-rec`; the reports are in
+    `<state>/qa`): no sandboxed command may read, write or connect there but the pass whose folder it is (profile's
+    `private`)."""
+    from .worker import state_dir
+    return state_dir() / "qa-rec"
+
+
+def _quote(s: str) -> str:
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (), hide: list[str] = (),
+            limited: bool = False, git_under: list[str] = (), own: list[str] = (), ports: list[int] = (),
+            fixed: list[str] = (), noexec: list[str] = (), launch: bool = False, private: list[str] = ()) -> str:
+    """A sandbox-exec profile: everything allowed, file writes only under `folders` and `prefixes`,
+    never to `protect`; no reads under `hide`; no starting apps through LaunchServices and no Apple events (both run
+    outside). `limited`: outbound connections only to localhost:`ports` and the unix sockets under `own`: no other local
+    program (a docker socket, ssh-agent, a local proxy) and no name lookup, which could carry data out.
+    `git_under`: folders in which no `.git` and no `.practorum` (a run's settings and overrides, read outside) may be
+    written, at any depth; `own`, the command's own roots, stay writable inside a `.practorum` (a build's worktree).
+    `fixed`: folders that may not be renamed or removed themselves (what is inside them stays writable).
+    `noexec`: programs that may not be started. `launch`: the one LaunchServices name an app-bundle browser needs to
+    start (it still cannot start other apps: the other names stay closed). `private`: folders no command may read,
+    write or connect to a socket in (even under a default writable folder), but for its `own` roots inside them."""
+    allow = [f"(subpath {_quote(f)})" for f in dict.fromkeys(folders)] + [f"(prefix {_quote(p)})" for p in prefixes]
+    # the last matching rule wins, so the allow list overrides the deny before it, and `protect` overrides both
+    deny = "".join(f"(deny file-read* file-write* (subpath {_quote(q)}))\n"
+                   f"(deny network-outbound (remote unix-socket (subpath {_quote(q)})))\n" for q in private)
+    mine = [f for f in own if any(_within(f, q) for q in private)]
+    deny += "".join(f"(allow file-read* file-write* (subpath {_quote(f)}))\n"
+                    f"(allow network-outbound (remote unix-socket (subpath {_quote(f)})))\n" for f in mine)
+    # the folders on the way to an own root: their metadata only, not what is in them (realpath of a path inside
+    # stats each one; Chrome's profile lock fails without it)
+    deny += "".join(f"(allow file-read-metadata (literal {_quote(str(d))}))\n" for d in dict.fromkeys(
+        d for f in mine for q in private if _within(f, q) for d in Path(f).parents if _within(str(d), q)))
+    deny += "".join(f'(deny file-write* (regex #"{_git_regex(f, ".practorum")}"))\n' for f in git_under)
+    deny += "".join(f"(allow file-write* (subpath {_quote(f)}))\n" for f in own) if git_under else ""
+    deny += "".join(f"(deny file-write* (subpath {_quote(p)}))\n" for p in dict.fromkeys(protect))
+    deny += "".join(f"(deny file-write* (literal {_quote(p)}))\n" for p in dict.fromkeys(fixed))
+    deny += "".join(f'(deny file-write* (regex #"{_git_regex(f)}"))\n' for f in git_under)
+    deny += "".join(f"(deny file-read* (subpath {_quote(p)}))\n" for p in hide)
+    deny += "".join(f"(deny process-exec (literal {_quote(p)}))\n" for p in noexec)
+    if limited:
+        deny += "(deny network-outbound)\n" + "".join(f'(allow network-outbound (remote ip "localhost:{p if p == "*" else int(p)}"))\n'
+                                                       for p in dict.fromkeys(ports))
+        deny += "".join(f"(allow network-outbound (remote unix-socket (subpath {_quote(f)})))\n" for f in own)
+    return ("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write*\n  " + "\n  ".join(allow) + ")\n"
+            + deny + '(deny mach-lookup (global-name-prefix "com.apple.coreservices.") (global-name-prefix "com.apple.lsd."))\n'
+            + ('(allow mach-lookup (global-name "com.apple.coreservices.launchservicesd"))\n' if launch else "")
+            + '(deny appleevent-send)\n')
+
+
+SECURITY = "/usr/bin/security"
+
+
+def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = False, launch: bool = False) -> list[str]:
+    """`argv` run so that it may write only under `writable` (folders or files) and the defaults above. With the
+    network limited, it reaches outside only `hosts` (the model host: host:port each) and the user's hosts.
+    `signin`: `argv` is the agent CLI, which reads and saves its sign-in in the Keychain (with `security`); anything
+    else may neither read the Keychain files nor run `security` (a copy of it would still find no file to read).
+    `launch`: `argv` is the QA browser from an app bundle (see profile)."""
+    k, net = kind(), settings()
+    limited = net["network"] == "limited"
+    if limited and k != "sandbox-exec":   # never run it open instead
+        raise RuntimeError("the network limit for sandboxed builds works only on macOS: set it to open in Settings")
+    if not k:
+        return list(argv)
+    folders, prefixes = _defaults(Path.home(), signin)
+    own = [_real(p) for p in writable]
+    mine = own + net["writable"]
+    folders = mine + folders
+    # a checkout's `.git` points git at its data: a build that changed it could make later git run code
+    protect = [os.path.join(f, ".git") for f in mine if os.path.lexists(os.path.join(f, ".git"))]
+    protect += [h for f in net["writable"] for h in _outside_hooks(f) + _bare_inside(f) if not any(_within(h, o) for o in own)]
+    # shortcut: bwrap gets no such rule (a read-only bind of a folder on the way would make all of it read-only)
+    roots = list(dict.fromkeys(folders))
+    fixed = [d for h in protect for d in _on_the_way(h, roots, prefixes)]
+    hide = _hidden(Path.home()) + net["hidden"]
+    qa = os.path.realpath(qa_root())
+    keychains = _real(Path.home() / "Library/Keychains")
+    hide += [] if signin or not os.path.isdir(keychains) else [keychains]
+    claude_home, codex_home = _agent_homes()
+    hide += [] if signin else [codex_home]
+    if k == "sandbox-exec":
+        via, ports = [], []
+        if limited:   # the CLIs and most tools take a proxy from the environment; whatever ignores it gets no network
+            ports = [proxy_port([*hosts, *net['hosts']])]
+            with _lock:
+                ports += _service_ports
+            # a local host:port named in Settings (a database on this Mac) is reached directly: NO_PROXY below
+            # and so is a model source on this Mac (a local gateway): NO_PROXY sends the CLI there directly
+            ports += [(lambda p: p if p == "*" else int(p))(h.rsplit(":", 1)[1])
+                      for h in [*map(host_port, hosts), *net["hosts"]] if h.rsplit(":", 1)[0] in ("localhost", "127.0.0.1")]
+            proxy = f"http://127.0.0.1:{ports[0]}"
+            via = ["/usr/bin/env", f"HTTPS_PROXY={proxy}", f"https_proxy={proxy}", f"HTTP_PROXY={proxy}",
+                   f"http_proxy={proxy}", "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1"]
+        return [SANDBOX_EXEC, "-p", profile(folders, prefixes, protect + net["hidden"], hide, limited, net["writable"], own, ports, fixed,
+                                            [] if signin else [SECURITY], launch, [qa]), *via, *argv]
+    inside = [p for f in net["writable"] for p in _git_inside(f, names=(".git", ".practorum"))]
+    protect += [p for p in inside if os.path.basename(p) == ".git"]   # a checkout in an extra folder keeps its .git
+    out = [bwrap(), "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev"]
+    if wsl():   # the Windows drives, and /init with its sockets, which starts Windows programs outside any sandbox
+        sock = os.path.dirname(os.environ.get("WSL_INTEROP", "")) or "/run/WSL"
+        for p in dict.fromkeys(["/mnt", *windows_drives(), "/run/WSL", sock]):
+            out += ["--tmpfs", p] if p == "/mnt" or (os.path.isdir(p) and not _within(p, "/mnt")) else []
+        out += ["--ro-bind", "/dev/null", "/init", "--unsetenv", "WSL_INTEROP"]
+    for f in dict.fromkeys(folders):
+        if f != "/dev":
+            out += ["--bind-try", f, f]   # a folder that does not exist is skipped
+    # shortcut: a `.practorum` made after this start is not covered (bwrap binds only what exists); macOS denies by name
+    run_dirs = [p for p in inside if os.path.basename(p) == ".practorum"]
+    for p in run_dirs:
+        out += ["--ro-bind", p, p]
+    for f in own if run_dirs else []:   # a build's own worktree inside a run folder stays writable
+        out += ["--bind-try", f, f]
+    for p in protect:   # shortcut: bwrap binds only what is there, so a bare repository's missing commondir may be made
+        out += ["--ro-bind", p, p] if os.path.lexists(p) else []
+    # Linux keeps claude's sign-in in a file and every other secret in Secret Service, reached over the session bus.
+    # A CLI saves a sign-in by renaming a new file over it, which drops a mask on the file itself: so whole folders,
+    # made now if missing, since bwrap masks only what exists
+    # shortcut: a bus on an abstract socket (DBUS_SESSION_BUS_ADDRESS=unix:abstract=...) is still reachable, needs --unshare-net
+    for d in [] if signin else [claude_home, codex_home]:
+        os.makedirs(d, mode=0o700, exist_ok=True)
+    secrets = [] if signin else [claude_home, f"/run/user/{os.getuid()}"]   # the bus and the keyring sockets
+    for p in hide + secrets:
+        out += ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/dev/null", p] if os.path.exists(p) else []
+    out += [] if signin else ["--unsetenv", "DBUS_SESSION_BUS_ADDRESS"]
+    # the QA recordings: only a pass's own folder in them comes back. Made now if missing: bwrap hides only what
+    # exists, and a pass may start while this command runs
+    os.makedirs(qa, mode=0o700, exist_ok=True)
+    out += ["--tmpfs", qa] + [x for f in own if _within(f, qa) for x in ("--bind", f, f)]
+    out += ["--unshare-pid", "--proc", "/proc"]   # another process's /proc/<pid>/root would still show what is hidden
+    return out + ["--die-with-parent", "--", *argv]

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- dictation in the chat box: a hardened-runtime build may use the microphone only with this -->
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
+  <!-- a Browser panel page's camera, only after the user's Allow (dialogs.rs) -->
+  <key>com.apple.security.device.camera</key>
+  <true/>
+</dict>
+</plist>

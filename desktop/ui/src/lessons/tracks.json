@@ -1,0 +1,50 @@
+[
+  {
+    "id": "getting-started",
+    "title": "Getting started",
+    "blurb": "Find your way, add a project, use the Inbox and your first chat.",
+    "quiz": [
+      { "q": "Where do plans that wait for your approval show up?",
+        "options": ["In the Inbox", "In Stats", "In the Wiki"], "answer": 0,
+        "why": "The Inbox (⌘I) collects plans, questions, and paused, failed and finished work." },
+      { "q": "Which setting lets Claude Code edit files but asks before most commands?",
+        "options": ["Read only", "Edit files", "Full access"], "answer": 1,
+        "why": "Read only changes nothing. Full access runs any command without asking." },
+      { "q": "After you approve a plan, where may builds write?",
+        "options": ["Anywhere in your home folder", "Only in their worktree, temp folders and tool caches", "Nowhere at all"], "answer": 1,
+        "why": "The sandbox keeps builds and checks in their worktree, temp folders and tool caches." }
+    ]
+  },
+  {
+    "id": "runs-and-review",
+    "title": "Runs and review",
+    "blurb": "Start a run, read its plan, follow the build and review what changed.",
+    "quiz": [
+      { "q": "What decides if a feature passes?",
+        "options": ["The agent says it is done", "Its checks: the exact commands in the plan", "How many files it changed"], "answer": 1,
+        "why": "Only the checks in the plan can pass a feature." },
+      { "q": "What does the merge gate do?",
+        "options": ["Merges all features at the end", "Runs the checks again on the merged result and merges only on a pass", "Asks a person to approve each commit"], "answer": 1,
+        "why": "The gate tests this feature together with all that already landed." },
+      { "q": "Someone leaves a new review comment on a pull request with Auto-fix on. What happens?",
+        "options": ["A fix chat starts at once", "You get an Inbox item and decide with Fix", "Practorum pushes a fix"], "answer": 1,
+        "why": "Text written by others never starts an agent on its own." }
+    ]
+  },
+  {
+    "id": "automations-and-connectors",
+    "title": "Automations and connectors",
+    "blurb": "Let briefs run by themselves, give agents tools, and steer a long goal.",
+    "quiz": [
+      { "q": "A new automation fires. With Ask before building on, what happens first?",
+        "options": ["Its plan waits in the Inbox for you", "It builds and opens a pull request", "It skips the run"], "answer": 0,
+        "why": "Nothing is built until you approve the plan." },
+      { "q": "An automation fails 5 runs in a row. What does Practorum do?",
+        "options": ["Deletes it", "Pauses it and tells you", "Keeps running it"], "answer": 1,
+        "why": "After 2 failures it is marked as failing; after 5 it pauses itself and notifies you." },
+      { "q": "Where do a connector's keys live?",
+        "options": ["In the connectors file", "In the macOS Keychain", "In the repo"], "answer": 1,
+        "why": "The file keeps only the names. Values go to the Keychain." }
+    ]
+  }
+]

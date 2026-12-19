@@ -1,0 +1,34 @@
+{
+  "name": "pilot-2026-12",
+  "note": "Two-task pilot. Both repositories were created in November and December 2026, after the models' training cutoffs; neither change exists upstream. Held-out tests fail on the base commit and pass with reference.patch (checked 2026-12-18).",
+  "tasks": [
+    {
+      "id": "evtx-exclude-rule",
+      "repo": "https://github.com/njuj/evtx-hunter.git",
+      "commit": "10398a2dca06d2a55d8668b75b1d172863ed4dac",
+      "language": "python",
+      "brief": "pilot-2026-12/evtx-exclude-rule/brief.md",
+      "reference_patch": "pilot-2026-12/evtx-exclude-rule/reference.patch",
+      "heldout": {
+        "dir": "pilot-2026-12/evtx-exclude-rule/heldout",
+        "dest": "bench_heldout",
+        "command": "PYTHONPATH=tests python3 -m unittest discover -s bench_heldout -p 'test_*.py'"
+      },
+      "timeout_minutes": 45
+    },
+    {
+      "id": "mcp-batch",
+      "repo": "https://github.com/madebymedev/mcp-schema-guard.git",
+      "commit": "9ad0e6931a0154f3b2954c8a5857f6593423c111",
+      "language": "javascript",
+      "brief": "pilot-2026-12/mcp-batch/brief.md",
+      "reference_patch": "pilot-2026-12/mcp-batch/reference.patch",
+      "heldout": {
+        "dir": "pilot-2026-12/mcp-batch/heldout",
+        "dest": "bench_heldout",
+        "command": "node --test bench_heldout/heldout.test.js"
+      },
+      "timeout_minutes": 45
+    }
+  ]
+}

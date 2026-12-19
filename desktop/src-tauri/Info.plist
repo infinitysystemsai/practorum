@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Practorum listens while you dictate a chat message, or when you let a page in the Browser panel use the microphone.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Practorum uses the camera only when you let a page in the Browser panel use it.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Practorum turns your dictation into text for the chat box.</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>dev.practorum.desktop</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>practorum</string>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>

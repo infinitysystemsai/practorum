@@ -1,0 +1,38 @@
+name: Bug report
+description: Something does not work as described
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a project
+        2. Start a run with ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Practorum version
+      description: Settings → General, or the commit if you run from source.
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: macOS version and agent CLIs
+      placeholder: macOS 26.2, claude 2.x, codex 0.150
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: The run log or error text helps most. Remove anything secret first.

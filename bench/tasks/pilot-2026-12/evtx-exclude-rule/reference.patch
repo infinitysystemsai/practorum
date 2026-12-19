@@ -1,0 +1,40 @@
+diff --git a/evtxhunter/cli.py b/evtxhunter/cli.py
+index f0d5e1a..cd2eb32 100644
+--- a/evtxhunter/cli.py
++++ b/evtxhunter/cli.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ import argparse
+ import csv
++import fnmatch
+ import json
+ import os
+ import sys
+@@ -43,6 +44,8 @@ def build_parser() -> argparse.ArgumentParser:
+     ap.add_argument("--until", metavar="DATE", help="only events at/before this UTC date or datetime")
+     ap.add_argument("--brute-threshold", type=int, default=10, metavar="N",
+                     help="failed logons in 10 minutes that count as brute force (default: 10)")
++    ap.add_argument("--exclude-rule", action="append", default=[], metavar="PATTERN",
++                    help="drop findings whose rule id matches this glob (case-insensitive); repeatable")
+     ap.add_argument("--json", action="store_true", help="machine-readable output")
+     ap.add_argument("--csv", type=Path, metavar="FILE", help="also write the timeline to a CSV file")
+     ap.add_argument("--no-color", action="store_true", help="disable ANSI colours")
+@@ -198,6 +201,9 @@ def main(argv: list[str] | None = None) -> int:
+     findings, stats = hunt(files, rules, Settings(brute_threshold=args.brute_threshold), since, until,
+                            args.min_level)
+     elapsed = time.perf_counter() - started
++    patterns = [p.lower() for p in args.exclude_rule]
++    kept = [f for f in findings if not any(fnmatch.fnmatchcase(f.rule_id.lower(), p) for p in patterns)]
++    excluded, findings = len(findings) - len(kept), kept
+ 
+     if args.csv:
+         with open(args.csv, "w", newline="", encoding="utf-8") as fh:
+@@ -209,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
+                 row["mitre"] = " ".join(row["mitre"])
+                 writer.writerow(row)
+     if args.json:
+-        print(json.dumps({"version": __version__, "logs": [_stats_dict(s) for s in stats],
++        print(json.dumps({"version": __version__, "logs": [_stats_dict(s) for s in stats], "excluded": excluded,
+                           "findings": [_finding_dict(f) for f in findings]}, indent=2))
+     else:
+         if hasattr(sys.stdout, "reconfigure"):

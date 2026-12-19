@@ -1,0 +1,984 @@
+"""The runner: a plain, dependency-aware scheduler that drives one run.
+
+Deliberately auditable control flow (the 'thinking' lives in the engine). It
+plans, then works features in parallel batches: every feature whose dependencies
+have landed builds at once, each in its own isolated git worktree. A feature is
+merged only when its validator passes and the checks of the features already
+landed still pass on the merged result; merges are serialized so main stays
+consistent. Attempt limit per feature, hard budget over the whole run. Every
+way a run can end leaves one `run_done` or `run_failed` record.
+
+Isolated-worktree parallelism is the edge over a shared-worktree runner: two
+workers never see each other's half-built tree.
+"""
+from __future__ import annotations
+import copy
+import json
+import os
+import shutil
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import gitutil
+from . import readiness as ready
+from . import sandbox as sandboxing
+from . import services
+from .budget import Budget, BudgetExceeded
+from .contract import Contract, Feature, Check, safe_id
+from .engine import UsageLimit
+from .engine.cli_agent import handoff_text
+from .space import ContextSpace
+from .tree import SessionTree
+from .worker import run_worker, work_names, work_prefix, setup_worktree
+from .validator import (validate_feature, write_state, run_judge, run_check, run_user_tests, shell_syntax,
+                        run_issue_review, keep_screenshots)
+
+
+@dataclass
+class Report:
+    status: str                      # done | failed | awaiting_approval | awaiting_ack
+    space: str
+    features: list[dict] = field(default_factory=list)
+    failed_feature: str | None = None
+    reason: str | None = None
+    budget_remaining: dict | None = None
+
+
+class AwaitingApproval(Exception):
+    """The plan is ready; the run stops here until the user approves it."""
+    def __init__(self, commands: list[str], user_tests: dict | None = None):
+        super().__init__("awaiting approval")
+        self.commands = commands
+        self.user_tests = user_tests or {}   # the scenarios a tester will try, shown with the plan
+
+
+class AwaitingAck(Exception):
+    """Every feature landed, but builders left work undone that the user has not acknowledged yet."""
+
+
+class RunFailed(Exception):
+    """Ends the run with a reason the user can act on; `feature` is the one at fault, if any."""
+    def __init__(self, reason: str, feature: str | None = None):
+        super().__init__(reason)
+        self.reason, self.feature = reason, feature
+
+
+def _line(text) -> str:
+    """Any message as one line, short enough to show in the app."""
+    return " ".join(str(text).split())[:400]
+
+
+def _notes(contract: Contract | None, space=None) -> list[dict]:
+    """What the builders of the landed features left undone or found, for the user to read at the end.
+
+    A left-undone note has a `key` (`<feature>.<n>`) and whether the user acknowledged it (the app writes
+    `ack/<key>` in the run folder)."""
+    out = []
+    for f in (contract.features if contract else []):
+        if f.status != "validated":
+            continue
+        for k in ("left_undone", "issues_found", "verification", "tests_added", "skill_feedback"):
+            for n, t in enumerate(f.handoff.get(k, [])):
+                note = {"feature": f.id, "kind": k, "text": t}
+                if k == "left_undone":
+                    key = f"{f.id}.{n}"
+                    note.update(key=key, acked=bool(space and (space.root / "ack" / key).exists()))
+                out.append(note)
+    return out
+
+
+def _subfolder(repo: Path, workdir: str) -> bool:
+    """Is `workdir` a folder inside the repo (relative, no `..`, not the repo itself, not through a link out)?"""
+    if not workdir or os.path.isabs(workdir) or ".." in Path(workdir).parts:
+        return False
+    root = os.path.realpath(repo)
+    full = os.path.realpath(os.path.join(root, workdir))
+    return os.path.commonpath([root, full]) == root and full != root and os.path.isdir(full)
+
+
+PLAN_QUESTION_WAIT = 300   # seconds the planner waits for each answer (3 questions at most)
+
+
+def _clarifications(log: Path) -> list[dict]:
+    """The planner's questions with the user's answers ("" when none came), from its ask log."""
+    try:
+        recs = [json.loads(ln) for ln in log.read_text().splitlines() if ln.strip()]
+    except (OSError, ValueError):
+        return []
+    said = {r.get("id"): str(r.get("text") or "") for r in recs if r.get("event") == "answer"}
+    return [{"question": str(r.get("text") or ""), "answer": said.get(r.get("id"), "")}
+            for r in recs if r.get("event") == "question"]
+
+
+def _int(v) -> int:
+    """A count saved in the run's settings; 0 for anything that is not a whole number of at least 0."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+
+def _spent(space) -> float:
+    """The cost in USD the usage records of a run folder add up to (Codex reports none)."""
+    total = 0.0
+    for d in (space.sessions.iterdir() if space.sessions.is_dir() else []):
+        try:
+            total += sum(float(r.get("cost_usd") or 0) for r in space.read_records(d.name) if r.get("event") == "usage")
+        except (OSError, ValueError, TypeError):
+            continue
+    return total
+
+
+def _evidence(space, name: str) -> Path:
+    """A new folder in the run's evidence/ for one round of checks (a check's output, service logs, screenshots)."""
+    base = space.root / "evidence" / (safe_id(name) or "checks")
+    p, k = base, 2
+    while p.exists():
+        p, k = base.with_name(f"{base.name}-{k}"), k + 1
+    p.mkdir(parents=True)
+    return p
+
+
+def _commands(features, final=()) -> list[str]:
+    """The commands the checks of `features` (and the whole-repo checks) run on this machine: what the user approves."""
+    return list(dict.fromkeys(str(c.params.get("command", "")) for c in [c for f in features for c in f.checks]
+                              + list(final) if c.kind == "tests_pass"))
+
+
+def _approved(records: list[dict]) -> tuple[bool, set[str]]:
+    """(was a plan of this run approved, the commands of the plans that were). A plan is approved by the resume
+    that follows its `plan_ready` (`approve`); the newest one, when it still waits, by the call that reads this."""
+    ever, commands, waiting = False, set(), None
+    for r in records:
+        e = r.get("event")
+        if e == "plan_ready":
+            waiting = [str(c) for c in r.get("commands") or []]
+        elif e == "resume_start" and waiting is not None:
+            ever, commands, waiting = True, commands | set(waiting), None
+        elif e in ("run_done", "run_failed", "plan_revise"):   # rejected, or planned again
+            waiting = None
+    if waiting is not None:
+        ever, commands = True, commands | set(waiting)
+    return ever, commands
+
+
+def _waiting(records: list[dict]) -> bool:
+    """Does the run wait for its plan's approval: is a `plan_ready` its newest outcome?"""
+    ends = ("plan_ready", "run_done", "run_failed", "resume_start", "plan_revise", "notes_pending")
+    return next((r.get("event") for r in reversed(records) if r.get("event") in ends), None) == "plan_ready"
+
+
+def _persist(space, contract) -> None:
+    """Refresh both state files so `status` reflects commits and check results."""
+    contract.save(space)
+    write_state(space, contract.features)
+
+
+def _normalize_ids(contract: Contract, taken: set[str] | None = None) -> None:
+    """Make planner ids safe for branch names and paths, and unique (also against `taken`); deps follow."""
+    taken = set(taken or ())
+    renamed: dict[str, str] = {}
+    for n, f in enumerate(contract.features, 1):
+        base = safe_id(f.id) or f"f{n}"
+        new, k = base, 2
+        while new in taken:
+            new, k = f"{base}-{k}", k + 1
+        taken.add(new)
+        renamed.setdefault(f.id, new)   # a dep on a duplicated id means its first holder
+        f.id = new
+    for f in contract.features:
+        f.deps = [renamed.get(d) or safe_id(d) for d in f.deps]
+
+
+class Practorum:
+    def __init__(self, repo: str | Path, engine, *, space_root: str | Path,
+                 validator_engine=None, planner_engine=None, budget: Budget | None = None,
+                 max_attempts: int = 3, max_parallel: int = 4,
+                 author: str = "Practorum <practorum@localhost>", config: dict | None = None,
+                 limit_wait: float = 900.0, limit_margin: float = 60.0, max_pauses: int = 8,
+                 sandbox: bool = True, questions: bool = False, readiness: str = "off", require_e2e: bool = False,
+                 worktree_profile: str = "", block_tests: bool = False, block_notes: bool = False,
+                 proceed: bool = False, workdir: str = "", skip_user_tests: bool = False, approve_plan: bool = False):
+        self.config = config or {}               # saved with the run, so `approve` can continue it
+        self.approve_plan = approve_plan         # the run was started to stop at its plan: nothing builds unapproved
+        self.skip_user_tests = skip_user_tests   # the plan's user tests are not tried (a notice says so)
+        self.worktree_profile = worktree_profile  # the worktree setup profile ("" the repo's default)
+        self.require_e2e = require_e2e           # a plan needs a user test or a whole-repo check
+        self.questions = questions               # the app watches: the planner may ask the user first
+        self.readiness = readiness               # the gate before the first build: block | warn | off
+        self.block_tests = block_tests           # the gate also blocks on a failing test command, not only on one that cannot run
+        self.proceed = proceed                   # "Build anyway": this resume passes a gate that blocked
+        self.block_notes = block_notes           # the run ends only once the user acknowledged each left-undone note
+        self.workdir = workdir.strip("/")        # the run's working folder in the repo ("" = the repo root)
+        self.sandbox = sandbox                   # builds, setup and check commands may write only in their worktree
+        self.repo = Path(repo)
+        self.engine = engine                     # worker (builder) engine
+        self.validator_engine = validator_engine  # judge engine; ideally a different model
+        self.planner_engine = planner_engine or engine   # the builder's CLI, maybe another model or effort
+        if hasattr(self.planner_engine, "require_e2e"):   # the planner is told, and a plan without one fails
+            self.planner_engine.require_e2e = require_e2e
+        self.space_root = Path(space_root)
+        self.budget = budget or Budget()
+        self.max_attempts = max_attempts
+        self.max_parallel = max(1, max_parallel)
+        if hasattr(engine, "parallel"):   # builders are told how many share the Mac
+            engine.parallel = self.max_parallel
+        self.author = author
+        self.limit_wait = limit_wait       # how long to pause on a usage limit that gave no reset time
+        self.limit_margin = limit_margin   # extra wait after a stated reset time (clocks differ)
+        self.max_pauses = max_pauses       # a limit read from error text can be wrong: never pause forever
+        self._pauses = 0
+        self._limited: dict[str, UsageLimit] = {}   # features of this batch that hit a usage limit
+        self._secret: set[str] = set()   # features of this batch whose commit the secret scan stopped
+        self._contract: Contract | None = None
+        self._replanned: set[str] = set()   # features re-planned, or made by a re-plan, in this run
+        self._approved: set[str] | None = None   # with approval on, the commands the user approved
+        self._branch = ""   # the branch the run merges into: the one checked out when it started
+
+    def run(self, brief: str, approve: bool = False) -> Report:
+        """Plan and build. With `approve`, stop after the plan and wait for the user's go-ahead."""
+        try:
+            space = ContextSpace.create(self.space_root, {"engine": self.engine.name, **self.config})
+        except OSError as e:   # no folder, so nowhere to leave a record
+            return Report("failed", str(self.space_root),
+                          reason=_line(f"cannot create the run folder {self.space_root}: {e}"))
+        return self._guarded(space, "planner",
+                             lambda tree, orch: self._plan(space, tree, orch, brief, approve))
+
+    def resume(self, space_dir: str | Path) -> Report:
+        """Continue a stopped run: keep validated features, retry the rest."""
+        space = ContextSpace(space_dir)
+        if not space.root.is_dir():
+            return Report("failed", str(space.root), reason=f"run folder not found: {space.root}")
+        return self._guarded(space, "planner (resume)",
+                             lambda tree, orch: self._resume(space, tree, orch))
+
+    def _guarded(self, space, title: str, body) -> Report:
+        """Run `body`; every way out leaves one terminal record and no work checkouts."""
+        self._contract = None
+        self._replanned = set()
+        self._approved = None
+        orch = "orchestrator"   # used only when the session tree itself cannot be written
+        reason = feature = waiting = None
+        acking = False
+        try:
+            (space.root / "run.pid").write_text(str(os.getpid()))
+            for marker in ("run.stopped", "run.pause"):   # a resumed run is neither stopped nor paused
+                (space.root / marker).unlink(missing_ok=True)
+            space.stamp_engine()   # the engine that works on it now, also for a run an older engine started
+            tree = SessionTree(space.root / "tree.json")
+            orch = tree.add(role="orchestrator", title=title)
+            self.budget.start()
+            self._space = space
+            self.budget.used_usd = _spent(space)   # what this run folder already cost (planning, earlier builds)
+            # and the steps it used: a resume goes on counting (only the time budget starts again)
+            self.budget.used_steps = _int((space.meta() or {}).get("used_steps"))
+            self.budget.on_steps = lambda n: space.update_meta(used_steps=n)
+            space.on_record = self._count
+            why = gitutil.blocker(self.repo)
+            if why:
+                raise RunFailed(f"{why}, then start again")
+            try:
+                services.load(self.repo)
+            except ValueError as e:   # the same file for every build: the run fails once, not each attempt
+                raise RunFailed(f"{e}: fix it, then start again") from None
+            if self.workdir and not _subfolder(self.repo, self.workdir):
+                raise RunFailed(f"the working folder {self.workdir!r} is not a folder inside {self.repo}")
+            meta, self._branch = space.meta() or {}, gitutil.current_branch(self.repo)
+            if meta.get("branch"):
+                self._branch = str(meta["branch"])
+            else:
+                space.update_meta(branch=self._branch)
+            body(tree, orch)
+        except AwaitingApproval as e:
+            waiting = {"commands": e.commands, **({"user_tests": e.user_tests} if e.user_tests else {})}
+        except AwaitingAck:
+            acking = True
+        except RunFailed as e:
+            reason, feature = e.reason, e.feature
+        except BudgetExceeded as e:   # a resume counts the cost and the steps so far again, but starts a new time budget
+            reason = (f"{e}: raise --budget-usd, then resume" if "cost" in str(e) else
+                      f"{e}: the steps used so far still count, so raise the step cap (--budget-steps), then resume"
+                      if "step" in str(e) else
+                      f"{e}: resume to go on with a new time budget, or raise --budget-seconds")
+        except gitutil.GitError as e:
+            reason = f"git error: {e}"
+        except KeyboardInterrupt:
+            reason = "interrupted"
+        except Exception as e:
+            reason = f"unexpected error: {type(e).__name__}: {e}"
+        reason = _line(reason) if reason is not None else None
+        contract = self._contract
+        space.on_record = None   # the records below are written whatever the budget says
+        gitutil.discard_run(self.repo, space.root / "worktrees", work_prefix(space))
+        try:
+            if contract is not None:
+                for f in contract.features:
+                    if f.status in ("building", "validating"):   # cut off mid-build: resume starts it again
+                        f.status = "pending"
+                _persist(space, contract)
+        except OSError:
+            pass   # the terminal record below matters more than the state files
+        try:
+            if waiting is not None:   # a plan waits again (a re-plan brought new commands): the app shows it again
+                (space.root / "run.approved").unlink(missing_ok=True)
+            space.append_record(orch, {"event": "plan_ready", **waiting} if waiting is not None else
+                                {"event": "notes_pending", "notes": _notes(contract, space)} if acking else
+                                {"event": "run_done", "notes": _notes(contract, space)} if reason is None else
+                                {"event": "run_failed", "reason": reason, "feature": feature})
+        except OSError:
+            pass   # nowhere left to write; the report still carries the reason
+        status = ("awaiting_approval" if waiting is not None else "awaiting_ack" if acking
+                  else "done" if reason is None else "failed")
+        return Report(status, str(space.root),
+                      features=self._summ(contract) if contract else [],
+                      failed_feature=feature, reason=reason,
+                      budget_remaining=self.budget.remaining())
+
+    def _count(self, rec: dict) -> None:
+        """Each record of the run: its cost counts at once, and once the cost cap is passed the next record of any
+        agent stops it (its sink raises, and the CLI is stopped), not only the next stage."""
+        if rec.get("event") == "usage":
+            self.budget.add_cost(rec.get("cost_usd"))
+        self.budget.check_cost()
+
+    def _on_branch(self, feature: str | None = None) -> None:
+        """The run merges only into the branch it started on: a checkout switched meanwhile ends it."""
+        now = gitutil.current_branch(self.repo)
+        if now != self._branch:
+            raise RunFailed(f"the checkout {self.repo.resolve()} is on {'a detached HEAD' if now == 'HEAD' else now} "
+                            f"now, but this run merges into {self._branch}: switch back (`git switch {self._branch}`), "
+                            "then resume", feature)
+
+    def revise(self, space_dir: str | Path, feedback: str) -> Report:
+        """Plan again for a plan that waits, with the user's requested changes; it waits again."""
+        space = ContextSpace(space_dir)
+        return self._guarded(space, "planner (revise)",
+                             lambda tree, orch: self._revise(space, tree, orch, feedback))
+
+    def _revise(self, space, tree, orch, feedback: str) -> None:
+        try:
+            old = Contract.from_json(space.get_document("features.json"))
+        except (OSError, ValueError, KeyError, TypeError):
+            raise RunFailed("nothing to revise: the run has no plan yet")
+        space.append_record(orch, {"event": "plan_revise", "feedback": _line(feedback)})
+        shown = "\n".join(f"- {f.id}: {f.description} (checks: "
+                          + ", ".join(f"{c.kind} {json.dumps(c.params)}" for c in f.checks if c.kind != "judge") + ")"
+                          for f in old.features)
+        answered = "".join(f"- {c['question']} {c['answer'] or '(no answer)'}\n" for c in old.clarifications)
+        request = (f"{old.brief}\n\n" + (f"The user answered these questions before:\n{answered}\n" if answered else "")
+                   + f"You proposed this plan before:\n{shown}\n\n"
+                   f"The user reviewed it and asks for these changes:\n{feedback.strip()}\n\n"
+                   "Write the complete new plan with those changes.")
+        self._plan(space, tree, orch, request, approve=True, keep_brief=old.brief, clarified=old.clarifications)
+
+    def _plan(self, space, tree, orch, brief: str, approve: bool = False, keep_brief: str | None = None,
+              clarified: list[dict] | None = None) -> None:
+        space.append_record(orch, {"event": "plan_start", "brief": keep_brief or brief})
+        if keep_brief is None:   # planning counts as a step; a revision the user asked for does not
+            self.budget.spend()
+        planner, asked = self.planner_engine, space.sessions / orch / "ask.jsonl"
+        if self.questions and keep_brief is None and hasattr(planner, "ask"):
+            planner = copy.copy(planner)   # its questions go to this session, where the app shows them
+            planner.ask = {"dir": str(space.root), "log": str(asked), "tag": {"role": "planner"},
+                           "max": 3, "timeout": PLAN_QUESTION_WAIT}
+        while True:
+            try:
+                contract = planner.plan(brief, cwd=self._at(self.repo), sink=lambda ev: space.append_record(orch, ev))
+                break
+            except UsageLimit as e:
+                self._wait_out(space, orch, e)
+            except BudgetExceeded:
+                raise
+            except Exception as e:
+                raise RunFailed(f"planning error: {e}")
+        _normalize_ids(contract)
+        if keep_brief is not None:
+            contract.brief = keep_brief   # a revision keeps the user's own brief, not the revision request
+        contract.clarifications = (clarified or []) + _clarifications(asked)
+        space.append_record(orch, {"event": "plan_done",
+                                   "features": [f.id for f in contract.features]})
+        # a plan that cannot work, or lacks its end-to-end check, fails now and is not kept: no resume can build it
+        self._require_checks(contract.features, contract.final_checks)
+        self._require_e2e(contract)
+        self._contract = contract
+        contract.save(space)
+        if approve:
+            raise AwaitingApproval(_commands(contract.features, contract.final_checks), contract.user_tests)
+        self._schedule(space, tree, orch, contract, set())
+
+    def _resume(self, space, tree, orch) -> None:
+        try:
+            contract = Contract.from_json(space.get_document("features.json"))
+        except (OSError, ValueError, KeyError, TypeError):
+            raise RunFailed(f"nothing to resume: {space.documents / 'features.json'} is missing "
+                            "or unreadable (the run never finished planning); start a new run")
+        self._contract = contract
+        self._require_e2e(contract)   # a plan kept from before the rule was checked first
+        records = space.all_records()
+        if self.approve_plan or any(r.get("event") == "plan_ready" for r in records):
+            ever, self._approved = _approved(records)
+            if not ever or set(_commands(contract.features, contract.final_checks)) - self._approved:
+                # never shown, or a command in it never was: it waits for the user's go-ahead first
+                raise AwaitingApproval(_commands(contract.features, contract.final_checks), contract.user_tests)
+        done_ids = {f.id for f in contract.features if f.status == "validated"}
+        skipped = {f.id for f in contract.features if f.status == "skipped"}   # the user's choice stands
+        for f in contract.features:
+            if f.id not in done_ids | skipped:   # give unfinished features a clean slate
+                f.status, f.attempts = "pending", 0
+                f.checks = [c for c in f.checks if c.kind != "judge"]
+        space.append_record(orch, {"event": "resume_start", "done": sorted(done_ids)})
+        self._schedule(space, tree, orch, contract, done_ids | skipped)
+
+    def _schedule(self, space, tree, orch, contract, done_ids) -> None:
+        """Build, gate and merge until every feature landed; raises RunFailed otherwise."""
+        repo_lock = threading.Lock()   # guards worktree_add on the shared repo
+        remaining = {f.id: f for f in contract.features if f.id not in done_ids}
+        # a repair made for a failed user test may have no checks: the milestone check after it is its test
+        self._require_checks([f for f in remaining.values() if "repair" not in f.spec], contract.final_checks)
+        conflicts: dict[str, int] = {}   # rebuilds forced by a merge conflict; not attempts
+        max_conflicts = len(contract.features)   # each round lands at least one, so real work stays under this
+        if self.sandbox and not sandboxing.kind():
+            # bwrap there but refused its namespace (Ubuntu 24.04+ without the .deb's AppArmor profile): Settings has the fix
+            why = ("bwrap cannot make its namespace here (Settings › Tools shows the one command that allows it)"
+                   if sys.platform.startswith("linux") and shutil.which(sandboxing.bwrap()) else "no sandbox on this system (sandbox-exec or bwrap)")
+            space.append_record(orch, {"event": "warning", "text": f"{why}: "
+                                       "the build agent and the check commands can write outside their worktree"})
+        self._on_branch()
+        if self.readiness in ("block", "warn") and remaining:
+            self._readiness(space, orch, contract)
+        # a run cut off at a milestone's check (or failed in it) runs that check first: its features already landed
+        passed = {r.get("milestone") for r in space.all_records() if r.get("event") == "milestone_check" and r.get("ok")}
+        for m in dict.fromkeys(f.milestone for f in contract.features):
+            if m not in passed and any(g.status == "validated" for g in contract.features if g.milestone == m):
+                failed = self._milestone_check(space, orch, contract, m, done_ids, remaining)
+                if failed:
+                    raise failed
+
+        def limit(f: Feature) -> int:
+            return self.max_attempts + conflicts.get(f.id, 0)
+
+        order = list(dict.fromkeys(f.milestone for f in contract.features if f.milestone))
+
+        def started(f: Feature) -> bool:   # a milestone starts once every earlier one has landed
+            earlier = set(order[:order.index(f.milestone)]) if f.milestone else set()
+            return all(g.id in done_ids for g in contract.features if g.milestone in earlier)
+
+        while remaining:
+            if (space.root / "run.pause").exists():   # Pause: builds in flight have landed; start no new ones
+                self._hold(space, orch, {"reason": "paused by you"}, None)
+            self._skip(space, orch, contract, remaining, done_ids)
+            if not remaining:
+                break
+            ready = [f for f in remaining.values()
+                     if f.status in ("pending", "failed")
+                     and f.attempts < limit(f)
+                     and all(d in done_ids for d in f.deps) and started(f)]
+            if not ready:
+                # deadlock: everything left waits on a dependency that will never land
+                stuck = next((i for i in sorted(remaining) if any(d not in done_ids for d in remaining[i].deps)),
+                             sorted(remaining)[0])
+                missing = [d for d in remaining[stuck].deps if d not in done_ids]
+                raise RunFailed(f"{stuck} is blocked: its dependency {', '.join(missing)} is not "
+                                "in the plan or never landed; fix the plan's deps and start again",
+                                stuck)
+
+            # no more than the steps left, charged together: a batch-mate the cap leaves out is not charged, and
+            # when none fits the cap stops the run having charged nothing
+            batch = ready[:max(1, min(self.max_parallel, self.budget.max_steps - self.budget.used_steps))]
+            self._on_branch()
+            base = gitutil.head(self.repo)   # all workers in this batch branch off here
+            self.budget.spend(len(batch))    # one step per attempt, charged up front
+            for f in batch:
+                f.status = "building"
+                space.append_record(orch, {"event": "spawn", "feature": f.id,
+                                           "attempt": f.attempts + 1})
+
+            # build + validate the batch in parallel (isolated worktrees)
+            with ThreadPoolExecutor(max_workers=len(batch)) as ex:
+                results = list(ex.map(
+                    lambda f: self._build_validate(f, base, space, tree, orch, repo_lock),
+                    batch))
+            self.budget.check()   # the builds may have used up the time
+
+            # merge passed features one at a time; retry or fail the rest
+            failed: RunFailed | None = None   # raised only after the whole batch is handled
+            ask = False   # a re-plan brought a command the user has not approved
+            for f, ok, reason in results:
+                branch, worktree = work_names(space, f.id, f.attempts)
+                conflict = False
+                if (space.root / "skip" / f.id).exists():   # skipped while it built: its work is dropped, never merged
+                    self._limited.pop(f.id, None)
+                    gitutil.discard_work(self.repo, worktree, branch)
+                    lim_branch, lim_tree = work_names(space, f.id, f.attempts + 1)
+                    gitutil.discard_work(self.repo, lim_tree, lim_branch)
+                    f.status = "pending"
+                    continue
+                if ok:
+                    self.budget.check()
+                    conflict, reason = self._land(f, base, branch, worktree, contract)
+                    if not reason:
+                        f.status = "validated"
+                        done_ids.add(f.id)
+                        remaining.pop(f.id, None)
+                        gitutil.discard_work(self.repo, worktree, branch)
+                        space.append_record(orch, {"event": "merged", "feature": f.id,
+                                                   "commitId": f.commit_id,
+                                                   "head": gitutil.head(self.repo)})   # what the run's diff ends at
+                        failed = failed or self._milestone_check(space, orch, contract, f.milestone,
+                                                                 done_ids, remaining)
+                        _persist(space, contract)
+                        continue
+                if f.id in self._limited:   # the plan's limit, not the feature: no attempt, no step
+                    f.status = "pending"
+                    self.budget.refund()
+                    lim_branch, lim_tree = work_names(space, f.id, f.attempts + 1)   # the attempt that was cut off
+                    gitutil.discard_work(self.repo, lim_tree, lim_branch)
+                    continue
+                # failure path: build error, failed checks, failed gate or conflict → discard, retry/fail
+                f.status = "failed"
+                gitutil.discard_work(self.repo, worktree, branch)
+                if conflict:
+                    conflicts[f.id] = conflicts.get(f.id, 0) + 1
+                    space.append_record(orch, {"event": "merge_conflict",
+                                               "feature": f.id, "detail": reason[:160]})
+                    reason = "merge conflict"
+                space.append_record(orch, {"event": "feature_failed", "feature": f.id,
+                                           "attempt": f.attempts, "reason": reason})
+                f.last_failure = ("it conflicted with work merged meanwhile; build it on the current code"
+                                  if conflict else reason)
+                if f.id in self._secret:
+                    self._secret.discard(f.id)
+                    failed = failed or RunFailed(reason, f.id)
+                elif conflicts.get(f.id, 0) > max_conflicts:
+                    failed = failed or RunFailed(
+                        f"{f.id} still conflicts with other changes after {max_conflicts} "
+                        "rebuilds: split the work so features do not edit the same lines", f.id)
+                elif f.attempts >= limit(f):
+                    remaining.pop(f.id, None)
+                    why = f"{f.id} failed after {self.max_attempts} attempts: {reason}"
+                    if "repair" in f.spec:
+                        why = f"the whole-repo check after stage {f.spec['repair'] or '(all)'} fails, and its repair " + why
+                    # one re-plan per feature, never of a repair or of a re-plan's own features
+                    new, err = ((None, "") if failed or f.id in self._replanned or "repair" in f.spec
+                                else self._replan(space, orch, contract, f))
+                    if new:
+                        remaining.update((g.id, g) for g in new)
+                        ask = ask or (self._approved is not None and bool(set(_commands(new)) - self._approved))
+                    else:
+                        failed = failed or RunFailed(why + (f"; re-planning it failed: {err}" if err else ""), f.id)
+                _persist(space, contract)
+            if failed:
+                raise failed
+            if ask:   # like the first plan: nothing it brought runs before the user saw it
+                raise AwaitingApproval(_commands(contract.features, contract.final_checks), contract.user_tests)
+            if self._limited:
+                hit = next(iter(self._limited.values()))
+                self._limited.clear()
+                self._wait_out(space, orch, hit)
+        if self.block_notes and any(n["kind"] == "left_undone" and not n["acked"] for n in _notes(contract, space)):
+            raise AwaitingAck()   # like a plan that waits: the app acknowledges each note, then resumes the run
+
+    def _skip(self, space, orch, contract, remaining, done_ids) -> None:
+        """Skip the features the user marked (a file `skip/<id>` in the run folder), and those that wait on them.
+
+        Read between batches only, so a feature is never half merged. A skipped feature counts as finished
+        for its milestone; what depends on it never builds.
+        """
+        marked = sorted(p.name for p in (space.root / "skip").glob("*") if p.name in remaining)
+        why = {i: None for i in marked}
+        grew = True
+        while grew:
+            more = {g.id: next(d for d in g.deps if d in why) for g in remaining.values()
+                    if g.id not in why and any(d in why for d in g.deps)}
+            why.update(more)
+            grew = bool(more)
+        for i, because in why.items():
+            remaining.pop(i).status = "skipped"
+            done_ids.add(i)
+            space.append_record(orch, {"event": "feature_skipped", "feature": i,
+                                       **({"because": because} if because else {})})
+        if why:
+            _persist(space, contract)
+
+    def _readiness(self, space, orch, contract) -> None:
+        """The gate before the first build: tools, a clean checkout, worktree setup, the repo's build, its services,
+        the test commands run. "Build anyway" (a resume with `proceed`) passes it once and for the rest of the run."""
+        override = space.root / "readiness.override"
+        if self.proceed and not override.exists():
+            override.write_text(str(int(time.time())))
+            space.append_record(orch, {"event": "readiness_override"})
+        if override.exists():
+            return
+        branch, wt = work_names(space, "readiness", 0)
+        checks = ready.check(self.repo, wt, branch, ready.plan_commands(contract),
+                             [self.engine, self.validator_engine], self.sandbox,
+                             record=lambda ev: space.append_record(orch, {**ev, "feature": "readiness"}),
+                             logs=_evidence(space, "readiness"), block_tests=self.block_tests, workdir=self.workdir,
+                             profile=self.worktree_profile)
+        ok = all(c["ok"] for c in checks)
+        space.put_document("readiness.json", json.dumps({"ok": ok, "checks": checks, "mode": self.readiness}, indent=2))
+        space.append_record(orch, {"event": "readiness", "ok": ok, "mode": self.readiness, "checks": checks})
+        if not ok and self.readiness == "block":
+            bad = "; ".join(f"{c['name']}: {c['detail']}" for c in checks if not c["ok"])
+            raise RunFailed(f"not ready to build: {bad}. Fix it, then resume, or choose Build anyway; to only "
+                            "warn, start a new run with the readiness gate set to warn")
+
+    def _milestone_check(self, space, orch, contract, milestone: str, done_ids, remaining) -> RunFailed | None:
+        """Once every feature of `milestone` has landed, run the whole-repo checks on the repo head,
+        then, when they pass, the milestone's user tests (a tester agent tries each scenario).
+
+        A failure adds one repair feature to the milestone; a failure after the repair ends the run.
+        """
+        group = [g for g in contract.features if g.milestone == milestone]
+        scenarios = contract.user_tests.get(milestone) or []
+        if not (contract.final_checks or scenarios) or not all(g.id in done_ids for g in group):
+            return None
+        self.budget.check()
+        name = safe_id(f"check-{milestone or 'all'}")
+        branch, wt = work_names(space, name, 0)   # attempt 0: never a feature's build
+        bad, logs = [], {}
+        try:
+            gitutil.discard_work(self.repo, wt, branch)
+            gitutil.worktree_add(self.repo, wt, branch, gitutil.head(self.repo))
+            note = lambda ev: space.append_record(orch, {**ev, "feature": name, "milestone": milestone})
+            setup_worktree(self.repo, wt, note, sandbox=self.sandbox, profile=self.worktree_profile)
+            evidence = _evidence(space, name)
+            with services.running(self.repo, wt, evidence, note, self.sandbox) as env:
+                for c in contract.final_checks:
+                    ok, detail = run_check(self._at(wt), c, self.sandbox, env, evidence, root=wt)
+                    logs[c.id] = c.log
+                    if not ok:
+                        bad.append(f"{c.id} ({detail})")
+                if scenarios and not bad and self.skip_user_tests:
+                    space.append_record(orch, {"event": "notice", "kind": "user_tests_skipped", "milestone": milestone,
+                                               "text": f"User tests of {milestone or 'the plan'} skipped: the run was started with them off"})
+                elif scenarios and not bad:
+                    bad += self._user_tests(space, orch, milestone, scenarios, self._at(wt), env, evidence)
+        except BudgetExceeded:
+            raise
+        except (OSError, ValueError, RuntimeError) as e:   # worktree setup failed: the check cannot pass
+            bad.append(f"setup: {e}")
+        finally:
+            gitutil.discard_work(self.repo, wt, branch)
+        detail = _line("; ".join(bad)) if bad else "passed"
+        rec = {"event": "milestone_check", "milestone": milestone, "ok": not bad, "detail": detail,
+               **({"logs": logs} if logs else {})}
+        if not bad:
+            space.append_record(orch, rec)
+            return None
+        if any(g.spec.get("repair") == milestone for g in contract.features if "repair" in g.spec):
+            space.append_record(orch, rec)
+            return RunFailed(f"the whole-repo check after stage {milestone or '(all)'} still fails "
+                             f"after its repair: {detail}")
+        taken = {g.id for g in contract.features}
+        fid, k = safe_id(f"fix-{milestone or 'all'}"), 2
+        while fid in taken:
+            fid, k = safe_id(f"fix-{milestone or 'all'}-{k}"), k + 1
+        what = "Make these user scenarios work" if bad[0].startswith("user test") else "Make the whole test suite pass again"
+        repair = Feature(id=fid, description=_line(f"{what}: {detail}")[:200],
+                         spec={"repair": milestone}, milestone=milestone, last_failure=detail,
+                         checks=[Check(id=f"{fid}-{c.id}", kind=c.kind, params=dict(c.params))
+                                 for c in contract.final_checks])
+        contract.features.append(repair)
+        remaining[fid] = repair
+        space.append_record(orch, {**rec, "repair": fid})
+        return None
+
+    def _user_tests(self, space, orch, milestone: str, scenarios: list[str], wt: Path,
+                    env: dict | None = None, evidence: Path | None = None) -> list[str]:
+        """Let the reviewer (else the builder) try the scenarios in the check worktree; return the failures.
+
+        `env` holds the services' ports; screenshots the tester saved are kept in `evidence`."""
+        tester = self.validator_engine or self.engine
+        self.budget.spend()   # one agent session, like a build
+        sink = lambda ev: space.append_record(orch, {**ev, "milestone": milestone})
+        while True:
+            try:
+                results = run_user_tests(tester, scenarios, wt, self.sandbox, sink=sink, env=env)
+                break
+            except UsageLimit as e:
+                self._wait_out(space, orch, e)
+            except BudgetExceeded:
+                raise
+            except Exception as e:   # a tester that cannot answer leaves the scenarios unproven
+                results = [{"scenario": s, "ok": False, "evidence": _line(f"tester error: {e}")} for s in scenarios]
+                break
+        if results is None:   # no tester for this engine: nothing was tried
+            space.append_record(orch, {"event": "user_test", "milestone": milestone, "ok": True, "skipped": True,
+                                       "results": [{"scenario": s, "ok": True, "evidence": "not tried: the engine has no tester"}
+                                                   for s in scenarios]})
+            return []
+        ok = all(r["ok"] for r in results)
+        shots = keep_screenshots(wt, evidence) if evidence else []
+        space.append_record(orch, {"event": "user_test", "milestone": milestone, "ok": ok,
+                                   "by": tester.name, "results": results, **({"screenshots": shots} if shots else {})})
+        return [_line(f"user test {n} failed: {r['scenario']} ({r['evidence']})")
+                for n, r in enumerate(results, 1) if not r["ok"]]
+
+    def _replan(self, space, orch, contract, f: Feature) -> tuple[list[Feature] | None, str]:
+        """Ask the planner once to rewrite a feature that failed, or split it into 1-3 smaller ones.
+
+        Returns (the new features, now in the contract in its place, or None; the error when it failed).
+        """
+        self._replanned.add(f.id)
+        checks = ", ".join(f"{c.kind} {json.dumps(c.params)}" for c in f.checks if c.kind != "judge")
+        notes = handoff_text(f)
+        others = ", ".join(g.id for g in contract.features if g is not f)
+        proved = {a for c in f.checks for a in c.assertions}
+        proved = "".join(f"- {a['id']}: {a['text']}\n" for a in contract.assertions if a.get("id") in proved)
+        request = (f"{contract.brief}\n\nThe plan for this brief had a feature that failed {f.attempts} times:\n"
+                   f"- {f.id}: {f.description} (checks: {checks})\nIts last failure: {f.last_failure}\n"
+                   + (f"What its last builder reported:\n{notes}" if notes else "")
+                   + (f"Its checks proved these assertions; give the new checks the same ids in `assertions`:\n{proved}"
+                      if proved else "")
+                   + f"\nRe-plan feature `{f.id}` only: rewrite it, or split it into 1 to 3 smaller features, "
+                   "each with its own checks. Write a plan that holds only those features. "
+                   + (f"They may depend on these features of the plan: {others}." if others else ""))
+        self.budget.spend()   # re-planning counts as a step
+        self.planner_engine.built = True   # the repo now holds what builds wrote: its own agent settings do not load
+        while True:
+            try:
+                new = self.planner_engine.plan(request, cwd=self._at(self.repo),
+                                               sink=lambda ev: space.append_record(orch, ev)).features
+                break
+            except UsageLimit as e:
+                self._wait_out(space, orch, e)
+            except BudgetExceeded:
+                raise
+            except Exception as e:
+                return None, _line(e)
+        if not 1 <= len(new) <= 3:
+            return None, f"the planner gave {len(new)} features, not 1 to 3"
+        _normalize_ids(Contract("", new), taken={g.id for g in contract.features if g is not f})
+        try:
+            self._require_checks(new)
+        except RunFailed as e:
+            return None, e.reason
+        ids = [g.id for g in new]
+        for g in new:
+            g.milestone = f.milestone
+        for g in contract.features:   # what waited for the old feature now waits for the last new one
+            if g is not f:
+                g.deps = [ids[-1] if d == f.id else d for d in g.deps]
+        i = contract.features.index(f)
+        contract.features[i:i + 1] = new
+        self._replanned.update(ids)
+        space.append_record(orch, {"event": "replan", "feature": f.id, "into": ids})
+        return new, ""
+
+    def _wait_out(self, space, orch, e: UsageLimit) -> None:
+        """Pause the run until the usage limit lifts, or until the user says "Resume now".
+
+        Nothing is lost: the features that hit the limit build again afterwards, and the paused
+        time does not count against the time budget. Stop still ends the run.
+        """
+        self._pauses += 1
+        if self._pauses > self.max_pauses:
+            raise RunFailed(f"still at a usage limit after {self.max_pauses} pauses: {_line(str(e))}")
+        now = time.time()
+        resume_at = max(e.reset_at, now) + self.limit_margin if e.reset_at else now + self.limit_wait
+        resume_at = min(resume_at, now + 6 * 3600)   # a reset time far off is more likely misread
+        self._hold(space, orch, {"reason": _line(str(e)), "resume_at": round(resume_at),
+                                 "raw": e.raw}, resume_at)   # the full error, to check what matched as a limit
+
+    def _hold(self, space, orch, rec: dict, resume_at: float | None) -> None:
+        """Wait until `resume_at` (None: until Resume removes run.pause) or run.wake; not budget time."""
+        space.append_record(orch, {"event": "run_paused", **rec})
+        wake, pause = space.root / "run.wake", space.root / "run.pause"
+        paused = time.monotonic()
+        while not wake.exists() and (pause.exists() if resume_at is None else time.time() < resume_at):
+            time.sleep(0.2 if resume_at is None else min(2.0, max(0.05, resume_at - time.time())))
+        wake.unlink(missing_ok=True)
+        if resume_at is None:
+            pause.unlink(missing_ok=True)
+        self.budget.started += time.monotonic() - paused
+        space.append_record(orch, {"event": "run_resumed"})
+
+    def _require_e2e(self, contract: Contract) -> None:
+        """A plan must try the result as a whole (a user test or a whole-repo check), unless the run allows it."""
+        if self.require_e2e and not (contract.final_checks or any(contract.user_tests.values())):
+            raise RunFailed("the plan has no end-to-end check (a user test, or a whole-repo check that runs the "
+                            "test suite or the app): say in the brief how to try the result, or turn on \"Allow "
+                            "plans without an end-to-end check\" (--allow-no-e2e), then start again")
+
+    def _review_issues(self, feature: Feature, res, space) -> str:
+        """The issues the builder found must be handled or harmless: the reviewer (else the builder's engine)
+        reads the tree and confirms each. Returns why the attempt fails, or "" when it may merge."""
+        issues = feature.handoff.get("issues_found") or []
+        reviewer = self.validator_engine or self.engine
+        results = run_issue_review(reviewer, feature, issues, self._at(res.worktree),
+                                   sink=lambda ev: space.append_record(res.session_id, {**ev, "feature": feature.id})) if issues else None
+        if results is None:
+            return ""
+        still = [r["issue"] for r in results if not r["ok"]]
+        space.append_record(res.session_id, {"event": "issue_review", "feature": feature.id, "by": reviewer.name,
+                                             "ok": not still, "results": results})
+        return _line("issues the builder found are not handled: " + "; ".join(still)) if still else ""
+
+    def _at(self, checkout) -> Path:
+        """Where builders start and checks run in a checkout: the run's working folder, else its root.
+
+        The worktree is always the whole repo (git needs its root); a working folder only moves the starting point,
+        and a checkout of a commit that lacks the folder gets it empty."""
+        if not self.workdir:
+            return Path(checkout)
+        root = Path(checkout)
+        p = root / self.workdir
+        # a build may have made the folder a link: checks run (and may write) there, so it must stay in the checkout
+        parts = [root.joinpath(*Path(self.workdir).parts[:i + 1]) for i in range(len(Path(self.workdir).parts))]
+        if any(q.is_symlink() for q in parts) or not os.path.realpath(p).startswith(os.path.realpath(root) + os.sep):
+            raise RuntimeError(f"the working folder {self.workdir} leads outside the checkout")
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    @staticmethod
+    def _require_checks(features, final=()) -> None:
+        features = list(features)
+        bare = [f.id for f in features if not f.checks]
+        if bare:
+            raise RunFailed(f"planner gave feature {', '.join(bare)} no usable checks: every "
+                            "feature needs a tests_pass, file_contains or file_equals check; "
+                            "say in the brief how to verify it and start again", bare[0])
+        for fid, c in [(f.id, c) for f in features for c in f.checks] + [(None, c) for c in final]:
+            piece = shell_syntax(str(c.params.get("command", ""))) if c.kind == "tests_pass" else None
+            if piece:
+                raise RunFailed(f"check {c.id} of {fid or 'the whole-repo checks'} needs a shell ({piece!r} in "
+                                f"`{c.params.get('command')}`), and check commands run without one, "
+                                "so it can never pass: start again (the planner is told to use one "
+                                "plain program with arguments)", fid)
+
+    def _build_validate(self, feature: Feature, base: str, space, tree, orch,
+                        repo_lock) -> tuple[Feature, bool, str]:
+        """Build and check one feature. An error in any stage fails this attempt, not the run."""
+        attempt = feature.attempts + 1
+        stage = "worker"
+        try:
+            # the repo's services run while the agent builds too (on their own ports), and stop before the commit
+            build_logs = _evidence(space, f"{feature.id}-a{attempt}-build") if services.load(self.repo) else None
+            res = run_worker(feature, repo=self.repo, base=base, space=space, tree=tree,
+                             orchestrator_sid=orch, engine=self.engine,
+                             attempt=attempt, author=self.author,
+                             repo_lock=repo_lock, sandbox=self.sandbox, profile=self.worktree_profile,
+                             workdir=self.workdir,
+                             services=(lambda wt, note: services.running(self.repo, wt, build_logs, note, self.sandbox))
+                             if build_logs else None)
+            stage = "validator"
+            feature.status = "validating"
+            # fresh judge result each attempt
+            feature.checks = [c for c in feature.checks if c.kind != "judge"]
+            if feature.checks or "repair" not in feature.spec:
+                evidence = _evidence(space, f"{feature.id}-a{attempt}")
+                note = lambda ev: space.append_record(res.session_id, {**ev, "feature": feature.id})
+                with services.running(self.repo, res.worktree, evidence, note, self.sandbox) as env:
+                    passed = validate_feature(feature, self._at(res.worktree), self.sandbox, env, evidence,
+                                              root=res.worktree)
+                if not passed:
+                    return feature, False, _line("checks failed: " + "; ".join(
+                        f"{c.id} ({c.detail})" for c in feature.checks if c.status == "fail"))
+            if self.validator_engine is not None:
+                stage = "judge"
+                jok, note = run_judge(self.validator_engine, feature, self._at(res.worktree),
+                                      sink=lambda ev: space.append_record(res.session_id, {**ev, "feature": feature.id}))
+                feature.checks.append(Check(id=f"{feature.id}-judge", kind="judge",
+                                            params={"by": self.validator_engine.name},
+                                            status="pass" if jok else "fail", detail=note))
+                space.append_record(res.session_id, {"event": "judge", "feature": feature.id,
+                                                     "by": self.validator_engine.name,
+                                                     "ok": jok, "note": note})
+                if not jok:
+                    return feature, False, _line(f"judge rejected it: {note}")
+            stage = "issue review"
+            unhandled = self._review_issues(feature, res, space)
+            if unhandled:
+                return feature, False, unhandled
+            return feature, True, ""
+        except UsageLimit as e:
+            feature.attempts = attempt - 1   # the plan's limit, not the feature's: the attempt does not count
+            self._limited[feature.id] = e
+            return feature, False, _line(f"usage limit: {e}")
+        except gitutil.SecretFound as e:   # the user decides (Allow once): a rebuild or a new plan would only repeat it
+            feature.attempts = attempt
+            self._secret.add(feature.id)
+            return feature, False, _line(str(e))
+        except Exception as e:
+            feature.attempts = attempt   # a build that died early still used its attempt
+            return feature, False, _line(f"{stage} error: {e}")
+
+    def _land(self, f: Feature, base: str, branch: str, worktree: Path,
+              contract: Contract) -> tuple[bool, str]:
+        """Gate a validated feature on the merged result, then merge it into the repo.
+
+        Returns (conflict, reason); the reason is empty when the feature landed.
+        """
+        self._on_branch(f.id)
+        now = gitutil.head(self.repo)
+        if now != base:   # others landed since this build began: test what main will really hold
+            try:
+                gitutil.merge_ff_or_noff(worktree, now, f"Update {f.id} to the current base",
+                                         author=self.author, ff=True)   # a no-op build just moves up
+            except gitutil.GitError as e:
+                return True, _line(e)
+        bad: list[str] = []
+        if now != base or any(g.status == "validated" for g in contract.features):   # some check to run again
+            space = self._space
+            evidence = _evidence(space, f"{f.id}-a{f.attempts}-gate")
+            note = lambda ev: space.append_record(f.worker_session or "gate", {**ev, "feature": f.id})
+            with services.running(self.repo, worktree, evidence, note, self.sandbox) as env:
+                bad = self._gate(f, self._at(worktree), contract, rerun_own=now != base, sandbox=self.sandbox,
+                                 env=env, evidence=evidence, root=worktree)
+        if bad:
+            return False, _line("merge gate: checks failed on the merged result: " + "; ".join(bad))
+        try:
+            gitutil.merge_ff_or_noff(self.repo, branch,
+                                     f"Merge {f.id}: {f.description}", author=self.author)
+        except gitutil.MergeInProgress as e:
+            raise RunFailed(f"{gitutil.unfinished(self.repo, e.op)}, then resume this run", f.id)
+        except gitutil.RepoDirty as e:
+            raise RunFailed(f"cannot merge {f.id}: it would overwrite your local changes in "
+                            f"{self.repo.resolve()}; commit or stash {', '.join(e.files)} "
+                            "(`git stash -u` also takes untracked files), then resume this run",
+                            f.id)
+        except gitutil.MergeConflict as e:   # the repo moved between the update and the merge
+            return True, _line(e)
+        return False, ""
+
+    @staticmethod
+    def _gate(f: Feature, worktree: Path, contract: Contract, rerun_own: bool, sandbox: bool = False,
+              env: dict | None = None, evidence: Path | None = None, root: Path | None = None) -> list[str]:
+        """Run the deterministic checks the merged result must keep green; return the failures."""
+        own = [c for c in f.checks if c.kind != "judge"]
+        landed = [c for g in contract.features if g.status == "validated"
+                  for c in g.checks if c.kind != "judge"]
+
+        def key(c: Check) -> tuple[str, str]:
+            return c.kind, json.dumps(c.params, sort_keys=True, default=str)
+        seen = set() if rerun_own else {key(c) for c in own}   # own checks just passed on this very tree
+        bad = []
+        for c in (own if rerun_own else []) + landed:
+            if key(c) in seen:
+                continue
+            seen.add(key(c))
+            ok, detail = run_check(worktree, c, sandbox, env, evidence if c in own else None, root)
+            if c in own:
+                c.status, c.detail = ("pass" if ok else "fail"), detail
+            if not ok:
+                bad.append(f"{c.id} ({detail})")
+        return bad
+
+    @staticmethod
+    def _summ(contract: Contract) -> list[dict]:
+        return [{"id": f.id, "status": f.status, "commit": f.commit_id,
+                 "attempts": f.attempts} for f in contract.features]
+
+
+def reject_plan(space_dir: str | Path) -> str | None:
+    """End a run that waits for approval. Returns one error line when it is not waiting."""
+    space = ContextSpace(space_dir)
+    if not _waiting(space.all_records()):
+        return f"{space.root} is not waiting for approval: there is no plan to reject"
+    orch = SessionTree(space.root / "tree.json").add(role="orchestrator", title="planner (rejected)")
+    space.append_record(orch, {"event": "run_failed", "feature": None,
+                               "reason": "plan rejected: nothing was built"})
+    return None

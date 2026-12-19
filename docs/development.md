@@ -1,0 +1,41 @@
+# Development
+
+Tests and the code layout.
+
+## Tests
+
+    python3 -m unittest
+    node desktop/tests/ui-check.mjs                    # UI checks in headless Chrome, axe-core in both themes and three color presets (ONLY=text runs a subset)
+    (cd desktop/src-tauri && cargo test --lib)         # Rust core
+    (cd desktop && node demo/build.mjs && node demo/check.mjs)   # the website's scripted demo
+
+## Layout
+
+    practorum/
+      contract.py     features + checks
+      space.py        context space (documents + session records)
+      tree.py         session tree
+      worker.py       build one feature in a worktree, commit, hand off
+      validator.py    deterministic checks + the judge seam
+      runner.py       the run loop (plan -> build -> check -> gate -> merge)
+      budget.py       step / time ceiling
+      gitutil.py      worktrees, commits, guarded merge
+      chat.py         chat threads (one agent, saved as files)
+      sandbox.py      confine a command's file writes (sandbox-exec, bwrap)
+      ask_mcp.py      MCP server: the agent asks the user, the app answers
+      track_mcp.py  MCP server: a track lead agent's tools (start work through the app, tasks, logbook)
+      mac_mcp.py      MCP server: computer use for a chat that turned it on (guards, approvals, macOS tools)
+      wiki.py         docs for a repo from one read-only agent call, kept outside the repo
+      github.py       pull request for a run, through your own `gh`
+      review.py       a pull request walkthrough: one read-only reviewer call
+      automations.py  triggers: schedule, repo change, commit, after another, webhook, GitHub
+      schedule.py     cron expressions and plain-word schedules -> launchd calendar entries
+      automation_agent.py  an agent drafts an automation or proposes edits (read-only, nothing saved)
+      ci_workflows.py GitHub Actions workflows committed on a new branch (never pushed)
+      intake.py       pasted issue text or link -> brief (Linear, Jira and Slack links are fetched)
+      readiness.py    the checks before the first build, and the per-project report
+      services.py     start, health-check and stop a repo's services around builds, checks and the readiness gate
+      permissions.py  allow / ask / block rules for builder commands
+      skills.py       the skills a builder's CLI can load, for the planner
+      engine/         pluggable brain: fake.py, cli_agent.py
+      cli.py          run, approve, resume, status, chat, pr, automation, intake

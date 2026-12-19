@@ -1,0 +1,85 @@
+# Settings and model sources
+
+## Settings and help
+
+- **Plugins** (Settings → Plugins) drives the `claude` CLI (checked with 2.1.345): `claude plugin marketplace list --json`
+  and `claude plugin list --json --available` fill the page; add, update and remove a marketplace
+  (`claude plugin marketplace add <owner/repo | https URL | folder>`, `update [name]`, `remove <name>`); install,
+  uninstall, enable and disable a plugin (`claude plugin install|uninstall|enable|disable <name@marketplace> --scope
+  user|project|local`, project scopes run in the project). Every change asks first. No `-y` is passed, so a plugin that
+  installs by running a command its marketplace declares is refused here (the CLI wants a person to see it).
+- **Secrets** (Settings → Secrets) lists every secret the app keeps in the Keychain, by name and where it is used:
+  connector variables and headers, connector sign-ins, model-source keys, issue-link keys. Values never leave the core.
+  Replace writes a new value; delete removes the item and the file's pointer to it (a sign-in is signed out).
+  **For runs** holds run secrets: named values (an API key a test suite needs) put into the engine's environment when
+  a run of the kinds you pick (builds, QA passes, automations) starts in one of the repos you pick, so the agent and
+  the checks can read them; they never go into a brief or a run's records. The names and scopes are in
+  `~/.practorum/run-secrets.json`, the values in the Keychain (`practorum.run-secrets`); names that change how programs
+  run (`PATH`, `HOME`, `NODE_OPTIONS`, `DYLD_*`, `GIT_*`, proxies …) are refused.
+- **Account** (Settings → Account) is optional: everything on this computer works with no account and no network.
+  Sign in with GitHub opens the browser (PKCE: the verifier stays in memory, and a `practorum://auth` link for a
+  sign-in the app did not start is ignored); the session goes to the keychain (`practorum.account`). The page shows
+  the plan, Upgrade (Stripe Checkout in the browser), Manage billing (the Customer Portal) and, for a team owner, the
+  seats. The plan comes from a signed entitlement token, checked in the app against the key in `account.rs`
+  (`ENTITLEMENT_KEY`, set at release from the server's `npm run keygen`); it only shows or hides paid parts. With the
+  `relay` entitlement the app keeps a WebSocket to the server, sends run states and plans that wait, and applies an
+  approve, change or reject answered from a phone or the web through the same commands as its own buttons.
+  **Usage data**, off unless turned on, sends once a week exactly `{install_id, os, app_version, week, runs,
+  green_merges}`; the page shows the report as it would go out. For a local server: `PRACTORUM_API=http://localhost:8787`
+  and, in a debug build, `PRACTORUM_ENTITLEMENT_KEY=<its public key>`.
+- **Diffs** (Settings → Diffs): unified or split, wrap long lines, + / − signs or color only, and hide
+  whitespace-only changes (a removed and an added line that differ only in spaces show as unchanged; a file with
+  nothing else is left out). Every diff view reads them.
+- **Diagnostics** (Settings → Diagnostics, or Help): versions of the app, macOS, Python, `claude`, `codex`, `gh` and
+  `git`, the app's folders, the runtime check, and the last error lines of the logs (automations, the 10 newest chats'
+  and runs' `engine.log`). Copy report puts it on the clipboard; Save bug report writes
+  `~/Downloads/practorum-report-<time>.zip` with the report and the last 256 KB of each log. Both pass through a
+  redaction first: known token formats (`ghp_`, `github_pat_`, `sk-`, `xoxb-`, `AKIA`, JWTs, …), the value of any name
+  that ends with or has a part token, secret, password, pass, key, auth, bearer, cookie or credential (`GITHUB_TOKEN=…`,
+  `MY_API_KEY: …`, `"accessToken": "…"`, `--token …`, a whole `Cookie:` line), whole `-----BEGIN … PRIVATE KEY-----`
+  blocks, base64 runs of 24+ characters that look random, long random words, e-mail addresses and the home folder (`~`).
+- **New chat screen** (Settings → Appearance): a built-in look, or a PNG, JPEG, GIF or WebP of 600 KB at most kept as a
+  data URL in the app's settings, behind it; and a logo: one of six built-in marks, or your own square PNG, JPEG, GIF or
+  WebP of 100 KB at most, kept the same way.
+- **Select several** (the check-list button over the run or chat list, or the boxes on All runs and chats): pin, archive,
+  move to a section, or delete (after a confirm; a working run is refused; a run goes with its build worktrees and
+  `practorum-work/<run>/` branches).
+- **Help** (the ? in the rail): Lessons, Set up this Mac, keyboard shortcuts and Diagnostics. **Lessons** is a card that
+  stays open beside the app (not a modal): three tracks (Getting started; Runs and review; Automations and connectors)
+  of five lessons and a three-question quiz each. A lesson can hold a step to do in the app ("Open the Inbox with ⌘I");
+  it ticks by itself when the view that does it sends its act (`didAct()`, a fixed list in `desktop/ui/src/lib/academy.ts`:
+  a rail view opened, the command menu, Add project, New run, Approve & build, a chat message, Changes, a connector or
+  automation saved), or by **Mark done**. Progress per lesson and track, with a reset per track, is kept in
+  localStorage (`practorum.academy`); the Help menu shows a ring of it. Lessons are `desktop/ui/src/lessons/<track>/*.md`
+  (front matter `task:` and `event:`); tracks and quizzes are `desktop/ui/src/lessons/tracks.json`. English only.
+  **Set up this Mac** lists what is missing. It also sits on top of the Inbox until you hide it, and the sidebar names the next step: GitHub signed in (`gh auth status`), `claude` and `codex` installed and signed in (`claude auth status
+  --json`, `codex login status`; only yes or no reaches the window), a first project, notifications allowed; each with
+  a fix (install page, copy the sign-in command, Add project, Allow).
+
+## Model sources
+
+Runs and chats can use models from other providers with your own key. Add them in **Settings → Model sources**.
+They are saved in `~/.practorum/providers.json` (mode 0600), which never holds a key:
+
+    {"providers": [{"id": "openrouter", "name": "OpenRouter", "kind": "openrouter",
+                    "base_url": "https://openrouter.ai/api/v1", "models": ["qwen/qwen3-coder"], "key": {"keychain": true}}]}
+
+| Kind | Engine | What the agent CLI gets |
+|---|---|---|
+| `openai` (OpenAI-compatible URL), `openrouter` | codex | `-c model_provider="practorum"`, `-c model_providers.practorum.base_url=…`, `wire_api="responses"`, `env_key="PRACTORUM_PROVIDER_KEY"`; the key in that variable |
+| `ollama` (on this Mac) | codex | `--oss --local-provider ollama`, `CODEX_OSS_BASE_URL=<base_url>/v1` |
+| `anthropic` (Anthropic-compatible URL) | claude-code | `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` (a Bearer token), the model aliases set to the chosen model |
+
+- A source's models appear in every model picker under its name, as `@<id>/<model>`.
+- The URL must be https; plain http only to `localhost`, `127.0.0.1` or `[::1]`. Codex no longer speaks the
+  Chat Completions API, so an OpenAI-compatible URL must offer `/responses`.
+- The key lives in the Keychain (service `practorum.providers`, account `<id>/api_key`). When the app starts an engine
+  it passes the sources on an inherited pipe, never in the engine's environment (where `ps` would show them); the
+  engine reads and closes it at once, so checks, setup commands and git never see a key. Only the agent CLI of a model that uses the source gets it, in its
+  environment, never on its command line. Codex also hides it from the commands its agent runs. The `claude`
+  CLI has no such switch that leaves its permission modes alone, so its agent's shell can read the token.
+- An Anthropic-compatible source without a key still gets a placeholder token, so the CLI never sends its own
+  sign-in to that endpoint.
+- Test sends one small request from the app: the model list, or a 1-token answer for an Anthropic-compatible URL.
+  The key never shows in its result.
+- An automation may pick a model and a reasoning level (its Config tab); without one it uses the engine's own.

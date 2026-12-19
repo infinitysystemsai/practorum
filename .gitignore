@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.practorum/
+.superpowers/
+.DS_Store
+
+# internal plans, audits and to-do lists are kept outside this repo
+docs/superpowers/
+docs/audit/
+docs/research/
+tasks/
+!/bench/tasks/
+
+# the app's bundled Python, fetched by desktop/scripts/fetch-python.sh
+desktop/src-tauri/python/

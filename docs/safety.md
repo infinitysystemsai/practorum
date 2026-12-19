@@ -1,0 +1,239 @@
+# Safety
+
+How Practorum keeps agents in bounds: the approval step, the sandbox, agent questions, trusted folders, computer use and run guards.
+
+## Safety: read this first
+
+What protects you is the **approval step** and, after it, a **sandbox** for file writes:
+
+- **Planning and review are read-only.** Those agent calls keep their permission
+  checks on: they can read the repo, not write files or run commands.
+- **The plan waits for you.** With `--approve-plan` (the desktop app does this by
+  default) a run stops after planning. You see the features and every command
+  the checks will run. Nothing is built until you approve; you can reject.
+- **After approval, writes are sandboxed (on by default).** The build agent runs with its
+  permission checks off, so the sandbox confines it: the `claude` builder, the worktree
+  setup command and the plan's `tests_pass` commands (chosen by a model; one program with
+  arguments, no shell, with a timeout) may write only in the feature's worktree, the temp
+  folders and the tool caches. Reads stay open, and so does the network unless you turn on
+  the limit (Settings → Advanced → Network in the sandbox, macOS). Codex builds in its own
+  workspace-write sandbox. See [Sandbox](#sandbox) below.
+- **A plain `run` does not ask; an automation asks unless you turn it off.** A new
+  automation has **Ask before building** on: its run stops at the plan, you get a
+  notification, and the plan waits in the Inbox. Automations saved before the switch, and
+  ones you turn it off for, build at once. Use those on repos and briefs you trust.
+- **Chat levels are enforced by the agent CLI.** Each engine has its own levels, from read-only to Full
+  access, and the menu says what each one allows. They map to the CLI's own permission and sandbox
+  options. Codex gets Full access (no sandbox) only after you confirm a warning.
+
+## Sandbox
+
+`practorum/sandbox.py` wraps a command so that it may write only in its worktree and this short list:
+
+| Writable | Why |
+|---|---|
+| `$TMPDIR`, `/tmp`, `/private/tmp`, `/private/var/folders` | temp files of every tool and test runner |
+| `/dev` | `/dev/null` and terminals |
+| `~/.cache`, `~/Library/Caches` | pip, uv, go build, Yarn, pnpm caches; the CLI's MCP logs |
+| `~/.npm`, `~/.cargo/registry`, `~/.cargo/git` | npm / npx and cargo downloads |
+| `~/Library/Keychains/login.keychain-db` (macOS), the agent CLI only, not when `CLAUDE_CODE_OAUTH_TOKEN` is set | the `claude` CLI saves a refreshed sign-in there |
+
+Checks, setup commands and services (everything but the agent CLI) may not write the login keychain, read
+`~/Library/Keychains` or run `/usr/bin/security`: an item that tool saved (the app's own secrets too) is read by it with
+no prompt. The agent CLI keeps all three, as `claude` reads and saves its sign-in through `security`, so a command the
+agent runs can still reach them (read every Keychain item, delete the login keychain); `security` is on the default ask
+list for that.
+
+**Claude sign-in.** The app never asks for or keeps a Claude account sign-in (Anthropic's terms do not let apps
+store Claude.ai credentials or tokens). Claude builds use Claude Code's own sign-in: run `claude` once and sign in
+there with your Claude plan. To use an Anthropic API key, Amazon Bedrock or Google Vertex instead, add a model source
+(Settings → Model sources). An older version kept a `claude setup-token` token; the app deletes it at start. A
+`CLAUDE_CODE_OAUTH_TOKEN` you set for Claude Code in your own shell is taken out of the engine's environment and
+given only to each `claude` CLI it starts, whose sandbox is then the checks' one: no write to the login keychain, no
+`~/Library/Keychains`, no `security`. It and the model-source keys are masked in run records and chat transcripts.
+
+`~/.claude` and `~/.claude.json` are not writable on purpose: a real sandboxed `claude -p` build runs without
+them, and the settings and hooks there would run unsandboxed later. Things this list leaves out (a pnpm
+store in `~/Library/pnpm`, Go modules in `~/go`) fail inside the sandbox: turn it off for such repos.
+The caches are shared with your other tools, so the sandbox stops stray writes, not a determined attack. It also keeps
+the worktree's `.git` pointer read-only (the runner checks it again before it commits), and it blocks
+starting apps and sending Apple events, which would run outside it. It is a guard, not a full security
+boundary: do not run work you do not trust with the sandbox as your only guard.
+
+- **macOS**: `sandbox-exec` with a profile that allows everything except file writes, then allows the list.
+- **Linux**: `bwrap` (the tree read-only, the list bound writable). Without `bwrap` a run records a
+  `warning` once and runs unsandboxed; so does any other system.
+- **Off**: `run --no-sandbox` (saved with the run, so `approve` and the app's Resume keep it; `resume`
+  takes the flag too), or the switch in
+  **Settings → General**. Each builder's `worker_start` record says which sandbox it used
+  (`sandbox-exec`, `bwrap`, `codex` or `""`); the feature panel shows it.
+
+## Agent questions
+
+A build or chat agent that is blocked on a real decision can ask you. `practorum/ask_mcp.py` is a small MCP
+server the agent CLIs start next to your connectors, with a tool `ask_user(question, options?)`. The question
+appears as a card at the top of the run or chat (with a macOS notification); your answer goes back to the
+agent. With no answer in time (half the turn's timeout), the agent is told to decide and say what it
+assumed. In chats below Full access, the `claude` CLI's permission prompts come to you the same way, with a rough
+risk label (read-only, writes files, network, deletes, runs shell): allow once, for this chat, or always
+(a saved rule), or deny. A rule is a tool and a pattern where `*` stands for any text (`Bash` `git status *`,
+`Edit` `/repo/src/*`). The card shows the pattern it will save beside both rule buttons, and you can edit it. It
+offers the exact call (the command, or the file's real path with relative paths taken from the chat's folder);
+only a command of a short read-only list (`ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `grep`, `rg`, `find`,
+`git status/diff/log/show`) whose arguments keep it read-only (no `find -exec/-delete`, `rg --pre`,
+`git diff --output`) gets a wildcard over its arguments. A wildcard covers only a command that parses, has no
+`; && | > $(` and whose program does not run project code: `npm`, `yarn`, `pnpm`, `bun`, `npx`, `make`, `just`,
+`cargo`, `go`, `pytest`, `gradle`, `mvn`, `docker`, interpreters and shells (`python`, `node`, `ruby`, `perl`,
+`bash`, `sh`, …), `env`, `xargs`, `sudo` and any `./script` need an exact rule. Path rules are matched against
+real paths, so a symlink is judged by where it leads. Too broad a rule is refused when saved and ignored when read:
+`*` alone, a wildcard program, `<program> *` for one of those runners, and any pattern with `..`.
+Rules for good are in `~/.practorum/chat-permissions.json` (shown and removable in Settings › Permissions; the
+`permissions.json` beside it holds the allow / ask / block lists for builds), a chat's own in its folder's
+`permissions.json`; a call a rule covers is allowed without asking (a notice says so). Only chats read these
+rules: a build's ask server reads none, so a build's ask rule always reaches you.
+Codex has its own sandbox, so the app shows its own levels for it:
+
+- **Read only**: `--sandbox read-only`.
+- **Sandbox + ask**: `--sandbox workspace-write`. Commands run without asking inside the sandbox. What it stops (a command
+  outside it, a file outside the folder, a connector's tool) is a permission card with the same buttons and saved rules as
+  Claude Code's. A patch asks once per file; a file it deletes or moves away has its own tool name, `Delete`, so an `Edit`
+  rule does not cover it. No rule counts, and none can be saved, for a command that starts in another folder than the
+  chat's, for `git` (it runs what a repo's own config names), and for a connector from your own Codex settings. Refused
+  without a card: what it cannot show in full, a patch that goes through a symlink or also changes files in the chat's
+  folder, and every request while the sandbox may write the app's own state folder (the chat's folder holds it, it is in a
+  temp folder, or your Codex settings make it writable), because a command in the sandbox could write the answer there.
+  The cards need Codex's app server; with `PRACTORUM_CODEX_EXEC=1`, or when it does not start, such a request fails.
+- **Sandbox + review**: `--approve-for-me`. The same sandbox; Codex's automatic review decides what needs more.
+- **Full access**: `--sandbox danger-full-access`. Any command and any connector's tool, with no sandbox and no questions.
+  The app asks before you turn it on (in a chat, in the plan pane and in Settings → Chats), the shortcut that changes the
+  level skips it, a chat a track starts never gets it, and a plan turn stays read only. It is saved as its own level
+  (`full`): a chat or default saved as `high` from before runs as Sandbox + review.
+
+`propose_automation` never prompts at any level: it only shows a card, and nothing is saved until you confirm there.
+
+## Trusted folders
+
+The first chat turn or run in a folder asks whether agents may work there (**Trust folder** or **Keep restricted**; an agent there reads files and runs code,
+and in a trusted folder also loads the folder's own agent settings, whose hooks and connectors run commands).
+The answer is kept in `~/.practorum/trusted.json` and covers the folders inside (a chat worktree follows its repo).
+In a folder you do not trust, `claude` chats start with `--setting-sources user --strict-mcp-config` (the same
+switch pull-request checkouts get), Codex chats do not start, and runs do not start. The core enforces this in
+`send_chat` and `start_run`, in every one-off agent call (a PR's guided tour, PR text, review guidelines, a run's
+guided tour: they run as untrusted chats do), and for automations (saved, drafted and run now only for a trusted
+repo); Approve, Resume and Revise continue only a run this app started in a trusted repo, never a `.practorum/run-*`
+a repo ships. Settings › Permissions changes or forgets a decision. Runs an automation starts outside the app are
+not checked again.
+
+Records (in the builder's session log, or in the chat's `messages.jsonl`):
+
+    {"event": "question", "id": "q-<hex>", "text": "...", "options": [...]}
+    {"event": "question", "kind": "permission", "id": ..., "tool": "Bash", "input": {...}, "risk": "deletes", "pattern": "..."}
+    {"event": "answer", "id": ..., "text": "..."}          # also "timeout": true or "closed": true
+
+A question with no answer record of the same id is open. The app answers with
+`answer_question(space | chat, id, text)`, which writes `<run or chat folder>/answers/<id>.json`.
+
+**The planner asks first.** A run the app starts passes `--questions`: its planner gets the same tool and may ask up
+to 3 short clarifying questions before it writes the plan (each waits 5 minutes at most; the plan call then has the
+build timeout). The answers come back into that planning call and are kept in the plan as `clarifications`, so a
+**Request changes** re-plan sees them too. Without `--questions` (automations, the plain CLI) nobody is asked: the
+planner decides and lists what it settled in `assumptions`. A waiting plan shows both.
+
+## Computer use (off by default)
+
+> **Warning.** With computer use on, an agent sees your screen and clicks, types and scrolls in other apps on
+> your Mac, as you. A wrong click can send a message, delete something or buy something. Turn it on only for a task
+> that needs it, list only the apps it needs, read each request before you allow it, and stay at the Mac.
+
+The `claude` CLI (2.1.345) has a computer-use server of its own, but it is turned on from its interactive `/mcp`
+menu, asks for access in its terminal UI and only serves `claude`; it was not used (and not tried). Practorum has its
+own: `practorum/mac_mcp.py`, a stdlib MCP server with `screenshot`, `click`, `type`, `key`, `scroll` and `open_app`. It
+uses only tools macOS ships (no helper binary is built or signed): `screencapture -l` and `sips` for screenshots
+of one window (scaled to points; the reply gives the window's corner on the screen), `osascript` with JavaScript for
+Automation for the pointer, the front app, the windows on the screen with their owners' bundle identifiers, clicks
+and scrolling (CoreGraphics events), System Events for typing and keys, and `open -b` for apps. The real driver has never been run by the tests or by hand.
+
+The guards:
+- **Per chat, off by default.** The monitor button in the chat header → **Let the agent use this Mac**. Only
+  `chat_turn` adds the server, so runs, automations, side chats and session tools never get it; nor does a chat in a
+  folder you do not trust (refused when you turn it on, and again by the server), nor a read-only turn (Plan first,
+  Auto: Off). The server reads the switch before every action.
+- **An app list per chat**, and a **deny list** that wins over it: terminals (Terminal, iTerm, Warp, Ghostty, kitty,
+  Alacritty, WezTerm), System Settings, Keychain Access, Passwords and other password managers (1Password, Bitwarden,
+  LastPass, Dashlane, KeePassXC, Enpass), Script Editor, Automator, Shortcuts, the system's password and login
+  prompts, and Practorum itself (`dev.practorum.desktop`). Apps are told apart by **bundle identifier**, not by the name
+  they show: an app list entry is an app's name (resolved to its identifier) or an identifier such as
+  `com.apple.Safari`; an app without one is refused. Clicks and scrolls are judged by the window under the point,
+  typing and keys by the app in front.
+- **Screenshots show one window**: the frontmost window of an app on the list (`screencapture -l <window>`), never
+  the whole screen, so a denied or unlisted app, the menu bar or a notification is not in the image. With no
+  listed app's window on the screen, it is refused.
+- **Keys are an allowlist**: plain keys and Shift+key, cmd+c/v/x/z/shift+z/a/s/f/w/t/n/l/r, and the arrows with
+  cmd/alt/shift. Anything else with ctrl, alt or cmd, and the function keys, is refused.
+- **You approve each action** (a card in the chat: Allow, Allow for this session, Deny). "For this session" lasts
+  until you change the settings or stop it. After you answer in Practorum, the server brings the app back and checks it
+  is still the target, or refuses and asks for a new screenshot.
+- **Every action shows in the chat** as a line (done, refused or failed).
+- **Stop**: the Stop button in the bar under the chat header (this chat), ⌘. anywhere in Practorum (every chat),
+  or move the mouse (the agent stops for the rest of the turn). Stop kills the server and turns the switch off.
+- **macOS permissions**: the first time, macOS asks to let Practorum record the screen (Screen Recording), control the
+  Mac (Accessibility) and send keystrokes through System Events (Automation); the dialog in the chat says so.
+
+## Run guards
+
+- **An end-to-end check is required.** The planner is told that a plan needs at least one check that tries the
+  result as a whole: a user test or a whole-repo check (`final_checks`). A plan without one fails right after
+  planning with that reason. `run --allow-no-e2e` (Settings → General → Run limits, or New run → Advanced) allows it; the choice is saved
+  with the run.
+- **The builder's issues need an answer.** When a builder hands off `issues_found`, the feature merges only after the
+  reviewer (else the builder's engine) reads the tree and confirms each issue is handled or harmless
+  (`issue_review` in the log). An open one fails the attempt with the issue's text as the reason.
+- **Architecture notes.** The planner writes short `notes` (architecture, libraries, conventions), saved as
+  `documents/notes.md`. Every build prompt includes them; the run view shows them under Notes.
+- **A skill per feature.** The planner sees the skills the builder's CLI can load (the folders of Settings → Skills,
+  skills turned off left out) and may name one per feature, or give extra instructions; the build prompt includes
+  them. A skill name that does not exist is dropped.
+- **Inactivity timeout.** A build that streams nothing for 10 minutes (`--idle-minutes`, Settings → General; 0 = never)
+  is stopped and counts as a failed attempt: "no progress for N minutes". Time waiting for your answer to a question
+  does not count.
+- **USD budget.** `--budget-usd` (Settings → General) caps a run's cost, summed from the usage records (resume counts
+  what the run folder already cost). Over it, the run stops like the step budget. The run header shows "of $cap".
+  Codex reports no cost, so the cap cannot stop a Codex run.
+- **Evidence.** Each command check keeps its full output (the last 256 KB) in `<run>/evidence/<feature>-a<attempt>/`,
+  the merge gate's in `…-gate/`, the whole-repo checks' in `check-<stage>/`; the run view opens it with Output.
+  A tester that has a headless browser in the repo (for example Playwright) may save screenshots; they are kept there
+  too and shown as thumbnails under the user test.
+
+### Services
+
+Checks and user tests that need a database or a dev server get them from **Settings → Services**, saved outside
+the repo like the worktree setup (`~/.practorum/services/<repo path, / as %2F>.json`; a cloned repo cannot bring
+commands that run):
+
+    {"services": [{"name": "web", "start": "npm run dev -- --port $PORT", "health": "http://127.0.0.1:$PORT/",
+                   "stop": "", "timeout": 60}]}
+
+While the agent builds a feature (stopped before its commit), before the feature's checks, the merge gate, each
+whole-repo check with its user tests, and the readiness gate's test commands, every service starts in that checkout
+(sandboxed like the checks) on a free port: `PORT` in its own commands, `PRACTORUM_PORT_<NAME>` for the builder (in its
+environment and its prompt), the checks, the tester and later services. `health` is a command (exit 0) or an `http://127.0.0.1` / `http://localhost` URL; without
+one, a service is up once it has run a second. One that exits or is not up in time fails that round (a build
+attempt, a check round, or the readiness gate's `services` check) with the end of its log. All are stopped afterwards (the stop command, then the process group); each output is kept in the evidence
+folder (`service` records give the port and the log).
+
+### Permission rules
+
+Allow, ask and block lists for the commands a builder runs, in **Settings → Permissions**: global
+(`~/.practorum/permissions.json`) and per project (`~/.practorum/permissions/<repo>.json`, wins for the same pattern),
+never read from a repo:
+
+    {"allow": ["npm test"], "ask": ["git push"], "block": ["rm -rf", "Bash(curl:*)"]}
+
+A pattern is a command prefix or a `claude` rule. For `claude` builds they become `--settings
+'{"permissions": {"allow": […], "ask": […], "deny": […]}}'` (a prefix `git push` as `Bash(git push:*)`); checked with
+claude 2.1.345, deny and ask rules hold with `--dangerously-skip-permissions`. An ask rule goes to you through the
+ask-the-user server (`--permission-prompt-tool mcp__practorum__approve`), like a chat's permission prompt. Every
+agent call that may write gets them: the build, the user tests' tester (the reviewer engine too) and a pull
+request's QA pass (with the rules of the repo the checkout belongs to). Codex 0.177 has no per-run option (its
+`.rules` files are read only from its own config folder or a trusted project), so a Codex call records a warning
+and runs without them. A bad rules file stops `run` with one line.

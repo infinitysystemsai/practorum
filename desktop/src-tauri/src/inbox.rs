@@ -1,0 +1,460 @@
+// Inbox: what waits for the user, across the projects' runs and all chats.
+//
+// Items: a plan waiting for approval, a run paused on a usage limit, a failed run, a finished run,
+// a finished chat turn, an automation that keeps failing (degraded, or paused by its health check; see
+// practorum/automations.py), an agent question with no answer yet, and new review comments on a pull request with
+// auto-fix on (they start a fix chat only when the user clicks Fix; see reviews.rs autofix_tick), and what a track's
+// orchestrator told the user (`<state>/tracks/<id>/messages.jsonl`, its tell_user tool). A question is a log or chat record
+// `{"event":"question","id":"q-…","text":…,"options":[…]}` (optional `"kind":"permission"`) with no
+// `{"event":"answer","id":<same>}` record. A run's questions count only while the run is live.
+//
+// Seen and done state lives in `<state>/inbox.json` as `{"seen": [ids], "done": [ids]}`; ids of items
+// that are gone are dropped on each write. The first look (no file yet) marks the finished runs and
+// chat turns that already exist as done, so an upgrade does not fill the inbox with old history.
+// Items snoozed in `organize.json` stay out of the list until their time comes.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+
+use serde_json::{json, Value};
+
+use super::{chats_root, dir_mtime, event, list_runs_in, log_size, projects, read_json, read_messages, state_dir, with_log};
+
+/// What a run log or chat said about questions and turns, cached until the file changes size.
+static SCANS: LazyLock<Mutex<HashMap<PathBuf, (u64, Value)>>> = LazyLock::new(Default::default);
+
+fn cached(key: &Path, size: u64, scan: impl FnOnce() -> Value) -> Value {
+    if let Some((s, v)) = SCANS.lock().unwrap_or_else(|e| e.into_inner()).get(key) {
+        if *s == size {
+            return v.clone();
+        }
+    }
+    let v = scan();
+    SCANS.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_path_buf(), (size, v.clone()));
+    v
+}
+
+fn unanswered(records: &[Value]) -> Vec<Value> {
+    let id = |r: &Value| r.get("id").and_then(Value::as_str).map(String::from);
+    let answered: HashSet<String> = records.iter().filter(|r| event(r) == Some("answer")).filter_map(id).collect();
+    records.iter()
+        .filter(|r| event(r) == Some("question") && id(r).is_some_and(|i| !answered.contains(&i)))
+        .cloned().collect()
+}
+
+fn question_item(q: &Value, project: &str, title: &str, time: u64, target: (&str, &str)) -> Value {
+    let qid = q.get("id").and_then(Value::as_str).unwrap_or("");
+    json!({
+        "id": format!("question:{}:{qid}", target.1), "kind": "question", "project": project,
+        "title": title, "time": time, target.0: target.1,
+        "question": {
+            "id": qid, "text": q.get("text").cloned().unwrap_or(json!("")),
+            "options": q.get("options").cloned().unwrap_or(json!([])),
+            "permission": q.get("kind").and_then(Value::as_str) == Some("permission"),
+        },
+    })
+}
+
+/// Every item, done or not.
+fn all_items(state: &Path, chats: &Path) -> Vec<Value> {
+    let projects = projects::load_or_empty(state);
+    let mut items = Vec::new();
+    let mut repos = HashSet::new();
+    for p in &projects {
+        let (Some(name), Some(repo)) = (p["name"].as_str(), p["repo"].as_str()) else { continue };
+        if !repos.insert(repo) {
+            continue;
+        }
+        for run in list_runs_in(state, repo) {
+            let kind = match run.status.as_str() {
+                "awaiting" => "plan",
+                "paused" => "paused",
+                "failed" => "failed",
+                "done" => "done",
+                _ => "",
+            };
+            if !kind.is_empty() {
+                items.push(json!({ "id": format!("{kind}:{}", run.space), "kind": kind, "project": name,
+                                   "title": if run.title.is_empty() { &run.name } else { &run.title }, "time": run.modified, "space": run.space }));
+            }
+            if matches!(run.status.as_str(), "running" | "paused" | "awaiting") {
+                let sp = Path::new(&run.space);
+                let qs = cached(sp, log_size(sp), || json!(with_log(sp, |_, log| unanswered(log))));
+                for q in qs.as_array().into_iter().flatten() {
+                    items.push(question_item(q, name, if run.title.is_empty() { &run.name } else { &run.title }, run.modified, ("space", &run.space)));
+                }
+            }
+        }
+    }
+    for e in super::reviews::autofix_load(state).as_object().into_iter().flatten().map(|(_, e)| e) {
+        let pending = e["pending"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let (Some(repo), Some(n), Some(last)) = (e["repo"].as_str(), e["number"].as_u64(), pending.last()) else { continue };
+        let Some(name) = projects.iter().find(|p| p["repo"].as_str() == Some(repo)).and_then(|p| p["name"].as_str()) else { continue };
+        if e["on"] == true {
+            items.push(json!({ "id": format!("review:{repo}#{n}:{}", last["id"].as_str().unwrap_or("")), "kind": "review",
+                               "project": name, "title": format!("New review comments on PR #{n} — Fix?"),
+                               "time": e["pending_at"].as_u64().unwrap_or(0), "repo": repo, "number": n, "count": pending.len() }));
+        }
+    }
+    for (name, a) in read_json(&state.join("automations.json")).and_then(|v| v.as_object().cloned()).unwrap_or_default() {
+        let h = &a["health"];
+        let (Some(st), Some(since)) = (h["state"].as_str(), h["since"].as_str()) else { continue };
+        let fails = h["fails"].as_u64().unwrap_or(0);
+        let repo = a["repo"].as_str().unwrap_or("");
+        let project = projects.iter().find(|p| p["repo"].as_str() == Some(repo)).and_then(|p| p["name"].as_str()).unwrap_or("");
+        let title = if st == "paused" { format!("{name} paused itself after {fails} failed runs") }
+                    else { format!("{name} is failing: {fails} failed runs in a row") };
+        items.push(json!({ "id": format!("automation:{name}:{since}:{st}"), "kind": "automation", "project": project,
+                           "title": title, "automation": name,
+                           "time": dir_mtime(&state.join("automations").join(format!("{name}.history.jsonl"))) }));
+    }
+    // changes an agent proposed after an automation's last runs (practorum/automations.py `_evolve`), until a Save takes them
+    for (name, a) in read_json(&state.join("automations.json")).and_then(|v| v.as_object().cloned()).unwrap_or_default() {
+        let Some(p) = read_json(&state.join("automations").join(&name).join("proposal.json")) else { continue };
+        let repo = a["repo"].as_str().unwrap_or("");
+        let project = projects.iter().find(|p| p["repo"].as_str() == Some(repo)).and_then(|p| p["name"].as_str()).unwrap_or("");
+        items.push(json!({ "id": format!("proposal:{name}:{}", p["ts"].as_str().unwrap_or("")), "kind": "proposal", "project": project,
+                           "title": format!("Proposed changes to {name}: review them"), "automation": name,
+                           "time": dir_mtime(&state.join("automations").join(&name).join("proposal.json")) }));
+    }
+    // what track orchestrators told the user (tell_user), the newest 50 of each
+    for e in fs::read_dir(state.join("tracks")).into_iter().flatten().flatten() {
+        let ws = e.file_name().to_string_lossy().into_owned();
+        let Some(meta) = read_json(&e.path().join("meta.json")) else { continue };
+        let file = e.path().join("messages.jsonl");
+        let lines: Vec<Value> = fs::read_to_string(&file).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let repo = meta["repo"].as_str().unwrap_or("");
+        let project = projects.iter().find(|p| p["repo"].as_str() == Some(repo)).and_then(|p| p["name"].as_str()).unwrap_or("");
+        for m in lines.iter().rev().take(50) {
+            let (Some(at), Some(text)) = (m["at"].as_f64(), m["text"].as_str()) else { continue };
+            let first: String = text.lines().next().unwrap_or("").chars().take(120).collect();
+            items.push(json!({ "id": format!("wsmsg:{ws}:{}", (at * 1000.0) as u64), "kind": "track_message", "project": project,
+                               "title": format!("{}: {first}", meta["name"].as_str().unwrap_or("")), "text": text.chars().take(4000).collect::<String>(),
+                               "time": at as u64, "track": ws }));
+        }
+    }
+    for e in fs::read_dir(chats).into_iter().flatten().flatten() {
+        let dir = e.path();
+        let Some(meta) = read_json(&dir.join("meta.json")) else { continue };
+        let id = e.file_name().to_string_lossy().into_owned();
+        let file = dir.join("messages.jsonl");
+        let scan = cached(&file, fs::metadata(&file).map(|m| m.len()).unwrap_or(0), || {
+            let msgs = read_messages(&dir);
+            json!({
+                "turns": msgs.iter().filter(|m| event(m) == Some("turn_done")).count(),
+                "idle": msgs.last().is_some_and(|m| event(m) == Some("turn_done")),
+                "questions": unanswered(&msgs),
+            })
+        });
+        let cwd = meta["cwd"].as_str().unwrap_or("");
+        let project = projects.iter().find(|p| !cwd.is_empty() && p["repo"].as_str() == Some(cwd))
+            .and_then(|p| p["name"].as_str()).unwrap_or("");
+        let title = meta["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("chat");
+        let time = dir_mtime(&file);
+        let turns = scan["turns"].as_u64().unwrap_or(0);
+        if turns > 0 && scan["idle"] == true {
+            items.push(json!({ "id": format!("chat:{id}:{turns}"), "kind": "chat", "project": project,
+                               "title": title, "time": time, "chat": id }));
+        }
+        for q in scan["questions"].as_array().into_iter().flatten() {
+            items.push(question_item(q, project, title, time, ("chat", &id)));
+        }
+    }
+    items
+}
+
+fn ids(v: &Value, key: &str) -> HashSet<String> {
+    v[key].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect()
+}
+
+/// inbox.json is read, changed and written under this lock: two windows (or Done right after opening) keep both marks.
+static MARKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn write_state(path: &Path, seen: &HashSet<String>, done: &HashSet<String>) -> Result<(), String> {
+    let sorted = |s: &HashSet<String>| { let mut v: Vec<_> = s.iter().cloned().collect(); v.sort(); v };
+    crate::permissions::write_json(path, &json!({ "seen": sorted(seen), "done": sorted(done) }))
+}
+
+/// `kinds`: only items of these kinds (Settings → Inbox); none given means every kind.
+/// `all`: done items too (the All view), each with `done`.
+#[tauri::command(async)]
+pub fn list_inbox(kinds: Option<Vec<String>>, all: Option<bool>) -> Vec<Value> {
+    list_in(&state_dir(), &chats_root(), kinds.as_deref(), all.unwrap_or(false))
+}
+
+/// The items not marked done (with `all`, done ones too), newest first, each with `seen` and `done`.
+fn list_in(state: &Path, chats: &Path, kinds: Option<&[String]>, all: bool) -> Vec<Value> {
+    let items: Vec<Value> = all_items(state, chats).into_iter()
+        .filter(|i| kinds.is_none_or(|k| k.iter().any(|k| i["kind"] == k.as_str())))
+        .collect();
+    let path = state.join("inbox.json");
+    let _g = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+    let st = if path.exists() {
+        read_json(&path).unwrap_or(json!({}))
+    } else {
+        let done: HashSet<String> = items.iter().filter(|i| i["kind"] == "done" || i["kind"] == "chat")
+            .filter_map(|i| i["id"].as_str().map(String::from)).collect();
+        let _ = write_state(&path, &HashSet::new(), &done);
+        json!({ "done": done.into_iter().collect::<Vec<_>>() })
+    };
+    let (seen, done) = (ids(&st, "seen"), ids(&st, "done"));
+    drop(_g);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let snoozed = super::organize::snoozed(state, now);
+    let mut out: Vec<Value> = items.into_iter()
+        .filter(|i| { let id = i["id"].as_str().unwrap_or(""); (all || !done.contains(id)) && !snoozed.contains_key(id) })
+        .map(|mut i| {
+            let id = i["id"].as_str().unwrap_or("").to_string();
+            i["seen"] = json!(seen.contains(&id));
+            i["done"] = json!(done.contains(&id));
+            i
+        })
+        .collect();
+    out.sort_by(|a, b| b["time"].as_u64().cmp(&a["time"].as_u64()));
+    out
+}
+
+/// Mark items seen, or done (which hides them), or unread again (`unread`), or not done again (`restore`).
+#[tauri::command(async)]
+pub fn mark_inbox(ids: Vec<String>, done: bool, unread: Option<bool>, restore: Option<bool>) -> Result<(), String> {
+    mark_in(&state_dir(), &chats_root(), &ids, done, unread.unwrap_or(false), restore.unwrap_or(false))
+}
+
+fn mark_in(state: &Path, chats: &Path, marked: &[String], done: bool, unread: bool, restore: bool) -> Result<(), String> {
+    let path = state.join("inbox.json");
+    // the slow scan first, then the read and the write with nothing in between but this change
+    let current: HashSet<String> = all_items(state, chats).iter()
+        .filter_map(|i| i["id"].as_str().map(String::from)).collect();
+    let _g = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+    let st = read_json(&path).unwrap_or(json!({}));
+    let (mut seen_ids, mut done_ids) = (ids(&st, "seen"), ids(&st, "done"));
+    if unread {
+        seen_ids.retain(|i| !marked.contains(i));
+    } else {
+        seen_ids.extend(marked.iter().cloned());
+    }
+    if done {
+        done_ids.extend(marked.iter().cloned());
+    }
+    if restore {
+        done_ids.retain(|i| !marked.contains(i));
+    }
+    // an item that went away (a plan approved, a run resumed) comes back as new if it returns
+    seen_ids.retain(|i| current.contains(i));
+    done_ids.retain(|i| current.contains(i));
+    write_state(&path, &seen_ids, &done_ids)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Command;
+
+    fn tmp(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("practorum-inbox-{name}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A run folder the app made (noted in the state's own-runs.txt, as the engine does).
+    fn run(state: &Path, repo: &Path, name: &str, records: &[&str], pid: Option<u32>) -> String {
+        let space = repo.join(".practorum").join(name);
+        fs::create_dir_all(space.join("sessions").join("orch")).unwrap();
+        let mut own = fs::read_to_string(state.join("own-runs.txt")).unwrap_or_default();
+        own += &format!("{}\n", space.canonicalize().unwrap().display());
+        fs::write(state.join("own-runs.txt"), own).unwrap();
+        fs::write(space.join("sessions").join("orch").join("records.jsonl"),
+                  records.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+        if let Some(pid) = pid {
+            fs::write(space.join("run.pid"), pid.to_string()).unwrap();
+        }
+        space.to_string_lossy().into()
+    }
+
+    fn chat(root: &Path, id: &str, cwd: &str, lines: &[&str]) {
+        let dir = root.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("meta.json"), json!({"id": id, "title": "talk", "cwd": cwd}).to_string()).unwrap();
+        fs::write(dir.join("messages.jsonl"), lines.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+    }
+
+    /// A live process whose command line names the engine module.
+    fn engine() -> std::process::Child {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("sleep 30; : practorum.cli").process_group(0);
+        cmd.spawn().unwrap()
+    }
+
+    fn kinds(items: &[Value]) -> Vec<String> {
+        let mut v: Vec<String> = items.iter().map(|i| i["id"].as_str().unwrap().to_string()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn review_comments_waiting_for_a_fix_are_an_item_while_auto_fix_is_on() {
+        let (state, chats) = (tmp("state-review"), tmp("chats-review"));
+        fs::write(state.join("projects.json"), json!({"projects": [{"name": "web", "repo": "/w"}]}).to_string()).unwrap();
+        let entry = |on: bool, pending: Value| json!({"/w#7": {"repo": "/w", "number": 7, "on": on, "pending_at": 1700000000u64, "pending": pending},
+                                                     "/gone#8": {"repo": "/gone", "number": 8, "on": true, "pending": [{"id": "comment:X"}]}});
+        fs::write(state.join("inbox.json"), "{}").unwrap();
+        fs::write(state.join("autofix.json"), entry(true, json!([{"id": "comment:C1"}, {"id": "line:L2"}])).to_string()).unwrap();
+        let items = list_in(&state, &chats, None, false);
+        assert_eq!(items.len(), 1, "{items:#?}");
+        let i = &items[0];
+        assert_eq!((i["id"].as_str(), i["kind"].as_str(), i["project"].as_str()), (Some("review:/w#7:line:L2"), Some("review"), Some("web")));
+        assert_eq!((i["title"].as_str(), i["repo"].as_str(), i["number"].as_u64(), i["count"].as_u64()),
+                   (Some("New review comments on PR #7 — Fix?"), Some("/w"), Some(7), Some(2)));
+        for (on, pending) in [(false, json!([{"id": "comment:C1"}])), (true, json!([]))] {
+            fs::write(state.join("autofix.json"), entry(on, pending).to_string()).unwrap();
+            assert!(list_in(&state, &chats, None, false).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_failing_automation_is_an_item_until_its_health_clears() {
+        let (state, chats) = (tmp("auto-state"), tmp("auto-chats"));
+        fs::write(state.join("projects.json"), json!({"projects": [{"name": "web", "repo": "/w"}]}).to_string()).unwrap();
+        fs::write(state.join("inbox.json"), "{}").unwrap();
+        let reg = |health: Value| json!({"nightly": {"kind": "cron", "repo": "/w", "health": health},
+                                          "fine": {"kind": "cron", "repo": "/w"}}).to_string();
+        fs::write(state.join("automations.json"), reg(json!({"state": "paused", "fails": 5, "since": "2026-12-12T09:00:00Z"}))).unwrap();
+        let items = list_in(&state, &chats, None, false);
+        assert_eq!(items.len(), 1, "{items:#?}");
+        assert_eq!((items[0]["id"].as_str(), items[0]["kind"].as_str(), items[0]["project"].as_str(), items[0]["automation"].as_str()),
+                   (Some("automation:nightly:2026-12-12T09:00:00Z:paused"), Some("automation"), Some("web"), Some("nightly")));
+        assert_eq!(items[0]["title"], "nightly paused itself after 5 failed runs");
+        assert!(list_in(&state, &chats, Some(&["failed".to_string()]), false).is_empty());
+        fs::write(state.join("automations.json"), reg(Value::Null)).unwrap();
+        assert!(list_in(&state, &chats, None, false).is_empty());
+    }
+
+    #[test]
+    fn marks_from_many_windows_at_once_are_all_kept() {
+        let (state, chats) = (tmp("marks-state"), tmp("marks-chats"));
+        fs::write(state.join("inbox.json"), json!({}).to_string()).unwrap();
+        for i in 0..12 { chat(&chats, &format!("m{i}"), "", &[r#"{"event":"turn_done"}"#]); }
+        let threads: Vec<_> = (0..12).map(|i| { let (s, c) = (state.clone(), chats.clone());
+            std::thread::spawn(move || mark_in(&s, &c, &[format!("chat:m{i}:1")], false, false, false).unwrap()) }).collect();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        let items = list_in(&state, &chats, None, false);
+        assert_eq!(items.iter().filter(|i| i["seen"] == true).count(), 12, "no mark is lost: {items:?}");
+    }
+
+    #[test]
+    fn an_automation_proposal_is_an_item_until_a_save_takes_it() {
+        let (state, chats) = (tmp("prop-state"), tmp("prop-chats"));
+        fs::write(state.join("projects.json"), json!({"projects": [{"name": "web", "repo": "/w"}]}).to_string()).unwrap();
+        fs::write(state.join("automations.json"), json!({"nightly": {"kind": "cron", "repo": "/w"}}).to_string()).unwrap();
+        assert!(list_in(&state, &chats, None, false).is_empty());
+        fs::create_dir_all(state.join("automations/nightly")).unwrap();
+        fs::write(state.join("automations/nightly/proposal.json"), json!({"proposal": {"brief": "b"}, "ts": "2026-12-13T10:00:00Z"}).to_string()).unwrap();
+        let items = list_in(&state, &chats, None, false);
+        assert_eq!((items[0]["id"].as_str(), items[0]["kind"].as_str(), items[0]["project"].as_str(), items[0]["automation"].as_str()),
+                   (Some("proposal:nightly:2026-12-13T10:00:00Z"), Some("proposal"), Some("web"), Some("nightly")));
+    }
+
+    #[test]
+    fn the_inbox_lists_what_waits_and_remembers_seen_and_done() {
+        let (state, chats, repo) = (tmp("state"), tmp("chats"), tmp("repo"));
+        let repo_s = repo.to_string_lossy().to_string();
+        fs::write(state.join("projects.json"), json!({"projects": [{"name": "web", "repo": repo_s}]}).to_string()).unwrap();
+        // the first look takes what already finished as history
+        let old = run(&state, &repo, "run-old", &[r#"{"ts":"1","event":"run_done"}"#], None);
+        chat(&chats, "c0", "", &[r#"{"event":"turn_done"}"#]);
+        assert!(list_in(&state, &chats, None, false).is_empty());
+
+        let (mut paused_engine, mut live_engine) = (engine(), engine());
+        let plan = run(&state, &repo, "run-plan", &[r#"{"ts":"1","event":"plan_ready"}"#], None);
+        let paused = run(&state, &repo, "run-paused", &[r#"{"ts":"1","event":"run_paused"}"#], Some(paused_engine.id()));
+        let failed = run(&state, &repo, "run-failed", &[r#"{"ts":"1","event":"run_failed","reason":"x"}"#], None);
+        let done = run(&state, &repo, "run-done", &[r#"{"ts":"1","event":"run_done"}"#], None);
+        let live = run(&state, &repo, "run-live", &[
+            r#"{"ts":"1","event":"question","id":"q-1","text":"Which db?","options":["sqlite","pg"]}"#,
+            r#"{"ts":"2","event":"question","id":"q-2","text":"Delete it?","kind":"permission"}"#,
+            r#"{"ts":"3","event":"answer","id":"q-2","text":"yes"}"#,
+        ], Some(live_engine.id()));
+        chat(&chats, "c1", &repo_s, &[r#"{"event":"user","text":"hi"}"#, r#"{"event":"turn_done"}"#,
+                                      r#"{"event":"question","id":"q-9","text":"Go on?","kind":"permission"}"#]);
+
+        let items = list_in(&state, &chats, None, false);
+        assert_eq!(kinds(&items), {
+            let mut want = vec![format!("plan:{plan}"), format!("paused:{paused}"), format!("failed:{failed}"),
+                                format!("done:{done}"), format!("question:{live}:q-1"), "question:c1:q-9".to_string()];
+            want.sort();
+            want
+        }, "{items:#?}");
+        let q = items.iter().find(|i| i["id"] == format!("question:{live}:q-1")).unwrap();
+        assert_eq!(q["question"]["options"], json!(["sqlite", "pg"]));
+        assert_eq!(q["project"], "web");
+        assert_eq!(q["space"], json!(live));
+        let cq = items.iter().find(|i| i["id"] == "question:c1:q-9").unwrap();
+        assert_eq!(cq["chat"], "c1");
+        assert_eq!(cq["question"]["permission"], true);
+        assert!(items.iter().all(|i| i["seen"] == false));
+        assert!(!items.iter().any(|i| i["id"] == format!("done:{old}")));
+
+        // a chat turn that ends shows up; a later answer clears the question
+        fs::write(chats.join("c1").join("messages.jsonl"),
+                  "{\"event\":\"turn_done\"}\n{\"event\":\"question\",\"id\":\"q-9\"}\n{\"event\":\"answer\",\"id\":\"q-9\"}\n{\"event\":\"turn_done\"}\n").unwrap();
+        let items = list_in(&state, &chats, None, false);
+        assert!(items.iter().any(|i| i["id"] == "chat:c1:2" && i["project"] == "web"));
+        assert!(!items.iter().any(|i| i["id"] == "question:c1:q-9"));
+
+        mark_in(&state, &chats, &[format!("failed:{failed}")], false, false, false).unwrap();
+        mark_in(&state, &chats, &[format!("done:{done}")], true, false, false).unwrap();
+        let items = list_in(&state, &chats, None, false);
+        assert_eq!(items.iter().find(|i| i["id"] == format!("failed:{failed}")).unwrap()["seen"], true);
+        assert!(!items.iter().any(|i| i["id"] == format!("done:{done}")));
+        // unread again
+        mark_in(&state, &chats, &[format!("failed:{failed}")], false, true, false).unwrap();
+        assert_eq!(list_in(&state, &chats, None, false).iter().find(|i| i["id"] == format!("failed:{failed}")).unwrap()["seen"], false);
+
+        // a snoozed item stays out until its time; a past snooze lets it back
+        fs::write(state.join("organize.json"), json!({"snoozed": {format!("plan:{plan}"): 4_000_000_000_000u64,
+                                                                  format!("failed:{failed}"): 1}}).to_string()).unwrap();
+        let items = list_in(&state, &chats, None, false);
+        assert!(!items.iter().any(|i| i["id"] == format!("plan:{plan}")));
+        assert!(items.iter().any(|i| i["id"] == format!("failed:{failed}")));
+
+        // Settings → Inbox: only the kinds asked for
+        let only = list_in(&state, &chats, Some(&["failed".to_string(), "question".to_string()]), false);
+        assert!(!only.is_empty() && only.iter().all(|i| i["kind"] == "failed" || i["kind"] == "question"), "{only:#?}");
+        assert!(list_in(&state, &chats, Some(&[]), false).is_empty());
+        // the All view shows done items, marked; restore brings one back
+        let all = list_in(&state, &chats, None, true);
+        assert_eq!(all.iter().find(|i| i["id"] == format!("done:{done}")).unwrap()["done"], true);
+        assert_eq!(all.iter().find(|i| i["id"] == format!("done:{old}")).unwrap()["done"], true, "history from the first look");
+        assert_eq!(all.iter().find(|i| i["id"] == format!("failed:{failed}")).unwrap()["done"], false);
+        mark_in(&state, &chats, &[format!("done:{done}")], false, false, true).unwrap();
+        let back = list_in(&state, &chats, None, false);
+        assert_eq!(back.iter().find(|i| i["id"] == format!("done:{done}")).unwrap()["done"], false);
+
+        let _ = (paused_engine.kill(), live_engine.kill());
+        let _ = (paused_engine.wait(), live_engine.wait());
+    }
+
+    #[test]
+    fn a_track_message_is_an_item_until_done() {
+        let (state, chats) = (tmp("ws-state"), tmp("ws-chats"));
+        fs::write(state.join("projects.json"), json!({"projects": [{"name": "web", "repo": "/w"}]}).to_string()).unwrap();
+        assert!(list_in(&state, &chats, None, false).is_empty(), "the first look");
+        let ws = state.join("tracks/abc1");
+        fs::create_dir_all(&ws).unwrap();
+        fs::write(ws.join("meta.json"), json!({"id": "abc1", "name": "Ship export", "repo": "/w"}).to_string()).unwrap();
+        fs::write(ws.join("messages.jsonl"), format!("{}\n", json!({"at": 1797000000.5, "text": "The run failed.\nI started a fix."}))).unwrap();
+        let items = list_in(&state, &chats, None, false);
+        assert_eq!(items.len(), 1, "{items:#?}");
+        let i = &items[0];
+        assert_eq!((i["id"].as_str(), i["kind"].as_str(), i["project"].as_str(), i["track"].as_str()),
+                   (Some("wsmsg:abc1:1797000000500"), Some("track_message"), Some("web"), Some("abc1")));
+        assert_eq!((i["title"].as_str(), i["text"].as_str(), i["time"].as_u64()), (Some("Ship export: The run failed."), Some("The run failed.\nI started a fix."), Some(1797000000)));
+        mark_in(&state, &chats, &["wsmsg:abc1:1797000000500".into()], true, false, false).unwrap();
+        assert!(list_in(&state, &chats, None, false).is_empty());
+        assert!(list_in(&state, &chats, Some(&["chat".to_string()]), false).is_empty());
+    }
+}

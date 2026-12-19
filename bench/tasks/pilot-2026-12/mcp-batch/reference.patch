@@ -1,0 +1,79 @@
+diff --git a/index.d.ts b/index.d.ts
+index 3b30a26..35f7081 100644
+--- a/index.d.ts
++++ b/index.d.ts
+@@ -1,6 +1,7 @@
+ export interface ValidationOptions {
+   maxFrameBytes?: number;
+   maxDepth?: number;
++  allowBatch?: boolean;
+ }
+ 
+ export class FrameValidationError extends Error {
+@@ -11,7 +12,7 @@ export class FrameValidationError extends Error {
+ export function validateJsonRpcFrame(
+   rawInput: string | Buffer | Record<string, unknown>,
+   options?: ValidationOptions
+-): Record<string, unknown>;
++): Record<string, unknown> | Record<string, unknown>[];
+ 
+ export const MAX_DEFAULT_DEPTH: number;
+ export const MAX_DEFAULT_FRAME_BYTES: number;
+diff --git a/index.js b/index.js
+index 924d842..9080985 100644
+--- a/index.js
++++ b/index.js
+@@ -35,6 +35,22 @@ function checkDepthAndKeys(node, maxDepth, currentDepth = 0) {
+   }
+ }
+ 
++function validateMessage(parsed, maxDepth) {
++  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
++    throw new FrameValidationError('JSON-RPC root must be an object', -32600);
++  }
++  if (parsed.jsonrpc !== '2.0') {
++    throw new FrameValidationError('Invalid or missing jsonrpc 2.0 version tag', -32600);
++  }
++  if (parsed.method !== undefined && typeof parsed.method !== 'string') {
++    throw new FrameValidationError('JSON-RPC method must be a string', -32600);
++  }
++  if ('id' in parsed && parsed.id !== null && typeof parsed.id !== 'string' && typeof parsed.id !== 'number') {
++    throw new FrameValidationError('JSON-RPC id must be a string, a number or null', -32600);
++  }
++  checkDepthAndKeys(parsed, maxDepth, 0);
++}
++
+ function validateJsonRpcFrame(rawInput, options = {}) {
+   const maxBytes = options.maxFrameBytes || MAX_DEFAULT_FRAME_BYTES;
+   const maxDepth = options.maxDepth || MAX_DEFAULT_DEPTH;
+@@ -59,17 +75,20 @@ function validateJsonRpcFrame(rawInput, options = {}) {
+     throw new FrameValidationError(`Malformed JSON frame: ${err.message}`, -32700);
+   }
+ 
+-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+-    throw new FrameValidationError('JSON-RPC root must be an object', -32600);
+-  }
+-  if (parsed.jsonrpc !== '2.0') {
+-    throw new FrameValidationError('Invalid or missing jsonrpc 2.0 version tag', -32600);
+-  }
+-  if (parsed.method !== undefined && typeof parsed.method !== 'string') {
+-    throw new FrameValidationError('JSON-RPC method must be a string', -32600);
++  if (Array.isArray(parsed) && options.allowBatch) {
++    if (parsed.length === 0) {
++      throw new FrameValidationError('Empty JSON-RPC batch', -32600);
++    }
++    parsed.forEach((el, i) => {
++      try {
++        validateMessage(el, maxDepth);
++      } catch (err) {
++        throw new FrameValidationError(`batch element ${i}: ${err.message}`, err.code);
++      }
++    });
++    return parsed;
+   }
+-
+-  checkDepthAndKeys(parsed, maxDepth, 0);
++  validateMessage(parsed, maxDepth);
+   return parsed;
+ }
+ 

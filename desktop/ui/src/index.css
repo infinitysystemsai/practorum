@@ -1,0 +1,339 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+@custom-variant dark (&:is(.dark *));
+
+/* the type scale: 13 px body in lists and the transcript, 15 px titles, 24 px page titles (12 px only for metadata) */
+@theme {
+    /* text-sm is the body size, so its 300-odd uses (buttons, inputs, tabs, messages, table cells) are 13 px too */
+    --text-sm: 0.8125rem; --text-sm--line-height: 1.25rem;
+    --text-body: 0.8125rem; --text-body--line-height: 1.25rem;
+    --text-title: 0.9375rem; --text-title--line-height: 1.375rem;
+    --text-page: 1.5rem; --text-page--line-height: 2rem;
+    /* meta text (badges, counts, small labels): rem, so it follows Settings › Text size like the rest */
+    --text-meta: 0.6875rem; --text-meta--line-height: 1rem;
+    --text-micro: 0.625rem; --text-micro--line-height: 0.875rem;
+    /* one width rule: lists and tables up to 1200 px, reading views (chat, spec, wiki) a 768 px column */
+    --container-list: 75rem; --container-read: 48rem;
+}
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: var(--app-font);
+    --font-mono: var(--app-mono);
+    --color-brand: var(--brand);
+    --color-warning: var(--warning);
+    --color-info: var(--info);
+    --color-sidebar-ring: var(--sidebar-ring);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar: var(--sidebar);
+    --color-chart-5: var(--chart-5);
+    --color-chart-4: var(--chart-4);
+    --color-chart-3: var(--chart-3);
+    --color-chart-2: var(--chart-2);
+    --color-chart-1: var(--chart-1);
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root, [data-preset="default"] {
+    /* light: Supabase-like neutral grays, emerald brand */
+    --background: #fcfcfc;
+    --foreground: #171717;
+    --card: #ffffff;
+    --card-foreground: #171717;
+    --popover: #ffffff;
+    --popover-foreground: #171717;
+    --primary: #3ecf8e;
+    --primary-foreground: #0d2b1e;
+    --secondary: #f3f3f3;
+    --secondary-foreground: #171717;
+    --muted: #f3f3f3;
+    --muted-foreground: #696969;
+    --accent: #ededed;
+    --accent-foreground: #171717;
+    --destructive: #c82b30;
+    --border: #e4e4e4;
+    --input: color-mix(in oklab, var(--foreground) 45%, var(--background));   /* control edges and an off switch: 3:1 against the page */
+    --ring: var(--brand);   /* the light emerald is 1.9:1 on white, too faint for keyboard focus */
+    --brand: #18794e;
+    --warning: #9a5b00;
+    --info: #0a6ac7;
+    --chart-1: #3ecf8e;
+    --chart-2: #0b72d6;
+    --chart-3: #b4690e;
+    --chart-4: #8a4cc0;
+    --chart-5: #ce2c31;
+    --radius: 0.5rem;
+    --sidebar: #f8f8f8;
+    --sidebar-foreground: #171717;
+    --sidebar-primary: #3ecf8e;
+    --sidebar-primary-foreground: #0d2b1e;
+    --sidebar-accent: #ededed;
+    --sidebar-accent-foreground: #171717;
+    --sidebar-border: #e4e4e4;
+    --sidebar-ring: var(--brand);
+}
+
+.dark, .dark [data-preset="default"] {
+    --background: #121212;
+    --foreground: #ededed;
+    --card: #171717;
+    --card-foreground: #ededed;
+    --popover: #1c1c1c;
+    --popover-foreground: #ededed;
+    --primary: #006239;
+    --primary-foreground: #fafafa;
+    --secondary: #242424;
+    --secondary-foreground: #ededed;
+    --muted: #1f1f1f;
+    --muted-foreground: #8f8f8f;
+    --accent: #262626;
+    --accent-foreground: #ededed;
+    --destructive: #ff6369;
+    --border: #2a2a2a;
+    --input: #333333;
+    --ring: #3ecf8e;
+    --brand: #3ecf8e;
+    --warning: #ffb224;
+    --info: #52a9ff;
+    --chart-1: #3ecf8e;
+    --chart-2: #52a9ff;
+    --chart-3: #ffb224;
+    --chart-4: #bf7af0;
+    --chart-5: #ff6369;
+    --sidebar: #0f0f0f;
+    --sidebar-foreground: #ededed;
+    --sidebar-primary: #3ecf8e;
+    --sidebar-primary-foreground: #0d2b1e;
+    --sidebar-accent: #1f1f1f;
+    --sidebar-accent-foreground: #ededed;
+    --sidebar-border: #242424;
+    --sidebar-ring: #3ecf8e;
+}
+
+/* Color presets (Settings -> Appearance): each sets its surfaces, text, borders and brand per scheme;
+   the shared block below maps the remaining tokens onto them. "default" is :root / .dark above. Not tied to <html>,
+   so a preview card with its own data-preset shows that preset. */
+[data-preset]:not([data-preset="default"]) {
+    --card-foreground: var(--foreground); --popover-foreground: var(--foreground);
+    --secondary: var(--muted); --secondary-foreground: var(--foreground);
+    --accent: var(--muted); --accent-foreground: var(--foreground);
+    --input: var(--border); --ring: var(--brand); --chart-1: var(--brand);
+    --sidebar-foreground: var(--foreground); --sidebar-primary: var(--brand); --sidebar-primary-foreground: var(--background);
+    --sidebar-accent: var(--muted); --sidebar-accent-foreground: var(--foreground);
+    --sidebar-border: var(--border); --sidebar-ring: var(--brand);
+}
+/* light: control edges and an off switch 3:1 against the page (High contrast's borders are dark enough already) */
+[data-preset]:not([data-preset="default"]):not([data-preset="contrast"]) { --input: color-mix(in oklab, var(--foreground) 45%, var(--background)); }
+.dark[data-preset]:not([data-preset="default"]), .dark [data-preset]:not([data-preset="default"]) { --input: var(--border); }
+[data-preset="graphite"] {
+    --background: #f7f7f8; --foreground: #141516; --card: #ffffff; --popover: #ffffff; --muted: #eeeff1;
+    --border: #dfe0e3; --muted-foreground: #5c5e65; --sidebar: #f0f1f3; --brand: #3d5a8a; --primary: #2f3a4c;
+    --primary-foreground: #ffffff; --warning: #874f00; --destructive: #b3242a; --info: #0a5aa8; --chart-4: #7438a8;
+}
+.dark[data-preset="graphite"], .dark [data-preset="graphite"] {
+    --background: #18191b; --foreground: #e8e9eb; --card: #1e1f22; --popover: #232427; --muted: #26282b;
+    --border: #303236; --muted-foreground: #9a9ca1; --sidebar: #141517; --brand: #9cb8e6; --primary: #3b4a63;
+    --primary-foreground: #f5f7fa; --warning: #ffb224; --destructive: #ff8589; --info: #5aadff; --chart-4: #c286f2;
+}
+[data-preset="navy"] {
+    --background: #f5f8fd; --foreground: #0d1422; --card: #ffffff; --popover: #ffffff; --muted: #eaf0f9;
+    --border: #d7e0ee; --muted-foreground: #4b5975; --sidebar: #edf2fa; --brand: #1f5fbf; --primary: #1f5fbf;
+    --primary-foreground: #ffffff; --warning: #874f00; --destructive: #b3242a; --info: #0a5aa8; --chart-4: #7438a8;
+}
+.dark[data-preset="navy"], .dark [data-preset="navy"] {
+    --background: #0f1626; --foreground: #e3e9f5; --card: #141c2e; --popover: #182136; --muted: #1b2539;
+    --border: #26314a; --muted-foreground: #94a2be; --sidebar: #0b111e; --brand: #6cb6ff; --primary: #1f4f8f;
+    --primary-foreground: #f2f7ff; --warning: #ffb224; --destructive: #ff7378; --info: #5aadff; --chart-4: #c286f2;
+}
+[data-preset="forest"] {
+    --background: #f5f9f6; --foreground: #0e1814; --card: #ffffff; --popover: #ffffff; --muted: #e9f1ec;
+    --border: #d5e3da; --muted-foreground: #4a6154; --sidebar: #edf4ef; --brand: #1b7249; --primary: #1b7249;
+    --primary-foreground: #ffffff; --warning: #874f00; --destructive: #b3242a; --info: #0a5aa8; --chart-4: #7438a8;
+}
+.dark[data-preset="forest"], .dark [data-preset="forest"] {
+    --background: #111814; --foreground: #e2ece5; --card: #16201a; --popover: #1a251e; --muted: #1d2922;
+    --border: #283a2f; --muted-foreground: #94aa9b; --sidebar: #0c120e; --brand: #5fd39a; --primary: #1f6b45;
+    --primary-foreground: #f0faf4; --warning: #ffb224; --destructive: #ff7378; --info: #5aadff; --chart-4: #c286f2;
+}
+[data-preset="ember"] {
+    --background: #fcf7f3; --foreground: #180f0a; --card: #ffffff; --popover: #ffffff; --muted: #f4ebe4;
+    --border: #e8d9ce; --muted-foreground: #6a5447; --sidebar: #f6eee8; --brand: #a64a1c; --primary: #a64a1c;
+    --primary-foreground: #ffffff; --warning: #874f00; --destructive: #b3242a; --info: #0a5aa8; --chart-4: #7438a8;
+}
+.dark[data-preset="ember"], .dark [data-preset="ember"] {
+    --background: #1a1412; --foreground: #f1e6df; --card: #201916; --popover: #251d1a; --muted: #2a211d;
+    --border: #3a2d27; --muted-foreground: #b3a095; --sidebar: #140f0d; --brand: #ff9b5e; --primary: #a4461c;
+    --primary-foreground: #fff6f0; --warning: #ffb224; --destructive: #ff7378; --info: #5aadff; --chart-4: #c286f2;
+}
+[data-preset="parchment"] {
+    --background: #f6f0e1; --foreground: #14100a; --card: #fbf7ec; --popover: #fbf7ec; --muted: #f1ebdb;
+    --border: #dcd2b8; --muted-foreground: #574e37; --sidebar: #f3eddf; --brand: #6f4f0b; --primary: #6b4f12;
+    --primary-foreground: #fdf8ea; --warning: #874f00; --destructive: #b3242a; --info: #0a5aa8; --chart-4: #7438a8;
+}
+.dark[data-preset="parchment"], .dark [data-preset="parchment"] {
+    --background: #1d1b16; --foreground: #ece4d2; --card: #23201a; --popover: #28251e; --muted: #2c2921;
+    --border: #3b372c; --muted-foreground: #aca28c; --sidebar: #17150f; --brand: #d9b45a; --primary: #7a5d1a;
+    --primary-foreground: #fdf8ea; --warning: #ffb224; --destructive: #ff7378; --info: #5aadff; --chart-4: #c286f2;
+}
+[data-preset="arctic"] {
+    --background: #eef1f5; --foreground: #0f1015; --card: #f8fafc; --popover: #ffffff; --muted: #e8ecf2;
+    --border: #d2d9e3; --muted-foreground: #4d5868; --sidebar: #e7ebf1; --brand: #2a6280; --primary: #3d5f85;
+    --primary-foreground: #ffffff; --warning: #874f00; --destructive: #b3242a; --info: #0a5aa8; --chart-4: #7438a8;
+}
+.dark[data-preset="arctic"], .dark [data-preset="arctic"] {
+    --background: #20252e; --foreground: #e5e9f0; --card: #252b35; --popover: #2a303b; --muted: #2b313b;
+    --border: #3a424f; --muted-foreground: #a9b3c2; --sidebar: #1b2028; --brand: #8fc6d6; --primary: #4c6a8c;
+    --primary-foreground: #f4f7fb; --warning: #ffb224; --destructive: #ff7378; --info: #5aadff; --chart-4: #c286f2;
+}
+[data-preset="plum"] {
+    --background: #faf7fd; --foreground: #140f19; --card: #ffffff; --popover: #ffffff; --muted: #f0eaf7;
+    --border: #e1d7ee; --muted-foreground: #5e5270; --sidebar: #f3eef9; --brand: #6f3fb0; --primary: #6f3fb0;
+    --primary-foreground: #ffffff; --warning: #874f00; --destructive: #b3242a; --info: #0a5aa8; --chart-4: #7438a8;
+}
+.dark[data-preset="plum"], .dark [data-preset="plum"] {
+    --background: #17131d; --foreground: #ebe4f3; --card: #1d1825; --popover: #221c2b; --muted: #261f30;
+    --border: #342a42; --muted-foreground: #ab9ebb; --sidebar: #120f17; --brand: #c49bff; --primary: #6b3fa8;
+    --primary-foreground: #faf6ff; --warning: #ffb224; --destructive: #ff7378; --info: #5aadff; --chart-4: #c286f2;
+}
+[data-preset="blossom"] {
+    --background: #fdf7fa; --foreground: #201019; --card: #ffffff; --popover: #ffffff; --muted: #f6eaf0;
+    --border: #ecd8e2; --muted-foreground: #6a4e5e; --sidebar: #f8edf3; --brand: #a92d69; --primary: #a92d69;
+    --primary-foreground: #ffffff; --warning: #874f00; --destructive: #b3242a; --info: #0a5aa8; --chart-4: #7438a8;
+}
+.dark[data-preset="blossom"], .dark [data-preset="blossom"] {
+    --background: #1b1418; --foreground: #f3e5ec; --card: #21181d; --popover: #261c22; --muted: #2b2026;
+    --border: #3b2c34; --muted-foreground: #b8a1ad; --sidebar: #150f13; --brand: #ff8fc0; --primary: #a3336a;
+    --primary-foreground: #fff5fa; --warning: #ffb224; --destructive: #ff7378; --info: #5aadff; --chart-4: #c286f2;
+}
+[data-preset="contrast"] {
+    --background: #ffffff; --foreground: #000000; --card: #ffffff; --popover: #ffffff; --muted: #f0f0f0;
+    --border: #6b6b6b; --muted-foreground: #333333; --sidebar: #ffffff; --brand: #00663a; --primary: #000000;
+    --primary-foreground: #ffffff; --warning: #874f00; --destructive: #b3242a; --info: #0a5aa8; --chart-4: #7438a8;
+}
+.dark[data-preset="contrast"], .dark [data-preset="contrast"] {
+    --background: #000000; --foreground: #ffffff; --card: #0a0a0a; --popover: #111111; --muted: #161616;
+    --border: #6b6b6b; --muted-foreground: #d4d4d4; --sidebar: #000000; --brand: #5cf2a8; --primary: #ffffff;
+    --primary-foreground: #000000; --warning: #ffb224; --destructive: #ff7378; --info: #5aadff; --chart-4: #c286f2;
+}
+[data-preset="ocean"] {
+    --background: #f4fafa; --foreground: #081415; --card: #ffffff; --popover: #ffffff; --muted: #e6f2f2;
+    --border: #d0e4e4; --muted-foreground: #465f61; --sidebar: #ebf5f5; --brand: #0d6e66; --primary: #0d6e66;
+    --primary-foreground: #ffffff; --warning: #874f00; --destructive: #b3242a; --info: #0a5aa8; --chart-4: #7438a8;
+}
+.dark[data-preset="ocean"], .dark [data-preset="ocean"] {
+    --background: #0f1a1c; --foreground: #e0eeef; --card: #132022; --popover: #172629; --muted: #1a2b2e;
+    --border: #24393d; --muted-foreground: #91abae; --sidebar: #0b1416; --brand: #4fd1c5; --primary: #13706a;
+    --primary-foreground: #effcfb; --warning: #ffb224; --destructive: #ff7378; --info: #5aadff; --chart-4: #c286f2;
+}
+
+/* The translucent sidebar (Settings → Appearance): the window is see-through and macOS blurs the desktop behind it,
+   so only the sidebar is left partly clear; the rest stays solid. Reduce transparency in macOS makes the native effect
+   solid. No prefers-reduced-transparency query here: WebKit does not know it, so a rule inside one never applies. */
+html[data-vibrancy] body, html[data-vibrancy] #app-root { background-color: transparent; }
+html[data-vibrancy] #sidebar { background-color: color-mix(in oklab, var(--sidebar) 60%, transparent); }
+html[data-vibrancy] #app-root > :not(#sidebar) { background-color: var(--background); }
+
+/* UI and code fonts, text size, tool row density and motion (set on <html> by public/appearance.js) */
+:root { --app-font: 'Geist Variable', sans-serif; --app-mono: 'Geist Mono Variable', ui-monospace, monospace; }
+html[data-font="system"] { --app-font: -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+html[data-font="rounded"] { --app-font: ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif; }
+html[data-font="serif"] { --app-font: ui-serif, "New York", Georgia, serif; }
+html[data-mono="system"] { --app-mono: ui-monospace, "SF Mono", Menlo, monospace; }
+html[data-mono="menlo"] { --app-mono: Menlo, Monaco, monospace; }
+html[data-size="s"] { font-size: 14px; --text-xs: 11px; --text-meta: 11px; --text-micro: 10px; }   /* Small: nothing under 11 px but the 10 px marks */
+html[data-size="l"] { font-size: 17px; }
+html[data-density="compact"] .e-tool_call > button { padding-block: 0; }
+html[data-density="compact"] .e-tool_call + .e-tool_call { margin-top: -0.5rem; }
+/* a spinner is drawn but stays invisible for its first 300 ms, so a quick load never flashes one; spin-now marks a lasting state, and Late (skeleton.tsx) already waited */
+.animate-spin:not(.spin-now, .late *) { animation: spin 1s linear infinite, late-in 0s 300ms both; }
+@keyframes late-in { from { opacity: 0; } to { opacity: 1; } }
+html[data-motion="on"] *, html[data-motion="on"] *::before, html[data-motion="on"] *::after {
+    animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+}
+/* the new-chat logo: a soft pulse runs along its dot wave, bottom left to top right, then rests */
+.mark-live circle { transform-box: fill-box; transform-origin: center; animation: mark-wave 4.2s ease-in-out infinite; }
+@keyframes mark-wave { 0%, 30%, 100% { transform: scale(1); } 12% { transform: scale(1.22); } }
+
+@media (prefers-reduced-motion: reduce) {
+    html[data-motion="system"] *, html[data-motion="system"] *::before, html[data-motion="system"] *::after {
+        animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+    }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    }
+  /* keyboard focus, for every control that has no focus style of its own: a solid ring colour set apart by a gap, so it
+     shows on a filled button whose fill is the ring colour too */
+  :focus-visible {
+    outline: 2px solid var(--ring); outline-offset: 2px;
+    }
+  body {
+    @apply bg-background text-foreground;
+    }
+  html {
+    @apply font-sans;
+    }
+}
+/* thin scrollbars, the same in every pane; no-scrollbar (tabs, the palette's list) still hides them */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { background: color-mix(in oklab, var(--foreground) 20%, transparent); border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: color-mix(in oklab, var(--foreground) 35%, transparent); }
+/* number fields without the native up and down arrows: they crowd the value and look out of place (arrow keys still step) */
+input[type="number"] { appearance: textfield; }
+input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+/* ⌘F in a chat (components/find-bar.tsx): every match, and the one in view */
+::highlight(find) { background-color: color-mix(in oklab, var(--warning, #c90) 35%, transparent); }
+::highlight(find-current) { background-color: var(--warning, #c90); color: var(--background); }
+::highlight(walk-find) { background-color: color-mix(in oklab, var(--warning, #c90) 35%, transparent); }
+
+/* the message box's Markdown colors: color only, so the caret stays on the text */
+.composer-mirror * { font-weight: inherit; font-style: inherit; }
+/* the box's own text is clear over the mirror: a selection is a light tint, so the colored text under it shows */
+.composer-input::selection { background-color: color-mix(in oklab, var(--primary) 25%, transparent); }
+
+/* printing the readiness page (Print or save as PDF): only the report, without its buttons */
+@media print {
+  body * { visibility: hidden; }
+  #readiness-view, #readiness-view * { visibility: visible; }
+  #readiness-view { position: absolute; inset: 0 auto auto 0; max-width: none; }
+  #readiness-view button { display: none; }
+}

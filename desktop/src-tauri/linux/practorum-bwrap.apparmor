@@ -1,0 +1,12 @@
+# Practorum keeps each agent to its worktree with bubblewrap. Ubuntu 24.04 and later refuse unprivileged user
+# namespaces to programs without an AppArmor profile, so the package keeps its own copy of bwrap
+# (/usr/lib/practorum/bwrap, made by its postinst) and this profile lets that copy, and nothing else, create them.
+# It stays as unconfined as before otherwise; bwrap itself then confines the agent.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile practorum-bwrap /usr/lib/practorum/bwrap flags=(unconfined) {
+  userns,
+
+  include if exists <local/practorum-bwrap>
+}

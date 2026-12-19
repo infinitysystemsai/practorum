@@ -1,0 +1,79 @@
+name: release-windows
+
+# Builds the Windows installer (NSIS) and puts it on the draft GitHub release the macOS workflow makes.
+# Signing with Azure Artifact Signing turns on by itself when its secrets and variables exist (see docs/release.md);
+# without them the installer is unsigned and SmartScreen warns.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write   # create the draft release and upload to it
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            desktop/ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Install
+        run: npm ci --prefix desktop && npm ci --prefix desktop/ui
+
+      # Only when every value exists: the bundler then signs the app and the installer through trusted-signing-cli.
+      - name: Signing settings
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+          REPO: ${{ vars.RELEASES_REPO || github.repository }}
+        run: |
+          if [ -n "${{ vars.RELEASES_REPO }}" ]; then
+            { echo "REL_OWNER=${REPO%%/*}"; echo "REL_REPO=${REPO#*/}"; echo "REL_COMMITISH=main"; } >> "$GITHUB_ENV"
+          fi
+          if [ -n "$AZURE_CLIENT_ID" ] && [ -n "$AZURE_CLIENT_SECRET" ] && [ -n "$AZURE_TENANT_ID" ] \
+             && [ -n "$ENDPOINT" ] && [ -n "$ACCOUNT" ] && [ -n "$PROFILE" ]; then
+            cargo install trusted-signing-cli --locked
+            for v in AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_TENANT_ID; do
+              { echo "$v<<__END_OF_VALUE__"; printenv "$v"; echo "__END_OF_VALUE__"; } >> "$GITHUB_ENV"
+            done
+            jq -n --arg cmd "trusted-signing-cli -e $ENDPOINT -a $ACCOUNT -c $PROFILE -d Practorum %1" \
+              '{bundle: {windows: {signCommand: $cmd}}}' > "$RUNNER_TEMP/signing.json"
+            echo "TAURI_ARGS=--config $(cygpath -m "$RUNNER_TEMP/signing.json")" >> "$GITHUB_ENV"
+            echo "Signing with Azure Artifact Signing."
+          else
+            echo "No Azure signing settings: the installer is not signed."
+          fi
+
+      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        env:
+          GITHUB_TOKEN: ${{ vars.RELEASES_REPO && secrets.RELEASES_TOKEN || secrets.GITHUB_TOKEN }}
+        with:
+          owner: ${{ env.REL_OWNER }}
+          repo: ${{ env.REL_REPO }}
+          releaseCommitish: ${{ env.REL_COMMITISH }}
+          projectPath: desktop
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
+          releaseName: Practorum __VERSION__
+          releaseDraft: true
+          args: ${{ env.TAURI_ARGS }}

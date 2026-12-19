@@ -1,0 +1,30 @@
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react"
+
+/**
+ * A growing log box: follow the tail only while the reader is at it, and keep the reader's place
+ * while the box is hidden (a hidden box loses its scroll position).
+ */
+export function useStickyScroll(ref: RefObject<HTMLElement | null>, size: number, visible: boolean) {
+  const stick = useRef(true), pos = useRef(0)
+  useEffect(() => {
+    const box = ref.current; if (!box) return
+    const onScroll = () => {
+      if (!box.clientHeight) return  // hidden: this is the browser resetting it, not the reader
+      stick.current = box.scrollHeight - box.scrollTop - box.clientHeight < 8
+      pos.current = box.scrollTop
+    }
+    box.addEventListener("scroll", onScroll)
+    return () => box.removeEventListener("scroll", onScroll)
+  }, [ref])
+  useLayoutEffect(() => {
+    const box = ref.current; if (!box || !visible || !box.clientHeight) return
+    box.scrollTop = stick.current ? box.scrollHeight : pos.current
+  }, [ref, size, visible])
+  // the box or its last line changes size after it is drawn (a bar above it, Markdown, code): still at the tail, stay there
+  useEffect(() => {
+    const box = ref.current, last = box?.lastElementChild; if (!box || !visible || typeof ResizeObserver === "undefined") return
+    const ro = new ResizeObserver(() => { if (stick.current && box.clientHeight) box.scrollTop = box.scrollHeight })
+    ro.observe(box); if (last) ro.observe(last)
+    return () => ro.disconnect()
+  }, [ref, size, visible])
+}

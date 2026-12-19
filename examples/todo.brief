@@ -1,0 +1,6 @@
+# Fake-engine brief DSL: one feature per line
+#   <id> :: <description> :: writefile <path> = <content>
+# plus `test :: <scenario>` (a user test: `see <path>` passes when the file is there) and `notes :: <text>`
+one :: create one.txt :: writefile one.txt = one
+two :: create two.txt :: writefile two.txt = two
+test :: see two.txt
