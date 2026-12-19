@@ -32,6 +32,7 @@ import binascii
 import contextlib
 import http.client
 import ipaddress
+import math
 import os
 import re
 import resource
@@ -57,14 +58,14 @@ Origin = tuple[str, str, int]   # ("https", "api.example.com", 443)
 _ALNUM = string.ascii_letters + string.digits
 # the starts that say what kind of key it is. Only known ones: the start of another key may be a part of its secret
 _START = re.compile(r"[spr]k_(?:test|live)_|whsec_|gh[a-z]_|github_pat_|glpat-|sk-(?:[a-z]{3,7}\d{0,2}-){0,2}|xox[a-z]-|lin_(?:api|oauth)_|"
-                    r"npm_|pypi-|hf_|shp[a-z]{2}_|SG\.|AIza|phc_|re_|"
-                    r"eyJ[\w-]+\.eyJ[\w-]+\.")   # a JWT: only its signature is secret, and other tokens of the service start the same
-_FIXED = "T3BlbkFJ"   # the same in the middle of every key of one service
+                    r"npm_|pypi-|hf_|shp[a-z]{2}_|SG\.|AIza|phc_|re_|eyJ[\w-]+\.")
+# more that is no secret, as a service shows it or has it in every key: all of a JWT but its signature, an id, a fixed middle
+_OPEN = re.compile(r"^(?:eyJ[\w-]+\.){2}|^SG\.[\w-]+\.|T3BlbkFJ")
 RANDOM_MIN = 20    # random characters a placeholder needs, so that nobody guesses it
 PUT_BACK_MIN = 8   # a shorter key, or word of one, is not put back in answers: it would change ordinary words
-# this many secret characters of a key in an answer are a part of it, not chance. Many services show the last 4: that leaves
-# 6 to guess at once, which no answer is long enough for
-PART_MIN = 10
+# a part of a key in an answer counts from this many secret characters on: the last 4, which many services show, and as many more
+# as make 35 bits. No answer is long enough to hold that many guesses
+SHOWN, GUESS_BITS = 4, 35
 MANY = 128         # connections each server here holds at once; the next one waits. One takes two files of this process
 HEAD_MAX = 64 * 1024
 BUFFER = 1 << 20
@@ -82,9 +83,7 @@ def shaped(key: str) -> str | None:
         at = 0
     if sum(c in _ALNUM for c in key[at:]) < RANDOM_MIN:
         return None
-    made = "".join(secrets.choice(_ALNUM) if c in _ALNUM else c for c in key[at:])
-    n = key.find(_FIXED, at) - at
-    return key[:at] + (made if n < 0 else made[:n] + _FIXED + made[n + len(_FIXED):])
+    return key[:at] + "".join(secrets.choice(_ALNUM) if c in _ALNUM else c for c in key[at:])
 
 
 class Key:
@@ -304,33 +303,55 @@ _HTML = {b"&": b"&amp;", b"<": b"&lt;", b">": b"&gt;", b'"': b"&quot;", b"'": b"
          b"=": b"&#x3D;", b"`": b"&#x60;"}
 
 
-def _forms(real: bytes, shown: bytes) -> list[tuple[bytes, bytes]]:
-    """(a way `real` may be written in an answer, what goes there instead, of the same length)."""
-    def ways(v: bytes) -> list[bytes]:
+def _unlike(real: bytes) -> tuple[bytes, bytes, int]:
+    """(`real` with another letter for each secret one, the same with all bits of those turned, for base64, and how many secret
+    characters of it are a part of it): where a form of `real` differs from that form of these, it tells something."""
+    text = real.decode("latin-1")
+    m = _START.match(text)
+    open_ = {i for f in ([m] if m and sum(c in _ALNUM for c in text[m.end():]) >= RANDOM_MIN else []) + [*_OPEN.finditer(text)]
+             for i in range(*f.span())}
+    secret = {i for i, c in enumerate(text) if c in _ALNUM and i not in open_}
+    kinds = {text[i] for i in secret}
+    size = next((len(s) for s in (string.digits, "0123456789abcdef", "0123456789ABCDEF", string.ascii_lowercase + string.digits,
+                                  string.ascii_uppercase + string.digits) if kinds <= set(s)), len(_ALNUM))
+    least = len(real) if len(secret) < RANDOM_MIN and b" " not in real else SHOWN + math.ceil(GUESS_BITS / math.log2(size))
+    return (bytes((81 if c != 81 else 82) if i in secret else c for i, c in enumerate(real)),
+            bytes(c ^ 255 if i in secret else c for i, c in enumerate(real)), least)
+
+
+Swap = tuple[bytes, bytes, bytes, int]   # (a way a key may be written, what goes there, `_unlike` in that way, its least)
+
+
+def _forms(real: bytes, shown: bytes, whole: bool = False) -> list[Swap]:
+    """The ways `real` may be written in an answer, each with what goes there instead, of the same length. `whole`: a part of
+    it tells nothing."""
+    def escaped(v: bytes) -> list[bytes]:
         q, path = (urllib.parse.quote_from_bytes(v, safe=x).encode() for x in ("", "/"))
         low = lambda x: re.sub(rb"%..", lambda m: m[0].lower(), x)   # noqa: E731
         js = re.sub(rb"[^\w.-]", lambda m: b"\\u%04X" % ord(m[0]), v)
-        out = [v, v.replace(b"/", b"\\/"), q, low(q), path, low(path), q.replace(b"%", b"%25"), js,
-               re.sub(rb"\\u....", lambda m: m[0].lower(), js), re.sub(rb"[&<>\"'/+=`]", lambda m: _HTML[m[0]], v)]
-        for before in range(3):   # in base64, after any other text: only the characters that hold nothing of that text
+        return [v, v.replace(b"/", b"\\/"), q, low(q), path, low(path), q.replace(b"%", b"%25"), js,
+                re.sub(rb"\\u....", lambda m: m[0].lower(), js), re.sub(rb"[&<>\"'/+=`]", lambda m: _HTML[m[0]], v)]
+
+    def in_base64(v: bytes) -> list[bytes]:
+        out = []
+        for before in range(3):   # after any other text: only the characters that hold nothing of that text
             x = base64.b64encode(b"\0" * before + v).rstrip(b"=")
             x = x[-(-8 * before // 6):(len(v) + before) * 8 // 6]
             out += [x, x.translate(bytes.maketrans(b"+/", b"-_"))]
         return out
-    return [(a, b if len(a) == len(b) else b"*" * len(a)) for a, b in zip(ways(real), ways(shown))]
+    other, turned, least = _unlike(real)
+    whole = whole or least == len(real)
+    return [(a, b if len(a) == len(b) else b"*" * len(a), c, len(a) if whole else n)
+            for way, unlike, n in ((escaped, other, least), (in_base64, turned, math.ceil(least * 4 / 3)))   # 3 characters are 4 there
+            for a, b, c in zip(way(real), way(shown), way(unlike))]
 
 
-def put_back(keys: list[tuple[str, Key]], pairs: list) -> list[tuple[bytes, bytes]]:
+def put_back(keys: list[tuple[str, Key]], pairs: list) -> list[Swap]:
     """What to replace in an answer of the service that has `keys`."""
-    both = [*pairs, *((v.encode(), k.placeholder.encode()) for _, k in keys for v in k.values)]
-    return list({a: b for x, y in both if len(x) >= PUT_BACK_MIN for a, b in reversed(_forms(x, y))}.items())
-
-
-def _rule(a: bytes, b: bytes) -> tuple[int, bool]:
-    """(how many secret characters of `a` in an answer are a part of it, whether each whole word of it may go alone). A short
-    word (`local-gateway`) counts only whole."""
-    words = b" " in a or not b.strip(b"*")
-    return PUT_BACK_MIN if b" " in a else PART_MIN if sum(chr(c) in _ALNUM for c in a) >= RANDOM_MIN else len(a), words
+    # a `Basic` value also holds what the tool itself put beside the key: a part of the key in it is found as the key's own
+    swaps = [s for x, y in pairs for s in _forms(x, y, True)]
+    swaps += [s for _, k in keys for v in k.values if len(v) >= PUT_BACK_MIN for s in _forms(v.encode(), k.placeholder.encode())]
+    return list({s[0]: s for s in reversed(swaps)}.values())
 
 
 _over: set[bytes] = set()   # the keys an answer held a part of
@@ -342,7 +363,9 @@ class Part(Refused):
 
 
 def _word(a: bytes, x: int, y: int) -> bool:
-    """Whether `a[x:y]` is made of whole words of `a`."""
+    """Whether `a[x:y]` is one whole word of a value of several (`Custom id=abcdefgh, key='k1k2k3k4k5'`)."""
+    if b" " not in a or y - x < PUT_BACK_MIN or b" " in a[x:y].strip():
+        return False
     return not any(0 < n < len(a) and chr(a[n - 1]) in _ALNUM and chr(a[n]) in _ALNUM for n in (x, y))
 
 
@@ -350,10 +373,10 @@ class Answer:
     """A service's answer on its way to the tool, fed as it comes. Where its head or its body has one of the `swaps`, the other
     text goes there, in place, as both have the same length. With only a part of one it ends (`Part`), and so does every later
     answer for the `real` keys. What waits is a tail of characters that a key may have, whether it is like this key or not."""
-    def __init__(self, swaps: list[tuple[bytes, bytes]], moved: tuple[str, str] | None = None, real: set[bytes] = frozenset()):
-        self.swaps, self.moved, self.real = [(a, b, *_rule(a, b)) for a, b in swaps], moved, real
-        self._longest = max((len(a) for a, _ in swaps), default=0)
-        self._kinds = {*_ALNUM.encode(), *(c for a, _ in swaps for c in a)}
+    def __init__(self, swaps: list[Swap], moved: tuple[str, str] | None = None, real: set[bytes] = frozenset()):
+        self.swaps, self.moved, self.real = swaps, moved, real
+        self._longest = max((len(a) for a, *_ in swaps), default=0)
+        self._kinds = {*_ALNUM.encode(), *(c for a, *_ in swaps for c in a)}
         self.status = 0
         self._in, self._held, self._state, self._left, self._events = b"", b"", "head", 0, False
 
@@ -376,8 +399,9 @@ class Answer:
             raise Part
         data = self._held + data
         out, whole, parts = bytearray(data), set(), set()
-        for a, b, least, words in self.swaps:
-            for i in range(0, len(a) - 3, least - 3):   # each piece of `least` bytes has one of these 4 whole
+        for a, b, other, least in self.swaps:
+            step = (PUT_BACK_MIN if b" " in a else least) - 3
+            for i in range(0, len(a) - 3, step):   # each piece of that many bytes has one of these 4 whole
                 part, at = a[i:i + 4], -1
                 while (at := data.find(part, at + 1)) >= 0:
                     zero, start, end = at - i, at, at + 4   # `zero`: where all of `a` would start
@@ -386,12 +410,12 @@ class Answer:
                     while end < len(data) and end < zero + len(a) and data[end] == a[end - zero]:
                         end += 1
                     x, y = start - zero, end - zero
-                    if y - x == len(a) or words and y - x >= least and _word(a, x, y):
+                    if y - x == len(a) or _word(a, x, y):
                         out[start:end] = b[x:y]
                         whole.add((start, end))
                     elif end == len(data) and not last:
                         whole.add((start, end))   # more of it may come: it waits, as all of it is in the tail below
-                    elif sum(m != n for m, n in zip(a[x:y], b[x:y])) >= least:   # the rest of it is no secret
+                    elif sum(m != n for m, n in zip(a[x:y], other[x:y])) >= least:   # the rest of it is no secret
                         parts.add((start, end))
         if any(not any(s <= x and y <= e for s, e in whole) for x, y in parts):
             _over.update(self.real)
@@ -739,12 +763,12 @@ def exchange(c: socket.socket, to: Origin, hosts: set[str], here: str = "") -> N
                 return
             with _lock:
                 keys = list(_keys.get(to, []))
-            real = {v.encode() for _, k in keys for v in k.values}
-            if real & _over:
-                raise Part
             head, used, pairs = request_head(got[0], to, hosts, keys)
             if here and not used:
                 raise Refused(401, "this address answers only to the program it was made for")
+            real = {v.encode() for _, k in keys for v in k.values}   # now, as a key may just have been renewed
+            if real & _over:
+                raise Part
             up = connect(to)
             for k in used:
                 k.uses += 1
@@ -755,7 +779,7 @@ def exchange(c: socket.socket, to: Origin, hosts: set[str], here: str = "") -> N
                     k.refused()
         except Refused as e:
             if isinstance(e, Part) and opening:
-                opening.tell({"event": "warning", "text": f"{_netloc(to)}: {e}"})
+                opening.tell({"event": "warning", "text": f"{_netloc(to)}: {e}. If you did not expect this, replace the key"})
             if e.told:
                 return
             say(c, e.code, str(e))

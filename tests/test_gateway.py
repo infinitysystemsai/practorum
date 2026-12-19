@@ -407,7 +407,7 @@ class PiecesTest(unittest.TestCase):
                 text = "x" * rnd.randrange(40) + real[a:b] + rnd.choice(["", "...", " s", " " + real])
                 cuts = rnd.sample(range(len(text) + 19), rnd.randrange(4))
                 part = sum(c.isalnum() for c in real[max(a, start):b])
-                if b - a == len(real) or part < gateway.PART_MIN:
+                if b - a == len(real) or part < 10:
                     got = self.seen(key, text.encode(), cuts).decode()
                     self.assertEqual(got, text.replace(real, key.placeholder), "all of it, or a piece too short to tell")
                 else:
@@ -467,7 +467,7 @@ class GuessTest(Case):
         for start in ("sk_test_", "github_pat_", "sk-ant-api03-", ""):
             key = Key(start + secret)
             url = gateway.local(self.serve_body().url, {"Authorization": key})
-            for known in range(gateway.PART_MIN - 1):
+            for known in range(9):
                 body = " ".join(start + secret[:known] + c for c in self.LETTERS)
                 status, text, _ = ask(url, "/", {"Authorization": f"Bearer {key.placeholder}"}, body.encode())
                 self.assertEqual((status, text), (200, body), (start, known))
@@ -512,11 +512,46 @@ class GuessTest(Case):
         part = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()   # noqa: E731
         public = part({"alg": "HS256", "typ": "JWT"}) + "." + part({"iss": "example", "role": "service"}) + "."
         key = Key(public + "q1W2e3R4t5Y6u7I8o9P0a1S2d3F4g5H6")
-        self.assertTrue(key.placeholder.startswith(public))
+        self.assertTrue(key.placeholder.startswith(public.partition(".")[0] + "."))
+        self.assertNotIn(public.split(".")[1], key.placeholder, "what it says about the user stays here")
         other = public + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4"
         url = gateway.local(self.serve_body().url, {"Authorization": key})
         self.assertEqual(ask(url, "/", {"Authorization": f"Bearer {key.placeholder}"}, other.encode())[:2], (200, other), "another token is not this key")
-        self.assertIn("T3BlbkFJ", Key("sk-proj-" + "a1B2c3D4e5F6" * 2 + "T3BlbkFJ" + "g7H8i9J0k1L2" * 2).placeholder)
+        swaps = lambda k: gateway.put_back([("x", Key(k))], [])   # noqa: E731
+        for k, shown in (("sk-proj-a1B2c3D4e5F6a1B2" + "T3BlbkFJ" + "g7H8i9J0k1L2g7H8", "a1B2T3BlbkFJg7H8"), ("SG.aBcDeFgHiJkLmNoPqRsTuV." + "g7H8i9J0k1L2" * 3, "SG.aBcDeFgHiJkLmNoPqRsTuV.")):
+            text = b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n" + shown.encode().ljust(40)
+            self.assertIn(shown.encode(), Answer(swaps(k)).feed(text), "parts that are no secret")
+
+    def test_a_key_of_few_kinds_of_characters_needs_a_longer_part(self):
+        for real, n in (("0f1e2d3c4b5a69788796a5b4c3d2e1f0", 13), ("31415926535897932384626433832795", 15), ("q1w2e3r4t5y6u7i8o9p0a1s2d3f4g5h6", 11)):
+            for enc in (lambda s: s, lambda s: base64.b64encode(s.encode()).decode()):
+                least = n if enc(real) == real else -(-n * 4 // 3)
+                for size, stops in ((least - 1, False), (least + 1, True)):
+                    a = Answer(gateway.put_back([("x", Key(real))], []))
+                    text = b"HTTP/1.1 200 OK\r\n\r\n" + enc(real)[4:4 + size].encode() + b" "
+                    if stops:
+                        with self.assertRaises(gateway.Part, msg=(real, size)):
+                            a.feed(text)
+                    else:
+                        self.assertIn(enc(real)[4:4 + size].encode(), a.feed(text))
+
+    def test_every_way_to_write_the_key_in_an_answer_cut_anywhere(self):
+        rnd = random.Random(3)
+        ways = (lambda s: s, lambda s: urllib.parse.quote(s, safe=""), lambda s: json.dumps(s)[1:-1].replace("/", "\\/"),
+                lambda s: base64.b64encode(s.encode()).decode(), lambda s: base64.b64encode(f"user:{s}".encode()).decode(),
+                lambda s: base64.urlsafe_b64encode(f"me:{s}:x".encode()).decode())
+        for real in (KEY, "ab/cd+EF" * 5, "aB3" * 12, "correct-horse-battery-staple-7", "0f1e2d3c4b5a69788796a5b4c3d2e1f0", "SG.aBcDeFgHiJkLmNoPqRsTuV." + "g7/8i9+0k1L2" * 3):
+            swaps = gateway.put_back([("x", Key(real))], [])
+            for _ in range(150):
+                text = "".join(rnd.choice(["hello ", "\n", "Zz9", real[-4:] + " ", "/", " ", rnd.choice(ways)(real) + rnd.choice([" ", "\n", '"'])]) for _ in range(6)).encode()
+                once = Answer(swaps)
+                want = once.feed(b"HTTP/1.1 200 OK\r\n\r\n" + text) + once.end()
+                cuts = sorted(rnd.sample(range(len(text) + 1), min(len(text), rnd.randrange(1, 9))))
+                a = Answer(swaps)
+                got = a.feed(b"HTTP/1.1 200 OK\r\n\r\n") + b"".join(a.feed(text[x:y]) for x, y in zip([0, *cuts], [*cuts, len(text)])) + a.end()
+                self.assertEqual((got, len(got.partition(b"\r\n\r\n")[2])), (want, len(text)), (text, cuts))
+                for way in ways[:4]:
+                    self.assertNotIn(way(real).encode(), got)
 
 
 @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
@@ -573,7 +608,7 @@ class AnswerTest(unittest.TestCase):
         return b"".join(a.feed(data[i:i + step]) for i in range(0, len(data), step)) + a.end()
 
     def test_the_same_result_for_every_way_the_network_cuts_it(self):
-        swaps = [(b"SECRETKEY", b"placehold")]
+        swaps = [(b"SECRETKEY", b"placehold", b"?????????", 9)]
         head = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nX: SECRETKEY\r\n"
         shown = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nX: placehold\r\n"
         body, want = b"SECSECRETKEY SECRETKE", b"SECplacehold SECRETKE"

@@ -66,11 +66,9 @@ record. The rules:
 - When the service repeats the key in an answer, the agent sees the placeholder: in plain text, in base64 and with the usual
   escapes. Another way to write it (reversed, in capitals, with spaces in it) is not seen. So give a key only to a service you
   trust with it.
-- When an answer has only a part of the key, 10 or more of its secret characters, the answer ends there and the key is not used
-  again in this run. A service that repeats what a tool sends could else tell it, guess by guess, what the key is. Fewer
+- When an answer has only a part of the key, 10 or more of its secret characters (13 for a key of `0-9` and `a-f`), the answer
+  ends there, the run's records say so, and the key is not used again in this run. A service that repeats what a tool sends could else tell it, guess by guess, what the key is. Fewer
   characters, such as the last 4 that many services show, come through.
-- The placeholder keeps the public parts of a key: its start (`sk_test_`), and all of a JWT but its signature, so the agent can
-  read what such a token says about you.
 - The placeholder must stand alone in its header: after one word such as `Bearer`, or as the user or the password of `Basic`.
   Any other text beside it is refused.
 
