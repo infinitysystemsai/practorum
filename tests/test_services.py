@@ -296,5 +296,44 @@ class ServiceCommandsPermissionTest(unittest.TestCase):
             sleeper = subprocess.Popen(["sleep", "30"], start_new_session=True)
             t = time.monotonic()
             with mock.patch.object(services, "STOP_TIMEOUT", 1), open(wt / "log", "ab") as out:
-                services._stop(sleeper, self.svc(wt, stop="sleep 30 & sleep 30"), wt, dict(os.environ), False, out)
+                services._stop(sleeper, self.svc(wt, stop=f"sleep 33 & echo $! > {wt}/pid; sleep 34"), wt,
+                               dict(os.environ), False, out)
             self.assertLess(time.monotonic() - t, 10)
+            time.sleep(0.3)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int((wt / "pid").read_text()), 0)   # the command's child is gone too
+
+    def test_a_health_command_that_leaves_a_background_child_is_healthy_at_once(self):
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            wt = Path(d)
+            t = time.monotonic()
+            ok = services._healthy(self.svc(wt, health=f"sleep 25 & echo $! > {wt}/pid; exit 0"), 1, wt, dict(os.environ), False)
+            took = time.monotonic() - t
+            pid = int((wt / "pid").read_text())
+            try:
+                os.kill(pid, 0)   # still running, as with the plain call before
+            finally:
+                os.kill(pid, 9)
+            self.assertTrue(ok)
+            self.assertLess(took, 5)
+
+    def test_an_interrupt_while_the_stop_command_runs_ends_it(self):
+        import time
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            wt = Path(d)
+            sleeper = subprocess.Popen(["sleep", "30"], start_new_session=True)
+            def interrupted(p, *a, **k):
+                time.sleep(0.5)   # the command is up and has its child
+                raise KeyboardInterrupt
+            with mock.patch.object(subprocess.Popen, "communicate", interrupted), open(wt / "log", "ab") as out:
+                with self.assertRaises(KeyboardInterrupt):
+                    services._stop(sleeper, self.svc(wt, stop=f"sleep 31 & echo $! > {wt}/pid; sleep 32"), wt,
+                                   dict(os.environ), False, out)
+            pid = int((wt / "pid").read_text())
+            sleeper.kill()
+            sleeper.wait()
+            time.sleep(0.3)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)

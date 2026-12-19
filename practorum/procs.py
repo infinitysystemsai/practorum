@@ -173,15 +173,17 @@ def _text(b) -> str:
     return b.decode("utf-8", "replace") if isinstance(b, bytes) else (b or "")
 
 
-def run(argv: list[str], timeout: float, *, cwd, env: dict | None = None, merge: bool = False):
+def run(argv: list[str], timeout: float, *, cwd, env: dict | None = None, merge: bool = False, discard: bool = False):
     """Run `argv` in its own process group: (exit code or None on timeout, stdout, stderr).
 
     The output is text, with bytes that are not UTF-8 replaced. `merge` puts stderr into stdout. Raises
-    RuntimeError once the engine is stopping, and OSError when the program cannot start."""
+    RuntimeError once the engine is stopping, and OSError when the program cannot start. With `discard` the output goes
+    nowhere: a child it leaves behind, holding no pipe, does not keep the call waiting."""
     if stopping.is_set():
         raise RuntimeError("the run is stopping")
-    p = spawn(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-              stderr=subprocess.STDOUT if merge else subprocess.PIPE, text=True, errors="replace")
+    p = spawn(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL if discard else subprocess.PIPE,
+              stderr=subprocess.DEVNULL if discard else subprocess.STDOUT if merge else subprocess.PIPE,
+              text=True, errors="replace")
     try:
         with _lock:
             _live.add(p.pid)

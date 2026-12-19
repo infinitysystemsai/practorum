@@ -99,7 +99,7 @@ def _healthy(s: dict, port: int, wt: Path, env: dict, sandbox: bool) -> bool:
         except (OSError, ValueError):
             return False
     try:
-        return procs.run(_sh(s["health"], wt, sandbox), 10, cwd=wt, env=env)[0] == 0   # None: it timed out
+        return procs.run(_sh(s["health"], wt, sandbox), 10, cwd=wt, env=env, discard=True)[0] == 0   # None: it timed out
     except RuntimeError:   # the run is stopping
         return False
 
@@ -132,8 +132,8 @@ def _stop(proc: subprocess.Popen, s: dict, wt: Path, env: dict, sandbox: bool, o
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             try:
                 got = p.communicate(timeout=STOP_HURRY if hurry else STOP_TIMEOUT)[0]
-            except subprocess.TimeoutExpired:
-                os.killpg(p.pid, signal.SIGKILL)   # its children too: one that keeps the pipe open must not hang this
+            except BaseException:   # a timeout, or an interrupt: it does not outlive this call
+                procs._kill(p.pid)   # its children too: one that keeps the pipe open must not hang this
                 p.stdout.close()
                 p.wait()
                 raise
