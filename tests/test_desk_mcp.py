@@ -412,11 +412,11 @@ class RecordTest(unittest.TestCase):
         from practorum import ask_mcp
         log = self.tmp / "log.jsonl"
         asker = ask_mcp.Asker(self.tmp, log, timeout=0)
-        inp = {"app": "Notes", "text": SECRET, "effect": "none"}
+        # `url` and `file_path` are no arguments of the tool, but the agent can send them
+        inp = {"app": "Notes", "text": SECRET, "effect": "none", "url": SECRET, "file_path": SECRET}
         ask_mcp.call_tool(asker, "approve", {"tool_name": f"mcp__{MAC}__type", "input": inp})
-        card = json.loads(log.read_text().splitlines()[0])["input"]
-        self.assertEqual((card["app"], card["effect"]), ("Notes", "none"))
-        self.assertIn("not shown", card["text"])
+        card = json.loads(log.read_text().splitlines()[0])
+        self.assertEqual((card["input"], card["pattern"], card["subject"]), ({}, "", ""))
         self.assertNotIn(SECRET, log.read_text())
 
     def test_an_imported_session_keeps_no_more(self):
@@ -430,20 +430,44 @@ class RecordTest(unittest.TestCase):
 
         text = json.dumps({"app": "Notes", "text": SECRET})
         js = f"text(await tools.mcp__{MAC}__type({text}))"
+        wait = json.dumps({"cell_id": "3", "yield_time_ms": 1000})
         calls = [{"type": "function_call", "name": "type", "namespace": f"mcp__{MAC}", "arguments": text},
                  {"type": "function_call", "name": f"mcp__{MAC}__type", "arguments": text},
                  {"type": "custom_tool_call", "name": "exec", "input": js},
-                 {"type": "function_call", "name": "shell", "arguments": json.dumps({"command": ["rg", MAC]})}]
+                 {"type": "function_call", "name": "shell", "arguments": json.dumps({"command": ["rg", MAC]})},
+                 {"type": "custom_tool_call", "name": "exec", "input": js},
+                 {"type": "function_call", "name": "wait", "arguments": wait}]
+        outputs = [LOOK] * 3 + ["a.py", f"Script running with cell ID 3\n{SHOWN}", f"Script completed\n{SHOWN}"]
         items = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]}]
         for n, c in enumerate(calls):
-            items += [{**c, "call_id": f"c{n}"}, {"type": c["type"] + "_output", "call_id": f"c{n}", "output": LOOK if n < 3 else "a.py"}]
+            items += [{**c, "call_id": f"c{n}"}, {"type": c["type"] + "_output", "call_id": f"c{n}", "output": outputs[n]}]
         f = self.tmp / ".codex/sessions/2026/12/01" / f"rollout-2026-12-01T10-00-00-{sid.format(2)}.jsonl"
         f.parent.mkdir(parents=True)
         f.write_text("".join(json.dumps({"type": "response_item", "payload": p}) + "\n" for p in items))
         msgs = self.kept(import_session(self.store, "codex", f, self.tmp))
-        self.assertEqual([m["name"] for m in msgs if m["event"] == "tool_call"], [f"mcp__{MAC}__type"] * 2 + [f"mcp__{MAC}__exec", "Shell"])
-        self.assertEqual([m["output"].endswith("What the app showed is not kept.") for m in msgs if m["event"] == "tool_result"], [True] * 3 + [False])
+        self.assertEqual([m["name"] for m in msgs if m["event"] == "tool_call"], [f"mcp__{MAC}__type"] * 2 + [f"mcp__{MAC}__exec", "Shell", f"mcp__{MAC}__exec", "wait"])
+        self.assertEqual([m["output"].endswith("not kept.") for m in msgs if m["event"] == "tool_result"], [True] * 3 + [False] + [True] * 2)
         self.assertEqual([m.get("detail") for m in msgs if m["event"] == "tool_call"][3], f"rg {MAC}")
+
+    def test_a_script_that_calls_these_tools_keeps_nothing_of_what_it_got(self):
+        """Codex can call the tools from a script (`exec`); one that runs longer goes on in `wait` calls of its cell."""
+        from practorum.engine.cli_agent import unseen
+        js = f"text(await tools.mcp__{MAC}__see({{app: 'Notes'}}))"
+        calls, kept = set(), []
+        for ev in [{"event": "tool_call", "id": "e1", "name": f"mcp__{MAC}__exec", "detail": js},
+                   {"event": "tool_result", "id": "e1", "ok": True, "output": "Script running with cell ID 7\nSome lines", "images": ["data:image/jpeg;base64,AA=="]},
+                   {"event": "tool_call", "id": "w1", "name": "wait", "detail": '{"cell_id": "7", "yield_time_ms": 30000}'},
+                   {"event": "tool_result", "id": "w1", "ok": True, "output": f"Script completed\n{SHOWN}"},
+                   {"event": "tool_call", "id": "w2", "name": "wait", "detail": '{"cell_id": "8"}'},
+                   {"event": "tool_result", "id": "w2", "ok": True, "output": "Script completed\nanother cell"},
+                   # whatever the call: what follows the app's mark is never kept
+                   {"event": "tool_result", "id": "x9", "ok": True, "output": f"read: {MAC_MARK} {SHOWN}"}]:
+            kept.append(unseen(ev, calls))
+        self.assertNotIn(SHOWN, json.dumps(kept))
+        self.assertNotIn("images", kept[1])
+        self.assertEqual([k["output"] for k in kept[1::2]][:2], ["What the script showed of an app is not kept."] * 2)
+        self.assertEqual(kept[5]["output"], "Script completed\nanother cell", "another cell is another script")
+        self.assertEqual(kept[6]["output"], "read:\nWhat the app showed is not kept.")
 
     def test_the_mark_is_the_one_of_the_app(self):
         rust = (ROOT / "desktop/src-tauri/src/desk/session.rs").read_text()

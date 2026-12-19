@@ -533,12 +533,11 @@ def call_tool(asker: Asker, name: str, args: dict) -> dict:
                               f"{'saved for good' if i == 0 else 'of this chat'}: {hit.get('pattern') or '*'}"})
                 return _text(json.dumps({"behavior": "allow", "updatedInput": inp}))
         extra = {"bind": server_hash(tool, asker.cwd)} if tool.startswith("mcp__") else {}
-        shown = inp
-        if tool.startswith("mcp__practorum_mac__"):   # the chat keeps this card, and a text to type may be a password
-            shown = {k: v if k in ("app", "name", "id", "x", "y", "direction", "amount", "effect") else "(not shown here)" for k, v in inp.items()}
+        # the chat keeps this card, and a text to type may be a password: Practorum asks about each risky act itself
+        shown = {} if tool.startswith("mcp__practorum_mac__") else inp
         answer = asker.ask(f"Allow {tool}?", kind="permission", tool=tool, input=shown,
-                           risk=risk(tool, inp, asker.cwd), pattern=suggest(tool, inp, asker.cwd),
-                           subject=subject(tool, inp, asker.cwd), **extra)
+                           risk=risk(tool, shown, asker.cwd), pattern=suggest(tool, shown, asker.cwd),
+                           subject=subject(tool, shown, asker.cwd), **extra)
         said = (answer or "").strip()
         if said.lower() == "allow":
             decision = {"behavior": "allow", "updatedInput": inp}

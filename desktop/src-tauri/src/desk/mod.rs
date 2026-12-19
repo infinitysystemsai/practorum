@@ -129,7 +129,22 @@ impl App {
         };
         let n = turn.n;
         lock(&self.turns).insert(chat.into(), turn);
+        self.clear_taken(chat);
         n
+    }
+
+    /// Requests taken before a crash or a quit: they may hold a password.
+    fn clear_taken(&self, chat: &str) {
+        let Some(dir) = self.folder(chat).and_then(|d| d.sub("requests")) else { return };
+        for name in dir.names().iter().filter(|n| n.strip_suffix(".taken").is_some_and(valid_rid)) {
+            dir.remove(name);
+        }
+    }
+
+    /// The same for every chat, when the app starts.
+    fn left_taken(&self) {
+        let chats = fs::read_dir(&self.root).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok());
+        chats.for_each(|c| self.clear_taken(&c));
     }
 
     fn turn_ends(&self, n: u64) {
@@ -196,10 +211,9 @@ impl App {
                 if !dir.rename(&name, &taken) {
                     continue;
                 }
-                let Some(r) = dir.read(&taken, REQUEST_MAX) else {
-                    dir.remove(&taken);   // a link goes, never what it points to
-                    continue;
-                };
+                let r = dir.read(&taken, REQUEST_MAX);
+                dir.remove(&taken);   // a link goes, never what it points to; a password in it must not wait for the answer
+                let Some(r) = r else { continue };
                 let r: Value = serde_json::from_slice(&r).unwrap_or_default();
                 let open = lock(&self.open).iter().filter(|o| o.0 == chat).count();
                 let turn = lock(&self.turns).get(&chat).cloned();
@@ -217,9 +231,6 @@ impl App {
     }
 
     fn forget(&self, chat: &str, id: &str) {
-        if let Some(dir) = self.folder(chat).and_then(|d| d.sub("requests")) {
-            dir.remove(&format!("{id}.taken"));
-        }
         lock(&self.open).remove(&(chat.to_string(), id.to_string()));
     }
 
@@ -369,11 +380,14 @@ pub fn start(window: AppHandle) {
     let _ = APP.window.set(window);
     APP.confirmed();
     let (send, receive) = channel();
-    std::thread::spawn(move || loop {
-        for r in catch_unwind(|| APP.take()).unwrap_or_default() {
-            let _ = send.send(r);
+    std::thread::spawn(move || {
+        let _ = catch_unwind(|| APP.left_taken());   // before the first take: the files of this run are never in between
+        loop {
+            for r in catch_unwind(|| APP.take()).unwrap_or_default() {
+                let _ = send.send(r);
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
-        std::thread::sleep(Duration::from_millis(100));
     });
     // its own thread: files are taken also while the driver runs, so a tool is never told that Practorum is closed
     std::thread::spawn(move || {

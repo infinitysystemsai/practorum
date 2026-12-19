@@ -338,16 +338,28 @@ def _claude_events(obj: dict) -> list[dict]:
     return out
 
 
+_CELL = re.compile(r"Script running with cell ID (\w+)")   # a Codex script (`exec`) that goes on in `wait` calls of its cell
+_WAIT_CELL = re.compile(r'"cell_id"\s*:\s*"?(\w+)')
+
+
 def unseen(ev: dict, calls: set[str]) -> dict:
     """An event as a chat may keep it: of a call of the computer-use server no arguments (a typed text may be a password,
-    and the app notes each act itself) and nothing an app showed. `calls`: the ids of its calls so far."""
-    if ev["event"] == "tool_call" and ev["name"].startswith(f"mcp__{MAC}__"):
-        calls.add(ev["id"])
-        return {k: v for k, v in ev.items() if k != "detail"}
-    if ev["event"] == "tool_result" and ev["id"] in calls:
-        said, mark, _ = ev["output"].partition(MAC_MARK)
-        if mark or ev.get("images"):
-            return {**{k: v for k, v in ev.items() if k != "images"}, "output": f"{said.strip()}\nWhat the app showed is not kept."}
+    and the app notes each act itself) and nothing an app showed. `calls`: what is known so far: the ids of its calls,
+    "script:<id>" for a Codex script that calls it and "cell:<n>" for such a script that still runs."""
+    if ev["event"] == "tool_call":
+        cell = _WAIT_CELL.search(str(ev.get("detail") or "")) if ev["name"] == "wait" else None
+        script = ev["name"] == f"mcp__{MAC}__exec" or bool(cell and f"cell:{cell[1]}" in calls)
+        if script or ev["name"].startswith(f"mcp__{MAC}__"):
+            calls.update([ev["id"]] + [f"script:{ev['id']}"] * script)
+            return {k: v for k, v in ev.items() if k != "detail"}
+    elif ev["event"] == "tool_result":
+        rest = {k: v for k, v in ev.items() if k != "images"}
+        if f"script:{ev['id']}" in calls:   # what a script prints need not carry the app's mark
+            calls.update(f"cell:{c}" for c in _CELL.findall(str(ev.get("output") or "")))
+            return {**rest, "output": "What the script showed of an app is not kept."}
+        said, mark, _ = str(ev.get("output") or "").partition(MAC_MARK)
+        if mark or (ev["id"] in calls and ev.get("images")):   # the mark: whatever call it came with
+            return {**rest, "output": f"{said.strip()}\nWhat the app showed is not kept."}
     return ev
 
 

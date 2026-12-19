@@ -183,9 +183,12 @@ each request, asks you, acts and answers. macOS only for now.
   agent's work in other apps for the turn.
 - **Keys are a short list**: plain keys and Shift+key, cmd+c/v/x/z/shift+z/a/s/f/w/t/n/l/r, and the arrows with
   cmd/alt/shift. Function keys and all other shortcuts are refused.
-- **What the chat keeps**: each act (the control, and the text it wrote), each question with your answer, and one row per
-  call with the app's own short answer. Not kept: pictures, the names and texts a look showed, and a text that is secret or
-  went to an unknown place. What the agent itself writes in the chat about an app stays there.
+- **What the chat keeps**: each act (the control, and the text it wrote), and each question with your answer. A question
+  also names the controls under the point and holds up to 400 characters of an open dialog. With Claude Code there is one row
+  per call with the app's own short answer; with Codex the row of a turn has no answer at all (an imported Codex session: as with Claude Code). Not kept: pictures, the names and texts
+  a look showed, what a Codex script got from these tools, a text that is secret or went to an unknown place, and the
+  arguments of a call (a permission card for these tools shows none). What the agent itself writes in the chat about an app
+  stays there.
 - **What others keep**: pictures and texts of the apps go to the AI provider of the chat. The agent's CLI also keeps its own
   session files (`~/.claude/projects`, `~/.codex/sessions`), which hold what the agent saw and all it typed, secrets too.
 - **Stop**: the Stop button in the bar under the chat header (this chat), or ⌘. anywhere in Practorum (every chat). The

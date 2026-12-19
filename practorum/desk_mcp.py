@@ -3,7 +3,7 @@
 Only a chat where the user turned computer use on gets it (practorum/chat.py). It decides nothing and asks nobody: each
 call files a request in the chat folder, and the app (desktop/src-tauri/src/desk) checks it, asks the user, acts and answers:
 
-    desk/requests/<id>.json    {"tool", "args", "at"}            (the app renames it <id>.taken once it took it)
+    desk/requests/<id>.json    {"tool", "args", "at"}            (the app renames it <id>.taken, reads it and removes it)
     desk/responses/<id>.json   {"ok", "text", "image"?, "stop"?}  ("image": a JPEG in base64)
 
 An answer with "stop" ends the tools for the rest of this turn (this process). The text of an app comes marked as data and

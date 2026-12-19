@@ -57,7 +57,8 @@ fn a_request_is_taken_once_and_answered_once() {
     let got = p.app.take();
     assert_eq!(got.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), [rid(1), rid(2)], "oldest first");
     assert!(got.iter().all(|r| r.job.chat == "ab12"), "the folder says which chat, not the file");
-    assert!(p.app.take().is_empty() && p.dir.join(format!("desk/requests/{}.taken", rid(1))).exists());
+    // read once, the file goes: it may hold a password, and a quit while a question waits must not leave it
+    assert!(p.app.take().is_empty() && !p.dir.join(format!("desk/requests/{}.taken", rid(1))).exists());
     // the same id again while it is open: dropped
     earlier["at"] = json!(seconds());
     p.file(&format!("{}.json", rid(1)), earlier);
@@ -255,6 +256,24 @@ fn what_is_left_of_a_turn_is_removed() {
     p.app.over("ab12");
     let left: Vec<_> = fs::read_dir(p.dir.join("desk/responses")).unwrap().flatten().map(|e| e.file_name()).collect();
     assert_eq!(left, ["other.txt"]);
+}
+
+#[test]
+fn a_request_left_taken_by_a_crash_goes_when_the_app_starts_or_a_turn_begins() {
+    let p = place();
+    let other = p.dir.with_file_name("cd34");
+    fs::create_dir_all(other.join("desk/requests")).unwrap();
+    let names = |dir: &Path| { let mut n: Vec<_> = fs::read_dir(dir.join("desk/requests")).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect(); n.sort(); n };
+    for dir in [&p.dir, &other] {
+        for name in [format!("{}.taken", rid(1)), format!("{}.json", rid(2)), "notes.taken".into()] {
+            fs::write(dir.join("desk/requests").join(name), "{\"args\": {\"text\": \"hunter2\"}}").unwrap();
+        }
+    }
+    p.app.turn_starts("cd34", false, &json!({"cwd": ""}));
+    assert_eq!(names(&other), [format!("{}.json", rid(2)), "notes.taken".into()], "only what has the name of a request");
+    assert_eq!(names(&p.dir).len(), 3, "another chat's turn changes nothing here");
+    p.app.left_taken();
+    assert_eq!(names(&p.dir), [format!("{}.json", rid(2)), "notes.taken".into()]);
 }
 
 #[test]
