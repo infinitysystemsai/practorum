@@ -336,6 +336,7 @@ emptied but not deleted. Use `always` when that is not enough. The words are in 
 when the run starts. It is also kept in `~/.practorum/own-runs.txt`, so a changed `space.json` does not turn it off.
 A commit cannot bring an answer either. A feature that changes files in a run folder (any `.practorum` but its `qa.md`)
 counts as failed and is not merged, whatever the setting says. An answer file that git tracks, or that is behind a link, is ignored.
+A run that asks does not start when its run folder goes through a link in the repo.
 Practorum cannot promise this:
 
 - With the sandbox off, or on a system without one: every command of the run can write the answer, or merge by itself.

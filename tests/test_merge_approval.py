@@ -438,16 +438,40 @@ class PlantedAnswerTest(MergeCase):
         yes = json.dumps({"ok": True, "note": "", "commit": "c1"})
         (outside / "f1.json").write_text(yes)
         (run / "merge").symlink_to(outside)   # a pull brings the link; every sandboxed command may write a temp folder
-        self.assertIsNone(runner._answer(run / "merge" / "f1.json", "c1")[0])
+        self.assertIsNone(runner._answer(self.repo, run / "merge" / "f1.json", "c1")[0])
         (run / "merge").unlink()
         (run / "merge").mkdir()
         (run / "merge" / "f1.json").symlink_to(outside / "f1.json")
-        self.assertIsNone(runner._answer(run / "merge" / "f1.json", "c1")[0])
+        self.assertIsNone(runner._answer(self.repo, run / "merge" / "f1.json", "c1")[0])
         (run / "merge" / "f1.json").unlink()
         (run / "merge" / "f1.json").write_text(yes)
-        self.assertTrue(runner._answer(run / "merge" / "f1.json", "c1")[0]["ok"])
+        self.assertTrue(runner._answer(self.repo, run / "merge" / "f1.json", "c1")[0]["ok"])
         (self.repo / ".git" / "config").write_text("[broken")
-        self.assertIsNone(runner._answer(run / "merge" / "f1.json", "c1")[0])
+        self.assertIsNone(runner._answer(self.repo, run / "merge" / "f1.json", "c1")[0])
+
+    def test_another_repo_in_the_answers_folder_does_not_hide_that_git_tracks_it(self):
+        folder = self.repo / "Läufe" / "run-x" / "merge"
+        folder.mkdir(parents=True)
+        (folder / "f1.json").write_text(json.dumps({"ok": True, "note": "", "commit": "c1"}))
+        _git(self.repo, "add", "-f", "Läufe/run-x/merge/f1.json")
+        _commit(self.repo, "not the user")
+        (folder / "objects").mkdir()   # what makes git take a folder for a repo, with a work tree of its choice
+        (folder / "refs").mkdir()
+        (folder / "HEAD").write_text("ref: refs/heads/main\n")
+        (folder / "config").write_text(f"[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = {folder}\n")
+        for name in ("Läufe", "LÄUFE", "La\u0308ufe"):   # the same folder on a Mac
+            f = self.repo / name / "run-x" / "merge" / "f1.json"
+            if f.exists():
+                self.assertIsNone(runner._answer(self.repo, f, "c1")[0], name)
+
+    def test_a_run_folder_behind_a_link_of_the_repo_is_refused(self):
+        outside = self.repo.parent / "outside"
+        outside.mkdir()
+        (self.repo / ".practorum").symlink_to(outside)
+        rep = self.go(lambda rec, n: self.yes(rec))
+        self.assertEqual(rep.status, "failed")
+        self.assertIn("link", rep.reason)
+        self.assertFalse((self.repo / "login.py").exists())
 
     def test_which_changed_paths_are_in_a_run_folder(self):
         def own(path, old="", out="runs/run-x"):
@@ -457,6 +481,7 @@ class PlantedAnswerTest(MergeCase):
                      "runs/run-x/merge/f1.json", "Runs/run-x/space.json",
                      ".practorum/run-y/skip/f1/.practorum/qa.md", "runs/run-x/skip/f1/.practorum/qa.md"):
             self.assertEqual(own(path), [path])
+        self.assertEqual(own("LA\u0308UFE/run-x/merge/f1.json", out="Läufe/run-x"), ["LA\u0308UFE/run-x/merge/f1.json"])
         self.assertEqual(own("a.txt", old=".practorum/run-y/space.json"), [".practorum/run-y/space.json"])
         for path in (".practorum/qa.md", "practorum/a.py", "runs/run-xy/a.txt", "runs/b.txt", "docs/.practorum.md"):
             self.assertEqual(own(path), [])

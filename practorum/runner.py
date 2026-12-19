@@ -19,6 +19,7 @@ import shutil
 import sys
 import threading
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -174,7 +175,7 @@ def _waiting(records: list[dict]) -> bool:
     return next((r.get("event") for r in reversed(records) if r.get("event") in ends), None) == "plan_ready"
 
 
-def _answer(file: Path, commit: str) -> tuple[dict | None, str]:
+def _answer(repo: Path, file: Path, commit: str) -> tuple[dict | None, str]:
     """(the user's answer to a merge, or None when there is none that counts; why the one there does not count)."""
     try:
         got = json.loads(file.read_text())
@@ -184,7 +185,7 @@ def _answer(file: Path, commit: str) -> tuple[dict | None, str]:
         got = None
     if file.is_symlink() or file.parent.is_symlink():   # it may lead to where a sandboxed command can write
         return None, "it is behind a link"
-    if _tracked(file):   # a merge or a pull brought it: anybody who can commit could have written it
+    if _tracked(repo, file):   # a merge or a pull brought it: anybody who can commit could have written it
         return None, "git tracks the file, so a commit brought it and not you (take .practorum out of git)"
     if not (isinstance(got, dict) and isinstance(got.get("ok"), bool) and isinstance(got.get("note", ""), str)
             and isinstance(got.get("commit"), str)):
@@ -194,24 +195,38 @@ def _answer(file: Path, commit: str) -> tuple[dict | None, str]:
     return got, ""
 
 
-def _tracked(file: Path) -> bool:
-    """Does the repo around `file` track it, under any spelling of its name's letters? Yes when git cannot say."""
-    prefix = gitutil.run(file.parent, "rev-parse", "--show-prefix", env={"LC_ALL": "C"})
-    if prefix.returncode != 0:
-        return "not a git repository" not in prefix.stderr   # a run folder outside every repo
-    listed = gitutil.run(file.parent, "ls-files", "-z", "--", f":(top,icase,literal){prefix.stdout.rstrip(chr(10))}{file.name}")
-    return listed.returncode != 0 or bool(listed.stdout)
+def _folded(path) -> str:
+    """One spelling for all names that are the same file on a disk which ignores letter case and how an accent is written."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", str(path)).casefold())
+
+
+def _tracked(repo: Path, file: Path) -> bool:
+    """Does `repo` track `file`? Yes when git cannot say. Never asked from the file's own folder: a commit can bring
+    another repo there, which would answer."""
+    top = gitutil.run(repo, "rev-parse", "--show-toplevel")
+    listed = gitutil.run(repo, "ls-files", "-z", "--full-name", "--", ":/", errors="replace")
+    if top.returncode != 0 or listed.returncode != 0:
+        return True
+    real, root = _folded(os.path.realpath(file)), _folded(os.path.realpath(top.stdout.rstrip("\n"))) + "/"
+    return real.startswith(root) and real.removeprefix(root) in map(_folded, listed.stdout.split("\0"))
+
+
+def _behind_link(repo: Path, root: Path) -> bool:
+    """Does a run folder inside `repo` go through a link there (a `.practorum` the repo made a link)?"""
+    top, here = os.path.realpath(repo), Path(os.path.abspath(root))
+    inside = next((p for p in (here, *here.parents) if os.path.realpath(p) == top), None)
+    return inside is not None and os.path.realpath(here) != os.path.join(top, here.relative_to(inside))
 
 
 def _own_files(files: list[risk.Change], repo: Path, space) -> list[str]:
     """The changed paths that are in a run folder (this run's, or any `.practorum`): a merge would write there, outside
     the sandbox, what the engine reads as the user's answers and settings. `.practorum/qa.md` is the repo's own."""
     try:
-        here = str(space.root.resolve().relative_to(repo.resolve())).lower() + "/"
+        here = _folded(space.root.resolve().relative_to(repo.resolve())) + "/"
     except ValueError:
         here = ".practorum/"
     return [p for c in files for p in (c.path, c.old) if p and p != ".practorum/qa.md"
-            and (".practorum" in p.lower().split("/") or f"{p.lower()}/".startswith(here))]
+            and (".practorum" in _folded(p).split("/") or f"{_folded(p)}/".startswith(here))]
 
 
 def _persist(space, contract) -> None:
@@ -286,6 +301,10 @@ class Practorum:
 
     def run(self, brief: str, approve: bool = False) -> Report:
         """Plan and build. With `approve`, stop after the plan and wait for the user's go-ahead."""
+        if self.merge_approval != "off" and _behind_link(self.repo, self.space_root):
+            return Report("failed", str(self.space_root), reason=_line(
+                f"the run folder {self.space_root} is behind a link in the repo, where another program could write your "
+                "yes to a merge: remove the link, or turn off ask before merge"))
         try:
             space = ContextSpace.create(self.space_root, {"engine": self.engine.name, **self.config})
         except OSError as e:   # no folder, so nowhere to leave a record
@@ -534,7 +553,7 @@ class Practorum:
         out = []
         for fid, ask in self._asks.items():
             file = space.root / "merge" / f"{fid}.json"
-            got, why = _answer(file, ask["commit"])
+            got, why = _answer(self.repo, file, ask["commit"])
             if why:
                 space.append_record(orch, {"event": "warning", "feature": fid,
                                            "text": f"an answer to the merge of {fid} is ignored: {why}"})
