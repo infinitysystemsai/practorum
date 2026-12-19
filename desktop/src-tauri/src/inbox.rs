@@ -61,7 +61,7 @@ fn question_item(q: &Value, project: &str, title: &str, time: u64, target: (&str
 /// right, so only a part of it goes into inbox.json.
 fn desk_item(s: &Value, project: &str, title: &str, time: u64) -> Option<Value> {
     let qid: String = s["question"]["id"].as_str()?.chars().take(8).collect();
-    let mut i = question_item(&json!({ "id": qid, "text": format!("Asks for your OK in {}", s["app"].as_str().unwrap_or("")), "kind": "permission" }),
+    let mut i = question_item(&json!({ "id": qid, "text": format!("Asks for your OK in “{}”", s["app"].as_str().unwrap_or("")), "kind": "permission" }),
                               project, title, time, ("chat", s["chat"].as_str()?));
     i["question"]["id"] = json!("");
     i["question"]["in_chat"] = json!(true);
@@ -352,7 +352,7 @@ mod tests {
         let i = desk_item(&s, "web", "talk", 7).unwrap();
         assert_eq!((&i["id"], &i["kind"], &i["chat"], &i["title"], &i["project"], &i["time"]),
                    (&json!("question:c1:01234567"), &json!("question"), &json!("c1"), &json!("talk"), &json!("web"), &json!(7)));
-        assert_eq!(i["question"], json!({"id": "", "text": "Asks for your OK in Notes", "options": [], "permission": true, "in_chat": true}));
+        assert_eq!(i["question"], json!({"id": "", "text": "Asks for your OK in “Notes”", "options": [], "permission": true, "in_chat": true}));
         s["question"] = Value::Null;
         assert!(desk_item(&s, "web", "talk", 7).is_none());
     }

@@ -399,6 +399,8 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
   useEffect(() => {
     if (visible && !shown.current) startPoll()
     shown.current = visible
+    if (!visible) return
+    addEventListener("practorum:computer-stopped", startPoll); return () => removeEventListener("practorum:computer-stopped", startPoll)
   }, [visible, id, startPoll])
 
   /** A typed /command: null when it ran here, the text to send for your own command or a skill, else undefined. */
@@ -871,7 +873,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
             {headerExtra}
             <SessionMenu id={I("chat-tools")} state={tools} archived={!!data?.meta?.archived} onPick={runTool} onArchive={archive} data={data} onDetails={() => setDetails(true)} onTree={() => setTreeOpen(true)}
               onRename={() => setTimeout(() => setEditing(true), 0)} onLoop={() => setLoopOpen(true)} onComputer={() => setComputerOpen(true)}
-              computerOn={!!data?.meta?.computer?.on} onDelete={() => setDeleting(true)} onConnectors={() => setConnsOpen(true)}
+              computerOn={!!data?.meta?.computer?.on} mouse={desk.some((r) => r.mode === "front")} onDelete={() => setDeleting(true)} onConnectors={() => setConnsOpen(true)}
               onTrack={!orchestrator && data?.meta?.cwd ? () => setToWs(true) : undefined} />
             <ToTrack open={toWs} onOpenChange={setToWs} chat={id} title={data?.meta?.title || ""} />
             {onCloseTile && <Button size="icon-sm" variant="ghost" aria-label={t("Close tile")} className="close-tile" onClick={onCloseTile}><X /></Button>}
@@ -908,7 +910,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
         <LoopBar id={I("chat-loop-bar")} loop={data?.meta?.loop} onStop={stopLoop} onPause={pauseLoop} />
         {data?.olderEngine && data.running && <p id={I("chat-older-engine")} role="status" className="mt-2 text-xs text-warning">
           {t("This turn runs on an older engine than the app's. The next turn uses the new one.")}</p>}
-        <ComputerBar id={I("chat-computer-bar")} chat={id} computer={data?.meta?.computer} rows={desk} visible={visible} active={visible && active} onChanged={startPoll} onCheck={() => setComputerOpen(true)} />
+        <ComputerBar id={I("chat-computer-bar")} chat={id} computer={data?.meta?.computer} rows={desk} visible={visible} onChanged={startPoll} onCheck={() => setComputerOpen(true)} />
         {data?.meta?.archived && (
           <div id={I("chat-archived")} className="mt-3 flex shrink-0 items-center gap-2 rounded-md border px-3 py-1.5 text-xs text-muted-foreground">
             <Archive className="size-3.5" />{t("This chat is archived: it is hidden from the list.")}

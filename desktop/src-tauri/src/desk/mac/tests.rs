@@ -543,7 +543,7 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     let notes = pick(&s, "Notes").id.clone();
     done(Act::SetText(notes.clone(), "".into()), "Notes has 0");
     let r = go(&d, &app, &Act::Type("switch\nmore".into()));
-    assert_eq!(r, Err(Fail::Other("another button would take Return after 6 of 11 characters".into())));
+    assert_eq!(r, Err(Fail::Partly("another button would take Return".into(), Some((6, 11)))));
     assert_eq!(text(), "switch");
     done(Act::SetText(notes.clone(), "".into()), "Notes has 0");
 
@@ -621,7 +621,7 @@ fn live_acts_in_an_app_that_is_not_in_front() {
         sleep(Duration::from_millis(1500));
         let t = Instant::now();
         d.release(&app);
-        assert_eq!(typing.join().unwrap(), Err(Fail::Other("stopped".into())));
+        assert!(matches!(typing.join().unwrap(), Err(Fail::Partly(why, Some((1.., 2000)))) if why == "stopped"));
         assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
     });
 

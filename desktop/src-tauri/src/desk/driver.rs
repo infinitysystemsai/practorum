@@ -33,7 +33,21 @@ pub enum Fail {
     NeedsMouse(String),
     Minimized,
     Permission(&'static str),
+    /// Nothing was done.
     Other(String),
+    /// It began and could not go on: all, a part or nothing of it was done. The numbers: how many characters of how many were typed.
+    Partly(String, Option<(usize, usize)>),
+}
+
+impl Fail {
+    /// What an act that has begun says. `typed`: see `Partly`.
+    pub fn began(self, typed: Option<(usize, usize)>) -> Fail {
+        match self {
+            Fail::Other(why) => Fail::Partly(why, typed),
+            Fail::LookAgain if typed.is_some_and(|t| t.0 > 0) => Fail::Partly("the app changed".into(), typed),
+            f => f,
+        }
+    }
 }
 
 /// What an act would hit: judged for risk, shown to the user, and checked again by `act`.

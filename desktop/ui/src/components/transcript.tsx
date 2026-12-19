@@ -4,7 +4,7 @@ import { CopyButton, EditDiff, Img, Markdown, openInPanel } from "@/components/m
 import { artifactsOf, type Artifact } from "@/components/artifacts-panel"
 import { DataTable, tableOf } from "@/components/rich-card"
 import { invoke } from "@/lib/tauri"
-import { base, splitPath } from "@/lib/format"
+import { base, splitPath, toolName } from "@/lib/format"
 import { t, tn } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 import { toastError } from "@/lib/errors"
@@ -127,7 +127,8 @@ export function rowsOf(records: AgentRecord[]): Row[] {
     }
     if (["user", "agent_message", "reasoning", "tool_call", "question", "answer", "error", "notice", "recap", "deliverables"].includes(m.event)
         || (m.event === "proposal" && m.kind === "automation" && m.automation)) {
-      const row: Row = m.event === "tool_call" && m.ok !== undefined ? { m, ok: m.ok, output: m.output, images: m.images } : { m }
+      const name = m.event === "tool_call" ? toolName(m.name, m.detail) : m.name, shown = name && name !== m.name ? { ...m, name, detail: undefined } : m
+      const row: Row = m.event === "tool_call" && m.ok !== undefined ? { m: shown, ok: m.ok, output: m.output, images: m.images } : { m: shown }
       // the CLI checks on a background task by reading its output file (it has no poll tool)
       const task = m.event === "tool_call" && m.name === "Read" ? TASK_OUT.exec(m.detail || "")?.[1] : undefined
       if (task && tasks.has(task)) { row.poll = tasks.get(task); row.pollKind = ended.has(task) ? "got" : "check" }
@@ -498,7 +499,7 @@ export const TranscriptRow = memo(function TranscriptRow({ r }: { r: Row }) {
       return (
         <div className="sline e-question ml-9 flex items-start gap-2 text-sm">
           <CircleHelp className="mt-0.5 size-3.5 shrink-0 text-info" />
-          <span className="min-w-0 whitespace-pre-wrap">{m.kind === "permission" ? (m.tool ? t("Asked to use {tool}", { tool: m.tool }) : t("Asked to use a tool")) : m.text}</span>
+          <span className="min-w-0 whitespace-pre-wrap">{m.kind === "permission" ? (m.tool ? t("Asked to use {tool}", { tool: toolName(m.tool) }) : t("Asked to use a tool")) : m.text}</span>
         </div>
       )
     case "answer":

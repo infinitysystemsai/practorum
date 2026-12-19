@@ -305,10 +305,9 @@ fn type_text(o: &Open, el: Option<&Ax>, text: &str, web: bool, button: Option<&(
         return Err(Fail::LookAgain);
     }
     let all = clusters(text);
-    let typed = |i: usize, what: &str| Fail::Other(format!("{what} after {i} of {} characters", all.len()));
-    for (i, c) in all.iter().enumerate() {
+    let one = |i: usize, c: &String| {
         if i > 0 && o.focus() != first {
-            return Err(typed(i, "the focus moved"));
+            return Err(Fail::Other("the focus moved".into()));
         }
         if o.ax.is_hung() {
             return Err(o.no_answer());
@@ -324,7 +323,7 @@ fn type_text(o: &Open, el: Option<&Ax>, text: &str, web: bool, button: Option<&(
                 _ => false,
             };
             if !same {
-                return Err(typed(i, "another button would take Return"));
+                return Err(Fail::Other("another button would take Return".into()));
             }
         }
         o.may_post(to)?;
@@ -334,8 +333,9 @@ fn type_text(o: &Open, el: Option<&Ax>, text: &str, web: bool, button: Option<&(
         } else {
             units.chunks(if web { 1 } else { units.len() }).for_each(|u| ax::key(to, 0, 0, Some(u)));
         }
-    }
-    Ok(())
+        Ok(())
+    };
+    all.iter().enumerate().try_for_each(|(i, c)| one(i, c).map_err(|f| f.began(Some((i, all.len())))))
 }
 
 /// What an act would hit, found in one reading.
@@ -786,7 +786,7 @@ impl MacDriver {
         if to != To::System && self.idle_in(o.app).is_some_and(|t| t < o.since.elapsed()) {
             return Err(Fail::LookAgain);
         }
-        perform(o, act, way, f, web, to)?;
+        perform(o, act, way, f, web, to).map_err(|f| f.began(None))?;
 
         if secure && writes {
             return Ok(Outcome::NotKnown);   // what it changed is not readable
@@ -868,14 +868,14 @@ impl MacDriver {
         let off = || ended.load(Relaxed);
         let count = |pid: i32| ax::windows().iter().filter(|w| w.pid == pid && w.layer == 0).count();
         let was = copies(&app.id).first().map(|a| (a.pid, count(a.pid)));
-        run("/usr/bin/open", &["-g", "-b", &app.id], left(PROGRAM), ended).map_err(Fail::Other)?;
+        run("/usr/bin/open", &["-g", "-b", &app.id], left(PROGRAM), ended).map_err(|e| Fail::Other(e).began(None))?;
         let done = match was {
             None => wait(left(PROGRAM), || off() || !copies(&app.id).is_empty()),
             Some((pid, n)) => wait(left(SETTLE), || off() || count(pid) != n),
         };
         match was {
-            _ if off() => Err(stopped()),
-            None if !done => Err(Fail::Other(format!("{} did not start", app.name))),
+            _ if off() => Err(stopped().began(None)),
+            None if !done => Err(Fail::Other(format!("{} did not start", app.name)).began(None)),
             _ => Ok(outcome(Some(done), false)),
         }
     }

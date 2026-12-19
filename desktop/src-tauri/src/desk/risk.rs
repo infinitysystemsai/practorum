@@ -379,10 +379,12 @@ pub fn risk(act: &Act, t: &Target, effect: Effect, app_id: &str) -> Risk {
     // nobody knows what it asks, so also "Cancel" may be the wrong answer
     let r = if dialog_text.contains(NO_DIALOG_TEXT) { top(r, Risk::Unsure("an open dialog shows no text")) } else { r };
     let r = if t.partial { top(r, Risk::Unsure("not all of this window could be read")) } else { r };
-    // the user may switch Unsure off for a session; in a risky dialog it must not be skipped
-    match r {
-        Risk::Unsure(_) => top(r, dialog_risky(dialog_text)),
-        r => r,
+    // the user may switch Unsure off for a session: not in a risky dialog, and not for a Return, or a Space outside a text
+    // field, which may send or press something
+    match (r, dialog_risky(dialog_text)) {
+        (Risk::Unsure(_), Risk::Risky(why)) => Risk::Risky(why),
+        (Risk::Unsure(why), _) if returns(act) || (presses(act) && !target.is_some_and(is_text)) => Risk::Risky(why),
+        (r, _) => r,
     }
 }
 
@@ -504,14 +506,14 @@ mod tests {
     fn space_presses_the_focused_control() {
         let sp = |t: Option<&Control>| key("space", t, "", NOTES);
         assert!(is_risky(sp(Some(&ctl("Send")))));
-        assert!(is_unsure(sp(Some(&ctl("")))));
+        assert!(is_risky(sp(Some(&ctl("")))));
         assert_eq!(sp(Some(&ctl("Next"))), Risk::Plain);
-        assert!(is_unsure(sp(None)));
+        assert!(is_risky(sp(None)));
         assert_eq!(sp(Some(&field(false))), Risk::Plain);
         assert!(is_unsure(key("cmd+space", Some(&field(false)), "", NOTES)));
         let ty = |t: &str, c: &Control| risk(&Act::Type(t.into()), Some(c), "", Effect::None, NOTES);
         assert!(is_risky(ty("a b", &ctl("Send"))));
-        assert!(is_unsure(ty("a b", &ctl(""))));
+        assert!(is_risky(ty("a b", &ctl(""))));
         assert!(is_unsure(ty("ab", &ctl("Next"))));
         assert_eq!(ty("a b", &field(false)), Risk::Plain);
     }
@@ -534,7 +536,7 @@ mod tests {
             assert_eq!(key(k, None, "", NOTES), UNKNOWN_FIELD, "{k}: it may be a password field");
             assert!(is_unsure(key(k, Some(&b), "", NOTES)), "{k} on a button");
         }
-        for k in ["cmd+v", "cmd+x", "cmd+z", "shift+cmd+z", "cmd+w", "cmd+q", "cmd+tab", "cmd+space", "ctrl+a",
+        for k in ["cmd+v", "cmd+x", "cmd+z", "shift+cmd+z", "cmd+w", "cmd+q", "cmd+tab", "ctrl+a",
                   "cmd+home", "ctrl+left", "f5", "cmd+shift+n", "ctrl+tab", "cmd+r"] {
             assert!(is_unsure(key(k, None, "", NOTES)), "{k} unknown focus");
             assert!(is_unsure(key(k, Some(&b), "", NOTES)), "{k} on a button");
@@ -576,8 +578,8 @@ mod tests {
             assert_eq!(risk(&Act::Type("a\nb".into()), Some(&f), "", Effect::None, app), Risk::Plain, "{app} typed");
         }
         for app in ["com.microsoft.VSCode", "com.todesktop.cursor", "com.apple.dt.Xcode", "com.example.unknown", ""] {
-            assert!(is_unsure(key("enter", Some(&f), "", app)), "{app}");
-            assert!(is_unsure(risk(&Act::Type("a\nb".into()), Some(&f), "", Effect::None, app)), "{app} typed");
+            assert!(is_risky(key("enter", Some(&f), "", app)), "{app}");
+            assert!(is_risky(risk(&Act::Type("a\nb".into()), Some(&f), "", Effect::None, app)), "{app} typed");
         }
         assert!(is_risky(key("enter", Some(&f), "", "com.microsoft.Outlook")));
         // not a text field: a press on that control
@@ -587,7 +589,7 @@ mod tests {
         row.role = "AXRow".into();
         assert_eq!(key("enter", Some(&row), "", "com.apple.TextEdit"), Risk::Plain);
         row.name = "".into();
-        assert!(is_unsure(key("enter", Some(&row), "", "com.apple.TextEdit")));
+        assert!(is_risky(key("enter", Some(&row), "", "com.apple.TextEdit")));
     }
 
     #[test]
@@ -635,7 +637,7 @@ mod tests {
     #[test]
     fn return_key() {
         let f = field(false);
-        assert!(is_unsure(key("enter", None, "", NOTES)));
+        assert!(is_risky(key("enter", None, "", NOTES)));
         assert!(is_risky(key("enter", Some(&f), "", MAIL)));
         assert!(is_risky(key("Return", Some(&f), "", "COM.APPLE.MAIL")));
         assert!(is_risky(key("shift+enter", Some(&f), "", "com.tinyspeck.slackmacgap")));
@@ -646,13 +648,13 @@ mod tests {
         assert_eq!(key("tab", None, "", NOTES), Risk::Plain);
         assert_eq!(key("cmd+c", None, "", MAIL), Risk::Plain);
         // the vendor prefix ends with a dot, so a longer name that only starts the same is not a send app
-        assert!(is_unsure(key("enter", Some(&f), "", "net.whatsappx")));
+        assert_eq!(key("enter", Some(&f), "", "net.whatsappx"), Risk::Risky("Return may send or run something here"));
         // Return presses the default button of a dialog
         assert!(is_risky(key("enter", Some(&f), DELETE_DIALOG, NOTES)));
         assert_eq!(key("enter", Some(&f), "Saved.", NOTES), Risk::Plain);
         // a focused button is judged like a press on it
         assert!(is_risky(key("enter", Some(&ctl("Send")), "", NOTES)));
-        assert!(is_unsure(key("enter", Some(&ctl("")), "", NOTES)));
+        assert!(is_risky(key("enter", Some(&ctl("")), "", NOTES)));
     }
 
     #[test]
@@ -791,7 +793,7 @@ mod tests {
             assert_eq!(on(Act::Type("ab".into()), name, "", app), Risk::Plain);
             assert_eq!(on(Act::Key("left".into()), name, "", app), Risk::Plain);
         }
-        assert!(is_unsure(on(enter(), "", "", NOTES)), "a default button with no name");
+        assert!(is_risky(on(enter(), "", "", NOTES)), "a default button with no name");
         assert_eq!(on(enter(), "OK", "", NOTES), Risk::Plain);
         // the higher risk wins, whichever it is
         assert!(is_risky(on(enter(), "OK", "", MAIL)));
@@ -819,6 +821,17 @@ mod tests {
         assert!(is_unsure(on("OK", "")) && is_unsure(on("Cancel", "Sure?")));
         assert!(is_risky(on("Delete", "")));
         assert!(is_risky(on("Cancel", DELETE_DIALOG)), "Unsure may be switched off; a risky dialog still asks");
+    }
+
+    #[test]
+    fn return_and_space_that_may_press_something_are_never_only_unsure() {
+        let part = |act: Act, c: Control| super::risk(&act, &Target { control: Some(c), partial: true, ..Default::default() }, Effect::None, NOTES);
+        for act in [Act::Key("enter".into()), Act::Type("a\nb".into())] {
+            assert!(is_risky(part(act.clone(), field(false))) && is_risky(part(act, ctl("Next"))));
+        }
+        assert!(is_risky(part(Act::Key("space".into()), ctl("Next"))));
+        // in a text field Space only types
+        assert!(is_unsure(part(Act::Type("a b".into()), field(false))) && is_unsure(part(Act::Key("space".into()), field(false))));
     }
 
     #[test]

@@ -55,9 +55,9 @@ export function copyText(text: string, what: string) {
 }
 
 /** The chat's menu: rename, repeat, computer use, the tools, the copies, details, archive, then delete. */
-export function SessionMenu({ id, state, archived, onPick, onArchive, data, onDetails, onRename, onLoop, onComputer, computerOn, onDelete, onConnectors, onTrack, onTree }: {
+export function SessionMenu({ id, state, archived, onPick, onArchive, data, onDetails, onRename, onLoop, onComputer, computerOn, mouse, onDelete, onConnectors, onTrack, onTree }: {
   id?: string; state: Record<Tool, string | null>; archived: boolean; onPick: (t: Tool) => void; onArchive: () => void
-  data: ChatData | null; onDetails: () => void; onRename: () => void; onLoop: () => void; onComputer: () => void; computerOn: boolean; onDelete: () => void
+  data: ChatData | null; onDetails: () => void; onRename: () => void; onLoop: () => void; onComputer: () => void; computerOn: boolean; mouse: boolean; onDelete: () => void
   onConnectors?: () => void
   onTrack?: () => void   // wave 4: make this chat a track's orchestrator
   onTree?: () => void         // wave 8: the chat's fork family
@@ -71,7 +71,7 @@ export function SessionMenu({ id, state, archived, onPick, onArchive, data, onDe
         <DropdownMenuItem data-tool="loop" onClick={onLoop}><Repeat />{t("Repeat a prompt…")}</DropdownMenuItem>
         {onConnectors && <DropdownMenuItem data-tool="connectors" onClick={onConnectors}><Plug />{t("Connectors for this chat…")}</DropdownMenuItem>}
         {onTrack && <DropdownMenuItem data-tool="track" onClick={onTrack}><Waypoints />{t("Turn into a track…")}</DropdownMenuItem>}
-        <DropdownMenuItem data-tool="computer" onClick={onComputer} className={computerOn ? "text-destructive" : undefined}><Monitor />{computerOn ? t("Computer use is on…") : t("Computer use…")}</DropdownMenuItem>
+        <DropdownMenuItem data-tool="computer" onClick={onComputer} className={mouse ? "text-destructive" : undefined}><Monitor />{computerOn ? t("Computer use is on…") : t("Computer use…")}</DropdownMenuItem>
         <DropdownMenuSeparator />
         {ITEMS.map(([tool, label, Icon]) => (
           <DropdownMenuItem key={tool} data-tool={tool} disabled={!!state[tool]} onClick={() => onPick(tool)} className="items-start">

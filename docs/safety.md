@@ -163,7 +163,8 @@ each request, asks you, acts and answers. macOS only for now.
   chat that the app started can use it: no run, automation or side chat, no chat in a folder you do not trust, and no
   read-only turn (Plan first, Auto: Off). Nothing happens while the screen is locked. The app keeps its own copy of the
   switch and the app list, and the chat's file can only take away from it. A chat that had it on in an older version, or
-  an app that is only in the chat's file, must be confirmed once: the bar under the chat header says so.
+  an app that is only in the chat's file, must be confirmed once: the bar under the chat header says so, and
+  until you confirm or remove such a name in the dialog, you can change nothing else there but switch computer use off.
 - **An app list per chat.** Apps are told apart by **bundle identifier**, not by the name they show. A list entry is an
   app's name, resolved to its identifier when you save the list, or an identifier such as `com.apple.Safari`. The agent
   sees only a window of a listed app, never the whole screen.
@@ -173,8 +174,9 @@ each request, asks you, acts and answers. macOS only for now.
   Practorum, and only until that app quits. If the agent has your mouse, moving it ends every yes of that chat too.
 - **Risky acts ask every time**: what sends, deletes or pays, and text for a password field. The app judges this by the
   control, its window, an open dialog and the app, and by what the agent says; the agent can only make an act more risky. An
-  act it cannot judge, such as a click on a control without a name, asks too, and you may allow those for an app at once. A
-  yes counts for exactly what the question shows: if the target changes, the app asks again. No answer within ten minutes is
+  act it cannot judge, such as a click on a control without a name or a key it does not know, asks too. **Allow unclear
+  clicks and keys** lets those go in that app until you press Stop; a Return or Space that may press or send something still
+  asks each time, and so does all that sends, deletes or pays. A yes counts for exactly what the question shows: if the target changes, the app asks again. No answer within ten minutes is
   a no. The judgement goes by words and can be wrong.
 - **Your own use of an app comes first.** While you work in the same app, the agent waits. If an act brings an app to the
   front, your app is put back. One chat at a time works in an app.
@@ -187,7 +189,8 @@ each request, asks you, acts and answers. macOS only for now.
   also names the controls under the point and holds up to 400 characters of an open dialog. With Claude Code there is one row
   per call with the app's own short answer; with Codex the row of a turn has no answer at all (an imported Codex session: as with Claude Code). Not kept: pictures, the names and texts
   a look showed, what a Codex script got from these tools, a text that is secret or went to an unknown place, and the
-  arguments of a call (a permission card for these tools shows none). What the agent itself writes in the chat about an app
+  arguments of a call (a permission card for these tools says that it shows none; Practorum asks about each risky act itself).
+  A connector with a name of Practorum's own servers, such as `practorum_mac`, is left out of the turn, and the chat says so. What the agent itself writes in the chat about an app
   stays there.
 - **What others keep**: pictures and texts of the apps go to the AI provider of the chat. The agent's CLI also keeps its own
   session files (`~/.claude/projects`, `~/.codex/sessions`), which hold what the agent saw and all it typed, secrets too.

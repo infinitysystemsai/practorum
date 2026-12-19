@@ -84,7 +84,7 @@ impl Session {
             now.into_iter().for_each(|n| self.yes.add(n));
         }
     }
-    /// "Allow unnamed clicks in this app for this session"
+    /// "Allow unclear clicks and keys", in this app for this session
     pub fn allow_unnamed(&mut self, app: &AppId) {
         self.unnamed.add(app);
     }

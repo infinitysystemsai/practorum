@@ -7,6 +7,14 @@ export * from "@/lib/paths"
 /** A run's name for people: its brief's first line, else its folder (run-YYYYMMDD-HHMMSS). */
 export const runName = (r: { space: string; title?: string }) => r.title || base(r.space)
 
+/** A tool's name for people: a computer-use call reads "Computer use: set text" (Codex gives the server apart, as `detail`). */
+export function toolName(name = "", detail = "") {
+  const own = /^mcp__practorum_mac__(\w+)$/.exec(name)?.[1] ?? (detail === "practorum_mac" ? name : "")
+  return own ? t("Computer use: {tool}", { tool: own.replaceAll("_", " ") }) : name
+}
+/** Names an agent may have written, as names: “Notes”, “Safari” and 3 more. */
+export const quoteNames = (names: string[], more = 0) => names.map((n) => `“${n}”`).join(", ") + (more ? " " + t("and {n} more", { n: more }) : "")
+
 export function age(secs: number, now = Date.now() / 1000) {
   const d = Math.max(0, now - secs)
   if (d < 60) return t("now")

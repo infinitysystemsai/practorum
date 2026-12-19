@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { CircleCheck, CircleX, Image, ImageOff, Monitor, MonitorOff, Plus, ShieldAlert, X } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -7,8 +7,9 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { t } from "@/lib/i18n"
 import { LivePicture } from "@/components/desk-view"
-import { useDeskKnown, useDeskPicture } from "@/lib/desk"
-import { invoke, type Computer, type DeskRow } from "@/lib/tauri"
+import { useArmed, useDeskFailed, useDeskKnown, useDeskPicture } from "@/lib/desk"
+import { quoteNames } from "@/lib/format"
+import { invoke, type Computer, type DeskKnown, type DeskRow } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { toastError, errorText } from "@/lib/errors"
 
@@ -17,7 +18,7 @@ const NEVER = "Terminal and other terminals, System Settings, Keychain Access, p
 
 /** Stop computer use in this chat, or in every chat: its agent does nothing more in other apps, and the switch is off. */
 export async function stopComputer(id?: string) {
-  try { const n = await invoke<number>("stop_computer", { id: id ?? null }); toast(n ? t("Stopped: the agent no longer uses this Mac") : t("Computer use was not running")) }
+  try { const n = await invoke<number>("stop_computer", { id: id ?? null }); dispatchEvent(new Event("practorum:computer-stopped")); toast(n ? t("Stopped: the agent no longer uses this Mac") : t("Computer use was not running")) }
   catch (e) { toast.error(t("Could not stop computer use: {error}", { error: errorText(e) })) }
 }
 
@@ -45,22 +46,31 @@ function Permissions({ open }: { open: boolean }) {
   )
 }
 
-/** Computer use for one chat: the switch and the apps the agent may use (opened from the chat menu). */
+/** Computer use for one chat: the switch and the apps the agent may use (opened from the chat menu). An agent can write in
+ *  the chat's file, so nothing here saves a name of that file unless the user confirms the list as it is shown. */
 export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, onChanged }: { open: boolean; onOpenChange: (o: boolean) => void
   chat: string; computer?: Computer; untrusted?: boolean; onChanged: () => void }) {
-  const [app, setApp] = useState(""), [busy, setBusy] = useState(false)
-  const apps = computer?.apps || [], on = !!computer?.on
-  const known = useDeskKnown(chat, open ? computer : undefined), unconfirmed = !!known && (!known.on || known.open.length > 0)
-  async function save(next: { on?: boolean; apps?: string[] }) {
+  const [app, setApp] = useState(""), [busy, setBusy] = useState(false), on = !!computer?.on
+  const known = useDeskKnown(chat, computer, open)
+  // while the switch is off the core keeps no list: what the user saved here since the dialog opened stays theirs
+  const [mine, setMine] = useState<string[]>([])
+  useEffect(() => setMine([]), [open, chat])
+  const own = (a: string) => !!known && !known.on && mine.some((m) => m.toLowerCase() === a.toLowerCase())
+  const yes = known ? [...known.apps, ...known.open.filter(own)] : [], open_ = known ? known.open.filter((a) => !own(a)) : [], more = known?.more ?? 0
+  const unconfirmed = !!known && (open_.length > 0 || more > 0 || (on && !known.on)), held = busy || !known || unconfirmed
+  const box = useRef<HTMLDivElement>(null), { armed, now } = useArmed(JSON.stringify([on, known ?? null, mine, unconfirmed]), box)
+  async function save(next: { on: boolean; apps: string[] }) {
     setBusy(true)
-    try { await invoke("set_chat_computer", { id: chat, on: next.on ?? on, apps: next.apps ?? apps }); onChanged(); return true }
+    try { const c = await invoke<Computer | null>("set_chat_computer", { id: chat, ...next }); setMine(c?.apps ?? next.apps); onChanged(); return true }
     catch (e) { toastError(e, t("Could not save it")); return false }
     finally { setBusy(false) }
   }
   async function add() {
     const a = app.trim()
-    if (a && await save({ apps: [...apps, a] })) setApp("")
+    if (a && !held && await save({ on: !!known?.on, apps: [...yes, a] })) setApp("")
   }
+  // off always works, also when it is not known what was confirmed
+  const turn = (v: boolean) => v ? save({ on: true, apps: yes }) : known ? save({ on: false, apps: yes }) : stopComputer(chat).then(onChanged)
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent id="computer-dialog" className="sm:max-w-lg">
@@ -71,29 +81,35 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
           </DialogDescription>
         </DialogHeader>
         {unconfirmed && (
-          <div id="computer-unconfirmed" role="status" className="flex items-center gap-3 rounded-lg border border-warning/40 bg-warning/5 p-3 text-xs">
-            <p className="min-w-0 flex-1 wrap-anywhere">{known.open.length ? t("Not confirmed by you: {apps}. The agent cannot use them yet.", { apps: known.open.join(", ") }) : t("Computer use is on in this chat, but you did not confirm it yet.")}</p>
-            <Button id="computer-confirm" size="xs" disabled={busy || untrusted} onClick={() => save({ on: true })}>{apps.length ? t("Confirm this list") : t("Confirm")}</Button>
+          <div ref={box} id="computer-unconfirmed" role="status" className="flex flex-col gap-2 rounded-lg border border-warning/40 bg-warning/5 p-3 text-xs">
+            <p className="wrap-anywhere">{open_.length ? t("Not confirmed: {apps}. The agent cannot use them yet.", { apps: quoteNames(open_, more) }) : t("Computer use is on in this chat, but you did not confirm it yet.")}
+              {open_.length > 0 && <> {yes.length ? t("The list is now: {apps}.", { apps: quoteNames([...yes, ...open_]) }) : t("Confirm the list if you want all of it, or remove them.")}</>}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button id="computer-confirm" data-yes size="xs" disabled={busy || untrusted || !armed} onClick={() => { if (now()) save({ on, apps: [...yes, ...open_] }) }}>{yes.length + open_.length ? t("Confirm this list") : t("Confirm")}</Button>
+              {(open_.length > 0 || more > 0) && <Button id="computer-remove" size="xs" variant="outline" disabled={busy} onClick={() => save({ on: on && !!known?.on, apps: yes })}>{t("Remove them")}</Button>}
+            </div>
           </div>
         )}
+        {known === null && <p id="computer-unread" role="alert" className="rounded-lg border border-warning/40 bg-warning/5 p-3 text-xs">{t("Practorum could not read which apps you confirmed, so you can only turn computer use off.")}</p>}
         <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
           <label htmlFor="computer-on" className="flex flex-col gap-1 text-sm font-medium">{t("Let the agent use this Mac")}
             <span className="text-xs font-normal text-muted-foreground">{untrusted ? t("This chat's folder is not trusted, so this stays off.") : t("For the next turns of this chat (not with Plan first or Read only).")}</span>
           </label>
-          <Switch id="computer-on" checked={on} disabled={busy || (untrusted && !on)} onCheckedChange={(v) => save({ on: v })} />
+          <Switch id="computer-on" checked={on} disabled={busy || (!on && (untrusted || held))} onCheckedChange={turn} />
         </div>
         <div className="flex flex-col gap-2">
           <p className="text-sm font-medium" id="computer-apps-label">{t("Apps it may operate")}</p>
           <ul id="computer-apps" aria-labelledby="computer-apps-label" className="flex flex-wrap gap-1.5">
-            {apps.length ? apps.map((a) => (
-              <li key={a} className="computer-app flex items-center gap-1 rounded-md border bg-muted/50 py-0.5 pr-0.5 pl-2 text-xs">{a}
-                <Button size="icon-xs" variant="ghost" aria-label={t("Remove {name}", { name: a })} disabled={busy} onClick={() => save({ apps: apps.filter((x) => x !== a) })}><X /></Button>
+            {yes.length + open_.length ? [...yes, ...open_].map((a, i) => (
+              <li key={i + a} className={cn("computer-app flex min-w-0 items-center gap-1 rounded-md border bg-muted/50 py-0.5 pr-0.5 pl-2 text-xs", i >= yes.length && "border-dashed border-warning/60")}>
+                <span className="min-w-0 wrap-anywhere">“<span className="computer-name">{a}</span>”</span>{i >= yes.length && <span className="computer-open shrink-0 text-warning">{t("not confirmed")}</span>}
+                <Button size="icon-xs" variant="ghost" aria-label={t("Remove {name}", { name: a })} disabled={held} onClick={() => save({ on: !!known?.on, apps: yes.filter((x) => x !== a) })}><X /></Button>
               </li>
-            )) : <li className="text-xs text-muted-foreground">{t("None yet: add the apps the task needs, by name (for example Safari or Notes).")}</li>}
+            )) : known && <li className="text-xs text-muted-foreground">{t("None yet: add the apps the task needs, by name (for example Safari or Notes).")}</li>}
           </ul>
           <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); add() }}>
-            <Input id="computer-app" value={app} onChange={(e) => setApp(e.target.value)} placeholder={t("App name")} aria-label={t("App name")} spellCheck={false} className="h-8" />
-            <Button type="submit" size="sm" variant="outline" disabled={busy || !app.trim()}><Plus />{t("Add")}</Button>
+            <Input id="computer-app" value={app} onChange={(e) => setApp(e.target.value)} placeholder={t("App name")} aria-label={t("App name")} spellCheck={false} className="h-8" disabled={known === null || unconfirmed} />
+            <Button type="submit" size="sm" variant="outline" disabled={held || !app.trim()}><Plus />{t("Add")}</Button>
           </form>
           <p className="text-xs text-muted-foreground">{t("Never, whatever this list says: {list}.", { list: t(NEVER) })}</p>
         </div>
@@ -102,6 +118,7 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
           <ul className="flex list-disc flex-col gap-0.5 pl-4 text-muted-foreground">
             <li>{t("the first time it uses each app")}</li>
             <li>{t("each time before it sends, deletes or pays, or writes into a password field")}</li>
+            <li>{t("when it is not sure what a click or key does, until you allow that for the app; Return or Space that may press or send something asks each time")}</li>
             <li>{t("before it uses your mouse; moving the mouse then stops it")}</li>
           </ul>
           <p className="font-medium">{t("To stop it at once")}</p>
@@ -118,46 +135,58 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
 }
 
 /** What the agent does now, in one line, and how it stands out: red only while it has or waits for your mouse. */
-function stateOf(rows: DeskRow[], apps: string[]): { text: string; tone: "calm" | "asks" | "mouse" } {
+function stateOf(rows: DeskRow[]): { text: string; tone: Tone } {
   const front = rows.find((r) => r.mode === "front"), waits = rows.find((r) => r.waiting)
   if (rows.some((r) => r.question)) return { text: t("Asks for your OK"), tone: front ? "mouse" : "asks" }
-  if (front) return { text: front.waiting ? t("Waits to use your mouse in {app}", { app: front.app }) : t("Uses your mouse in {app}", { app: front.app }), tone: "mouse" }
-  if (waits) return { text: t("Waits: you are using {app}", { app: waits.app }), tone: "calm" }
-  if (rows.length) return { text: t("Working in {apps}, in the background", { apps: rows.map((r) => r.app).join(", ") }), tone: "calm" }
-  return { text: apps.length ? t("The agent may use: {apps} · in the background", { apps: apps.join(", ") }) : t("The agent may use other apps, but none is on the list yet"), tone: "calm" }
+  if (front) return { text: front.waiting ? t("Waits to use your mouse in “{app}”", { app: front.app }) : t("Uses your mouse in “{app}”", { app: front.app }), tone: "mouse" }
+  if (waits) return { text: t("Waits: you are using “{app}”", { app: waits.app }), tone: "calm" }
+  return { text: t("Working in {apps}, in the background", { apps: quoteNames(rows.map((r) => r.app)) }), tone: "calm" }
 }
+/** What it may use, when it works in no app. An app counts only once the core said that the user confirmed it. */
+function mayUse(known: DeskKnown | null | undefined): { text: string; tone: Tone; check?: boolean } {
+  if (known === undefined) return { text: t("Reading which apps you confirmed…"), tone: "calm" }
+  if (!known) return { text: t("Practorum could not read which apps you confirmed"), tone: "asks" }
+  if (!known.on) return { text: t("Confirm computer use again for this chat"), tone: "asks", check: true }
+  const apps = quoteNames(known.apps), open = quoteNames(known.open, known.more)
+  if (known.open.length) return { text: known.apps.length ? t("The agent may use {apps} · not confirmed: {open}", { apps, open }) : t("Not confirmed: {apps}", { apps: open }), tone: "asks", check: true }
+  return { text: known.apps.length ? t("The agent may use {apps} · in the background", { apps }) : t("The agent may use other apps, but none is on the list yet"), tone: "calm" }
+}
+type Tone = "calm" | "asks" | "mouse"
 const TONE = { calm: "bg-muted/40", asks: "border-info/40 bg-info/5", mouse: "border-destructive/40 bg-destructive/5" }
 
-/** The bar under the header while computer use is on or an app is in use: what the agent does, the newest picture and Stop.
- *  ⌘. anywhere in Practorum stops it (not Esc Esc: that clears the chat box, and Esc stops the turn). */
-export function ComputerBar({ id, chat, computer, rows, visible, active, onChanged, onCheck }: { id?: string; chat: string; computer?: Computer; rows: DeskRow[]
-  visible: boolean; active: boolean; onChanged: () => void; onCheck: () => void }) {
-  const on = !!computer?.on || rows.length > 0   // an app in use shows also when the chat's file, which an agent can write, says off
-  const known = useDeskKnown(chat, computer), [pictures, setPictures] = useState(true)
-  const working = rows.length > 0, live = working && visible && !rows.some((r) => r.question)   // the question's card has its own picture
-  const pic = useDeskPicture(chat, "", live && pictures)
+/** ⌘. anywhere in Practorum, whatever is on screen: stops computer use in every chat (not Esc Esc: that clears the chat box,
+ *  and Esc stops the turn). No text field of the app has a use of its own for it. */
+export function useStopKey() {
   useEffect(() => {
-    if (!on || !active) return
     const h = (e: KeyboardEvent) => {
       if (!e.metaKey || e.ctrlKey || e.altKey || e.key !== ".") return
-      e.preventDefault(); stopComputer().then(onChanged)
+      e.preventDefault()
+      if (!e.repeat) stopComputer()
     }
     addEventListener("keydown", h, true); return () => removeEventListener("keydown", h, true)
-  }, [on, active, onChanged])
+  }, [])
+}
+
+/** The bar under the header while computer use is on or an app is in use: what the agent does, the newest picture and Stop. */
+export function ComputerBar({ id, chat, computer, rows, visible, onChanged, onCheck }: { id?: string; chat: string; computer?: Computer; rows: DeskRow[]
+  visible: boolean; onChanged: () => void; onCheck: () => void }) {
+  const on = !!computer?.on || rows.length > 0   // an app in use shows also when the chat's file, which an agent can write, says off
+  const known = useDeskKnown(chat, computer, visible && !!computer?.on), failed = useDeskFailed(), [pictures, setPictures] = useState(true)
+  const working = rows.length > 0, live = working && visible && !rows.some((r) => r.question)   // the question's card has its own picture
+  const pic = useDeskPicture(rows[0], "", live && pictures)
   if (!on) return null
-  const unconfirmed = !working && known && (!known.on ? t("Confirm computer use again for this chat") : known.open.length ? t("Not confirmed by you: {apps}", { apps: known.open.join(", ") }) : "")
-  const { text, tone } = unconfirmed ? { text: unconfirmed, tone: "asks" as const } : stateOf(rows, known?.apps ?? computer?.apps ?? [])
+  const { text, tone, check } = failed ? { text: t("Practorum could not read what the agent does in other apps"), tone: "asks" as const, check: false } : working ? { ...stateOf(rows), check: false } : { check: false, ...mayUse(known) }
   return (
     <>
       <div id={id} role="status" className={cn("mt-3 flex shrink-0 items-center gap-2 rounded-md border px-3 py-1.5 text-xs", TONE[tone])}>
         <Monitor className={cn("size-3.5 shrink-0", tone === "mouse" ? "text-destructive" : tone === "asks" ? "text-info" : "text-muted-foreground")} />
         <span className="computer-state line-clamp-2 min-w-0 flex-1 wrap-anywhere" title={text}>{text}</span>
-        {unconfirmed && <Button size="xs" variant="outline" className="computer-check" onClick={onCheck}>{t("Check the list…")}</Button>}
+        {check && <Button size="xs" variant="outline" className="computer-check" onClick={onCheck}>{t("Check the list…")}</Button>}
         {live && (pic || !pictures) && <Button size="xs" variant="ghost" className="desk-live-toggle" aria-expanded={pictures} onClick={() => setPictures(!pictures)}>
           {pictures ? <ImageOff /> : <Image />}{pictures ? t("Hide picture") : t("Show picture")}</Button>}
         <Button size="xs" variant={tone === "mouse" ? "destructive" : "outline"} className="computer-stop" onClick={() => stopComputer(chat).then(onChanged)}><MonitorOff />{t("Stop")}</Button>
       </div>
-      {pic && <LivePicture pic={pic} app={rows.length === 1 ? rows[0].app : t("the app in use")} />}
+      {pic && <LivePicture pic={pic} />}
     </>
   )
 }

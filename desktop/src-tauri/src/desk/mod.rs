@@ -19,7 +19,7 @@ use tauri::{AppHandle, Emitter as _};
 
 use driver::Driver;
 use files::Folder;
-use session::{no, parse, Desk, Job, Known, Reply, Step, World, DEADLINE, POLL};
+use session::{label, no, parse, Desk, Job, Known, Reply, Step, World, DEADLINE, POLL};
 
 pub mod driver;
 mod files;
@@ -231,9 +231,13 @@ impl App {
     }
 
     /// For the window: the apps that count, and those only the chat's file names (an older version or an agent wrote them).
+    /// `more`: how many of these are left out.
     fn list(&self, chat: &str) -> Value {
+        const MOST: usize = 20;   // as many as a list may have
         let k = self.known(chat);
-        json!({ "on": k.on, "apps": k.apps.into_iter().map(|a| a.0).collect::<Vec<_>>(), "open": k.claims })
+        let open: Vec<String> = k.claims.iter().take(MOST).map(|c| label(c)).collect();
+        let apps: Vec<String> = k.apps.iter().map(|a| label(&a.0)).collect();
+        json!({ "on": k.on, "apps": apps, "open": open, "more": k.claims.len() - open.len() })
     }
 
     fn forget(&self, chat: &str, id: &str) {
@@ -469,7 +473,7 @@ pub fn desk_status() -> Vec<Value> {
     DESK.as_ref().map(|d| d.status()).unwrap_or_default()
 }
 
-/// What of a chat's switch and app list the user confirmed in the app: `{on, apps, open}`; `open` waits for a confirmation.
+/// What of a chat's switch and app list the user confirmed in the app: `{on, apps, open, more}`; `open` waits for a confirmation.
 #[tauri::command(async)]
 pub fn desk_confirmed(chat: String) -> Value {
     APP.list(&chat)
@@ -478,8 +482,8 @@ pub fn desk_confirmed(chat: String) -> Value {
 /// The newest picture a chat's agent took, with the point it acts on. Kept in memory only.
 #[tauri::command(async)]
 pub fn desk_picture(chat: String) -> Option<Value> {
-    let (jpeg, arrow) = DESK.as_ref()?.picture(&chat)?;
-    Some(json!({ "jpeg_base64": crate::run_settings::base64(&jpeg), "arrow": arrow }))
+    let p = DESK.as_ref()?.picture(&chat)?;
+    Some(json!({ "jpeg_base64": crate::run_settings::base64(&p.jpeg), "arrow": p.arrow, "app": p.app }))
 }
 
 #[cfg(test)]

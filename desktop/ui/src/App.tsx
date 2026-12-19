@@ -12,6 +12,7 @@ import { TrustHost } from "@/components/trust-dialog"
 import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { CommandMenu } from "@/components/command-menu"
+import { useStopKey } from "@/components/computer-use"
 import { NavMode } from "@/components/nav-mode"
 import { NewRunDialog } from "@/components/new-run-dialog"
 import { ShortcutsDialog } from "@/components/shortcuts-dialog"
@@ -670,6 +671,7 @@ export default function App() {
   }, [offKey])
 
   // ---------- keyboard ----------
+  useStopKey()
   const [finding, setFinding] = useState(false), mainView = useRef<HTMLDivElement>(null)
   useEffect(() => setFinding(false), [mode])   // find belongs to the page it was opened on
   const keys = useRef<(e: KeyboardEvent) => void>(() => {})

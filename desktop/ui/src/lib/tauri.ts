@@ -129,14 +129,15 @@ const flush = (n: Bridged) => {
 /** A macOS notification of one kind, when Settings → Notifications lets that kind through (and, if asked, only
  *  while the app is in the background), with the sound chosen for that kind (else the general one). "test"
  *  always shows, at once; others wait up to a second in case more come (a burst becomes one summary). A click on
- *  it opens `target` (the core sends `notification-open`). Asks for permission the first time. No-op without the
+ *  it opens `target` (the core sends `notification-open`). `about`: what it is for, when its text can be the same again:
+ *  the sound of one event plays once. Asks for permission the first time. No-op without the
  *  plugin (browser preview). */
-export async function notify(kind: NotifyKind | "test", title: string, body?: string, target?: Target) {
+export async function notify(kind: NotifyKind | "test", title: string, body?: string, target?: Target, about = "") {
   const n = bridge().notification, s = loadSettings()
   if (!n || (kind !== "test" && (s.notify?.[kind] === false || (s.notifyBackgroundOnly && document.hasFocus())))) return
   const own = kind === "test" ? undefined : s.notifySounds?.[kind], sound = own === "none" ? "" : own || s.notifySound || ""
   const extra = Object.fromEntries(Object.entries(target || {}).filter(([, v]) => v).map(([k, v]) => [k, String(v)])) as Record<string, string>
-  const note = { title, body, sound, extra, id: [kind, title, body, JSON.stringify(extra), kind === "test" ? Date.now() : ""].join("\n") }
+  const note = { title, body, sound, extra, id: [kind, title, body, JSON.stringify(extra), kind === "test" ? Date.now() : about].join("\n") }
   try {
     if (!(await n.isPermissionGranted()) && (await n.requestPermission()) !== "granted") return
     if (kind === "test") return deliver(n, note)
@@ -182,9 +183,10 @@ export type ChatData = { id: string; meta?: { title?: string; engine?: string; c
 export type Computer = { on?: boolean; apps?: string[] }   // computer use: off unless the user turned it on (computer.rs)
 // desk_status: a chat that has one of the user's apps now; `question` waits for a yes or no (desktop/src-tauri/src/desk)
 export type DeskQuestion = { id: string; text: string; why: string; answers: string[]; mouse: boolean }
-export type DeskRow = { chat: string; app: string; mode: "background" | "front"; waiting: boolean; question: DeskQuestion | null }
-export type DeskPicture = { jpeg_base64: string; arrow: [number, number] | null }   // arrow: a pixel of the picture
-export type DeskKnown = { on: boolean; apps: string[]; open: string[] }   // open: apps in the chat's list that the user did not confirm
+export type DeskRow = { chat: string; app: string; mode: "background" | "front"; waiting: boolean; question: DeskQuestion | null
+  picture?: unknown }   // another value for each picture and place of the arrow; null: there is no picture
+export type DeskPicture = { jpeg_base64: string; arrow: [number, number] | null; app: string }   // arrow: a pixel of the picture
+export type DeskKnown = { on: boolean; apps: string[]; open: string[]; more: number }   // open: apps in the chat's list that the user did not confirm; more: how many of them are not named
 export type ChatLoop = { prompt: string; every: number; max: number; until?: string; runs: number; next: number; pending?: boolean
                          paused?: boolean; left?: number }   // loops.rs (left: seconds still to wait when it was paused)
 export type ChatHit = { id: string; title: string; snippet: string; archived?: boolean }   // search_chats

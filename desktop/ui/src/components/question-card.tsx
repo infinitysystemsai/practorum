@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { Markdown } from "@/components/markdown"
 import { notify, type Target } from "@/lib/tauri"
+import { toolName } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { t } from "@/lib/i18n"
 
@@ -50,7 +51,7 @@ export function notifyQuestions(qs: Question[], target: Target) {
     if (notified.has(q.id)) continue
     notified.add(q.id)
     notify("question", q.kind === "permission" ? t("The agent asks for permission") : t("The agent has a question"),
-      q.kind === "permission" ? (q.tool ? t("Allow {tool}?", { tool: q.tool }) : t("Allow a tool?")) : q.text || "", target)
+      q.kind === "permission" ? (q.tool ? t("Allow {tool}?", { tool: toolName(q.tool) }) : t("Allow a tool?")) : q.text || "", target)
   }
 }
 
@@ -90,7 +91,7 @@ export function QuestionCard({ q, onAnswer, onRule, pos, late, summary, guard }:
   // an MCP tool's rule holds only for the server setup it was saved for (bind); without one it would never match
   const mcp = q.tool?.startsWith("mcp__"), ruleable = mcp ? /^[0-9a-f]{64}$/.test(q.bind || "") : q.bind !== "unknown"
   const Icon = permission ? ShieldQuestion : CircleHelp
-  const heading = permission ? (q.tool ? t("The agent asks to use {tool}", { tool: q.tool }) : t("The agent asks to use a tool")) : t("The agent has a question")
+  const heading = permission ? (q.tool ? t("The agent asks to use {tool}", { tool: toolName(q.tool) }) : t("The agent asks to use a tool")) : t("The agent has a question")
   // a new question is announced (after it is drawn: a live region speaks changes) and takes the focus unless you are
   // typing or working elsewhere, so its 1–9 keys work at once; the card itself, never a button Return would press
   // focus taken on its own: keys pressed in the next moment were meant for the box, so 1–9 wait (no answer by accident)

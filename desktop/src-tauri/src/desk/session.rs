@@ -3,6 +3,7 @@
 // The lock guards short reads and writes only: it is never held while the driver runs or a question is open.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -258,6 +259,13 @@ fn whole(s: &str) -> String {
     }).collect()
 }
 
+/// A name in the window, where an agent may have written it: all of it can be seen, on one line, and it is never long.
+pub(super) fn label(s: &str) -> String {
+    let all = whole(&s.split_whitespace().collect::<Vec<_>>().join(" "));
+    let more = all.chars().count().saturating_sub(64);
+    if more == 0 { all } else { format!("{}… ({more} more characters)", all.chars().take(64).collect::<String>()) }
+}
+
 fn quoted(s: &str) -> String {
     format!("“{}”", clean(s, 100))
 }
@@ -349,6 +357,8 @@ fn failed(app: &AppId, f: Fail) -> Reply {
         Fail::Minimized => format!("The window of {name} is minimized. Ask the user to open it."),
         Fail::Permission(p) => format!("macOS does not allow Practorum this. Ask the user to allow {p} in System Settings."),
         Fail::Other(t) => format!("It did not work: {}. Look at the app before you try again.", clean(&t, 300)),
+        Fail::Partly(t, Some((n, of))) => format!("It did not work: {} after {n} of {of} characters. Look at the app before you try again.", clean(&t, 300)),
+        Fail::Partly(t, None) => format!("It did not work, or only in part: {}. Look at the app before you try again.", clean(&t, 300)),
     })
 }
 
@@ -380,11 +390,20 @@ struct Question {
     until: Duration,
 }
 
+/// What the window shows of an app, and the point where the agent acts.
+pub struct Picture {
+    pub jpeg: Arc<Vec<u8>>,
+    pub arrow: Option<[f64; 2]>,
+    pub app: String,
+}
+
 /// A look at an app.
 struct Look {
     app: AppId,
     ids: Vec<String>,
     jpeg: Arc<Vec<u8>>,
+    /// Another one for each look.
+    n: u64,
 }
 
 /// What one chat has: the yes of the user (until Stop, a changed list, or the end of the app), and what its turn uses.
@@ -408,6 +427,14 @@ struct Session {
 }
 
 impl Session {
+    fn shown(&self) -> Option<(&Look, Option<[f64; 2]>)> {
+        let look = match &self.question {
+            Some(q) => self.seen.iter().find(|l| same(&l.app, &q.app)),
+            None => self.seen.last(),
+        }?;
+        let acts = self.question.as_ref().is_none_or(|q| q.target.is_some());
+        Some((look, self.arrow.as_ref().filter(|a| acts && same(&a.0, &look.app)).map(|a| a.1)))
+    }
     /// The apps to release. The yes for the background stays.
     fn end_turn(&mut self) -> Vec<AppId> {
         let gone = self.let_go(|_| true);
@@ -721,6 +748,7 @@ impl Desk {
         job.question = None;
         let said = match q.answer {
             Some("deny") => "You said no",
+            Some("allow_unnamed") => "You allowed unclear clicks and keys",
             Some(_) => "You said yes",
             None => "You did not answer in time",
         };
@@ -749,7 +777,7 @@ impl Desk {
         Ok(())
     }
 
-    /// Who works in which app.
+    /// Who works in which app. `picture` changes with what `picture` gives; null: there is none.
     pub fn status(&self) -> Vec<Value> {
         let now = self.world.now();
         let st = self.lock();
@@ -760,7 +788,8 @@ impl Desk {
                 let question = q.map(|q| json!({ "id": q.id, "text": q.text, "why": q.why, "answers": q.answers, "mouse": q.target.is_none() && q.answers == ONCE }));
                 let waits = question.is_some() || s.waits.as_ref().is_some_and(|w| same(w, app));
                 let mode = if s.gate.in_front_mode(app) { "front" } else { "background" };
-                out.push(json!({ "chat": chat, "app": clean(&app.name, 100), "mode": mode, "waiting": waits, "question": question }));
+                let picture = s.shown().map(|(l, arrow)| json!([l.n, arrow]));
+                out.push(json!({ "chat": chat, "app": label(&app.name), "mode": mode, "waiting": waits, "question": question, "picture": picture }));
             }
         }
         out.sort_by_key(|s| s["chat"].as_str().unwrap_or("").to_string());
@@ -768,15 +797,10 @@ impl Desk {
     }
 
     /// The newest picture of the app a chat asks about, else of the one it last looked at, and the point where the agent acts.
-    pub fn picture(&self, chat: &str) -> Option<(Arc<Vec<u8>>, Option<[f64; 2]>)> {
+    pub fn picture(&self, chat: &str) -> Option<Picture> {
         let st = self.lock();
-        let s = st.sessions.get(chat)?;
-        let look = match &s.question {
-            Some(q) => s.seen.iter().find(|l| same(&l.app, &q.app)),
-            None => s.seen.last(),
-        }?;
-        let acts = s.question.as_ref().is_none_or(|q| q.target.is_some());
-        Some((look.jpeg.clone(), s.arrow.as_ref().filter(|a| acts && same(&a.0, &look.app)).map(|a| a.1)))
+        let (look, arrow) = st.sessions.get(chat)?.shown()?;
+        Some(Picture { jpeg: look.jpeg.clone(), arrow, app: label(&look.app.name) })
     }
 
     // ---------- the end ----------
@@ -886,12 +910,13 @@ impl Desk {
         let seen = self.driver.see(app);
         self.after(job, app)?;
         let seen = seen.map_err(|f| failed(app, f))?;
-        let jpeg = Arc::new(seen.jpeg);
+        static N: AtomicU64 = AtomicU64::new(1);
+        let (jpeg, n) = (Arc::new(seen.jpeg), N.fetch_add(1, Ordering::Relaxed));
         {
             let mut st = self.lock();
             let s = st.mine(job)?;
             s.seen.retain(|l| !same(&l.app, app));
-            s.seen.push(Look { app: app.clone(), ids: seen.controls.iter().map(|c| c.id.clone()).collect(), jpeg: jpeg.clone() });
+            s.seen.push(Look { app: app.clone(), ids: seen.controls.iter().map(|c| c.id.clone()).collect(), jpeg: jpeg.clone(), n });
             s.arrow = None;
         }
         self.world.changed();
@@ -1028,7 +1053,9 @@ impl Desk {
             Ok(Outcome::Done) => format!("{}: done", did(&what)),
             Ok(Outcome::NoVisibleChange) => format!("{}: nothing visible changed", did(&what)),
             Ok(Outcome::NotKnown) => format!("{}: not known if it worked", did(&what)),
-            Err(_) => format!("Tried to {what}: it did not work"),
+            Err(Fail::Partly(_, Some((n, of)))) => format!("Tried to {what}: stopped after {n} of {of} characters"),
+            Err(Fail::Partly(..)) => format!("Tried to {what}: it did not work, or only in part"),
+            Err(_) => format!("Tried to {what}: not done"),
         };
         let mut reply = match result {
             Ok(Outcome::Done) => yes("Done."),

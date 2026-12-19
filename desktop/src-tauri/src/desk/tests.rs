@@ -169,10 +169,22 @@ fn the_window_learns_which_apps_the_user_confirmed() {
     let p = place();
     let file = |apps: Value| fs::write(p.dir.join("meta.json"), json!({"computer": {"on": true, "apps": apps}}).to_string()).unwrap();
     file(json!(["Notes", "Safari"]));
-    assert_eq!(p.app.list("ab12"), json!({"on": true, "apps": ["Notes"], "open": ["Safari"]}));
+    assert_eq!(p.app.list("ab12"), json!({"on": true, "apps": ["Notes"], "open": ["Safari"], "more": 0}));
     p.app.forbid(None).unwrap();
-    assert_eq!(p.app.list("ab12"), json!({"on": false, "apps": [], "open": ["Notes", "Safari"]}));
-    assert_eq!(p.app.list("../x"), json!({"on": false, "apps": [], "open": []}));
+    assert_eq!(p.app.list("ab12"), json!({"on": false, "apps": [], "open": ["Notes", "Safari"], "more": 0}));
+    assert_eq!(p.app.list("../x"), json!({"on": false, "apps": [], "open": [], "more": 0}));
+}
+
+#[test]
+fn the_names_of_a_chats_file_cannot_hide_what_they_are_nor_fill_the_window() {
+    let p = place();
+    let mut apps = vec!["Notes\u{202e}  gnihtyna”. Confirm".to_string(), "x".repeat(5000)];
+    apps.extend((0..100).map(|n| format!("App {n}")));
+    fs::write(p.dir.join("meta.json"), json!({"computer": {"on": true, "apps": apps}}).to_string()).unwrap();
+    let l = p.app.list("ab12");
+    assert_eq!(l["open"][0], "Notes‹U+202E› gnihtyna\". Confirm");
+    assert_eq!(l["open"][1], format!("{}… (4936 more characters)", "x".repeat(64)));
+    assert_eq!((l["open"].as_array().unwrap().len(), &l["more"]), (20, &json!(82)));
 }
 
 #[test]
