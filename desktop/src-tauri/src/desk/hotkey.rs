@@ -99,15 +99,18 @@ fn place(keys: &str, types: impl Fn(u16, bool, bool) -> String) -> Option<Place>
     let Some((mods, key)) = keys.rsplit_once('+').filter(|k| k.1.chars().count() == 1) else {
         return Some(Place { keys: keys.into(), shown: keys.into() });
     };
-    let cmd = mods.split('+').any(|m| m == "meta");
+    let has = |m: &str| mods.split('+').any(|x| x == m);
+    let (cmd, capital) = (has("meta"), key.to_ascii_uppercase());
     let us = |n: u16| US.chars().nth(n.into()).filter(|c| *c != '\0');
-    let typed = |shift: bool| (0..US.len() as u16).filter(|n| types(*n, shift, cmd) == key).find_map(us);
+    let typed = |key: &str, shift: bool| (0..US.len() as u16).filter(|n| types(*n, shift, cmd) == key).find_map(us);
     let at = |mods: &str, us: char| Place { keys: format!("{mods}+{us}"), shown: format!("{mods}+{key}") };
-    if let Some(c) = typed(false) {
+    // with a chosen Shift the window took the letter for the capital: "I" is at the key of "ı" on a Turkish keyboard, not of "i"
+    let shifted = (has("shift") && capital != key).then(|| typed(&capital, true)).flatten();
+    if let Some(c) = shifted.or_else(|| typed(key, false)) {
         return Some(at(mods, c));
     }
-    if let Some(c) = typed(true) {
-        let shift = if mods.split('+').any(|m| m == "shift") { "" } else { "+shift" };
+    if let Some(c) = typed(key, true) {
+        let shift = if has("shift") { "" } else { "+shift" };
         return Some(at(&format!("{mods}{shift}"), c));
     }
     // a keyboard without Latin letters (Cyrillic, Greek): macOS itself goes by the place on a US keyboard there; with Command
@@ -474,6 +477,10 @@ mod tests {
         assert_eq!(two(DVORAK, ENGLISH, "meta+shift+u"), same("meta+shift+u"));
         assert_eq!(two(DVORAK, ENGLISH, "ctrl+alt+u"), is("ctrl+alt+f", "ctrl+alt+u"));
         assert_eq!((two(RUSSIAN, ENGLISH, "meta+ctrl+k"), two(RUSSIAN, RUSSIAN, "meta+ctrl+k")), (same("meta+ctrl+k"), None));
+        // the key of "ı" types "I" with Shift, and the key of "i" types "İ"
+        const TURKISH: Keyboard = ["asdfhgzxcv<bqweryt123465.97*80üoğuıp~ljikş,ö.nmç~~\"", "ASDFHGZXCV>BQWERYT!'^+&%:)/?(=ÜOĞUIP~LJİKŞ;Ö:NMÇ~~é"];
+        assert_eq!(on(TURKISH, "ctrl+alt+shift+i"), same("ctrl+alt+shift+i"));
+        assert_eq!(on(TURKISH, "ctrl+alt+i"), is("ctrl+alt+'", "ctrl+alt+i"));
         // a key with a name is at one place everywhere; a key that a US keyboard does not have cannot be registered
         assert_eq!(on(FRENCH, "ctrl+ArrowUp"), same("ctrl+ArrowUp"));
         assert_eq!(on(FRENCH, "ctrl+alt+@"), None);
@@ -561,14 +568,16 @@ mod tests {
         let (mut right, mut by_place, mut none) = (0, 0, 0);
         for (id, l, source) in &all {
             let latin = (0..51).any(|n| matches!(l.types(n, false, false).as_bytes(), [c] if c.is_ascii_alphabetic()));
-            for (mods, c) in ["ctrl+alt", "meta+ctrl", "meta+alt", "meta+shift"].iter().flat_map(|m| US.chars().filter(|c| *c != '\0').map(move |c| (m, c))) {
+            for (mods, c) in ["ctrl+alt", "meta+ctrl", "meta+alt", "meta+shift", "ctrl+alt+shift"].iter().flat_map(|m| US.chars().filter(|c| *c != '\0').map(move |c| (m, c))) {
                 let Some(p) = place(&format!("{mods}+{c}"), |n, shift, cmd| l.types(n, shift, cmd).into()) else { none += 1; continue };
                 let key = p.keys.rsplit_once('+').unwrap().1;
                 let held = |m: &str, flag: u64| if p.shown.split('+').any(|x| x == m) { flag } else { 0 };
                 // the character of a key is the one without ⌃ and ⌥. With a chosen ⇧: the plain one ("⇧ and the key of 1"), or
-                // the one that only ⇧ types
-                let comes = |flags| ax::comes_out(source, code(key).unwrap() as u16, held("meta", ax::CMD) | flags) == c.to_string();
-                if comes(held("shift", ax::SHIFT)) || (mods.contains("shift") && comes(0)) {
+                // the one that only ⇧ types; a letter is the key that types its capital with ⇧, when there is one
+                let out = |flags| ax::comes_out(source, code(key).unwrap() as u16, held("meta", ax::CMD) | flags);
+                let comes = |flags| out(flags) == c.to_string();
+                let capital = mods.contains("shift") && c.is_ascii_alphabetic() && out(ax::SHIFT) == c.to_ascii_uppercase().to_string();
+                if capital || comes(held("shift", ax::SHIFT)) || (mods.contains("shift") && comes(0)) {
                     right += 1;
                 } else {
                     assert!(!latin && !mods.contains("meta") && key == c.to_string(), "{id} {mods}+{c}: {p:?}");
