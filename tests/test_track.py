@@ -416,6 +416,22 @@ class TrackToolsTest(unittest.TestCase):
         (c / "messages.jsonl").write_text('{"event":"user"}\n')
         self.assertEqual(wm.chat_state(c), "failed", "a turn open with no engine")
 
+    def test_a_run_that_waits_for_a_yes_to_merge(self):
+        sp = Path(self.awaiting_run("r4"))
+        log = sp / "sessions" / "orch" / "records.jsonl"
+        said = [{"event": "resume_start"}, {"event": "merge_waiting", "feature": "f1"}]
+        log.write_text("".join(json.dumps({"ts": str(n), **r}) + "\n" for n, r in enumerate(said)))
+        with mock.patch.object(wm, "_alive", return_value=True):
+            self.assertEqual(wm.run_state(sp), "merge_waiting")
+            self.assertIn("merge_waiting", wm.ACTIVE, "it still holds a slot of the track")
+            (sp / "run.pause").write_text("1")
+            self.assertEqual(wm.run_state(sp), "paused")
+            (sp / "run.pause").unlink()
+            with log.open("a") as f:
+                f.write(json.dumps({"ts": "9", "event": "merge_answer", "feature": "f1", "ok": True}) + "\n")
+            self.assertEqual(wm.run_state(sp), "running")
+        self.assertEqual(wm.run_state(sp), "failed", "no engine")
+
     def test_list_work_names_a_work_item_by_its_rename(self):
         self.work({"at": 1, "kind": "chat", "id": "c1", "title": "First title"})
         (self.ws / "titles.json").write_text(json.dumps({"c1": "Renamed in the Agents tab", "c9": 5}))

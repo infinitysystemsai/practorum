@@ -401,6 +401,22 @@ class OptionsTest(Case):
             with self.assertRaises(ValueError, msg=bad):
                 self.install("cron", "n", options=bad)
 
+    def test_ask_before_merge_is_kept_and_given_to_the_run(self):
+        def args() -> list:
+            with mock.patch.object(au.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+                au._run_brief(au._load_registry(self.home)["n"], Path(self.home) / "log", "/tmp/s", self.home)
+            return run.call_args.args[0]
+        self.install("cron", "n", ask=False)
+        self.assertFalse([a for a in args() if "merge-approval" in a])
+        self.install("cron", "n", ask=False, options={"merge_approval": "high"})
+        self.assertIn("--merge-approval=high", args())
+        self.install("cron", "n", ask=False)   # not given: kept
+        self.assertIn("--merge-approval=high", args())
+        self.install("cron", "n", ask=False, options={"merge_approval": "off"})
+        self.assertFalse([a for a in args() if "merge-approval" in a])
+        with self.assertRaisesRegex(ValueError, "merge approval"):
+            self.install("cron", "n", ask=False, options={"merge_approval": "sometimes"})
+
     def test_the_run_gets_model_effort_and_the_folder_in_its_brief(self):
         (Path(self.repo) / "web").mkdir()
         self.install("cron", "n", brief="Do it", ask=False, options={"model": "m1", "effort": "low", "cwd": "web"})

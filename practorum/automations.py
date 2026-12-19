@@ -391,7 +391,7 @@ def _trigger_settings(kind: str, name: str, trigger: dict, reg: dict) -> dict:
     return {}
 
 
-OPTION_KEYS = ("model", "effort", "cwd", "description", "visualization", "memory", "evolve", "track")
+OPTION_KEYS = ("model", "effort", "cwd", "description", "visualization", "memory", "evolve", "track", "merge_approval")
 TEXT_OPTIONS = ("visualization", "memory")   # the user's own words for the run, kept with their lines
 TEXT_MAX = 2000
 
@@ -399,7 +399,7 @@ TEXT_MAX = 2000
 def _options(repo: str, given: dict | None, old: dict) -> dict:
     """The checked run options an entry keeps: model, effort, working folder (inside the repo), description,
     visualization (what a run's dashboard shows), memory (what runs keep in their notes), evolve (every N runs an
-    agent proposes changes; 0 is off).
+    agent proposes changes; 0 is off), merge_approval (its runs wait for the user's yes before a merge: high, always or off).
     A key not given keeps its old value; an empty one removes it."""
     out = {k: old[k] for k in OPTION_KEYS if old.get(k)}
     for k, v in (given or {}).items():
@@ -416,9 +416,11 @@ def _options(repo: str, given: dict | None, old: dict) -> dict:
                 continue
             out[k] = int(v)
             continue
-        if not v:
+        if not v or (k, v) == ("merge_approval", "off"):
             out.pop(k, None)
             continue
+        if k == "merge_approval" and v not in ("high", "always"):
+            raise ValueError(f"merge approval: use off, high or always, not {v!r}")
         if k == "model" and not _MODEL.match(v):
             raise ValueError(f"model: {v!r} is not a model id")
         if k == "effort" and v not in EFFORTS:
@@ -1948,6 +1950,7 @@ def _run_brief(entry: dict, log: Path, space: str, home) -> str:
             "--brief", "-" if given else entry["brief_file"], "--engine", entry["engine"], "--out", space]
     args += [f"--model={entry['model']}"] if entry.get("model") else []
     args += [f"--effort={entry['effort']}"] if entry.get("effort") else []
+    args += [f"--merge-approval={entry['merge_approval']}"] if entry.get("merge_approval") else []
     # saved with the run (space.json), so approving it in the app keeps the memory tools on, or off for outside input
     args += [f"--automation={entry.get('automation') or 'automation'}"] + (["--outside-input"] if outside else [])
     args += [f"--workdir={entry['cwd']}"] if entry.get("cwd") else []
