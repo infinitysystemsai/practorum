@@ -38,6 +38,10 @@ pub(crate) fn set_in(root: &Path, state: &Path, id: &str, on: bool, apps: Vec<St
             return Err(format!("{a:?} is not an app name"));
         }
         if denied(&a) {
+            // switching off always works, also with an app saved before it came on the never list
+            if !on {
+                continue;
+            }
             return Err(format!("{a} is on the deny list: the agent never operates it"));
         }
         list.push(a);
@@ -201,6 +205,10 @@ mod tests {
         for bad in ["Terminal", "1Password 7", "practorum.app", "System Settings", "/Applications/X.app"] {
             assert!(set_in(&root, &state, "ab12", true, vec![bad.into()]).is_err(), "{bad}");
         }
+        // a list saved before the app came on the never list: switching off drops it, switching on still says why
+        let old = || vec!["Shortcuts".into(), "com.apple.shortcuts".into(), "Notes".into()];
+        assert_eq!(set_in(&root, &state, "ab12", false, old()).unwrap(), json!({"on": false, "apps": ["Shortcuts", "Notes"]}));
+        assert!(set_in(&root, &state, "ab12", true, old()).unwrap_err().contains("deny list"));
         fs::write(root.join("ab12/computer-ok"), "").unwrap();
         set_in(&root, &state, "ab12", true, vec!["Notes".into()]).unwrap();
         assert!(!root.join("ab12/computer-ok").exists(), "a change ends allow-for-this-session");

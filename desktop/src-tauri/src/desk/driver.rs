@@ -40,7 +40,7 @@ pub trait Driver: Send + Sync {
     fn see(&self, app: &AppId) -> Result<Seen, Fail>;
     fn act(&self, app: &AppId, act: &Act, front_mode: bool) -> Result<Outcome, Fail>;
     fn activate(&self, app: &AppId) -> Result<(), Fail>;
-    /// None: the app is not in front; else the time since the user's last input.
+    /// None: the app is not in front; else the time since the user's last input. In front, input time unknown: Some(ZERO).
     fn idle_in(&self, app: &AppId) -> Option<Duration>;
     fn locked(&self) -> bool;
 }
@@ -126,7 +126,7 @@ pub mod fake {
         }
         fn idle_in(&self, app: &AppId) -> Option<Duration> {
             let st = self.st();
-            if st.front.as_ref() == Some(app) { st.idle } else { None }
+            (st.front.as_ref() == Some(app)).then(|| st.idle.unwrap_or_default())
         }
         fn locked(&self) -> bool {
             self.st().locked
@@ -238,6 +238,7 @@ mod tests {
         assert_eq!(d.resolve("mail"), None);
         assert_eq!(d.idle_in(&a), None);
         d.set_front(Some(a.clone()));
+        assert_eq!(d.idle_in(&a), Some(Duration::ZERO), "in front, input time unknown");
         d.set_idle(Some(Duration::from_secs(3)));
         assert_eq!(d.idle_in(&a), Some(Duration::from_secs(3)));
         d.push_result(Err(Fail::LookAgain));

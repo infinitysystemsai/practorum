@@ -135,8 +135,8 @@ fn invisible(c: char) -> bool {
 }
 
 // The text as a reader sees it: compatibility forms folded (fullwidth Ｓｅｎｄ, math 𝐒𝐞𝐧𝐝, ligatures), case folded
-// (ß becomes ss) and invisible characters and enclosing marks dropped. A sign that folds to a letter or digit but is not a letter itself
-// (™ ² ① ℠) becomes a space first, or "Send™" would fold to "sendtm" and lose its word boundary.
+// (ß becomes ss) and invisible characters and enclosing marks dropped. A sign that folds to a letter or digit but is
+// not a letter itself (™ ² ① ℠) becomes a space first, or "Send™" would fold to "sendtm" and lose its word boundary.
 fn normalize(text: &str) -> String {
     let nfkc = ComposingNormalizer::new_nfkc();
     let text = ENCLOSING.replace_all(text, "");

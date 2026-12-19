@@ -98,7 +98,8 @@ const NEVER_IDS: &[&str] = &["com.apple.terminal", "com.googlecode.iterm2", "dev
     "com.apple.securityagent", "com.apple.coreauthui", "com.apple.loginwindow", "com.apple.scripteditor2",
     "com.apple.automator", "com.apple.shortcuts", "dev.practorum.",
     "com.apple.usernotificationcenter", "com.apple.notificationcenterui", "com.apple.accessibility.",
-    "com.apple.accessibilityuiserver", "com.apple.localauthentication.", "com.apple.coreservices.uiagent",
+    "com.apple.accessibilityuiserver", "com.apple.localauthentication.", "com.apple.localauthenticationremoteservice",
+    "com.apple.coreservices.uiagent",
     "com.apple.tcc.authorizationpromptservice", "com.apple.installer", "com.apple.installer-progress",
     "com.apple.packageuikit.install-in-progress", "com.apple.authkit.authkitheadlessuihelper"];
 
@@ -338,15 +339,27 @@ mod tests {
         assert_eq!(go(&s, &notes(), Risk::Risky("r"), &once), Verdict::Go);
         assert_eq!(go(&s, &notes(), Risk::Unsure("u"), &once), Verdict::Go);
         for (n, what) in [
-            (Now { stopped: true, ..once.clone() }, "stop"),
-            (Now { locked: true, ..once.clone() }, "lock"),
+            (Now { stopped: true, ..once.clone() }, "Stop"),
+            (Now { on: false, ..once.clone() }, "off"),
+            (Now { trusted: false, ..once.clone() }, "not trusted"),
             (Now { read_only: true, ..once.clone() }, "read-only"),
+            (Now { locked: true, ..once.clone() }, "locked"),
         ] {
-            assert!(matches!(go(&s, &notes(), Risk::Risky("r"), &n), Verdict::Refuse(_)), "{what}");
+            let text = refused(go(&s, &notes(), Risk::Risky("r"), &n));
+            assert!(text.contains(what), "{what}: {text}");
         }
-        // the user typing in between still waits
+        let t = app("Terminal", "com.apple.Terminal");
+        let mut with_never = Session::new(vec!["com.apple.terminal".into()]);
+        with_never.allow_app(&t);
+        assert!(refused(go(&with_never, &t, Risk::Risky("r"), &once)).contains("never"));
+        let mut unlisted = Session::new(vec![]);
+        unlisted.allow_app(&notes());
+        assert!(refused(go(&unlisted, &notes(), Risk::Risky("r"), &once)).contains("app list"));
+        // the user typing in between still waits, and so does an app the user just left
         let typing = Now { idle: Some(Duration::from_secs(2)), ..once.clone() };
         assert_eq!(go(&s, &notes(), Risk::Risky("r"), &typing), Verdict::Wait);
+        let left = Now { left: Some(Duration::from_secs(2)), ..once.clone() };
+        assert_eq!(go(&s, &notes(), Risk::Risky("r"), &left), Verdict::Wait);
         // and the first yes of an app is not skipped
         assert_eq!(go(&Session::new(vec!["com.apple.notes".into()]), &notes(), Risk::Plain, &once), Verdict::AskApp);
     }
@@ -363,6 +376,7 @@ mod tests {
         assert_eq!(go(&s, &notes(), Risk::Plain, &at(Some(11), None)), Verdict::Go);
         assert_eq!(go(&s, &notes(), Risk::Plain, &Now { idle: Some(S10), ..ok_now() }), Verdict::Go);
         assert_eq!(go(&s, &notes(), Risk::Plain, &at(None, Some(2))), Verdict::Wait);
+        assert_eq!(go(&s, &notes(), Risk::Plain, &at(None, Some(3))), Verdict::Go);
         assert_eq!(go(&s, &notes(), Risk::Plain, &at(None, Some(4))), Verdict::Go);
         assert_eq!(go(&s, &notes(), Risk::Plain, &at(None, None)), Verdict::Go);
         // the risk question comes before the wait
@@ -393,6 +407,7 @@ mod tests {
             ("x", "dev.practorum.desktop"), ("x", "dev.practorum.desktop.dev"), ("x", "dev.practorum.beta"),
             ("x", "com.apple.UserNotificationCenter"), ("x", "com.apple.notificationcenterui"),
             ("x", "com.apple.accessibility.universalAccessAuthWarn"), ("x", "com.apple.LocalAuthentication.UIAgent"),
+            ("x", "com.apple.LocalAuthenticationRemoteService"),
             ("x", "com.apple.coreservices.uiagent"), ("x", "com.apple.tcc.AuthorizationPromptService"),
             ("x", "com.apple.installer"), ("x", "com.apple.Installer-Progress"),
             ("x", "com.apple.authkit.AuthKitHeadlessUIHelper"), ("x", ""), ("Script Editor", "com.apple.ScriptEditor2"),
