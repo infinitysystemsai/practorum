@@ -182,12 +182,35 @@ def _answer(file: Path, commit: str) -> tuple[dict | None, str]:
         return None, ""
     except (OSError, ValueError):
         got = None
+    if _tracked(file):   # a merge or a pull brought it: anybody who can commit could have written it
+        return None, "git tracks the file, so a commit brought it and not you (take .practorum out of git)"
     if not (isinstance(got, dict) and isinstance(got.get("ok"), bool) and isinstance(got.get("note", ""), str)
             and isinstance(got.get("commit"), str)):
         return None, "the answer file is damaged"
     if got["commit"] != commit:
         return None, f"it is for another version of the change ({_line(got['commit'])[:12]}, not {commit[:12]})"
     return got, ""
+
+
+def _tracked(file: Path) -> bool:
+    """Does the repo around `file` track it, under any spelling of its name's letters? Asked from the file's real folder,
+    so one that a link stands for counts too."""
+    prefix = gitutil.run(file.parent, "rev-parse", "--show-prefix")
+    if prefix.returncode != 0:
+        return False   # a run folder outside every repo
+    listed = gitutil.run(file.parent, "ls-files", "-z", "--", f":(top,icase,literal){prefix.stdout.rstrip(chr(10))}{file.name}")
+    return listed.returncode != 0 or bool(listed.stdout)
+
+
+def _own_files(files: list[risk.Change], repo: Path, space) -> list[str]:
+    """The changed paths that are in a run folder (this run's, or any `.practorum`): a merge would write there, outside
+    the sandbox, what the engine reads as the user's answers and settings. `.practorum/qa.md` is the repo's own."""
+    try:
+        here = str(space.root.resolve().relative_to(repo.resolve())).lower() + "/"
+    except ValueError:
+        here = ".practorum/"
+    return [p for c in files for p in (c.path, c.old) if p and not p.endswith(".practorum/qa.md")
+            and (".practorum" in p.lower().split("/") or f"{p.lower()}/".startswith(here))]
 
 
 def _persist(space, contract) -> None:
@@ -514,7 +537,7 @@ class Practorum:
             if why:
                 space.append_record(orch, {"event": "warning", "feature": fid,
                                            "text": f"an answer to the merge of {fid} is ignored: {why}"})
-                file.unlink()
+                file.unlink(missing_ok=True)
             elif got:
                 note = got.get("note", "").strip()
                 space.append_record(orch, {"event": "merge_answer", "feature": fid, "ok": got["ok"], "note": note})
@@ -1080,7 +1103,11 @@ class Practorum:
             base, tested = now, True   # the branch moved while the gate ran: the user is asked about what will merge
         if self.merge_approval != "off":
             branch = gitutil._git(self.repo, "rev-parse", f"refs/heads/{branch}")   # this very commit is judged and merged
-            files = risk.changes(self.repo, now, branch)
+        files = risk.changes(self.repo, now, branch)
+        own = _own_files(files, self.repo, space)   # also with "off": another run of this repo may be waiting
+        if own:
+            return False, _line(f"it changes files in the app's run folder, which no feature may: {', '.join(own)}")
+        if self.merge_approval != "off":
             same = shown and risk.same_change(self.repo, (shown["base"], shown["commit"]), (now, branch))
             if files and not same:
                 level, reasons = risk.assess(self.repo, now, branch, f, replanned(space, f))

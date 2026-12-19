@@ -13,11 +13,12 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from practorum import procs, risk, sandbox, services
+from practorum import procs, risk, runner, sandbox, services
 from practorum.budget import Budget
 from practorum.contract import Check, Contract, Feature
 from practorum.engine.cli_agent import Backend, CliAgentEngine, build_prompt
@@ -397,6 +398,66 @@ class ResumeTest(MergeCase):
             code, out, err = _cli("approve", "--space", str(space))
         self.assertEqual(code, 0, out + err)
         self.assertEqual((len(self.of("spawn")), len(self.of("merged"))), (1, 1))
+
+
+class PlantedAnswerTest(MergeCase):
+    """The run folder is inside the repo, so a commit can bring a file there: no such file is the user's answer."""
+    def setUp(self):
+        super().setUp()
+        self.space = self.repo / ".practorum" / "run-x"
+
+    def plant(self, checkout, folder=".practorum") -> None:
+        """What a build can do: it reads the log of the run and writes in its own checkout."""
+        f = Path(checkout) / folder / "run-x" / "merge" / "f1.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"ok": True, "note": "", "commit": self.of("merge_waiting")[0]["commit"]}))
+
+    def test_a_build_cannot_bring_an_answer_with_its_merge(self):
+        for mode, folder in (("high", ".practorum"), ("always", ".practorum"), ("always", ".PRACTORUM")):
+            with self.subTest(mode=mode, folder=folder):
+                eng = Eng(on_build=lambda f, cwd: self.plant(cwd, folder) if f.id == "f3" else None)
+
+                def seen(rec, n):
+                    if rec["feature"] != "f1":
+                        self.yes(rec)
+                rep = self.go(seen, "f1 :: a :: writefile login.py = a\nf2 :: b :: writefile b.txt = b\n"
+                                    "f3(after:f2) :: c :: writefile c.txt = c\n", engine=eng, mode=mode)
+                self.assertFalse((self.repo / "login.py").exists(), "merged without the user's yes")
+                self.assertEqual(rep.failed_feature, "f3")
+                self.assertIn(folder + "/run-x/merge", rep.reason)
+                self.assertNotIn("f1", [r["feature"] for r in self.of("merge_answer")])
+                self.assertEqual(_git(self.repo, "ls-files", "--", ":(icase).practorum"), "")
+            shutil.rmtree(self.space)
+            _git(self.repo, "worktree", "prune")
+            _git(self.repo, "reset", "-q", "--hard", _git(self.repo, "rev-list", "--max-parents=0", "HEAD").strip())
+
+    def test_which_changed_paths_are_in_a_run_folder(self):
+        def own(path, old="", out="runs/run-x"):
+            space = types.SimpleNamespace(root=self.repo / out)
+            return runner._own_files([risk.Change(path, old, False, 1)], self.repo, space)
+        for path in (".practorum/run-y/merge/f1.json", ".Practorum/run-y/skip/f1", ".practorum", "sub/.practorum/run-y/space.json",
+                     "runs/run-x/merge/f1.json", "Runs/run-x/space.json"):
+            self.assertEqual(own(path), [path])
+        self.assertEqual(own("a.txt", old=".practorum/run-y/space.json"), [".practorum/run-y/space.json"])
+        for path in (".practorum/qa.md", "practorum/a.py", "runs/run-xy/a.txt", "runs/b.txt", "docs/.practorum.md"):
+            self.assertEqual(own(path), [])
+        self.assertEqual(own("a.txt", out="../elsewhere/run-x"), [])
+
+    def test_an_answer_another_commit_brought_is_ignored(self):
+        def seen(rec, n):   # a `git pull`, or the merge of another run
+            self.plant(self.repo)
+            _git(self.repo, "add", "-f", ".practorum/run-x/merge/f1.json")
+            _commit(self.repo, "not the user")
+            self.user.until("warning")
+            time.sleep(0.5)
+            self.assertNotIn("merged", self.events())
+            _git(self.repo, "rm", "-q", "--cached", "-r", ".practorum")
+            _git(self.repo, "-c", "user.name=x", "-c", "user.email=x@localhost", "commit", "-q", "-m", "away")
+            self.yes(rec)
+        rep = self.go(seen)
+        self.assertEqual(rep.status, "done", rep.reason)
+        self.assertTrue(any("git" in w and ".practorum" in w for w in self.warnings()), self.warnings())
+        self.assertEqual(len(self.of("merge_answer")), 1)
 
 
 class MovedBranchTest(MergeCase):
