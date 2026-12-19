@@ -71,8 +71,7 @@ class ProfileTest(unittest.TestCase):
         with mock.patch.object(sandbox, "kind", return_value="bwrap"), mock.patch.object(sandbox, "_hidden", return_value=["/h/.ssh"]), \
                 mock.patch("os.path.isdir", return_value=True):
             argv = sandbox.wrap(["make"], ["/w/tree"])
-        i = argv.index("--tmpfs")
-        self.assertEqual(argv[i + 1], "/h/.ssh")
+        self.assertEqual(argv[argv.index("/h/.ssh") - 1], "--tmpfs")
         self.assertIn("--unshare-pid", argv, "/proc/<pid>/root of a process outside would show the hidden folder")
         self.assertEqual(argv[argv.index("--proc") + 1], "/proc")
         # the QA recordings: hidden from every command, a pass's own folder in them bound back
@@ -487,7 +486,11 @@ class TokenModeTest(unittest.TestCase):
         claude.mkdir(exist_ok=True)
         for f in ("settings.json", ".credentials.json"):
             (claude / f).write_text("{}")
-        with mock.patch.object(sandbox, "kind", return_value="bwrap"):
+        for d in ("private", "skills"):
+            (claude / d).mkdir()
+        (claude / "keys").symlink_to(claude / "private")
+        hidden = {"network": "open", "hosts": [], "writable": [], "hidden": [str(claude / "private")]}
+        with mock.patch.object(sandbox, "kind", return_value="bwrap"), mock.patch.object(sandbox, "settings", return_value=hidden):
             argv = sandbox.wrap(["claude"], [self.root / "tree"], source=True)
             check = sandbox.wrap(["x"], [self.root / "tree"])
         self.assertIn("DBUS_SESSION_BUS_ADDRESS", argv)
@@ -495,6 +498,9 @@ class TokenModeTest(unittest.TestCase):
             self.assertEqual(a[a.index(str(claude)) - 1], "--tmpfs")
             self.assertNotIn(str(claude / ".credentials.json"), a)
         self.assertEqual((argv.count(str(claude / "settings.json")), str(claude / "settings.json") in check), (2, False))
+        self.assertNotIn(str(claude / "keys"), argv, "a link there to a folder the user hides")
+        self.assertEqual([argv[i - 1] for i, a in enumerate(argv) if a == str(claude / "private")], ["--tmpfs"])
+        self.assertGreater(argv.index(str(claude / "private")), argv.index(str(claude)), "hidden after its folder came back")
 
     @unittest.skipUnless(sandbox.kind() == "sandbox-exec", "needs macOS sandbox-exec")
     def test_a_real_command_under_the_token_mode_profile_cannot_run_security_nor_remove_the_keychain(self):
@@ -535,7 +541,7 @@ class UserPathsTest(unittest.TestCase):
         with mock.patch.object(sandbox, "kind", return_value="bwrap"):
             argv = sandbox.wrap(["true"], ["/w/tree"])
         self.assertIn(str(self.home / "work/cache"), argv[argv.index("--bind-try", 8):])
-        self.assertEqual(argv[argv.index("--tmpfs") + 1], str(self.home / "private"))
+        self.assertEqual(argv[argv.index(str(self.home / "private")) - 1], "--tmpfs")
 
     def test_folders_that_would_weaken_the_sandbox_are_refused(self):
         for d in (".gradle", "bin", "Applications", "Library/Preferences"):

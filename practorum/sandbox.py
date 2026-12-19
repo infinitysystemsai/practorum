@@ -497,13 +497,16 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     # shortcut: a bus on an abstract socket (DBUS_SESSION_BUS_ADDRESS=unix:abstract=...) is still reachable, needs --unshare-net
     for d in [] if signin else [claude_home, codex_home]:
         os.makedirs(d, mode=0o700, exist_ok=True)
-    secrets = [] if signin else [claude_home, f"/run/user/{os.getuid()}"]   # the bus and the keyring sockets
+    secrets = [] if signin else [f"/run/user/{os.getuid()}"]   # the bus and the keyring sockets
+    out += [] if signin else ["--tmpfs", claude_home]   # before what the user hides, which may be in it
+    for e in sorted(os.listdir(claude_home)) if source and not signin else []:   # its settings and skills come back, its sign-in does not
+        own_path = os.path.join(claude_home, e)
+        if not e.startswith(".credentials") and not any(_within(os.path.realpath(own_path), h) for h in hide):   # nor what a link there leads to
+            out += ["--ro-bind-try", own_path, own_path]
     os.makedirs(merge_key, mode=0o700, exist_ok=True)   # made now too: a key made while this runs stays hidden
     for p in hide + secrets:
         out += ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/dev/null", p] if os.path.exists(p) else []
     out += [] if signin else ["--unsetenv", "DBUS_SESSION_BUS_ADDRESS"]
-    for e in sorted(os.listdir(claude_home)) if source and not signin else []:   # its settings and skills come back, its sign-in does not
-        out += [] if e.startswith(".credentials") else ["--ro-bind-try", os.path.join(claude_home, e), os.path.join(claude_home, e)]
     # the QA recordings: only a pass's own folder in them comes back. Made now if missing: bwrap hides only what
     # exists, and a pass may start while this command runs
     os.makedirs(qa, mode=0o700, exist_ok=True)

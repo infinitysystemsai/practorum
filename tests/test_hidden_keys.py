@@ -159,6 +159,10 @@ class ConnectorFileTest(unittest.TestCase):
         self.assertEqual(got["X-Mode"], "read only")
         for word in (CONNECTOR_KEY, "pass word", "abcdef"):
             self.assertNotIn(word, p.read_text())
+        for n, value in enumerate((f"{CONNECTOR_KEY} ", f"{CONNECTOR_KEY} second", f"Bearer {CONNECTOR_KEY} ")):
+            p = self.file({"lin": self.lin(Authorization=value)}).rename(self.state / "mcp" / f"mcp-x{n}.json")
+            connectors.hide_keys(p)
+            self.assertFalse({CONNECTOR_KEY, "second"} & set(json.loads(p.read_text())["mcpServers"]["lin"]["headers"]["Authorization"].split()), value)
 
     def test_a_sign_in_is_renewed_during_a_long_run_but_not_for_an_address_that_changed(self):
         old = "expired-token-0000000000000"

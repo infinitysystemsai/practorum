@@ -313,12 +313,12 @@ def hide_keys(path) -> None:
             url, keys = str(s["url"]), {}
             for h, v in s["headers"].items():
                 start, _, word = v.rpartition(" ")   # "Bearer <token>"
-                auth = h.lower() == "authorization" and " " not in start
+                auth = h.lower() == "authorization" and start.lower() in ("bearer", "basic", "token") and bool(word)
                 if h.lower() != "authorization" and not gateway.shaped(v) and _is_setting(name, h, v):
                     continue
                 renew = (lambda n=name, u=url, w=word: _signed_in(n, u, w)) if auth and start == "Bearer" else None
                 keys[h] = gateway.Key(word if auth else v, renew, LOOK)
-                s["headers"][h] = f"{start} {keys[h].placeholder}" if auth and start else keys[h].placeholder
+                s["headers"][h] = f"{start} {keys[h].placeholder}" if auth else keys[h].placeholder
             if keys:
                 s["url"] = gateway.local(url, keys)
         if servers:
