@@ -1163,9 +1163,18 @@ mod tests {
         assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "the proxy never dials an address off this Mac: {e}");
     }
 
+    /// A port nobody listens on. A process another test starts at that moment can inherit the listener and keep it open: then
+    /// another port.
+    fn closed_port() -> u16 {
+        loop {
+            let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            if TcpStream::connect(("127.0.0.1", port)).is_err() { return port }
+        }
+    }
+
     #[test]
     fn a_dev_server_that_is_down_gets_a_502() {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();  // closed again at once
+        let port = closed_port();
         let url = preview_proxy(format!("http://127.0.0.1:{port}/")).unwrap();
         let me: u16 = url.trim_start_matches("http://127.0.0.1:").split(['/', '?']).next().unwrap().parse().unwrap();
         let page = get(me, "/", &format!("localhost:{me}"));
@@ -1175,7 +1184,7 @@ mod tests {
 
     #[test]
     fn the_error_page_comes_back_when_the_server_starts() {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = closed_port();
         let url = preview_proxy(format!("http://127.0.0.1:{port}/")).unwrap();
         let me: u16 = url.trim_start_matches("http://127.0.0.1:").split(['/', '?']).next().unwrap().parse().unwrap();
         let host = format!("127.0.0.1:{me}");
