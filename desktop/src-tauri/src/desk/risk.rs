@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
 use regex::Regex;
 
-use super::driver::{Act, Control, Effect};
+use super::driver::{parse_combo, Act, Combo, Control, Effect};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Risk {
@@ -29,7 +29,8 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| {
         r"unsubscrib(?:e|es|ing)|sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?|resend(?:s|ing)?|",
         r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order)|",
         r"confirm(?:s|ing)?|approv(?:e|es|ing|al)|merg(?:e|es|ing)|deploy(?:s|ing|ment)?|subscrib(?:e|es|ing)|",
-        r"reset(?:s|ting)?|shar(?:e|es|ing)|install(?:s|ing)?|accept(?:s|ing)?|allow(?:s|ing)?)\b"
+        r"reset(?:s|ting)?|shar(?:e|es|ing)|install(?:s|ing)?|accept(?:s|ing)?|allow(?:s|ing)?|",
+        r"discard(?:s|ing)?|don['’]?t\s+save)\b"
     ))
     .unwrap()
 });
@@ -78,10 +79,12 @@ static RISKY_I18N_PLAIN: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-// Button names that back out of a dialog. A name that is itself risky ("Cancel subscription") still asks.
+// Button names that back out of a dialog, complete phrases only (tested after `normalize`): "Keep subscription and pay
+// now" and "Don't wait, buy now" are not here. A name that is itself risky ("Cancel subscription") still asks.
 static BACKS_OUT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i)^(cancel|no|not now|don['’]?t\b.*|keep\b.*|close|back|dismiss|never mind|",
+        r"(?i)^(cancel|no|not now|dismiss|close|back|never mind|",
+        r"don['’]?t(\s+(delete|send|allow|remove|share|install|pay|buy))?|keep(\s+(editing|both|it|open))?|",
         r"cancelar|cerrar|no|annuler|fermer|non|abbrechen|schließen|nein|fechar|não|",
         r"отмена|отменить|закрыть|нет|إلغاء|الغاء|إغلاق|اغلاق|لا|रद्द करें|रद्द|बंद करें|नहीं|",
         r"取消|关闭|關閉|否|キャンセル|閉じる|いいえ|취소|닫기|아니요|아니오)$"
@@ -129,10 +132,19 @@ fn invisible(c: char) -> bool {
 }
 
 // The text as a reader sees it: compatibility forms folded (fullwidth Ｓｅｎｄ, math 𝐒𝐞𝐧𝐝, ligatures), case folded
-// (ß becomes ss) and invisible characters dropped.
+// (ß becomes ss) and invisible characters dropped. A sign that folds to a letter or digit but is not a letter itself
+// (™ ² ① ℠) becomes a space first, or "Send™" would fold to "sendtm" and lose its word boundary.
 fn normalize(text: &str) -> String {
-    let n: String = text.chars().filter(|c| !invisible(*c)).collect();
-    ComposingNormalizer::new_nfkc().normalize(&n).to_lowercase().replace('ß', "ss")
+    let nfkc = ComposingNormalizer::new_nfkc();
+    let n: String = text
+        .chars()
+        .filter(|c| !invisible(*c))
+        .map(|c| {
+            let sign = !c.is_ascii() && !c.is_alphabetic() && !is_mark(c);
+            if sign && nfkc.normalize(c.encode_utf8(&mut [0; 4])).chars().any(char::is_alphanumeric) { ' ' } else { c }
+        })
+        .collect();
+    nfkc.normalize(&n).to_lowercase().replace('ß', "ss")
 }
 
 // Without combining marks, from an NFD copy: "sénd" and "submi̇t" (lowercased İ is i plus a dot) read as send and submit.
@@ -159,27 +171,28 @@ fn risky_text(text: &str) -> bool {
         .any(|t| matches_any(t) || matches_any(&t.chars().map(lookalike).collect::<String>()))
 }
 
-// Bundle identifiers of apps where Return or a click may send what was typed (browsers, mail, messengers). An entry
-// ending in "." is a vendor prefix. Keep in step with SENDS in practorum/mac_mcp.py.
+// Bundle identifiers of apps where Return may send what was typed (browsers, mail, messengers).
+// Keep in step with SENDS in practorum/mac_mcp.py.
 const SENDS: &[&str] = &[
     "com.apple.safari", "com.google.chrome", "org.mozilla.firefox", "company.thebrowser.", "com.microsoft.edgemac",
     "com.brave.browser", "com.operasoftware.", "com.vivaldi.", "com.apple.mail", "com.microsoft.outlook",
     "com.readdle.smartemail", "com.apple.mobilesms", "com.tinyspeck.slackmacgap", "ru.keepcoder.telegram", "net.whatsapp.",
 ];
 
-fn sends(app_id: &str) -> bool {
+// Local editors where Return in a text field only adds a line or moves on. Code editors are not here on purpose: Return
+// in their terminal runs a command.
+const LOCAL_EDITORS: &[&str] =
+    &["com.apple.textedit", "com.apple.notes", "com.apple.iwork.", "com.microsoft.word", "com.microsoft.excel"];
+
+// An entry ending in "." is a vendor prefix; the bundle id is compared in lower case.
+fn listed(list: &[&str], app_id: &str) -> bool {
     let a = app_id.to_lowercase();
-    SENDS.iter().any(|s| a == *s || (s.ends_with('.') && a.starts_with(s)))
+    list.iter().any(|s| a == *s || (s.ends_with('.') && a.starts_with(s)))
 }
 
-// The last part of a combo is the key; the same aliases as parse_combo in mac_mcp.py.
-fn combo_key(combo: &str) -> String {
-    let k = combo.to_lowercase().replace(' ', "");
-    let k = k.rsplit('+').find(|p| !p.is_empty()).unwrap_or("").to_string();
-    match k.as_str() {
-        "return" => "enter".into(),
-        _ => k,
-    }
+// Only a text field takes typed letters; one function, since Windows and Linux roles come later.
+fn is_text(c: &Control) -> bool {
+    matches!(c.role.as_str(), "AXTextField" | "AXTextArea" | "AXComboBox" | "AXSearchField")
 }
 
 fn top(a: Risk, b: Risk) -> Risk {
@@ -197,29 +210,83 @@ fn dialog_risky(dialog_text: &str) -> Risk {
     if risky_text(dialog_text) { Risk::Risky("the dialog asks about something that may be hard to undo") } else { Risk::Plain }
 }
 
-// A press, or a click that hit this control. In a risky dialog a button that backs out ("Don't delete") is plain.
+// A press, a click that hit this control, or Space on it. A name with no letter or digit is no name. In a risky dialog a
+// button that backs out ("Don't delete") is plain.
 fn control(c: &Control, dialog_text: &str) -> Risk {
-    if c.name.trim().is_empty() {
-        return Risk::Unsure("this control has no name");
-    }
+    let name = normalize(c.name.trim());
+    let name = name.trim();
     let dialog = dialog_risky(dialog_text);
-    if dialog != Risk::Plain && BACKS_OUT.is_match(&normalize(c.name.trim())) {
+    if !name.chars().any(char::is_alphanumeric) {
+        return top(dialog, Risk::Unsure("this control has no name"));
+    }
+    if dialog != Risk::Plain && BACKS_OUT.is_match(name) {
         return Risk::Plain;
     }
-    if risky_text(&c.name) { Risk::Risky("this may send, delete or pay for something") } else { dialog }
+    if risky_text(name) { Risk::Risky("this may send, delete or pay for something") } else { dialog }
 }
 
-// Return: sends in a messenger or mail app, presses the default button of a dialog, signs in from a password field.
+const PASSWORD: Risk = Risk::Risky("this types into a password field");
+
+// Return: sends in a messenger or mail app, presses the default button of a dialog, signs in from a password field,
+// runs a command in a code editor. Only a local editor's text field is known to be harmless.
 fn enter(target: Option<&Control>, dialog_text: &str, app_id: &str) -> Risk {
     let mut r = dialog_risky(dialog_text);
-    if sends(app_id) {
+    if listed(SENDS, app_id) {
         r = top(r, Risk::Risky("this may send something"));
     }
     match target {
         None => top(r, Risk::Unsure("the focus is not known")),
         Some(c) if c.secure => top(r, Risk::Risky("this may sign in")),
-        Some(c) if c.can_press => top(r, control(c, dialog_text)),
-        Some(_) => r,
+        Some(c) if is_text(c) => {
+            if listed(SENDS, app_id) || listed(LOCAL_EDITORS, app_id) { r } else { top(r, Risk::Unsure("Return may send or run something here")) }
+        }
+        Some(c) => top(r, control(c, dialog_text)),
+    }
+}
+
+fn typed(text: &str, target: Option<&Control>, dialog_text: &str, app_id: &str) -> Risk {
+    if target.is_some_and(|c| c.secure) {
+        return PASSWORD;
+    }
+    // single letters are shortcuts in web mail and other pages
+    let mut r = if target.is_some_and(is_text) { Risk::Plain } else { Risk::Unsure("typed letters may act as shortcuts here") };
+    if text.contains(['\n', '\r']) {
+        r = top(r, enter(target, dialog_text, app_id));
+    }
+    match target {
+        Some(c) if text.contains(' ') && !is_text(c) => top(r, control(c, dialog_text)),
+        _ => r,
+    }
+}
+
+fn key(c: &Combo, target: Option<&Control>, dialog_text: &str, app_id: &str) -> Risk {
+    let k = c.key.as_str();
+    let arrow = matches!(k, "left" | "right" | "up" | "down");
+    if target.is_some_and(|t| t.secure) {
+        let calm = (arrow && !c.ctrl) || (matches!(k, "tab" | "escape") && !c.cmd && !c.ctrl && !c.alt);
+        return if calm { Risk::Plain } else { PASSWORD };
+    }
+    let text = target.is_some_and(is_text);
+    let unsure = Risk::Unsure("this key may do something here");
+    let in_text = |ok: bool| if ok && text { Risk::Plain } else { unsure };
+    let only_cmd = c.cmd && !c.ctrl && !c.alt && !c.shift;
+    let no_mods = !c.cmd && !c.ctrl && !c.alt;
+    match k {
+        "enter" => enter(target, dialog_text, app_id),
+        "space" if no_mods => match target {
+            Some(t) if !text => control(t, dialog_text),
+            Some(_) => Risk::Plain,
+            None => Risk::Unsure("the focus is not known"),
+        },
+        "delete" | "forwarddelete" if text => Risk::Plain,
+        "delete" | "forwarddelete" => Risk::Risky("this may delete something"),
+        _ if arrow && !c.ctrl => Risk::Plain,
+        "tab" | "escape" | "home" | "end" | "pageup" | "pagedown" if no_mods && !c.ctrl => Risk::Plain,
+        "c" | "a" | "f" | "l" | "t" | "n" | "r" | "s" if only_cmd => Risk::Plain,
+        "v" | "x" | "z" if only_cmd => in_text(true),
+        "z" if c.cmd && c.shift && !c.ctrl && !c.alt => in_text(true),
+        _ if k.chars().count() == 1 && no_mods => in_text(true),
+        _ => unsure,
     }
 }
 
@@ -229,21 +296,13 @@ pub fn risk(act: &Act, target: Option<&Control>, dialog_text: &str, effect: Effe
             Some(c) => control(c, dialog_text),
             None => Risk::Unsure("no known control is there"),
         },
-        Act::SetText(..) if target.is_some_and(|c| c.secure) => Risk::Risky("this types into a password field"),
-        Act::Type(t) | Act::SetText(_, t) if target.is_some_and(|c| c.secure) && !t.is_empty() => {
-            Risk::Risky("this types into a password field")
-        }
-        Act::Type(t) if t.contains(['\n', '\r']) => enter(target, dialog_text, app_id),
-        Act::Key(combo) => {
-            let k = combo_key(combo);
-            if k == "enter" {
-                enter(target, dialog_text, app_id)
-            } else if target.is_some_and(|c| c.secure) && !combo.contains('+') && k.chars().count() == 1 {
-                Risk::Risky("this types into a password field")
-            } else {
-                Risk::Plain
-            }
-        }
+        Act::SetText(..) if target.is_some_and(|c| c.secure) => PASSWORD,
+        Act::Type(t) => typed(t, target, dialog_text, app_id),
+        Act::Key(combo) => match parse_combo(combo) {
+            Some(c) => key(&c, target, dialog_text, app_id),
+            None if target.is_some_and(|t| t.secure) => PASSWORD,
+            None => Risk::Unsure("this key is not known"),
+        },
         _ => Risk::Plain,
     };
     let by_effect = match effect {
@@ -266,10 +325,10 @@ mod tests {
     const DELETE_DIALOG: &str = "Delete Report 12? This cannot be undone.";
 
     fn ctl(name: &str) -> Control {
-        Control { id: "c1".into(), role: "button".into(), name: name.into(), secure: false, can_press: true, frame: [0.0; 4] }
+        Control { id: "c1".into(), role: "AXButton".into(), name: name.into(), secure: false, can_press: true, frame: [0.0; 4] }
     }
     fn field(secure: bool) -> Control {
-        Control { role: "text field".into(), secure, can_press: false, ..ctl("Body") }
+        Control { role: "AXTextField".into(), secure, can_press: false, ..ctl("Body") }
     }
     fn press(name: &str, dialog: &str, effect: Effect) -> Risk {
         risk(&Act::Press("c1".into()), Some(&ctl(name)), dialog, effect, NOTES)
@@ -299,6 +358,14 @@ mod tests {
         }
         // an accented word that is safe stays safe
         assert_eq!(press("pagó", "", Effect::None), Risk::Plain);
+    }
+
+    #[test]
+    fn a_sign_that_folds_to_a_letter_or_digit_is_a_break() {
+        for n in ["Send™", "Send²", "Delete①", "①Pay", "𝐒𝐞𝐧𝐝™", "Ⓢend", "Send℠", "Pay½"] {
+            assert!(is_risky(press(n, "", Effect::None)), "{n}");
+        }
+        assert_eq!(press("Next²", "", Effect::None), Risk::Plain);
     }
 
     #[test]
@@ -336,6 +403,122 @@ mod tests {
         assert_eq!(press("Don't delete", DELETE_DIALOG, Effect::None), Risk::Plain);
         assert!(is_risky(press("Cancel subscription", DELETE_DIALOG, Effect::None)));
         assert_eq!(press("OK", "Saved.", Effect::None), Risk::Plain);
+        // complete phrases only
+        for n in ["Don't", "Don’t delete", "Don't send", "Don't allow", "Don't remove", "Don't share", "Don't install",
+                  "Don't pay", "Don't buy", "Keep", "Keep editing", "Keep both", "Keep it", "Keep open", "Annuler", "Abbrechen"] {
+            assert_eq!(press(n, DELETE_DIALOG, Effect::None), Risk::Plain, "{n}");
+        }
+        for n in ["Keep subscription and pay now", "Don't wait, buy now", "Keep sending", "Don't save", "Discard", "Discard changes"] {
+            assert!(is_risky(press(n, DELETE_DIALOG, Effect::None)), "{n}");
+            assert!(is_risky(press(n, "", Effect::None)), "{n} without a dialog");
+        }
+        assert!(is_risky(press("Don't Save", "Save changes to Report?", Effect::None)));
+    }
+
+    #[test]
+    fn a_name_without_a_letter_or_digit_is_no_name() {
+        for n in ["\u{200b}", "\u{200b}\u{200d}", "…", "\u{e000}", "🔍", "•", "\u{feff} "] {
+            assert!(is_unsure(press(n, "", Effect::None)), "{n:?}");
+            assert!(is_risky(press(n, DELETE_DIALOG, Effect::None)), "{n:?} in a risky dialog");
+        }
+        assert_eq!(press("\u{200b}OK", "", Effect::None), Risk::Plain);
+        assert_eq!(press("7", "", Effect::None), Risk::Plain);
+    }
+
+    #[test]
+    fn space_presses_the_focused_control() {
+        let sp = |t: Option<&Control>| key("space", t, "", NOTES);
+        assert!(is_risky(sp(Some(&ctl("Send")))));
+        assert!(is_unsure(sp(Some(&ctl("")))));
+        assert_eq!(sp(Some(&ctl("Next"))), Risk::Plain);
+        assert!(is_unsure(sp(None)));
+        assert_eq!(sp(Some(&field(false))), Risk::Plain);
+        assert!(is_unsure(key("cmd+space", Some(&field(false)), "", NOTES)));
+        let ty = |t: &str, c: &Control| risk(&Act::Type(t.into()), Some(c), "", Effect::None, NOTES);
+        assert!(is_risky(ty("a b", &ctl("Send"))));
+        assert!(is_unsure(ty("a b", &ctl(""))));
+        assert!(is_unsure(ty("ab", &ctl("Next"))));
+        assert_eq!(ty("a b", &field(false)), Risk::Plain);
+    }
+
+    #[test]
+    fn keys_default_to_unsure() {
+        let f = field(false);
+        let b = ctl("Next");
+        for k in ["left", "shift+right", "cmd+up", "alt+down", "tab", "escape", "home", "end", "pageup", "pagedown", "shift+tab",
+                  "cmd+c", "cmd+a", "cmd+f", "cmd+l", "cmd+t", "cmd+n", "cmd+r", "cmd+s"] {
+            assert_eq!(key(k, None, "", NOTES), Risk::Plain, "{k} unknown focus");
+            assert_eq!(key(k, Some(&b), "", NOTES), Risk::Plain, "{k} on a button");
+            assert_eq!(key(k, Some(&f), "", NOTES), Risk::Plain, "{k} in a field");
+        }
+        for k in ["a", "A", "shift+a", "z", " ", "cmd+v", "cmd+x", "cmd+z", "shift+cmd+z", "delete", "forwarddelete",
+                  "backspace", "alt+delete", "cmd+delete"] {
+            assert_eq!(key(if k == " " { "space" } else { k }, Some(&f), "", NOTES), Risk::Plain, "{k} in a field");
+        }
+        for k in ["a", "e", "cmd+v", "cmd+x", "cmd+z", "shift+cmd+z", "cmd+w", "cmd+q", "cmd+tab", "cmd+space", "ctrl+a", "alt+a",
+                  "cmd+home", "ctrl+left", "f5", "cmd+shift+n", "ctrl+tab"] {
+            assert!(is_unsure(key(k, None, "", NOTES)), "{k} unknown focus");
+            assert!(is_unsure(key(k, Some(&b), "", NOTES)), "{k} on a button");
+        }
+        for k in ["cmd+w", "cmd+q", "cmd+tab", "ctrl+a", "alt+a", "f5"] {
+            assert!(is_unsure(key(k, Some(&f), "", NOTES)), "{k} in a field");
+        }
+        for k in ["delete", "forwarddelete", "backspace", "cmd+delete", "alt+forwarddelete"] {
+            assert!(is_risky(key(k, None, "", NOTES)), "{k} unknown focus");
+            assert!(is_risky(key(k, Some(&b), "", NOTES)), "{k} on a button");
+        }
+    }
+
+    #[test]
+    fn keys_that_do_not_parse_are_unsure() {
+        for k in ["", "cmd", "banana", "a+b", "enter+tab", "cmd+f13"] {
+            assert!(is_unsure(key(k, Some(&field(false)), "", NOTES)), "{k:?}");
+            assert!(is_risky(key(k, Some(&field(true)), "", NOTES)), "{k:?} in a password field");
+        }
+        assert!(is_risky(key("enter+shift", Some(&field(false)), "", MAIL)));
+        assert!(is_risky(key("Return+cmd", Some(&field(false)), "", MAIL)));
+    }
+
+    #[test]
+    fn typed_text_outside_a_field_is_unsure() {
+        let ty = |t: &str, c: Option<&Control>| risk(&Act::Type(t.into()), c, "", Effect::None, NOTES);
+        assert!(is_unsure(ty("e", None)));
+        assert!(is_unsure(ty("e", Some(&ctl("Next")))));
+        assert_eq!(ty("e", Some(&field(false))), Risk::Plain);
+        assert!(is_risky(ty("e", Some(&field(true)))));
+    }
+
+    #[test]
+    fn return_in_a_text_field_by_app() {
+        let f = field(false);
+        for app in ["com.apple.TextEdit", "com.apple.Notes", "com.apple.iWork.Pages", "com.apple.iWork.Numbers",
+                    "com.microsoft.Word", "com.microsoft.Excel"] {
+            assert_eq!(key("enter", Some(&f), "", app), Risk::Plain, "{app}");
+            assert_eq!(risk(&Act::Type("a\nb".into()), Some(&f), "", Effect::None, app), Risk::Plain, "{app} typed");
+        }
+        for app in ["com.microsoft.VSCode", "com.todesktop.cursor", "com.apple.dt.Xcode", "com.example.unknown", ""] {
+            assert!(is_unsure(key("enter", Some(&f), "", app)), "{app}");
+            assert!(is_unsure(risk(&Act::Type("a\nb".into()), Some(&f), "", Effect::None, app)), "{app} typed");
+        }
+        assert!(is_risky(key("enter", Some(&f), "", "com.microsoft.Outlook")));
+        // not a text field: a press on that control
+        assert!(is_risky(key("enter", Some(&ctl("Send")), "", "com.apple.TextEdit")));
+        let mut row = ctl("Row 3");
+        row.can_press = false;
+        row.role = "AXRow".into();
+        assert_eq!(key("enter", Some(&row), "", "com.apple.TextEdit"), Risk::Plain);
+        row.name = "".into();
+        assert!(is_unsure(key("enter", Some(&row), "", "com.apple.TextEdit")));
+    }
+
+    #[test]
+    fn text_roles() {
+        for r in ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"] {
+            let c = Control { role: r.into(), can_press: false, ..ctl("x") };
+            assert!(is_text(&c), "{r}");
+        }
+        assert!(!is_text(&ctl("x")));
+        assert!(!is_text(&Control { role: "AXStaticText".into(), ..ctl("x") }));
     }
 
     #[test]
@@ -360,6 +543,14 @@ mod tests {
         assert_eq!(risk(&Act::SetText("c1".into(), "x".into()), Some(&p), "", Effect::None, NOTES), Risk::Plain);
         assert_eq!(risk(&Act::Type("x".into()), Some(&p), "", Effect::None, NOTES), Risk::Plain);
         assert_eq!(key("a", Some(&p), "", NOTES), Risk::Plain);
+        for k in ["enter", "space", "delete", "cmd+v", "f1", "cmd+tab", "x"] {
+            assert!(is_risky(key(k, Some(&f), "", NOTES)), "{k}");
+        }
+        for k in ["tab", "shift+tab", "escape", "left", "cmd+right", "shift+alt+up"] {
+            assert_eq!(key(k, Some(&f), "", NOTES), Risk::Plain, "{k}");
+        }
+        assert!(is_risky(key("nonsense", Some(&f), "", NOTES)));
+        assert!(is_risky(risk(&Act::Type("".into()), Some(&f), "", Effect::None, NOTES)));
     }
 
     #[test]
@@ -375,8 +566,8 @@ mod tests {
         assert_eq!(key("return", Some(&f), "", NOTES), Risk::Plain);
         assert_eq!(key("tab", None, "", NOTES), Risk::Plain);
         assert_eq!(key("cmd+c", None, "", MAIL), Risk::Plain);
-        // the vendor prefix ends with a dot, so a longer name that only starts the same does not match
-        assert_eq!(key("enter", Some(&f), "", "net.whatsappx"), Risk::Plain);
+        // the vendor prefix ends with a dot, so a longer name that only starts the same is not a send app
+        assert!(is_unsure(key("enter", Some(&f), "", "net.whatsappx")));
         // Return presses the default button of a dialog
         assert!(is_risky(key("enter", Some(&f), DELETE_DIALOG, NOTES)));
         assert_eq!(key("enter", Some(&f), "Saved.", NOTES), Risk::Plain);
@@ -394,7 +585,7 @@ mod tests {
         assert!(is_unsure(ty("hi\n", None, NOTES)));
         assert_eq!(ty("hi\n", Some(&f), NOTES), Risk::Plain);
         assert_eq!(ty("hi", Some(&f), MAIL), Risk::Plain);
-        assert_eq!(ty("hi", None, NOTES), Risk::Plain);
+        assert!(is_unsure(ty("hi", None, NOTES)));
     }
 
     #[test]
