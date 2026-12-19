@@ -250,7 +250,8 @@ export function BrowserPanel({ suggested, goto, agentGo, visible = true, chat }:
       } else if (d.kind === "page") {
         const u = str(d.url, 2000), url = u.startsWith(tb.origin + "/") ? tb.target + u.slice(tb.origin.length) : tb.url
         const down = typeof d.down === "string" && CAUSES[d.down] ? d.down : ""
-        change(tb.id, () => ({ url, input: url, at: u.startsWith(tb.origin + "/") ? u : "", title: down ? t("Dev server not answering") : str(d.title, 200), down }))
+        const typing = document.activeElement?.id === "browser-url"   // an address half typed stays when the page has loaded
+        change(tb.id, (x) => ({ url, input: typing && x.input !== x.url ? x.input : url, at: u.startsWith(tb.origin + "/") ? u : "", title: down ? t("Dev server not answering") : str(d.title, 200), down }))
         waits.current["page:" + tb.id]?.({ url, title: str(d.title, 200) })
       } else if (d.kind === "open") {  // a pop-up or a link to a new window
         const u = str(d.url, 2000), r = localUrl(u.startsWith(tb.origin + "/") ? tb.target + u.slice(tb.origin.length) : u)

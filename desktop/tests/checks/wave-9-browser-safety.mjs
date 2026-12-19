@@ -26,10 +26,14 @@ export default (h) => [
     await __until(() => __q("#browser-frame"));
     const call = __calls.find((x) => x.cmd === "preview_proxy")?.args?.target, src = __q("#browser-frame").getAttribute("src");
     const shown = await __until(() => __q("#browser-url").value === "https://localhost:8443/page");
-    __set(__q("#browser-url"), "https://192.168.1.5:8443/"); await __sleep(20); __q("#browser-url").form.requestSubmit();
+    const box = __q("#browser-url"), frame = __q("#browser-frame"), origin = new URL(src).origin;
+    const loaded = () => window.dispatchEvent(new MessageEvent("message", { origin, source: frame.contentWindow, data: { practorumPreview: 1, kind: "page", url: origin + "/page", title: "Page" } }));
+    box.focus(); __set(box, "https://192.168.1.5:8443/"); await __sleep(20); loaded(); await __sleep(50);
+    const kept = box.value === "https://192.168.1.5:8443/";   // the page has loaded while the next address is typed
+    box.form.requestSubmit();
     const lan = await __until(() => __calls.filter((x) => x.cmd === "preview_proxy").length === 1 && window.__opened.includes("https://192.168.1.5:8443/"));
-    return { ok: call === "https://localhost:8443/page" && src.startsWith(__cfg.previewBase) && shown && lan,
-             detail: JSON.stringify({ call, src, shown, lan, cmds: __calls.map((x) => x.cmd).slice(-6) }) };` },
+    return { ok: call === "https://localhost:8443/page" && src.startsWith(__cfg.previewBase) && shown && kept && lan,
+             detail: JSON.stringify({ call, src, shown, kept, lan, cmds: __calls.map((x) => x.cmd).slice(-6) }) };` },
   { name: "after a page load the view's left shells are taken back at once, without showing the Terminal panel", cfg: {}, body: `
     sessionStorage.setItem("practorum.pty:/demo:1", "7"); window.__ptyAttach = { recent: "left\\r\\n", seq: 1 };
     ${h.runA}
