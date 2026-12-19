@@ -274,7 +274,7 @@ fn a_key_comes_out_as_the_one_that_was_named_or_not_at_all() {
     let french = layout([FRENCH, FRENCH_SHIFT, FRENCH, FRENCH_SHIFT]);
     let bulgarian = layout([BULGARIAN, BULGARIAN, US, &US.to_uppercase()]);
     let dvorak = layout(["aoeudi;qjk§x',.pfy123465]97[80=rg/cl~nh-ts\\wzbmv~~`", "", US, US]);
-    let key = |l: &Layout, k: &str| stroke(&parse_combo(k).unwrap(), Some(l)).map(|s| s.code);
+    let key = |l: &Layout, k: &str| stroke(&parse_combo(k).unwrap(), Some(l), Instant::now()).map(|s| s.code);
     for (l, k, code) in [(&us, "cmd+a", 0), (&french, "cmd+a", 12), (&french, "cmd+w", 6), (&french, "cmd+z", 13), (&french, "cmd+shift+z", 13),
                          (&bulgarian, "cmd+w", 13), (&bulgarian, "cmd+shift+z", 6), (&dvorak, "cmd+w", 13), (&dvorak, "cmd+s", 1)] {
         assert_eq!(key(l, k), Ok(code), "{k}");
@@ -285,14 +285,21 @@ fn a_key_comes_out_as_the_one_that_was_named_or_not_at_all() {
     for k in ["ctrl+a", "alt+a", "cmd+alt+a", "cmd+ctrl+a"] {
         assert!(matches!(key(&us, k), Err(Fail::Other(_))), "{k}");
     }
-    // changed after it was read: not sent
-    let sent = |k: &str, changed| stroke(&parse_combo(k).unwrap(), Some(&us)).unwrap().still(changed);
-    assert_eq!((sent("cmd+a", true), sent("cmd+a", false), sent("x", true)), (Err(Fail::LookAgain), Ok(()), Ok(())));
+    // changed after it was read, however long ago, or just now: not sent. `read`, `changed`: seconds ago
+    let now = Instant::now();
+    let ago = |s: u64| now - Duration::from_secs(s);
+    let sent = |k: &str, read, changed: Option<u64>| stroke(&parse_combo(k).unwrap(), Some(&us), ago(read)).unwrap().still(changed.map(ago));
+    assert_eq!(sent("cmd+a", 3, Some(2)), Err(Fail::LookAgain), "the checks before the key took long");
+    assert_eq!(sent("cmd+a", 0, Some(0)), Err(Fail::LookAgain), "the old one may have been read");
+    assert_eq!((sent("cmd+a", 0, Some(2)), sent("cmd+a", 3, None)), (Ok(()), Ok(())));
+    for k in ["cmd+left", "enter", "x", "shift+x"] {
+        assert_eq!((sent(k, 3, Some(2)), sent(k, 0, Some(0))), (Ok(()), Ok(())), "{k} goes by no layout");
+    }
     // not known: refused, and said so; a key with a name and one that brings its text need no layout
-    let blind = |k: &str| stroke(&parse_combo(k).unwrap(), None);
+    let blind = |k: &str| stroke(&parse_combo(k).unwrap(), None, now);
     assert!(matches!(blind("cmd+a"), Err(Fail::Other(w)) if w.contains("layout could not be read") && w.contains("nothing was done")));
     assert_eq!(blind("alt+left").unwrap().code, 123);
-    assert_eq!(blind("shift+x").unwrap(), Stroke { code: 0, flags: ax::SHIFT, text: Some(vec![88]) });
+    assert_eq!(blind("shift+x").unwrap(), Stroke { code: 0, flags: ax::SHIFT, text: Some(vec![88]), read: None });
     assert_eq!((key(&us, "x"), key(&bulgarian, "x"), key(&french, "é")), (Ok(7), Ok(7), Ok(19)));
 }
 
@@ -316,7 +323,7 @@ fn on_every_layout_a_command_key_is_the_named_one_or_refused() {
         let mut n = [0; 3];   // right, refused, wrong
         for (c, shift) in ('!'..='~').filter(|c| !c.is_ascii_uppercase()).flat_map(|c| [(c, false), (c, true)]) {
             let combo = Combo { cmd: true, ctrl: false, alt: false, shift, key: c.into() };
-            let i = match stroke(&combo, Some(l)) {
+            let i = match stroke(&combo, Some(l), Instant::now()) {
                 // what macOS makes of exactly this key with exactly these flags
                 Ok(s) => if ax::comes_out(source, s.code, s.flags).to_lowercase() == c.to_string() { 0 } else { 2 },
                 Err(_) => 1,

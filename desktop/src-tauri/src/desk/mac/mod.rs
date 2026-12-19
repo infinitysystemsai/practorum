@@ -125,24 +125,26 @@ struct Stroke {
     flags: u64,
     /// The characters it stands for; None leaves them to the keyboard layout.
     text: Option<Vec<u16>>,
+    /// From just before the layout was read that the key was chosen by; None: it goes by none.
+    read: Option<Instant>,
 }
 
 impl Stroke {
-    /// Directly before it is sent. `changed`: the layout did, a moment ago; the app that came to the front may have brought
+    /// Directly before it is sent. `changed`: when the layout last did; the app that came to the front may have brought
     /// another one.
-    fn still(&self, changed: bool) -> Result<(), Fail> {
-        let by_layout = self.text.is_none() && self.flags & ax::CMD != 0;
-        if by_layout && changed { Err(Fail::LookAgain) } else { Ok(()) }
+    fn still(&self, changed: Option<Instant>) -> Result<(), Fail> {
+        let old = self.read.zip(changed).is_some_and(|(read, changed)| changed >= read || ax::lately(changed));
+        if old { Err(Fail::LookAgain) } else { Ok(()) }
     }
 }
 
-/// `layout`: the one of now; None: not known. With Command the app goes by what the key gives in that state, so the key is the
+/// `layout`: the one of now; None: not known. `read`: from just before it was read. With Command the app goes by what the key gives in that state, so the key is the
 /// one that gives the named character there, or none.
-fn stroke(c: &Combo, layout: Option<&Layout>) -> Result<Stroke, Fail> {
+fn stroke(c: &Combo, layout: Option<&Layout>, read: Instant) -> Result<Stroke, Fail> {
     let mods = [(c.shift, ax::SHIFT), (c.ctrl, ax::CTRL), (c.alt, ax::ALT), (c.cmd, ax::CMD)];
     let flags = mods.iter().filter(|m| m.0).fold(0, |f, m| f | m.1);
     if let Some(code) = named_key(&c.key) {
-        return Ok(Stroke { code, flags, text: None });
+        return Ok(Stroke { code, flags, text: None, read: None });
     }
     if c.ctrl || c.alt {
         // an app may take ⌥A as "a" or as the "å" it types, and ⌃A as "a" or as a control character
@@ -151,18 +153,19 @@ fn stroke(c: &Combo, layout: Option<&Layout>) -> Result<Stroke, Fail> {
     if c.cmd {
         let l = layout.ok_or_else(|| Fail::Other("the keyboard layout could not be read, so nothing was done".into()))?;
         let code = l.key(&c.key, c.shift, true).ok_or_else(|| Fail::Other(format!("this keyboard has no key for {:?} with Command", c.key)))?;
-        return Ok(Stroke { code, flags, text: None });
+        return Ok(Stroke { code, flags, text: None, read: Some(read) });
     }
     // the text says what it is; the code is for an app that looks at the key too
     let code = layout.and_then(|l| l.key(&c.key, false, false).or_else(|| l.key(&c.key, false, true))).unwrap_or(0);
     let text = if c.shift { c.key.to_uppercase() } else { c.key.clone() };
-    Ok(Stroke { code, flags, text: Some(text.encode_utf16().collect()) })
+    Ok(Stroke { code, flags, text: Some(text.encode_utf16().collect()), read: None })
 }
 
 /// Waits for the main thread, so before the last checks of an act.
 fn stroke_now(c: &Combo) -> Result<Stroke, Fail> {
     const LAYOUT: Duration = Duration::from_secs(1);
-    stroke(c, named_key(&c.key).is_none().then(|| ax::layout(LAYOUT)).flatten().as_ref())
+    let read = Instant::now();
+    stroke(c, named_key(&c.key).is_none().then(|| ax::layout(LAYOUT)).flatten().as_ref(), read)
 }
 
 fn post(to: To, s: &Stroke) {
@@ -496,7 +499,7 @@ fn perform(o: &Open, act: &Act, way: &Way, keys: Option<&Stroke>, f: &Found, web
                 return Err(Fail::LookAgain);
             }
             o.may_post(to)?;
-            k.still(ax::layout_changed())?;
+            k.still(ax::layout_changed_at())?;
             post(to, k);
         }
         Way::Pages(area, by_page) => for _ in 0..pages {

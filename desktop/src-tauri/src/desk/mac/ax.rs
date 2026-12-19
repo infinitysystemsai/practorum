@@ -554,9 +554,17 @@ pub fn layout(limit: Duration) -> Option<Layout> {
 /// When macOS last said that the layout changed.
 static CHANGED: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// The layout changed within the last second: what was read may still be the old one.
+pub fn layout_changed_at() -> Option<Instant> {
+    *CHANGED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Within the last second: what was read of the layout since then may still be the old one.
+pub fn lately(changed: Instant) -> bool {
+    changed.elapsed() < Duration::from_secs(1)
+}
+
 pub fn layout_changed() -> bool {
-    CHANGED.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+    layout_changed_at().is_some_and(lately)
 }
 
 type Told = extern "C" fn(*const c_void, *const c_void, *const AnyObject, *const c_void, *const c_void);
