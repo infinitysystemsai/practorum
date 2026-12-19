@@ -37,7 +37,7 @@ from .tree import SessionTree
 from .wsl import MARK
 from .worker import run_worker, work_names, work_prefix, setup_worktree
 from .validator import (validate_feature, write_state, run_judge, run_check, run_user_tests, shell_syntax,
-                        run_issue_review, keep_screenshots)
+                        run_issue_review, keep_screenshots, fails_before, evidence_file)
 
 
 @dataclass
@@ -885,6 +885,19 @@ class Practorum:
                 with services.running(self.repo, res.worktree, evidence, note, self.sandbox) as env:
                     passed = validate_feature(feature, self._at(res.worktree), self.sandbox, env, evidence,
                                               root=res.worktree)
+                # only now, with the services stopped: the old code starts its own. The merge gate does not do this again
+                for c in feature.checks if passed else []:
+                    if c.kind != "tests_pass" or "fails_before" not in c.params:
+                        continue
+                    passed, c.detail = fails_before(
+                        self.repo, base, self._at(res.worktree), c, branch=f"{res.branch}-before",
+                        worktree=res.worktree.with_name(f"{res.worktree.name}-before"), lock=repo_lock, record=note,
+                        evidence=evidence, sandbox=self.sandbox, profile=self.worktree_profile, at=self._at)
+                    log = evidence_file(evidence, c, "-before")
+                    note({"event": "fails_before", "check": c.id, "ok": passed, "detail": c.detail, "log": str(log)})
+                    if not passed:
+                        c.status, c.log = "fail", str(log) if log.exists() else c.log
+                        break
                 if not passed:
                     return feature, False, _line("checks failed: " + "; ".join(
                         f"{c.id} ({c.detail})" for c in feature.checks if c.status == "fail"))

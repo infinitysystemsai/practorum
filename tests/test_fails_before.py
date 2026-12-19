@@ -185,5 +185,123 @@ class FailsBeforeTest(Case):
         self.assertEqual([ok for ok, _ in got], [False])
 
 
+class Fixer(FakeEngine):
+    """Plans one tests_pass check per brief line (with `fails_before` unless `plain`) and writes the files it is given:
+    `attempts` has one {path: text} per attempt, the last one for every attempt after it."""
+    def __init__(self, *attempts: dict, plain: bool = False, **kw):
+        super().__init__(**kw)
+        self.attempts, self.plain, self.told = attempts, plain, []
+
+    def plan(self, brief, cwd=None, sink=None):
+        c = super().plan(brief, cwd, sink)
+        for f in c.features:
+            test = {} if self.plain else {"fails_before": ["test_calc.py"]}
+            f.checks = [Check(id=f"{f.id}-test", kind="tests_pass", params={"command": f"{PY} test_calc.py", **test})]
+        return c
+
+    def execute(self, feature, cwd, sink=None, env=None):
+        self.told.append(feature.last_failure)
+        if feature.id != "fix":
+            return super().execute(feature, cwd, sink=sink)
+        for path, text in self.attempts[min(feature.attempts, len(self.attempts)) - 1].items():
+            (Path(cwd) / path).parent.mkdir(parents=True, exist_ok=True)
+            (Path(cwd) / path).write_text(text)
+        return "fixed it"
+
+
+GOOD, WEAK = {"calc.py": FIX, "test_calc.py": TEST}, {"calc.py": FIX, "test_calc.py": "import calc\n"}
+
+
+class RunTest(Case):
+    def go(self, engine, brief="fix :: add is wrong :: writefile x = x", **kw):
+        self.space = self.tmp / "space"
+        rep = Practorum(self.repo, engine, space_root=self.space, **kw).run(brief)
+        self.assertEqual(self.leftovers(), ([], ""))
+        self.assertEqual(list((self.space / "worktrees").glob("*")), [])
+        return rep
+
+    def proofs(self) -> list[dict]:
+        return [r for r in records(str(self.space)) if r.get("event") == "fails_before"]
+
+    def detail(self) -> str:
+        doc = json.loads(ContextSpace(self.space).get_document("features.json"))
+        return doc["features"][0]["checks"][0]["detail"]
+
+    def test_a_proven_fix_lands(self):
+        rep = self.go(Fixer(GOOD))
+        self.assertEqual(rep.status, "done", rep.reason)
+        self.assertEqual((self.repo / "calc.py").read_text(), FIX)
+        self.assertIn("failed on the old code", self.detail())
+        [r] = self.proofs()
+        self.assertEqual((r["feature"], r["check"], r["ok"]), ("fix", "fix-test", True))
+        self.assertIn("wrong sum", Path(r["log"]).read_text())
+
+    def test_a_test_that_never_failed_fails_the_attempt_and_the_next_one_is_told(self):
+        eng = Fixer(WEAK, GOOD)
+        rep = self.go(eng)
+        self.assertEqual(rep.status, "done", rep.reason)
+        self.assertEqual([r["ok"] for r in self.proofs()], [False, True])
+        self.assertIn("the test also passes without the change", eng.told[1])
+
+    def test_a_test_that_never_failed_does_not_land(self):
+        rep = self.go(Fixer(WEAK), max_attempts=1)
+        self.assertEqual(rep.status, "failed")
+        self.assertIn("the test also passes without the change", rep.reason)
+        self.assertEqual((self.repo / "calc.py").read_text(), BUG)
+        saved = json.loads(ContextSpace(self.space).get_document("features.json"))["features"][0]["checks"][0]
+        self.assertEqual(saved["status"], "fail")
+        self.assertTrue(saved["log"].endswith("fix-test-before.log"), "Output shows the run on the old code")
+
+    def test_the_old_code_runs_only_after_the_normal_checks_passed(self):
+        rep = self.go(Fixer({"test_calc.py": TEST}), max_attempts=1)
+        self.assertEqual(rep.status, "failed")
+        self.assertIn("wrong sum", rep.reason)
+        self.assertEqual(self.proofs(), [])
+
+    def test_the_merge_gate_does_not_run_it_again(self):
+        # `other` lands first, so the gate runs the fix's own checks again on the merged result
+        eng = Fixer(GOOD)
+        plan = eng.plan
+
+        def with_other(*a, **kw):
+            c = plan(*a, **kw)
+            c.features[0].checks = [Check(id="o", kind="file_contains", params={"path": "o.txt", "needle": "o"})]
+            return c
+        eng.plan = with_other
+        rep = self.go(eng, "other :: o :: writefile o.txt = o\nfix :: add is wrong :: writefile x = x")
+        self.assertEqual(rep.status, "done", rep.reason)
+        self.assertTrue(list((self.space / "evidence").glob("fix-a1-gate/fix-test.log")), "the gate ran the check")
+        self.assertEqual(len(self.proofs()), 1)
+
+    def test_a_plan_without_it_behaves_as_before(self):
+        rep = self.go(Fixer(WEAK, plain=True))
+        self.assertEqual(rep.status, "done", rep.reason)
+        self.assertEqual((self.proofs(), self.detail()), ([], "ok"))
+        self.assertEqual(list((self.space / "evidence").rglob("*before*")), [])
+
+    def test_a_working_folder_is_where_the_paths_start(self):
+        (self.repo / "app").mkdir()
+        (self.repo / "app" / "calc.py").write_text(BUG)
+        gitutil.commit_all(self.repo, "an app folder")
+        rep = self.go(Fixer(GOOD), workdir="app")
+        self.assertEqual(rep.status, "done", rep.reason)
+        self.assertEqual([r["ok"] for r in self.proofs()], [True])
+        self.assertEqual((self.repo / "app" / "calc.py").read_text(), FIX)
+
+    def test_the_old_code_has_services_of_its_own(self):
+        from practorum import services
+        # the service serves its own checkout, so a test that asks it must see the old code there
+        services.services_file(self.repo).parent.mkdir(parents=True, exist_ok=True)
+        services.services_file(self.repo).write_text(json.dumps({"services": [
+            {"name": "web", "start": f"{PY} -m http.server $PORT --bind 127.0.0.1", "health": "http://127.0.0.1:$PORT/"}]}))
+        ask = ("import os, urllib.request\n"
+               "url = 'http://127.0.0.1:' + os.environ['PRACTORUM_PORT_WEB'] + '/calc.py'\n"
+               "assert b'a + b' in urllib.request.urlopen(url).read(), 'the service has the old code'\n")
+        rep = self.go(Fixer({"calc.py": FIX, "test_calc.py": ask}), max_attempts=1)
+        self.assertEqual(rep.status, "done", rep.reason)
+        [r] = self.proofs()
+        self.assertIn("the service has the old code", Path(r["log"]).read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

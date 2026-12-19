@@ -114,8 +114,7 @@ def fails_before(repo: Path, base: str, checkout: Path, c: Check, *, worktree: P
     """
     from . import gitutil, services   # here: the worker imports this module
     from .worker import setup_worktree
-    files, log = c.params["fails_before"], evidence_file(evidence, c)
-    log = log.with_name(f"{log.stem}-before.log")
+    files, log = c.params["fails_before"], evidence_file(evidence, c, "-before")
     why = test_files_error(files)
     if why:
         return False, f"fails_before: {why}"
@@ -181,9 +180,9 @@ def shell_syntax(command: str) -> str | None:
     return None
 
 
-def evidence_file(folder: Path, c: Check) -> Path:
-    """Where a check's output is kept inside an evidence folder."""
-    return Path(folder) / f"{re.sub(r'[^A-Za-z0-9._-]+', '-', c.id).strip('.-') or 'check'}.log"
+def evidence_file(folder: Path, c: Check, suffix: str = "") -> Path:
+    """Where a check's output is kept inside an evidence folder (`suffix` "-before": its output on the old code)."""
+    return Path(folder) / f"{re.sub(r'[^A-Za-z0-9._-]+', '-', c.id).strip('.-') or 'check'}{suffix}.log"
 
 
 def run_check(checkout: str | Path, c: Check, sandbox: bool = False, env: dict | None = None,
