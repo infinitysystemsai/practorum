@@ -33,6 +33,7 @@ The `claude` and `codex` CLIs are separate programs the user installs; Practorum
 | `khroma` | MIT (reported as `MIT*`, license text found in the package) | Compatible |
 | `webpki-root-certs` | CDLA-Permissive-2.0 | Compatible: permissive data license |
 | `r-efi` | MIT OR Apache-2.0 OR LGPL-2.1-or-later | Compatible (MIT option) |
+| Freefall 0.3.0 (word lists ported into `desk/risk.rs`, not a dependency) | MIT | Compatible: the notice is in `THIRD-PARTY-NOTICES.txt` |
 | `axe-core` (dev only) | MPL-2.0 | Not shipped |
 
 ## Verdict

@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 mod chat_tools;
 mod computer;
 mod connectors;
+mod desk;
 mod diagnostics;
 mod files;
 mod inbox;

@@ -54,6 +54,23 @@ the address next to it; Practorum ships them unmodified.
 - KaTeX fonts: Copyright (c) 2009-2010 Design Science, Inc., Copyright (c) 2014-2018 Khan Academy, with Reserved Font Name
   KaTeX. SIL Open Font License 1.1 (https://openfontlicense.org), the same text as the Geist fonts' below.
 - The Rust standard library: MIT OR Apache-2.0 (https://github.com/rust-lang/rust).
+- Freefall 0.3.0: the risk word lists of background mode (desktop/src-tauri/src/desk/risk.rs) are ported from it, under the
+  MIT licence below.
+
+Freefall: MIT License. Copyright (c) 2026 Freefall contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy,
+modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ${list.map((p) => `${p.name} ${p.version} · ${p.licence} · ${p.source}`).join("\n")}
 
