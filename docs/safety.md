@@ -221,7 +221,16 @@ The guards:
   does not count.
 - **USD budget.** `--budget-usd` (Settings → General) caps a run's cost, summed from the usage records (resume counts
   what the run folder already cost). Over it, the run stops like the step budget. The run header shows "of $cap".
-  Codex reports no cost, so the cap cannot stop a Codex run.
+  Codex reports its tokens but no cost, so the engine estimates it: the tokens times the API prices in
+  `practorum/prices.json`, which names the page and the day they were read. The usage record then has
+  `"cost_estimated": true`, and the stop says "estimated at API prices". On a ChatGPT plan you pay no price per token:
+  there the figure says how much a run used, not what it cost you. What the estimate cannot do:
+  - A build reports its tokens when its turn ends, so a run can pass the cap before it stops. A build that fails or is
+    stopped reports none, and neither do the subagents and the approval reviewer Codex starts itself.
+  - It uses the standard rates: a faster service tier of your own Codex settings costs more, and so does a request over
+    272,000 input tokens, which needs a raised context window.
+  - A model that is not in the table, a model source of your own and a model provider of your own Codex settings get no
+    estimate, never a guess. A run with a cap then warns once: "no price for …: the dollar limit cannot stop this run".
 - **Evidence.** Each command check keeps its full output (the last 256 KB) in `<run>/evidence/<feature>-a<attempt>/`,
   the merge gate's in `…-gate/`, the whole-repo checks' in `check-<stage>/`; the run view opens it with Output.
   A tester that has a headless browser in the repo (for example Playwright) may save screenshots; they are kept there
