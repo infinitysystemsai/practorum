@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from .chat import _keep_images
-from .engine.cli_agent import _MSG, _OUT, _claude_events, _cut
+from .engine.cli_agent import MAC, _MSG, _OUT, _claude_events, _cut, unseen
 
 ROOTS = {"claude-code": ".claude/projects", "codex": ".codex/sessions"}
 PATTERNS = {"claude-code": "*/*.jsonl", "codex": "*/*/*/rollout-*.jsonl"}
@@ -90,6 +90,7 @@ def _claude_info(o: dict, info: dict) -> None:
 
 def _claude_records(path: Path) -> tuple[dict, list[dict]]:
     info, recs, at, open_ = {"session_id": path.stem, "cwd": ""}, [], "", False
+    mac_calls: set[str] = set()
     for o in _lines(path):
         _claude_info(o, info)
         if o.get("isSidechain"):
@@ -101,7 +102,7 @@ def _claude_records(path: Path) -> tuple[dict, list[dict]]:
             recs += [{"event": "turn_start", **_ts(o)}, {"event": "user", "text": prompt, **_ts(o)}]
             open_, at = True, ""
         elif open_ and o.get("type") in ("assistant", "user"):
-            recs += [{**_ts(o), **e} for e in _claude_events(o) if e.get("event") in _KEEP]
+            recs += [{**_ts(o), **unseen(e, mac_calls)} for e in _claude_events(o) if e.get("event") in _KEEP]
             if o.get("type") == "assistant" and isinstance(o.get("uuid"), str):
                 at = o["uuid"]   # where a rewind to the next message resumes, as a live turn records it
     if open_:
@@ -137,6 +138,9 @@ def _codex_tool(p: dict) -> dict:
     if cmd:
         detail = " ".join(cmd) if isinstance(cmd, list) else str(cmd)
     shown = {"shell": "Shell", "exec_command": "Shell", "local_shell": "Shell", "apply_patch": "Edit"}.get(name, name)
+    # a tool of the computer-use server, also when Codex calls it from a script
+    if MAC in f"{p.get('namespace')} {name}" or (name == "exec" and f"mcp__{MAC}__" in detail):
+        shown = f"mcp__{MAC}__{name.rpartition('__')[2]}"
     return {"event": "tool_call", "id": str(p.get("call_id") or ""), "name": shown, "status": "running",
             "detail": _cut(" ".join(detail.split()), 300)}
 
@@ -171,6 +175,7 @@ def _codex_info(o: dict, p: dict, info: dict) -> None:
 
 def _codex_records(path: Path) -> tuple[dict, list[dict]]:
     info, recs, open_ = {"session_id": "", "cwd": ""}, [], False
+    mac_calls: set[str] = set()
     for o, p in _codex_items(path):
         _codex_info(o, p, info)
         if o.get("type") not in ("response_item", None) and o.get("type") != p.get("type"):
@@ -188,9 +193,9 @@ def _codex_records(path: Path) -> tuple[dict, list[dict]]:
             if text:
                 recs.append({"event": "agent_message", "text": _cut(text, _MSG), **_ts(o)})
         elif p.get("type") in ("function_call", "custom_tool_call"):
-            recs.append({**_ts(o), **_codex_tool(p)})
+            recs.append({**_ts(o), **unseen(_codex_tool(p), mac_calls)})
         elif p.get("type") in ("function_call_output", "custom_tool_call_output"):
-            recs.append({**_ts(o), **_codex_output(p)})
+            recs.append({**_ts(o), **unseen(_codex_output(p), mac_calls)})
     if open_:
         recs.append({"event": "turn_done"})
     if not info["session_id"] and (m := _UUID.search(path.stem)):

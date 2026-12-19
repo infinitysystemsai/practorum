@@ -698,6 +698,25 @@ fn stop_is_at_once_also_when_the_driver_hangs() {
 }
 
 #[test]
+fn an_end_that_comes_during_an_act_keeps_what_the_act_did() {
+    for (front, outcome, did) in [(false, Outcome::Done, "Done."), (false, Outcome::NotKnown, "It is not known"), (true, Outcome::Done, "Done.")] {
+        for stop in [true, false] {
+            let r = rig();
+            if front { mouse(&r) } else { _ = r.look("a", "Notes") }
+            let desk = r.desk.clone();
+            r.d.on("act", move |_| if stop { desk.stop(Some("a")) } else { desk.reset(Some("a")) });
+            r.d.push_result(Ok(outcome.clone()));
+            let t = r.done("a", "press", press("1-1"));
+            assert_eq!(r.d.acts().len(), 1);
+            assert!(t.text.starts_with(did) && !t.text.contains("othing was done"), "{}", t.text);
+            assert!(t.text.contains(if stop { "pressed Stop" } else { "settings of computer use changed" }), "{}", t.text);
+            // an error would make the agent do it again
+            assert_eq!((t.stop, t.ok), (stop, !stop));
+        }
+    }
+}
+
+#[test]
 fn stop_while_the_target_is_read_means_no_act() {
     let r = rig();
     r.look("a", "Notes");

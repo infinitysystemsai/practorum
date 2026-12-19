@@ -170,7 +170,7 @@ each request, asks you, acts and answers. macOS only for now.
 - **A never list that wins over it**: terminals, System Settings, Keychain Access, Passwords and other password managers,
   Script Editor, Automator, Shortcuts, the Installer, the windows in which macOS asks you something, and Practorum itself.
 - **The first use of each app asks you**, also for a look. A yes counts until you press Stop, change the settings or quit
-  Practorum, and only until that app quits.
+  Practorum, and only until that app quits. If the agent has your mouse, moving it ends every yes of that chat too.
 - **Risky acts ask every time**: what sends, deletes or pays, and text for a password field. The app judges this by the
   control, its window, an open dialog and the app, and by what the agent says; the agent can only make an act more risky. An
   act it cannot judge, such as a click on a control without a name, asks too, and you may allow those for an app at once. A
@@ -183,7 +183,11 @@ each request, asks you, acts and answers. macOS only for now.
   agent's work in other apps for the turn.
 - **Keys are a short list**: plain keys and Shift+key, cmd+c/v/x/z/shift+z/a/s/f/w/t/n/l/r, and the arrows with
   cmd/alt/shift. Function keys and all other shortcuts are refused.
-- **Acts and questions are noted in the chat**, with the answer; looks and refused requests are not. A secret text is left out.
+- **What the chat keeps**: each act (the control, and the text it wrote), each question with your answer, and one row per
+  call with the app's own short answer. Not kept: pictures, the names and texts a look showed, and a text that is secret or
+  went to an unknown place. What the agent itself writes in the chat about an app stays there.
+- **What others keep**: pictures and texts of the apps go to the AI provider of the chat. The agent's CLI also keeps its own
+  session files (`~/.claude/projects`, `~/.codex/sessions`), which hold what the agent saw and all it typed, secrets too.
 - **Stop**: the Stop button in the bar under the chat header (this chat), or ⌘. anywhere in Practorum (every chat). The
   agent does nothing more in other apps in that turn, every yes is gone and the switch is off.
 - **macOS permissions**: Practorum needs Accessibility (to read and use controls) and Screen Recording (for pictures). It
@@ -192,7 +196,10 @@ each request, asks you, acts and answers. macOS only for now.
 What stays open:
 - An agent that runs without a sandbox runs as you. It can write the app's saved copy of the switch and the list
   (`~/.practorum/desk-confirmed.json`): that counts only after Practorum is started again, and the first use of each app
-  still asks you. It can also file requests in the folder of another chat that has computer use on and a turn running.
+  still asks you. It can also file a request in the folder of another chat that has computer use on and a turn running: such
+  a request uses the yes you gave in that other chat, so for an app you allowed there you are not asked again (a risky act
+  still asks). Without a sandbox run: Claude Code chats at every level (below Full access its CLI asks you first or judges
+  the command itself) and Codex chats at Full access. Codex chats at the other levels have Codex's sandbox.
 - Text in an app can try to give the agent orders. It is marked as data, but only the guards above hold for sure.
 - The live tests ran in the background against a test app, Chrome and an Electron app. The mode with the real mouse was
   not run yet.
