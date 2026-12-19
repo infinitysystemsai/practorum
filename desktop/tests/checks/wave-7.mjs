@@ -40,6 +40,8 @@ const openLesson = (id) => `__q("#help-menu").click(); await __until(() => __q("
 // 30 days of cost: nothing, then $2 on day 28 and $0.5 the last day
 const COST_DAYS = Array.from({ length: 30 }, (_, i) => ({ day: "2026-11-" + String(i + 1).padStart(2, "0"), costUsd: i === 27 ? 2 : i === 29 ? 0.5 : 0 }));
 
+const NO_RESULTS = { perMerged: { count: 0, costUsd: null }, estimated: false, unpriced: 0, merged: 0, firstTime: 0, started: 0, redone: 0, ended: 0, alone: 0 };
+
 export default (h) => [
   { name: "the runtime gate lists the oldest claude and codex versions the engine works with", cfg: { runtimeBadChecks: 1 }, body: `
     const mins = (__q("#runtime-mins") || {}).textContent || "";
@@ -161,6 +163,23 @@ export default (h) => [
     const a = pr ? pr.textContent : "", b = (__q("#stat-per-feature") || {}).textContent || "";
     return { ok: a.includes("Cost per merged pull request") && a.includes("$1.50") && a.includes("2 merged of 5 opened") && a.includes("1 not checked")
                && b.includes("$0.25") && b.includes("8 features"), detail: JSON.stringify({ a, b }) };` },
+  { name: "Stats shows the results of the last 30 days beside the 30 days before, and says when a cost is estimated", cfg: { stats: h.STATS }, body: `
+    __q('.mtab[data-mode="stats"]').click(); await __until(() => __q("#stats-results"));
+    const got = ["cost", "first", "redo", "alone"].map((k) => { const x = __q("#result-" + k); return x ? x.querySelector(".stat-value").textContent + " | " + x.querySelector(".stat-note").textContent : "missing"; });
+    return { ok: got.join(" / ") === "$1.25 | estimated · 6 merged · $2.10 before / 75% | 6 of 8 merged · 50% before / 33% | 3 of 9 started · 50% before / 71% | 5 of 7 runs · 40% before", detail: JSON.stringify(got) };` },
+  { name: "Stats results without any run show dashes, never 0% or NaN; an older core's stats show no results", cfg: { stats: { ...h.STATS, results: { now: NO_RESULTS, before: NO_RESULTS } } }, body: `
+    __q('.mtab[data-mode="stats"]').click(); await __until(() => __q("#stats-results"));
+    const got = [...document.querySelectorAll("#stats-results .stat")].map((x) => x.querySelector(".stat-value").textContent + x.querySelector(".stat-note").textContent);
+    cfg.stats = { ...cfg.stats, results: undefined }; __q("#stats-refresh").click(); const gone = await __until(() => !__q("#stats-results")), page = !!__q("#stat-runs");
+    return { ok: got.length === 4 && got.every((x) => x.startsWith("—") && x.endsWith("— before") && !/%|NaN|\\$/.test(x)) && gone && page, detail: JSON.stringify({ got, gone, page }) };` },
+  ...["light", "dark"].map((theme) => ({ name: "each Stats result says how it is counted on keyboard focus, and how many runs had no cost, " + theme, cfg: { stats: h.STATS, settings: { theme } }, body: `
+    __q('.mtab[data-mode="stats"]').click(); await __until(() => __q("#stats-results"));
+    const tips = {}; document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));   // focus shows a tooltip for the keyboard only
+    for (const k of ["first", "redo", "alone", "cost"]) { const b = __q("#result-" + k + " .stat-help"); b.focus(); await __until(() => b.hasAttribute("data-popup-open"));
+      const tip = await __until(() => [...document.querySelectorAll('[data-slot="tooltip-content"]')].find((x) => x.hasAttribute("data-open"))); await __sleep(200);
+      tips[k] = { shown: tip ? tip.textContent : "", label: b.getAttribute("aria-label") }; }
+    return { ok: Object.values(tips).every((x) => x.shown.length > 30 && x.label.endsWith(x.shown)) && tips.cost.shown.includes("2 runs without any cost are left out") && tips.cost.shown.includes("Estimated")
+               && tips.first.shown.includes("first attempt") && tips.redo.shown.includes("merge conflict") && tips.alone.shown.includes("Approving the plan"), detail: JSON.stringify(tips) };` })),
   { name: "choosing the data role puts the data connectors first in Add a connector and is kept after reload", cfg: { setup: h.SETUP }, body: `
     ${noConnectors}
     __q('.mtab[data-mode="inbox"]').click(); await __until(() => __q("#setup-checklist .setup-item")); __q("#setup-recheck").click();
