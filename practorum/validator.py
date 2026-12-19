@@ -10,11 +10,12 @@ import json
 import os
 import re
 import shlex
+import shutil
 from pathlib import Path
 
 from . import procs, runsecrets
 from . import sandbox as sandboxing
-from .contract import Feature, Check
+from .contract import Feature, Check, test_files_error
 from .space import ContextSpace
 
 TESTS_TIMEOUT = 900.0   # seconds one tests_pass command may run
@@ -62,25 +63,92 @@ def save_evidence(log: Path, head: str, out, err="") -> None:
     log.write_text(runsecrets.mask(body))   # a check that printed a run secret
 
 
-def _check_tests_pass(checkout: Path, c: Check, sandbox: bool = False, env: dict | None = None,
-                      log: Path | None = None, root: Path | None = None) -> tuple[bool, str]:
+def _run_command(checkout: Path, c: Check, sandbox: bool, env: dict | None, log: Path | None, root: Path | None,
+                 launcher: tuple = ()) -> tuple[int | None, str, str]:
+    """Run a check's command and keep its output in `log`: (exit code or None on timeout, stdout, stderr)."""
     # No shell: the command may be model-generated later, so never let it reach
     # a shell. shlex.split handles the ordinary "prog arg arg" test commands.
-    argv = shlex.split(c.params["command"])
+    argv = [*launcher, *shlex.split(c.params["command"])]
     if sandbox:   # it may write only in the worktree (`root`, else the checkout), temp folders and caches
         argv = sandboxing.wrap(argv, [root or checkout])
     head = f"$ {c.params['command']}\n(in {checkout})"
     # its own process group: a timeout ends the test runner's children too
     code, out, err = procs.run(argv, TESTS_TIMEOUT, cwd=checkout, env={**os.environ, **env} if env else None)
-    if code is None:
-        if log:
-            save_evidence(log, head + f"\ntimed out after {TESTS_TIMEOUT:.0f}s", out, err)
-        return False, f"timed out after {TESTS_TIMEOUT:.0f}s"
-    ok = code == 0
     if log:
-        save_evidence(log, head + f"\nexit {code}", out, err)
+        save_evidence(log, head + (f"\ntimed out after {TESTS_TIMEOUT:.0f}s" if code is None else f"\nexit {code}"), out, err)
+    return code, out, err
+
+
+def _why(code: int | None, out: str, err: str) -> str:
     # masked before it is cut: a cut through a run secret would leave a part no mask finds
-    return ok, ("ok" if ok else f"exit {code}: {runsecrets.mask(err or out)[-120:]}")
+    return f"timed out after {TESTS_TIMEOUT:.0f}s" if code is None else f"exit {code}: {runsecrets.mask(err or out)[-120:]}"
+
+
+def _check_tests_pass(checkout: Path, c: Check, sandbox: bool = False, env: dict | None = None,
+                      log: Path | None = None, root: Path | None = None) -> tuple[bool, str]:
+    code, out, err = _run_command(checkout, c, sandbox, env, log, root)
+    return (True, "ok") if code == 0 else (False, _why(code, out, err))
+
+
+def _no_link(root: Path, path: str) -> Path:
+    """`path` under `root`; ValueError when it, or a folder on the way to it, is a link."""
+    p = root
+    for part in Path(path).parts:
+        p = p / part
+        if p.is_symlink():
+            raise ValueError(f"{path} goes through a link")
+    return p
+
+
+# not found, not executable, or killed from outside (a Stop, no memory left; bwrap adds 128): the test said nothing
+_NOT_RUN = (None, 126, 127, -9, 137)
+
+
+def fails_before(repo: Path, base: str, checkout: Path, c: Check, *, worktree: Path, branch: str, lock, record,
+                 evidence: Path, sandbox: bool = False, profile: str = "", at=Path) -> tuple[bool, str]:
+    """Does the passed check `c` fail on the code before the change, with only its `fails_before` files copied in?
+
+    The old code (`base`) gets a checkout of its own at `worktree`, set up as a build's is and with services of its
+    own, and is removed again whatever happens. `at(worktree)` is the folder in it the command runs in, as `checkout`
+    is in the build; `lock` guards the repo's list of worktrees. An old code that cannot run the command proves nothing.
+    """
+    from . import gitutil, services   # here: the worker imports this module
+    from .worker import setup_worktree
+    files, log = c.params["fails_before"], evidence_file(evidence, c)
+    log = log.with_name(f"{log.stem}-before.log")
+    why = test_files_error(files)
+    if why:
+        return False, f"fails_before: {why}"
+    try:
+        for f in files:
+            if not _no_link(checkout, f).is_file():
+                return False, f"fails_before: the build has no file {f}"
+    except (OSError, ValueError) as e:
+        return False, f"fails_before: {e}"
+    try:
+        with lock:
+            gitutil.discard_work(repo, worktree, branch)   # leftovers of a killed run under the same name
+            gitutil.worktree_add(repo, worktree, branch, base)
+        setup_worktree(repo, worktree, record, sandbox=sandbox, profile=profile)
+        old = at(worktree)
+        for f in files:
+            to = _no_link(old, f)
+            to.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(_no_link(checkout, f), to)   # not copy(): a folder of that name would take the file inside it
+            shutil.copymode(checkout / f, to)
+        with services.running(repo, worktree, evidence / "before", record, sandbox) as env:
+            # through env(1): the sandbox tools answer a program that is not there with codes of their own (71, 1), env with 127
+            code, out, err = _run_command(old, c, sandbox, env, log, worktree, ("/usr/bin/env", "--") if sandbox else ())
+    except (OSError, ValueError, RuntimeError) as e:
+        return False, f"could not run it on the old code: {e}"
+    finally:
+        with lock:
+            gitutil.discard_work(repo, worktree, branch)
+    if code == 0:
+        return False, "the test also passes without the change"
+    if code in _NOT_RUN:
+        return False, f"could not run it on the old code: {_why(code, out, err)}"
+    return True, f"ok, and it failed on the old code (exit {code})"
 
 
 _CHECKERS = {
