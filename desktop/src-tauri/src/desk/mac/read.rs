@@ -1,5 +1,5 @@
 // Reading one app: its windows, the controls in them, what is at a point, and what its dialogs say. The risk of an act is
-// judged on this, so what was not read whole is an error here and never looks like "nothing there". Going up from what is
+// judged on this, so what was not read is an error or a mark (`partial`) and never looks like "nothing there". Going up from what is
 // at a point to what takes a press is ported from Executor.swift of Freefall 0.3.0, MIT, Copyright (c) 2026 Freefall
 // contributors; the licence text is in THIRD-PARTY-NOTICES.
 
@@ -30,6 +30,13 @@ impl Open<'_> {
     pub fn focus(&self) -> Option<Ax> {
         self.ax.el("AXFocusedUIElement")
     }
+    /// The focus an act depends on: not readable is not "no focus".
+    pub fn sure_focus(&self, clock: &Clock) -> Result<Option<Ax>, Fail> {
+        let odd = ax::odd();
+        let el = self.focus();
+        clock.check()?;
+        if odd == ax::odd() { Ok(el) } else { Err(Fail::LookAgain) }
+    }
     pub fn clock(&self, limit: Duration) -> Clock<'_> {
         Clock { o: self, until: Instant::now() + limit, missed: ax::missed() }
     }
@@ -51,18 +58,18 @@ impl Clock<'_> {
     pub fn left(&self) -> Duration {
         self.until.saturating_duration_since(Instant::now())
     }
-    fn whole(&self) -> bool {
-        !self.left().is_zero() && self.missed == ax::missed()
+    fn answered(&self) -> bool {
+        self.missed == ax::missed()
     }
     /// Everything up to now was read, in time.
     pub fn check(&self) -> Result<(), Fail> {
         self.o.stopped()?;
-        if self.whole() {
-            Ok(())
+        if !self.answered() {
+            Err(self.o.no_answer())
         } else if self.left().is_zero() {
             Err(Fail::Other(format!("{} answers too slowly", self.o.app.name)))
         } else {
-            Err(self.o.no_answer())
+            Ok(())
         }
     }
 }
@@ -131,6 +138,7 @@ pub fn is_holder(role: &str) -> bool {
 }
 
 /// What one element says about itself. The text of a secure field is never read.
+#[derive(Clone)]
 pub struct Facts {
     pub role: String,
     sub: String,
@@ -141,6 +149,8 @@ pub struct Facts {
     pub value: String,
     state: [Option<bool>; 2],
     kids: Vec<Ax>,
+    /// It gave an odd answer for one of these, so that one is empty here.
+    odd: bool,
 }
 
 impl Facts {
@@ -151,6 +161,10 @@ impl Facts {
     }
     fn is_text(&self) -> bool {
         is_text(&self.control(String::new(), [0.0; 4]))
+    }
+    /// A group without a name shows nothing itself; it comes and goes with the focus and the pointer.
+    fn says(&self) -> bool {
+        !self.odd && !(matches!(self.role.as_str(), "AXGroup" | "AXUnknown") && self.name.is_empty())
     }
     /// One line that changes when what the element shows changes.
     fn line(&self, origin: Frame) -> String {
@@ -169,6 +183,7 @@ fn is_dialog(role: &str, sub: &str) -> bool {
 }
 
 pub fn facts(el: &Ax) -> Result<Facts, i32> {
+    let odd = ax::odd();
     let mut a = el.many(&["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXIdentifier", "AXPosition",
                           "AXSize", "AXEnabled", "AXSelected", "AXTitleUIElement", "AXChildren"])?.into_iter();
     let mut text = || a.next().and_then(ax::text_of).unwrap_or_default();
@@ -182,14 +197,14 @@ pub fn facts(el: &Ax) -> Result<Facts, i32> {
     let label = label.map(|l| label_text(&l)).unwrap_or_default();
     let name = name_of(&title, &description, &label, &role, &value, &placeholder, &identifier);
     let press = el.actions().iter().any(|a| a == "AXPress");
-    Ok(Facts { role, sub, name, secure, press, frame, value, state, kids })
+    Ok(Facts { role, sub, name, secure, press, frame, value, state, kids, odd: odd != ax::odd() })
 }
 
-/// The facts of one element an act depends on.
+/// The facts of one element an act depends on: all of them or an error.
 pub fn sure_facts(el: &Ax, clock: &Clock) -> Result<Facts, Fail> {
     let f = facts(el);
     clock.check()?;
-    f.map_err(|_| Fail::LookAgain)
+    f.ok().filter(|f| !f.odd).ok_or(Fail::LookAgain)
 }
 
 // Only for an element known not to be secure.
@@ -203,6 +218,7 @@ fn label_text(el: &Ax) -> String {
     if el.text("AXRole").as_deref() == Some("AXStaticText") { shown_value(el) } else { el.text("AXTitle").unwrap_or_default() }
 }
 
+#[derive(Clone)]
 pub struct Node {
     pub el: Ax,
     pub facts: Facts,
@@ -214,17 +230,28 @@ pub struct Node {
     in_field: bool,
 }
 
-/// The elements under `root`, level by level; true when some are missing.
-pub fn tree(root: &Ax, max: usize, clock: &Clock) -> Result<(Vec<Node>, bool), Fail> {
+pub struct Tree {
+    nodes: Vec<Node>,
+    /// Elements that were gone, or said so, when they were asked, with their parent's place.
+    unread: Vec<(Ax, usize)>,
+    /// Too large, or too slow for the time there was.
+    partial: bool,
+}
+
+/// The elements under `root`, level by level, until only `keep` of the time is left.
+fn tree(root: &Ax, max: usize, keep: Duration, clock: &Clock) -> Result<Tree, Fail> {
     let mut queue = VecDeque::from([(root.clone(), 0, false, false)]);
-    let mut out: Vec<Node> = vec![];
+    let mut t = Tree { nodes: vec![], unread: vec![], partial: false };
     while let Some((el, up, web, in_field)) = queue.pop_front() {
         clock.o.stopped()?;
-        if out.len() >= max || clock.left().is_zero() {
-            return Ok((out, true));
+        if t.nodes.len() >= max || clock.left() <= keep {
+            t.partial = true;
+            break;
         }
-        // gone since its parent was read; no answer at all is counted by the clock
-        let Ok(mut f) = facts(&el) else { continue };
+        let Ok(mut f) = facts(&el) else {
+            t.unread.push((el, up));
+            continue;
+        };
         let mut kids = std::mem::take(&mut f.kids);
         if matches!(f.role.as_str(), "AXTable" | "AXOutline" | "AXList") {
             let rows = el.els("AXVisibleRows");   // a long list has thousands of rows nobody sees
@@ -232,19 +259,61 @@ pub fn tree(root: &Ax, max: usize, clock: &Clock) -> Result<(Vec<Node>, bool), F
                 kids = rows;
             }
         }
-        let (web, inside, me) = (web || f.role == "AXWebArea", in_field || f.is_text(), out.len());
+        let (web, inside, me) = (web || f.role == "AXWebArea", in_field || f.is_text(), t.nodes.len());
         if !f.secure {
             queue.extend(kids.into_iter().map(|k| (k, me, web, inside)));
         }
-        out.push(Node { el, facts: f, up, web, in_field });
+        t.nodes.push(Node { el, facts: f, up, web, in_field });
     }
-    Ok((out, !clock.whole()))
+    Ok(t)
+}
+
+/// An element and everything in it, itself first; a parent always comes before what is in it. Whole, or an error.
+fn part(el: &Ax, s: &Snap, max: usize, clock: &Clock) -> Result<Vec<Node>, Fail> {
+    let Some(root) = s.nodes.iter().position(|n| n.el == *el).filter(|_| !s.partial) else {
+        let t = tree(el, max, Duration::ZERO, clock)?;
+        clock.check()?;
+        if t.partial {
+            return Err(Fail::Other("there is too much in it to read".into()));
+        }
+        return if t.nodes.is_empty() || !t.unread.is_empty() { Err(Fail::LookAgain) } else { Ok(t.nodes) };
+    };
+    let mut place = vec![None; s.nodes.len()];
+    place[root] = Some(0);
+    let mut out = vec![Node { up: 0, ..s.nodes[root].clone() }];
+    for (i, n) in s.nodes.iter().enumerate().skip(root + 1) {
+        if let Some(up) = place[n.up] {
+            place[i] = Some(out.len());
+            out.push(Node { up, ..n.clone() });
+        }
+    }
+    if s.unread.iter().any(|(_, up)| place[*up].is_some()) { Err(Fail::LookAgain) } else { Ok(out) }
+}
+
+/// What a control says besides its own name: the labels, pictures and named things in it.
+pub fn inside(el: &Ax, f: &Facts, s: &Snap, max: usize, clock: &Clock) -> Result<Vec<(Ax, Facts)>, Fail> {
+    if f.secure {
+        return Ok(vec![]);
+    }
+    let all: Vec<Node> = part(el, s, max, clock)?.into_iter().skip(1).filter(|n| !n.in_field).collect();
+    if all.iter().any(|n| n.facts.odd) {
+        return Err(Fail::LookAgain);
+    }
+    let says = |n: &Node| n.facts.role == "AXImage" || !n.facts.name.is_empty();
+    Ok(all.into_iter().filter(says).map(|n| (n.el, n.facts)).collect())
 }
 
 pub struct Up {
     pub el: Ax,
     pub role: String,
     sub: String,
+}
+
+/// The chain from the outermost password field on, if there is one: nothing in it may be asked what it shows.
+pub fn out_of_secure(mut up: Vec<Up>) -> Vec<Up> {
+    let field = up.iter().rposition(|u| is_secure(&u.role, &u.sub)).unwrap_or(0);
+    up.drain(..field);
+    up
 }
 
 /// The element and everything that holds it, from the inside out, up to its window. A chain that does not get there is an
@@ -285,9 +354,12 @@ pub fn hit(o: &Open, win: &Ax, x: f64, y: f64, clock: &Clock) -> Result<Option<H
         return Err(Fail::LookAgain);   // another window of this app is there now, not the one in the picture
     }
     let (mut control, mut under) = (None, vec![]);
-    for u in up.into_iter().take_while(|u| !matches!(u.role.as_str(), "AXWindow" | "AXSheet" | "AXWebArea")) {
+    for u in out_of_secure(up).into_iter().take_while(|u| !matches!(u.role.as_str(), "AXWindow" | "AXSheet" | "AXWebArea")) {
         let f = sure_facts(&u.el, clock)?;
         if f.press || f.is_text() {
+            if f.is_text() {
+                under.clear();   // what is written in it, no label
+            }
             control = Some((u.el, f));
             break;
         }
@@ -314,10 +386,23 @@ pub struct Snap {
     modal: Vec<Ax>,
     pub nodes: Vec<Node>,
     /// What each element and each window title says, to tell whether an act changed something.
-    pub lines: HashMap<Ax, String>,
-    /// Something in the window is missing from this reading.
+    /// None: it is there and shows nothing, or did not say.
+    pub lines: HashMap<Ax, Option<String>>,
+    /// Elements that were gone when they were asked, with their parent's place in `nodes`.
+    unread: Vec<(Ax, usize)>,
+    /// The window has too much in it to read whole, or is too slow.
+    pub partial: bool,
+    /// Something did not answer: what is in it is not known at all.
     pub cut: bool,
     pub focus: Option<Ax>,
+}
+
+impl Snap {
+    /// Whether what is missing from one of the two readings, or new in it, came or went between them.
+    pub fn comparable(&self, now: &Snap) -> bool {
+        let unread = |s: &Snap| s.unread.iter().map(|(e, _)| e.clone()).collect::<HashSet<_>>();
+        !(self.cut || self.partial || now.cut || now.partial) && unread(self) == unread(now)
+    }
 }
 
 /// The window an agent works in: the focused one, else the main one, else the first on the screen.
@@ -366,7 +451,9 @@ pub fn snap(o: &Open, max: usize, clock: &Clock) -> Result<Snap, Fail> {
     let (mut modal, mut lines) = (vec![], HashMap::new());
     for w in all {
         clock.check()?;
-        lines.insert(w.clone(), w.text("AXTitle").unwrap_or_default());
+        let odd = ax::odd();
+        let title = w.text("AXTitle").unwrap_or_default();
+        lines.insert(w.clone(), (odd == ax::odd()).then_some(title));
         if w.flag("AXModal") == Some(true) {
             modal.push(w);
         }
@@ -374,17 +461,19 @@ pub fn snap(o: &Open, max: usize, clock: &Clock) -> Result<Snap, Fail> {
     clock.check()?;
     let win = window(o, clock);
     clock.check()?;
-    let (nodes, cut) = match &win {
-        Ok(w) => tree(&w.el, max, clock)?,
-        Err(_) => (vec![], false),
+    // a window too large to read still leaves time for what the act hits and for an open dialog
+    let Tree { nodes, unread, partial } = match &win {
+        Ok(w) => tree(&w.el, max, clock.left() / 3, clock)?,
+        Err(_) => Tree { nodes: vec![], unread: vec![], partial: false },
     };
     if o.ax.is_hung() {
         return Err(o.no_answer());
     }
     let origin = win.as_ref().map_or([0.0; 4], |w| w.frame);
-    lines.extend(nodes.iter().map(|n| (n.el.clone(), n.facts.line(origin))));
+    lines.extend(nodes.iter().map(|n| (n.el.clone(), n.facts.says().then(|| n.facts.line(origin)))));
+    lines.extend(unread.iter().map(|(e, _)| (e.clone(), None)));
     let focus = o.focus();
-    Ok(Snap { win, modal, nodes, lines, cut: cut || !clock.whole(), focus })
+    Ok(Snap { win, modal, nodes, lines, unread, partial, cut: !clock.answered(), focus })
 }
 
 /// The text of every dialog the control is in or that is open in the window: titles and labels, not buttons and not what
@@ -397,39 +486,21 @@ pub fn dialog(o: &Open, chain: &[Up], snap: &Snap, max: usize, clock: &Clock) ->
     };
     let in_window = snap.nodes.iter().filter(|n| is_dialog(&n.facts.role, &n.facts.sub)).map(|n| &n.el);
     let around = chain.iter().rev().filter(|u| is_dialog(&u.role, &u.sub)).map(|u| &u.el);   // the outermost first
-    let place: HashMap<&Ax, usize> = snap.nodes.iter().enumerate().map(|(i, n)| (&n.el, i)).collect();
     let (mut done, mut said, mut out) = (HashSet::new(), HashSet::new(), vec![]);
     for d in around.chain(&front).chain(&snap.modal).chain(in_window) {
         if done.contains(d) {
             continue;   // inside one that was read
         }
-        let read;
-        let (nodes, root) = match place.get(d) {
-            Some(i) => (&snap.nodes, *i),
-            None => {
-                let (nodes, cut) = tree(d, max, clock)?;
-                if cut {
-                    clock.check()?;
-                    return Err(Fail::Other("a dialog is open that has too much in it to read".into()));
-                }
-                if nodes.is_empty() {
-                    return Err(Fail::LookAgain);
-                }
-                read = nodes;
-                (&read, 0)
-            }
-        };
-        // a parent always comes before what is in it
-        let (mut inside, mut labels) = (vec![false; nodes.len()], vec![false; nodes.len()]);
-        for (i, n) in nodes.iter().enumerate().skip(root) {
-            inside[i] = i == root || inside[n.up];
-            if !inside[i] {
-                continue;
-            }
+        let nodes = part(d, snap, max, clock)?;
+        let mut labels = vec![false; nodes.len()];
+        for (i, n) in nodes.iter().enumerate() {
             done.insert(n.el.clone());
             let label = n.facts.role == "AXStaticText" && !n.in_field;
             // macOS names every sheet "alert" or "dialog"
-            let title = i == root && n.facts.role != "AXSheet";
+            let title = i == 0 && n.facts.role != "AXSheet";
+            if (label || title) && n.facts.odd {
+                return Err(Fail::LookAgain);
+            }
             let text = if label && !n.facts.value.trim().is_empty() { n.facts.value.trim() } else { n.facts.name.as_str() };
             if (label || title) && !text.is_empty() {
                 labels[i] = label;
@@ -438,10 +509,10 @@ pub fn dialog(o: &Open, chain: &[Up], snap: &Snap, max: usize, clock: &Clock) ->
                 }
             }
         }
-        for (i, n) in nodes.iter().enumerate().skip(root).rev().filter(|(i, _)| inside[*i]) {
+        for (i, n) in nodes.iter().enumerate().rev() {
             if labels[i] {
                 labels[n.up] = true;
-            } else if (i == root || is_dialog(&n.facts.role, &n.facts.sub)) && said.insert(NO_DIALOG_TEXT.into()) {
+            } else if (i == 0 || is_dialog(&n.facts.role, &n.facts.sub)) && said.insert(NO_DIALOG_TEXT.into()) {
                 out.push(NO_DIALOG_TEXT.into());
             }
         }

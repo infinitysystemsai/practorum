@@ -85,22 +85,65 @@ fn done_needs_a_change_that_was_read() {
 
 #[test]
 fn only_a_line_that_stood_still_before_the_act_is_evidence() {
-    let m = |v: &[(i32, &str)]| v.iter().map(|(k, t)| (*k, t.to_string())).collect::<HashMap<i32, String>>();
-    let evidence = |then: &HashMap<i32, String>, before: &_, after: &_| evidence(std::slice::from_ref(then), before, after);
+    // "?": there, but it did not say what it shows
+    let m = |v: &[(i32, &str)]| v.iter().map(|(k, t)| (*k, (*t != "?").then(|| t.to_string()))).collect::<HashMap<i32, Option<String>>>();
+    let one = |then: &HashMap<i32, Option<String>>, before: &_, after: &_| evidence(std::slice::from_ref(then), before, after);
     let still = m(&[(1, "label"), (2, "10:01")]);
-    assert_eq!(evidence(&still, &still, &still), Some(false));
-    assert_eq!(evidence(&still, &still, &m(&[(1, "pressed"), (2, "10:01")])), Some(true));
-    assert_eq!(evidence(&still, &still, &m(&[(1, "label"), (2, "10:01"), (3, "new")])), Some(true));
-    assert_eq!(evidence(&still, &still, &m(&[(1, "label")])), Some(true), "gone");
+    assert_eq!(one(&still, &still, &still), Some(false));
+    assert_eq!(one(&still, &still, &m(&[(1, "pressed"), (2, "10:01")])), Some(true));
+    assert_eq!(one(&still, &still, &m(&[(1, "label"), (2, "10:01"), (3, "new")])), Some(true));
+    assert_eq!(one(&still, &still, &m(&[(1, "label")])), Some(true), "gone");
     // a clock that ticks between the readings before the act says nothing after it
     let ticked = m(&[(1, "label"), (2, "10:02")]);
-    assert_eq!(evidence(&still, &ticked, &m(&[(1, "label"), (2, "10:03")])), None);
-    assert_eq!(evidence(&still, &ticked, &ticked), Some(false));
-    assert_eq!(evidence(&still, &ticked, &m(&[(1, "pressed"), (2, "10:03")])), Some(true));
-    assert_eq!(evidence(&m(&[(1, "label")]), &still, &m(&[(1, "label")])), None, "it came and went");
+    assert_eq!(one(&still, &ticked, &m(&[(1, "label"), (2, "10:03")])), None);
+    assert_eq!(one(&still, &ticked, &ticked), Some(false));
+    assert_eq!(one(&still, &ticked, &m(&[(1, "pressed"), (2, "10:03")])), Some(true));
+    assert_eq!(one(&m(&[(1, "label")]), &still, &m(&[(1, "label")])), None, "it came and went");
     // it stood still since the target was asked for, but not since the look
-    assert_eq!(super::evidence(&[still, ticked.clone()], &ticked, &m(&[(1, "label"), (2, "10:03")])), None);
-    assert_eq!(super::evidence(&[], &ticked, &m(&[(1, "pressed"), (2, "10:02")])), Some(true));
+    assert_eq!(evidence(&[still.clone(), ticked.clone()], &ticked, &m(&[(1, "label"), (2, "10:03")])), None);
+    assert_eq!(evidence(&[], &ticked, &m(&[(1, "pressed"), (2, "10:02")])), Some(true));
+    // an odd answer is no change, whenever it comes
+    let odd = m(&[(1, "label"), (2, "?")]);
+    assert_eq!(one(&still, &still, &odd), Some(false));
+    assert_eq!(one(&still, &odd, &still), Some(false));
+    assert_eq!(one(&odd, &still, &ticked), None, "it may have ticked before");
+    assert_eq!(one(&odd, &odd, &m(&[(1, "pressed"), (2, "?")])), Some(true), "the others still count");
+}
+
+#[test]
+fn numbers_that_go_on_changing_are_no_evidence() {
+    let m = |v: &[(i32, &str)]| v.iter().map(|(k, t)| (*k, Some(t.to_string()))).collect::<HashMap<_, _>>();
+    let before = m(&[(1, "Pressed 1"), (2, "10:59:59")]);
+    let clock = m(&[(1, "Pressed 1"), (2, "11:00:00")]);
+    let both = m(&[(1, "Pressed 2"), (2, "11:00:00")]);
+    let words = |after: &_| evidence(&[], &bare(&before), &bare(after));
+    assert_eq!((words(&clock), words(&both)), (Some(false), Some(false)));
+    assert_eq!(words(&m(&[(1, "Saved"), (2, "11:00:00")])), Some(true));
+    assert_eq!(words(&m(&[(1, "Pressed 1"), (2, "11:00:00"), (3, "7")])), Some(true), "something new");
+    let later = m(&[(1, "Pressed 2"), (2, "11:00:01")]);
+    assert_eq!(evidence(&[], &before, &at_rest(&both, later.clone())), Some(true), "the first one stood still again");
+    assert_ne!(evidence(&[], &before, &at_rest(&clock, m(&[(1, "Pressed 1"), (2, "11:00:01")]))), Some(true));
+}
+
+#[test]
+fn an_element_made_anew_is_the_one_it_replaces() {
+    let m = |v: &[(i32, &str)]| v.iter().map(|(k, t)| (*k, Some(t.to_string()))).collect::<HashMap<_, _>>();
+    let before = m(&[(1, "Row"), (2, "10:01"), (3, "10:02")]);
+    // a web page replaces the text of its clock, or all of a list
+    assert_eq!(renamed(&before, m(&[(1, "Row"), (2, "10:01"), (9, "10:03")])), m(&[(1, "Row"), (2, "10:01"), (3, "10:03")]));
+    assert_eq!(renamed(&before, m(&[(7, "10:02"), (8, "10:01"), (9, "Row")])), before, "the same line goes before a like one");
+    let other = m(&[(1, "Row"), (2, "10:01"), (9, "Saved")]);
+    assert_eq!(renamed(&before, other.clone()), other);
+}
+
+#[test]
+fn a_press_with_the_pointer_lands_only_on_what_was_judged() {
+    let c = |n: &str| Control { id: "1".into(), role: "AXStaticText".into(), name: n.into(), secure: false, can_press: false, frame: [0.0; 4] };
+    let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert!(lands("Open", &[], &[]));
+    assert!(lands("Open", &[c("Report 12")], &w(&["Open", "", "Report 12", "✕"])));
+    assert!(!lands("Open", &[c("Report 12")], &w(&["Delete"])));
+    assert!(!lands("", &[], &w(&["Delete"])));
 }
 
 #[test]
@@ -111,6 +154,28 @@ fn set_text_is_done_only_with_the_text_that_was_asked_for() {
     assert_eq!(set_changed("new", "new", "new"), Some(false), "it was there before");
     assert_eq!(set_changed("old", "NEW", "new"), None, "the app made something else of it");
     assert_eq!(set_changed("old", "", "new"), None);
+}
+
+#[test]
+fn typing_is_done_only_when_all_of_it_is_where_the_caret_was() {
+    assert_eq!(typed_changed("ab", Some((1, 0)), "aXYb", "XY"), Some(true));
+    assert_eq!(typed_changed("a👍b", Some((3, 1)), "a👍X", "X"), Some(true), "the selection is replaced, counted as the system counts");
+    assert_eq!(typed_changed("ab", Some((2, 0)), "ab\nc", "\r\nc"), Some(true));
+    assert_eq!(typed_changed("ab", Some((2, 0)), "ab", "XY"), Some(false));
+    assert_eq!(typed_changed("ab", Some((2, 0)), "abY", "XY"), None, "a part was lost");
+    assert_eq!(typed_changed("ab", Some((2, 0)), "XYab", "XY"), None, "somewhere else");
+    assert_eq!(typed_changed("ab", None, "abXY", "XY"), None);
+    assert_eq!(typed_changed("ab", Some((9, 9)), "abXY", "XY"), None);
+}
+
+#[test]
+fn typing_in_an_unknown_field_is_done_only_when_the_text_shows_up() {
+    let m = |v: &[(i32, &str)]| v.iter().map(|(k, t)| (*k, Some(format!("AXTextArea {t:?}")))).collect::<HashMap<_, _>>();
+    let before = m(&[(1, "start"), (2, "10:01")]);
+    let show = |after: &_| shows(std::slice::from_ref(&before), &before, after, "a\nb");
+    assert_eq!(show(&m(&[(1, "starta\nb"), (2, "10:01")])), Some(true));
+    assert_eq!(show(&m(&[(1, "startab"), (2, "10:02")])), None);
+    assert_eq!(show(&before), None);
 }
 
 #[test]
@@ -185,6 +250,7 @@ impl TestApp {
         let app = TestApp { dir: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).join(&id), id };
         let bin = app.bundle().join("Contents/MacOS");
         std::fs::create_dir_all(&bin).unwrap();
+        guard(&app.dir);
         let plist = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
             <key>CFBundleIdentifier</key><string>{}</string><key>CFBundleName</key><string>{}</string>\
             <key>CFBundleExecutable</key><string>desk-app</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>",
@@ -203,9 +269,10 @@ impl TestApp {
         self.dir.join(format!("{}.app", self.name()))
     }
     /// One more copy, behind the app in front.
-    fn launch(&self) -> AppId {
+    fn launch(&self, args: &[&str]) -> AppId {
         let old: Vec<i32> = copies(&self.id).iter().map(|a| a.pid).collect();
-        run("/usr/bin/open", &["-g", "-n", self.bundle().to_str().unwrap()], PROGRAM, &NEVER).unwrap();
+        let bundle = self.bundle();
+        run("/usr/bin/open", &[&["-g", "-n", bundle.to_str().unwrap(), "--args"], args].concat(), PROGRAM, &NEVER).unwrap();
         let fresh = || copies(&self.id).into_iter().find(|a| !old.contains(&a.pid));
         assert!(wait(PROGRAM, || fresh().is_some()));
         let app = fresh().unwrap();
@@ -229,8 +296,17 @@ impl Drop for TestApp {
     }
 }
 
+/// Nothing stays behind when the test itself is killed: a process of its own waits for that, ends everything that was
+/// started from the folder or on it (the compiler, the app, also one that was stopped) and removes the folder.
+fn guard(dir: &std::path::Path) {
+    use std::os::unix::process::CommandExt;
+    let wait = "while [ -d \"$2\" ]; do kill -0 $1 || { pkill -CONT -f \"$2\"; pkill -KILL -f \"$2\"; sleep 1; rm -rf \"$2\"; }; sleep 0.3; done";
+    Command::new("/bin/sh").args(["-c", wait, "sh", &std::process::id().to_string()]).arg(dir)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().unwrap();
+}
+
 fn shown(app: &AppId) {
-    assert!(wait(PROGRAM, || ax::windows().iter().any(|w| w.pid == app.pid && w.layer == 0)), "its window shows");
+    assert!(wait(PROGRAM, || ax::windows().iter().any(|w| w.pid == app.pid && (0..20).contains(&w.layer))), "its window shows");
     sleep(Duration::from_millis(300));
 }
 
@@ -263,7 +339,7 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     assert!(!d.locked(), "unlock the screen first");
     let t = TestApp::build();
     let front = d.front().expect("an app in front");
-    let app = t.launch();
+    let app = t.launch(&[]);
     let clock = Instant::now();
     assert_eq!(d.resolve(&t.name()), Some(app.clone()));
     println!("the app was found by its name in {:?}", clock.elapsed());
@@ -363,6 +439,9 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     println!("{target:?}");
     assert_eq!(target.control.as_ref().unwrap().name, "Delete");
     assert_eq!(target.dialog, "Delete Report 12? This cannot be undone.");
+    let tiny = MacDriver { max_nodes: 3, ..MacDriver::new() };
+    tiny.see(&app).unwrap();
+    assert!(matches!(tiny.target(&app, &Act::Key("enter".into())), Err(Fail::Other(_))), "a dialog that is not read whole");
     assert_eq!(d.target(&app, &press_of(&s, "Count")).unwrap().dialog, target.dialog, "open in the window");
     assert_eq!(d.target(&app, &middle(sheet)).unwrap(), target, "the same control by its place");
     let enter = d.target(&app, &Act::Key("enter".into())).unwrap();
@@ -394,12 +473,25 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     assert_eq!(t1.under.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Delete everything"]);
     assert!(matches!(risk(&card, &t1, Effect::None, &app.id), Risk::Risky(_)));
     done(card, "Card opened");
+    let by_id = d.target(&app, &press_of(&s, "Open")).unwrap();
+    assert_eq!(by_id.under.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Delete everything"], "also without a point");
+    assert!(matches!(risk(&press_of(&s, "Open"), &by_id, Effect::None, &app.id), Risk::Risky(_)));
+    let point = d.target(&app, &middle(s.controls.iter().find(|c| c.secure).unwrap())).unwrap();
+    assert!(point.control.unwrap().secure && point.under.is_empty());
 
     let s = d.see(&app).unwrap();
     // a label that changes all the time is no proof, and a field that keeps something else is not done
     assert_eq!(go(&d, &app, &press_of(&s, "Nothing")), Ok(Outcome::NotKnown));
     assert_eq!(go(&d, &app, &Act::SetText(pick(&s, "Loud").id.clone(), "quiet".into())), Ok(Outcome::NotKnown));
     assert_eq!(Ax::app(app.pid).unwrap().el("AXFocusedUIElement").unwrap().text("AXValue").as_deref(), Some("QUIET"));
+
+    // what was typed changes the button Return presses: the line break is not typed
+    let notes = pick(&s, "Notes").id.clone();
+    done(Act::SetText(notes.clone(), "".into()), "Notes has 0");
+    let r = go(&d, &app, &Act::Type("switch\nmore".into()));
+    assert_eq!(r, Err(Fail::Other("another button would take Return after 6 of 11 characters".into())));
+    assert_eq!(text(), "switch");
+    done(Act::SetText(notes.clone(), "".into()), "Notes has 0");
 
     // a refused act changes nothing, the focus neither
     let focus = || Ax::app(app.pid).unwrap().el("AXFocusedUIElement");
@@ -410,15 +502,20 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     assert!(mouse(Act::Press(pick(&s, "Notes").id.clone()), false));
     assert!(was.is_some() && focus() == was);
 
-    // not all of the window was read: that is said, and nothing may be done on it
+    // not all of the window was read: that is said, asked about, and only what can be read back is done
     let short = MacDriver { max_nodes: 8, ..MacDriver::new() };
     let part = short.see(&app).unwrap();
     assert!(part.left_out && !s.left_out);
-    assert!(matches!(short.target(&app, &Act::Key("enter".into())), Err(Fail::Other(_))));
-    assert!(matches!(short.target(&app, &press_of(&part, "Count")), Err(Fail::Other(_))));
+    let press = press_of(&part, "Count");
+    let t1 = short.target(&app, &press).unwrap();
+    assert!(t1.partial && matches!(risk(&press, &t1, Effect::None, &app.id), Risk::Unsure(_)));
+    assert_eq!(short.act(&app, &press, &t1, false), Ok(Outcome::NotKnown));
+    assert!(label(&app).starts_with("Pressed"));
+    done(Act::SetText(notes, "y".into()), "Notes has 1");
+    assert_eq!(go(&short, &app, &Act::Type("x".into())), Ok(Outcome::Done), "the field itself shows it");
 
     // a second copy covers the first; the first hangs; the second still answers
-    let other = t.launch();
+    let other = t.launch(&[]);
     assert!(d.see(&app).unwrap().covered, "both open at the same place");
     let s = d.see(&app).unwrap();
     let press = press_of(&s, "Count");
@@ -481,6 +578,180 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     assert!(still.get() * 3 >= acts.get(), "the pointer moved during most acts; run it again when nobody uses the mouse");
 }
 
+// ---------- live in a web engine: PRACTORUM_LIVE_MAC=chrome, or =electron with PRACTORUM_ELECTRON=<path of Electron.app> ----------
+
+const PAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests-live/page.html");
+
+/// A browser of our own with its own empty profile, known by its process and never by its name: the user's may run too.
+struct Web {
+    app: AppId,
+    dir: PathBuf,
+    /// The app that was in front before.
+    front: AppId,
+}
+
+impl Web {
+    fn start(bundle: &str, id: &str, args: &[&str]) -> Web {
+        let front = MacDriver::new().front().expect("an app in front");
+        let dir = std::env::temp_dir().join(format!("practorum-desk-web-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("profile")).unwrap();
+        guard(&dir);
+        // what the Electron copy runs
+        std::fs::write(dir.join("package.json"), r#"{"name":"desk-test","main":"main.js"}"#).unwrap();
+        std::fs::write(dir.join("main.js"), format!("const {{ app, BrowserWindow }} = require('electron')\n\
+            app.whenReady().then(() => new BrowserWindow({{ x: 60, y: 60, width: 620, height: 640, show: false, alwaysOnTop: true }}))\n\
+            app.on('browser-window-created', (_, w) => {{ w.loadFile({PAGE:?}); w.showInactive() }})\n")).unwrap();
+        let profile = format!("--user-data-dir={}", dir.join("profile").display());
+        // no question about the keychain
+        let args = [&["-g", "-n", "-a", bundle, "--args", &profile, "--use-mock-keychain"], args].concat();
+        let args: Vec<String> = args.iter().map(|a| a.replace("{dir}", &dir.to_string_lossy())).collect();
+        run("/usr/bin/open", &args.iter().map(String::as_str).collect::<Vec<_>>(), PROGRAM, &NEVER).unwrap();
+        let ours = || copies(id).into_iter().find(|a| {
+            let out = Command::new("/bin/ps").args(["-ww", "-o", "command=", "-p", &a.pid.to_string()]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).contains(&profile)
+        });
+        assert!(wait(Duration::from_secs(20), || ours().is_some()), "the browser started");
+        let web = Web { app: ours().unwrap(), dir, front };
+        shown(&web.app);
+        web
+    }
+    /// What the page itself says happened last.
+    fn says(&self) -> String {
+        Ax::app(self.app.pid).unwrap().els("AXWindows").first().and_then(|w| w.text("AXTitle")).unwrap_or_default()
+    }
+}
+
+impl Drop for Web {
+    fn drop(&mut self) {
+        unsafe { libc::kill(self.app.pid, libc::SIGKILL) };
+        wait(PROGRAM, || ax::started(self.app.pid) != Some(self.app.started));
+        // its helpers write for a moment longer
+        wait(PROGRAM, || std::fs::remove_dir_all(&self.dir).is_err() && !self.dir.exists());
+    }
+}
+
+/// Every act of the list, next to what the page says about it. A Done the page does not confirm is a failure.
+fn acts_in_a_page(web: &Web, flag: &str) {
+    let d = MacDriver::new();
+    assert!(!d.locked(), "unlock the screen first");
+    let app = &web.app;
+    let t = Instant::now();
+    let first = d.see(app).unwrap();
+    println!("the first look took {:?}, {} controls", t.elapsed(), first.controls.len());
+    first.controls.iter().for_each(|c| println!("{c:?}"));
+    // Chrome brings itself forward when it starts, whatever `open` says
+    if wait(Duration::from_secs(1), || d.front().is_some_and(|f| f.pid == app.pid)) {
+        d.activate(&web.front).unwrap();
+        println!("it came forward when it started and the old app is put back");
+    }
+    sleep(Duration::from_secs(1));
+    let row = |what: &str, act: &Act, want: &str| {
+        let (was, t) = (web.says(), Instant::now());
+        let r = go(&d, app, act);
+        let took = t.elapsed();
+        let happened = wait(Duration::from_millis(1500), || web.says() != was && web.says().starts_with(want));
+        println!("| {what} | {r:?} | {} | {took:.1?} |", web.says());
+        if let Err(Fail::LookAgain) = r { println!("    target now: {:?}", d.target(app, act)) }
+        assert!(r != Ok(Outcome::Done) || happened, "{what}: Done, and the page says {:?}", web.says());
+        assert!(r.is_ok(), "{what}: refused, {r:?}");
+        assert_ne!(d.front().map(|f| f.pid), Some(app.pid), "{what}: it came to the front");
+    };
+    let s = d.see(app).unwrap();
+    println!("covered by the user's window: {}, left out: {}", s.covered, s.left_out);
+    row("press", &press_of(&s, "Count"), "pressed 1");
+    row("set text", &Act::SetText(pick(&s, "Report name").id.clone(), "Report 12 žćš".into()), "field: Report 12 žćš");
+    row("set text, several lines", &Act::SetText(pick(&s, "Notes").id.clone(), "one\ntwo".into()), "notes: one|two");
+    row("type", &Act::Type(" aé👩‍💻".into()), "notes: one|two aé👩‍💻");
+    row("type a line break", &Act::Type("x\ny".into()), "notes: one|two aé👩‍💻x|y");
+    row("key", &Act::Key("backspace".into()), "notes: one|two aé👩‍💻x|");
+    row("set text in the password field", &Act::SetText(s.controls.iter().find(|c| c.secure).unwrap().id.clone(), "abc".into()), "password has 3");
+    row("press a button that does nothing", &press_of(&s, "Nothing"), "nothing at all");
+    // a row with no name of its own that says "Item Delete"
+    let item = Act::Press(s.controls.iter().find(|c| c.role == "AXGroup" && c.can_press).unwrap().id.clone());
+    let target = d.target(app, &item).unwrap();
+    println!("the row says {:?}", target.under.iter().map(|c| &c.name).collect::<Vec<_>>());
+    assert!(matches!(risk(&item, &target, Effect::None, &app.id), Risk::Risky(_)));
+    row("press a row", &item, "item");
+    let area = s.controls.iter().find(|c| c.role == "AXWebArea").unwrap().id.clone();
+    row("scroll the page", &Act::Scroll(Some(area), Dir::Down, 2), "scrolled");
+    row("scroll", &Act::Scroll(None, Dir::Up, 3), "scrolled");
+    let s = d.see(app).unwrap();
+    row("open the dialog", &press_of(&s, "Remove report"), "asked");
+    println!("| an id from an older look | {:?} | | |", d.target(app, &press_of(&first, "Count")));
+    assert_eq!(d.target(app, &press_of(&first, "Count")), Err(Fail::LookAgain));
+    let s = d.see(app).unwrap();
+    let ok = press_of(&s, "OK");
+    let target = d.target(app, &ok).unwrap();
+    println!("the dialog: {target:?}");
+    assert!(target.dialog.contains("Delete Report 12? This cannot be undone."));
+    assert!(matches!(risk(&ok, &target, Effect::None, &app.id), Risk::Risky(_)));
+    row("OK in the dialog", &ok, "deleted");
+
+    // covered by a window of the test
+    let t = TestApp::build();
+    let w = Ax::app(app.pid).unwrap().els("AXWindows").remove(0).frame();
+    t.launch(&["cover", &(w[0] - 10.0).to_string(), &(w[1] - 10.0).to_string(), &(w[2] + 20.0).to_string(), &(w[3] + 20.0).to_string()]);
+    let s = d.see(app).unwrap();
+    assert!(s.covered);
+    row("press, covered", &press_of(&s, "Count"), "pressed 2");
+    row("set text, covered", &Act::SetText(pick(&s, "Report name").id.clone(), "covered".into()), "field: covered");
+    row("press a button that does nothing, covered", &press_of(&s, "Nothing"), "nothing at all");
+    drop(t);
+
+    let s = d.see(app).unwrap();
+    row("open 5000 rows", &press_of(&s, "Rows"), "rows");
+    let t = Instant::now();
+    let s = d.see(app).unwrap();
+    println!("a look at 5000 rows took {:?}, left out: {}", t.elapsed(), s.left_out);
+    let press = press_of(&s, "Count");
+    println!("partial: {:?}", d.target(app, &press).map(|t| t.partial));
+    row("press beside 5000 rows", &press, "pressed 3");
+    row("set text beside 5000 rows", &Act::SetText(pick(&s, "Report name").id.clone(), "rows".into()), "field: rows");
+
+    let ax = Ax::app(app.pid).unwrap();
+    // Electron says "false" for its flag also while it is on, so see whether the page goes away
+    fn page(el: &Ax) -> bool {
+        el.text("AXRole").as_deref() == Some("AXWebArea") || el.els("AXChildren").iter().any(page)
+    }
+    let state = || (ax.flag(flag), page(&ax.els("AXWindows").remove(0)));
+    let on = state();
+    d.release(app);
+    let off = wait(Duration::from_secs(3), || !state().1);
+    println!("| release | {flag}, page readable: was {on:?}, is {:?} | | |", state());
+    assert!(on.1 && state().0 != Some(true));
+    println!("the page is no longer readable: {off}");
+
+    // woken while it is covered
+    let s = d.see(app).unwrap();
+    let page = s.controls.iter().any(|c| c.role == "AXWebArea");
+    println!("a new session: covered {}, the page is there {page}, left out {}", s.covered, s.left_out);
+    assert!(page || s.left_out);
+    d.release(app);
+}
+
+#[test]
+fn live_chrome_with_its_own_profile() {
+    if !live("chrome") {
+        return;
+    }
+    let web = Web::start("/Applications/Google Chrome.app", "com.google.Chrome", &["--no-first-run", "--no-default-browser-check",
+        "--disable-sync", "--disable-background-networking", "--window-position=60,60", "--window-size=620,640", &format!("file://{PAGE}")]);
+    acts_in_a_page(&web, "AXEnhancedUserInterface");
+}
+
+#[test]
+fn live_electron() {
+    if !live("electron") {
+        return;
+    }
+    let Some(bundle) = std::env::var("PRACTORUM_ELECTRON").ok().filter(|p| std::path::Path::new(p).exists()) else {
+        println!("skipped: PRACTORUM_ELECTRON names no Electron.app");
+        return;
+    };
+    let web = Web::start(&bundle, "com.github.Electron", &["{dir}"]);
+    acts_in_a_page(&web, "AXManualAccessibility");
+}
+
 fn press_of(s: &Seen, name: &str) -> Act {
     Act::Press(pick(s, name).id.clone())
 }
@@ -494,7 +765,7 @@ fn live_front_mode_uses_the_real_pointer_and_puts_it_back() {
     assert!(!d.locked(), "unlock the screen first");
     let t = TestApp::build();
     let (front, pointer) = (d.front().expect("an app in front"), ax::pointer());
-    let app = t.launch();
+    let app = t.launch(&[]);
     let s = d.see(&app).unwrap();
     let act = |a: Act| { let t = d.target(&app, &a).unwrap(); let r = d.act(&app, &a, &t, true); println!("{a:?} -> {r:?}, {}", label(&app)); r };
     assert_eq!(act(Act::Click(200.0, 390.0)), Ok(Outcome::Done));

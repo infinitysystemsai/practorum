@@ -179,8 +179,12 @@ impl Hash for Ax {
     }
 }
 
-// Answers that mean "there is no such attribute". Any other error means that something is there and was not read.
+// Answers that mean "there is no such attribute".
 const ABSENT: [i32; 3] = [-25205, -25208, -25212];
+// Failure, illegal argument, no such element: real apps answer these here and there for an element that is fine.
+const ODD_CODES: [i32; 3] = [-25200, -25201, INVALID];
+// Where an odd answer may hide a dialog or a whole part of the window.
+const STRICT: [&str; 8] = ["AXRole", "AXSubrole", "AXParent", "AXChildren", "AXModal", "AXWindows", "AXFocusedWindow", "AXDefaultButton"];
 
 /// A native text area answers "failure" for an identifier it does not have. These two only name a control that nothing
 /// else names, and a control without a name is never judged safe.
@@ -191,12 +195,26 @@ fn absent(name: &str, code: i32) -> bool {
 
 thread_local! {
     static MISSED: Cell<u32> = const { Cell::new(0) };
+    static ODD: Cell<u32> = const { Cell::new(0) };
 }
 
 /// How many questions of this thread got no proper answer so far, of any process. The same number before and after a
 /// reading means that all of it was read; so no caller has to look at each single answer.
 pub fn missed() -> u32 {
     MISSED.get()
+}
+
+/// The same for odd answers about one thing only. The caller decides what that thing is worth.
+pub fn odd() -> u32 {
+    ODD.get()
+}
+
+fn count(name: &str, code: i32) {
+    if code == 0 || absent(name, code) {
+        return;
+    }
+    let kind = if ODD_CODES.contains(&code) && !STRICT.contains(&name) { &ODD } else { &MISSED };
+    kind.set(kind.get() + 1);
 }
 
 fn miss_unless(fine: bool) {
@@ -248,7 +266,7 @@ impl Ax {
     pub fn get(&self, name: &str) -> Result<Retained<AnyObject>, i32> {
         let mut out = std::ptr::null_mut();
         let code = self.ask(|| unsafe { AXUIElementCopyAttributeValue(&*self.0, &*NSString::from_str(name), &mut out) });
-        miss_unless(code == 0 || ABSENT.contains(&code));
+        count(name, code);
         unsafe { own(out) }.filter(|_| code == 0).ok_or(code)
     }
     /// Many attributes in one call, in the order of `names`; a missing one has another type and fails its cast.
@@ -260,7 +278,7 @@ impl Ax {
         miss_unless(code == 0 || code == INVALID);
         let all = unsafe { own(out) }.filter(|_| code == 0).and_then(cast::<NSArray>).ok_or(code)?;
         let all: Vec<_> = all.iter().collect();
-        all.iter().zip(names).for_each(|(o, n)| miss_unless(error_of(o).is_none_or(|c| absent(n, c))));
+        all.iter().zip(names).for_each(|(o, n)| count(n, error_of(o).unwrap_or(0)));
         miss_unless(all.len() == names.len());
         if all.len() == names.len() { Ok(all) } else { Err(INVALID) }
     }
@@ -316,10 +334,18 @@ impl Ax {
     }
     /// The app's own element at a point of the screen, whatever other app covers it.
     pub fn at(&self, x: f64, y: f64) -> Option<Ax> {
+        let (code, el) = self.at_point(x, y);
+        miss_unless(code == 0 || ABSENT.contains(&code));
+        el
+    }
+    fn at_point(&self, x: f64, y: f64) -> (i32, Option<Ax>) {
         let mut out = std::ptr::null_mut();
         let code = self.ask(|| unsafe { AXUIElementCopyElementAtPosition(&*self.0, x as f32, y as f32, &mut out) });
-        miss_unless(code == 0 || ABSENT.contains(&code));
-        unsafe { own(out) }.filter(|_| code == 0).and_then(el_of)
+        (code, unsafe { own(out) }.filter(|_| code == 0).and_then(el_of))
+    }
+    /// A web page in a covered window tells Accessibility nothing new until it is asked what is at one of its points.
+    pub fn nudge(&self, f: Frame) {
+        self.at_point(f[0] + f[2] / 2.0, f[1] + f[3] / 2.0);
     }
 }
 
@@ -429,12 +455,11 @@ fn send(e: &AnyObject, to: To) {
 }
 
 /// One key down and up. `text`: the characters it stands for; None leaves them to the keyboard layout.
-pub fn key(to: To, code: u16, flags: u64, text: Option<&str>) {
+pub fn key(to: To, code: u16, flags: u64, text: Option<&[u16]>) {
     let Some(src) = source() else { return };
-    let units: Option<Vec<u16>> = text.map(|t| t.encode_utf16().collect());
     for down in [true, false] {
         let Some(e) = (unsafe { own(CGEventCreateKeyboardEvent(&*src, code, down)) }) else { return };
-        if let Some(u) = &units {
+        if let Some(u) = text {
             unsafe { CGEventKeyboardSetUnicodeString(&*e, u.len(), u.as_ptr()) };
         }
         unsafe { CGEventSetFlags(&*e, flags) };

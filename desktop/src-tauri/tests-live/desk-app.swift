@@ -1,4 +1,5 @@
-// The app the live test of desk/mac builds, looks at and acts in. The label shows what happened last.
+// The app the live test of desk/mac builds, looks at and acts in. The label shows what happened last. Started with
+// "cover x y width height" it only shows an empty window there.
 import AppKit
 
 final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate {
@@ -8,6 +9,7 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
     let area = NSTextView(frame: NSRect(x: 0, y: 0, width: 380, height: 80))
     let ticker = NSTextField(labelWithString: "")
     var presses = 0
+    var count: NSButton!, nothing: NSButton!
 
     func button(_ title: String, _ y: CGFloat, _ action: Selector) -> NSButton {
         let b = NSButton(title: title, target: self, action: action)
@@ -16,6 +18,14 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
     }
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        let a = CommandLine.arguments
+        if let i = a.firstIndex(of: "cover") {
+            let n = a[(i + 1)...].compactMap(Double.init)
+            window.setFrame(NSRect(x: n[0], y: NSScreen.screens[0].frame.height - n[1] - n[3], width: n[2], height: n[3]), display: true)
+            window.level = .modalPanel   // also over a window that stays on top
+            window.orderFrontRegardless()
+            return
+        }
         let view = window.contentView!
         window.title = "Desk test"
         window.isRestorable = false
@@ -25,6 +35,7 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
         // Return presses it, with no dialog open
         count.keyEquivalent = "\r"
         let nothing = button("Nothing", 400, #selector(nothing(_:)))
+        (self.count, self.nothing) = (count, nothing)
         let bare = button("Bare sheet", 440, #selector(bare(_:)))
         // changes by itself all the time
         ticker.frame = NSRect(x: 220, y: 400, width: 160, height: 20)
@@ -63,10 +74,6 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
         for v in [label, count, nothing, bare, ticker, card, delete, check, icon, field, loud, secret, scroll, pad] { view.addSubview(v) }
         window.orderFrontRegardless()
         window.makeFirstResponder(area)
-        // nothing stays behind if the test itself is killed; its process id is the end of our bundle id
-        let test = pid_t(Bundle.main.bundleIdentifier!.components(separatedBy: ".p").last!)!
-        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in if kill(test, 0) != 0 { exit(0) } }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 120) { exit(0) }
     }
 
     @objc func count(_ sender: Any) { presses += 1; label.stringValue = "Pressed \(presses)" }
@@ -93,7 +100,12 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
         let field = note.object as! NSTextField
         if field.placeholderString == "Loud" { field.stringValue = field.stringValue.uppercased() }
     }
-    func textDidChange(_ note: Notification) { label.stringValue = "Notes has \(area.string.count)" }
+    func textDidChange(_ note: Notification) {
+        label.stringValue = "Notes has \(area.string.count)"
+        // what is typed decides what Return presses
+        let other = area.string.contains("switch")
+        (count.keyEquivalent, nothing.keyEquivalent) = other ? ("", "\r") : ("\r", "")
+    }
 }
 
 final class Pad: NSView {

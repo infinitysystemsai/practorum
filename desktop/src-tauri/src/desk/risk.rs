@@ -362,6 +362,7 @@ pub fn risk(act: &Act, t: &Target, effect: Effect, app_id: &str) -> Risk {
     let r = top(by_act, by_effect);
     // nobody knows what it asks, so also "Cancel" may be the wrong answer
     let r = if dialog_text.contains(NO_DIALOG_TEXT) { top(r, Risk::Unsure("an open dialog shows no text")) } else { r };
+    let r = if t.partial { top(r, Risk::Unsure("not all of this window could be read")) } else { r };
     // the user may switch Unsure off for a session; in a risky dialog it must not be skipped
     match r {
         Risk::Unsure(_) => top(r, dialog_risky(dialog_text)),
@@ -775,6 +776,16 @@ mod tests {
         assert_eq!(click(Some("Open"), &["Report 12", ""], ""), Risk::Plain, "one with no name says nothing");
         assert!(is_unsure(click(None, &["Report 12"], "")));
         assert_eq!(click(Some("Cancel"), &["Cancel"], DELETE_DIALOG), Risk::Plain);
+    }
+
+    #[test]
+    fn nothing_is_plain_in_a_window_that_was_not_read_whole() {
+        let on = |name: &str, dialog: &str| {
+            super::risk(&Act::Press("c1".into()), &Target { control: Some(ctl(name)), dialog: dialog.into(), partial: true, ..Default::default() }, Effect::None, NOTES)
+        };
+        assert!(is_unsure(on("OK", "")) && is_unsure(on("Cancel", "Sure?")));
+        assert!(is_risky(on("Delete", "")));
+        assert!(is_risky(on("Cancel", DELETE_DIALOG)), "Unsure may be switched off; a risky dialog still asks");
     }
 
     #[test]

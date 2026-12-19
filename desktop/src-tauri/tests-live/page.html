@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- The page the live tests of desk/mac open in a browser. Its title says what happened last. -->
+<meta charset="utf-8">
+<title>ready</title>
+<style>body { font: 14px sans-serif; margin: 12px } button, input, textarea, .row { display: block; margin: 6px 0 } .row { border: 1px solid; padding: 6px; width: 200px } dialog, [role=dialog] { border: 2px solid; padding: 8px; background: #fee }</style>
+<p id="clock">clock</p>
+<button id="count">Count</button>
+<button>Nothing</button>
+<input aria-label="Report name">
+<input type="password" aria-label="Password" value="open-sesame-42">
+<textarea aria-label="Notes" rows="3"></textarea>
+<div class="row" id="item" tabindex="0"><span>Item</span> <span>Delete</span></div>
+<button id="remove">Remove report</button>
+<div id="dialog" role="dialog" aria-modal="true" aria-label="Sure" hidden>
+  <p>Delete Report 12? This cannot be undone.</p>
+  <button id="ok">OK</button>
+</div>
+<button id="rows">Rows</button>
+<ul id="list"></ul>
+<div style="height: 4000px">A long page</div>
+<p>The end</p>
+<script>
+  const $ = (q) => document.querySelector(q)
+  const say = (t) => { document.title = t }
+  let n = 0
+  $('#count').onclick = () => say(`pressed ${++n}`)
+  $('input').oninput = (e) => say(`field: ${e.target.value}`)
+  $('[type=password]').oninput = (e) => say(`password has ${e.target.value.length}`)
+  $('textarea').oninput = (e) => say(`notes: ${e.target.value.replaceAll('\n', '|')}`)
+  $('#item').onclick = () => say('item')
+  $('#remove').onclick = () => { $('#dialog').hidden = false; say('asked') }
+  $('#ok').onclick = () => { $('#dialog').hidden = true; say('deleted') }
+  $('#rows').onclick = () => {
+    const had = $('#list').children.length
+    $('#list').innerHTML = had ? '' : Array.from({ length: 5000 }, (_, i) => `<li>Row ${i}</li>`).join('')
+    say(had ? 'no rows' : 'rows')
+  }
+  addEventListener('scroll', () => say(`scrolled to ${Math.round(scrollY)}`))
+  setInterval(() => { $('#clock').textContent = new Date().toLocaleTimeString() }, 1000)
+</script>

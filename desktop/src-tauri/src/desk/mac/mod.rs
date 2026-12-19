@@ -5,7 +5,6 @@
 // Freefall contributors; the licence text is in THIRD-PARTY-NOTICES.
 
 use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -21,9 +20,11 @@ use super::driver::{parse_combo, Act, AppId, Combo, Control, Dir, Driver, Fail, 
 use super::risk::{is_text, line_break};
 use crate::computer::granted;
 use ax::{Ax, Frame, To};
-use read::{default_button, dialog, facts, hit, is_holder, snap, stopped, sure_facts, ups, window, Clock, Facts, Open, Snap, Win};
+use evidence::{at_rest, bare, evidence, outcome, renamed, set_changed, shows, typed_changed, Lines};
+use read::{default_button, dialog, facts, hit, inside, is_holder, out_of_secure, snap, stopped, sure_facts, ups, window, Clock, Facts, Open, Snap, Win};
 
 mod ax;
+mod evidence;
 mod read;
 #[cfg(test)]
 mod tests;
@@ -32,8 +33,13 @@ mod tests;
 /// program, and all of opening an app.
 const WAKE: Duration = Duration::from_secs(4);
 const READ: Duration = Duration::from_secs(5);
+/// shortcut: nothing tells when a covered page has sent what is new; a small one takes 10 ms, a huge one may take longer.
+const REFRESH: Duration = Duration::from_millis(150);
 const SETTLE: Duration = Duration::from_millis(1200);
 const PROGRAM: Duration = Duration::from_secs(5);
+/// A change of nothing but numbers must hold for this long: a clock ticks again by then.
+const TICK: Duration = Duration::from_millis(1100);
+const CALM: Duration = Duration::from_millis(400);
 const MAX_NODES: usize = 4000;
 const MAX_CONTROLS: usize = 500;
 
@@ -51,31 +57,10 @@ fn wake_flag(id: &str, electron: bool) -> Option<&'static str> {
     }
 }
 
-/// `changed`: None when nothing could be read back. A covered Chromium or Electron window reports old text.
-fn outcome(changed: Option<bool>, covered_web: bool) -> Outcome {
-    match changed {
-        Some(true) => Outcome::Done,
-        Some(false) if !covered_web => Outcome::NoVisibleChange,
-        _ => Outcome::NotKnown,
-    }
-}
-
-/// What an act changed. `then`: readings from before the one just before the act. A line that changed between those changes
-/// by itself and proves nothing; None when only such lines changed. The limit: something that moves by itself but stood
-/// still since the last look (a clock that ticks once a minute, a list that grows) can tick now and look like the act's work.
-fn evidence<K: Hash + Eq>(then: &[HashMap<K, String>], before: &HashMap<K, String>, after: &HashMap<K, String>) -> Option<bool> {
-    let new = after.keys().filter(|k| !before.contains_key(k));
-    let mut changed = before.iter().filter(|(k, v)| after.get(k) != Some(v)).map(|(k, _)| k).chain(new).peekable();
-    if changed.peek().is_none() {
-        return Some(false);
-    }
-    changed.any(|k| then.iter().all(|t| t.get(k) == before.get(k))).then_some(true)
-}
-
-/// None: the field holds something else than was asked for, the app changed it.
-fn set_changed(was: &str, now: &str, want: &str) -> Option<bool> {
-    let [was, now, want] = [was, now, want].map(|t| t.replace("\r\n", "\n").replace('\r', "\n"));
-    if now == want || now == was { Some(now != was) } else { None }
+/// A press done with the real pointer: whether nothing on the way to the control (`way`) says something that was not
+/// judged, so neither the control's own `name` nor one of the names `under` it.
+fn lands(name: &str, under: &[Control], way: &[String]) -> bool {
+    way.iter().all(|n| !n.chars().any(char::is_alphanumeric) || n == name || under.iter().any(|u| u.name == *n))
 }
 
 fn same_process(started: u64, now: Option<u64>) -> bool {
@@ -115,9 +100,11 @@ fn run(program: &str, args: &[&str], limit: Duration, ended: &AtomicBool) -> Res
 
 // ---------- keys ----------
 
+const RETURN: u16 = 36;
+
 fn named_key(k: &str) -> Option<u16> {
     Some(match k {
-        "enter" => 36, "tab" => 48, "space" => 49, "delete" => 51, "escape" => 53, "forwarddelete" => 117,
+        "enter" => RETURN, "tab" => 48, "space" => 49, "delete" => 51, "escape" => 53, "forwarddelete" => 117,
         "left" => 123, "right" => 124, "down" => 125, "up" => 126, "home" => 115, "end" => 119, "pageup" => 116, "pagedown" => 121,
         "f1" => 122, "f2" => 120, "f3" => 99, "f4" => 118, "f5" => 96, "f6" => 97, "f7" => 98, "f8" => 100, "f9" => 101,
         "f10" => 109, "f11" => 103, "f12" => 111,
@@ -144,7 +131,7 @@ fn post_key(to: To, c: &Combo) -> Result<(), Fail> {
         ax::key(to, code, flags, None);
     } else {
         let text = if c.shift { c.key.to_uppercase() } else { c.key.clone() };
-        ax::key(to, code.unwrap_or(0), flags, Some(&text));
+        ax::key(to, code.unwrap_or(0), flags, Some(&text.encode_utf16().collect::<Vec<_>>()));
     }
     Ok(())
 }
@@ -229,7 +216,7 @@ struct Notes {
     /// The controls `target` gave since then that were in no look.
     other: Vec<(String, Ax)>,
     /// What every element said at the last look and the last `target` since the last act.
-    lines: Vec<HashMap<Ax, String>>,
+    lines: Vec<Lines<Ax>>,
     /// The web flag of this app, once its page was read with it; the one we switched on.
     web: Option<Option<&'static str>>,
     woke: Option<&'static str>,
@@ -301,23 +288,54 @@ fn set_text(el: &Ax, c: &Control, text: &str, clock: &Clock) -> Result<(), Fail>
     Ok(())
 }
 
-fn type_text(o: &Open, el: Option<&Ax>, text: &str, to: To) -> Result<(), Fail> {
+/// `web`: a web engine in the background drops a character of more than one UTF-16 unit, and joins the units that come one
+/// by one. `button`: the one Return pressed when the act was judged.
+fn type_text(o: &Open, el: Option<&Ax>, text: &str, web: bool, button: Option<&(Ax, Control)>, to: To) -> Result<(), Fail> {
     let first = o.focus();
     if el.is_some() && first.as_ref() != el {
         return Err(Fail::LookAgain);
     }
     let all = clusters(text);
+    let typed = |i: usize, what: &str| Fail::Other(format!("{what} after {i} of {} characters", all.len()));
     for (i, c) in all.iter().enumerate() {
-        o.may_post(to)?;
         if i > 0 && o.focus() != first {
-            return Err(Fail::Other(format!("the focus moved after {i} of {} characters", all.len())));
+            return Err(typed(i, "the focus moved"));
         }
         if o.ax.is_hung() {
             return Err(o.no_answer());
         }
-        ax::key(to, 0, 0, Some(c));
+        // what was typed so far may have opened something or switched a button on
+        if c.chars().any(line_break) {
+            let clock = o.clock(READ);
+            let chain = first.as_ref().map(|e| ups(e, &clock)).transpose()?.unwrap_or_default();
+            let now = default_button(o, &chain, &clock)?;
+            let same = match (button, &now) {
+                (Some((e, b)), Some((el, f))) => e == el && b.same(&f.control(b.id.clone(), [0.0; 4])),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                return Err(typed(i, "another button would take Return"));
+            }
+        }
+        o.may_post(to)?;
+        let units: Vec<u16> = c.encode_utf16().collect();
+        if matches!(c.as_str(), "\n" | "\r" | "\r\n") {
+            ax::key(to, RETURN, 0, None);   // a web page takes no line break as a character
+        } else {
+            units.chunks(if web { 1 } else { units.len() }).for_each(|u| ax::key(to, 0, 0, Some(u)));
+        }
     }
     Ok(())
+}
+
+/// What an act would hit, found in one reading.
+struct Found {
+    el: Option<Ax>,
+    target: Target,
+    /// The element of `target.default`.
+    default: Option<(Ax, Control)>,
+    win: Win,
 }
 
 /// How an act is done, settled before anything in the app is touched.
@@ -372,11 +390,21 @@ fn way(act: &Act, el: Option<&Ax>, c: Option<&Control>, w: &Win, to: To, clock: 
             };
             let can = |e: &Ax, a: &str| e.actions().iter().any(|x| x == a);
             let up = el.map(|e| ups(e, clock)).transpose()?.unwrap_or_default();
-            let area = up.into_iter().take(12).find(|u| can(&u.el, by_page));
+            let mut area = None;
+            for u in up.into_iter().take(12) {
+                clock.check()?;
+                if can(&u.el, by_page) {
+                    area = Some(u);
+                    break;
+                }
+            }
             let hidden = el.filter(|e| outside(e.frame(), w.frame) && can(e, "AXScrollToVisible"));
             match (area, hidden, key) {
                 (Some(u), ..) => Way::Pages(u.el, by_page),
                 (_, Some(e), _) => Way::Show(e.clone()),
+                (.., Some(_)) if el.is_some_and(|e| !e.can_set("AXFocused")) => {
+                    return Err(needs_mouse("this cannot take the focus, so Page keys would scroll something else"));
+                }
                 (.., Some(k)) => Way::PageKeys(Combo { cmd: false, ctrl: false, alt: false, shift: false, key: k.into() }),
                 _ => return Err(needs_mouse("scrolling sideways needs the mouse here")),
             }
@@ -387,7 +415,8 @@ fn way(act: &Act, el: Option<&Ax>, c: Option<&Control>, w: &Win, to: To, clock: 
     Ok(way)
 }
 
-fn perform(o: &Open, act: &Act, way: &Way, el: Option<&Ax>, c: Option<&Control>, w: &Win, to: To) -> Result<(), Fail> {
+fn perform(o: &Open, act: &Act, way: &Way, f: &Found, web: bool, to: To) -> Result<(), Fail> {
+    let (el, c, w) = (f.el.as_ref(), f.target.control.as_ref(), &f.win);
     let clock = o.clock(READ);
     let pages = if let Act::Scroll(_, _, n) = act { (*n).clamp(1, 20) } else { 1 };
     o.alive()?;
@@ -399,10 +428,6 @@ fn perform(o: &Open, act: &Act, way: &Way, el: Option<&Ax>, c: Option<&Control>,
         },
         Way::Click(x, y) => {
             let (x, y) = (x + w.frame[0], y + w.frame[1]);
-            o.may_point(x, y)?;
-            if hit(o, &w.el, x, y, &clock)?.and_then(|h| h.control).map(|c| c.0).as_ref() != el {
-                return Err(Fail::LookAgain);
-            }
             if !ax::click(x, y, || o.may_point(x, y).is_ok()) {
                 return Err(o.may_point(x, y).err().unwrap_or(Fail::LookAgain));
             }
@@ -413,7 +438,7 @@ fn perform(o: &Open, act: &Act, way: &Way, el: Option<&Ax>, c: Option<&Control>,
         }
         Way::Type => {
             let Act::Type(text) = act else { return Err(Fail::LookAgain) };
-            type_text(o, el, text, to)?;
+            type_text(o, el, text, web, f.default.as_ref(), to)?;
         }
         Way::Key(k) => {
             if el.is_some() && o.focus().as_ref() != el {
@@ -535,21 +560,49 @@ impl MacDriver {
         Ok(read)
     }
 
+    /// A reading of the app. A browser whose window was covered before it was woken shows no page, or an empty one: then the
+    /// page is what is missing.
+    fn read(&self, o: &Open, clock: &Clock) -> Result<Snap, Fail> {
+        if !self.note(o, |n| n.web.flatten().is_some())? {
+            return snap(o, self.max_nodes, clock);
+        }
+        let covered = match window(o, clock) {
+            Ok(w) => {
+                o.ax.nudge(w.frame);
+                w.covered
+            }
+            Err(_) => false,
+        };
+        let fresh = || if covered { sleep(REFRESH) };
+        fresh();
+        let mut s = snap(o, self.max_nodes, clock)?;
+        // each frame of a page may be a page of its own
+        let frames: Vec<Frame> = s.nodes.iter().filter(|n| n.facts.role == "AXWebArea").map(|n| n.facts.frame).collect();
+        if covered && frames.len() > 1 {
+            frames.into_iter().for_each(|f| o.ax.nudge(f));
+            fresh();
+            s = snap(o, self.max_nodes, clock)?;
+        }
+        s.partial |= s.win.is_ok() && !s.nodes.iter().any(|n| n.web && n.facts.role != "AXWebArea");
+        Ok(s)
+    }
+
     /// What the act would hit, from a fresh reading of the app. An id counts only while its control is what it was when
     /// it was seen.
-    fn find(&self, o: &Open, act: &Act, s: &Snap, clock: &Clock) -> Result<(Option<Ax>, Target, Win), Fail> {
+    fn find(&self, o: &Open, act: &Act, s: &Snap, clock: &Clock) -> Result<Found, Fail> {
         let w = s.win.clone()?;
         if s.cut {
-            clock.check()?;
-            return Err(Fail::Other(format!("the window of {} has too much in it to read", o.app.name)));
+            return Err(o.no_answer());
         }
-        type Found = Option<(Ax, Facts)>;
-        let (at, control, under): (Option<Ax>, Found, Vec<(Ax, Facts)>) = match act {
+        type One = (Ax, Facts);
+        let (at, control, mut under): (Option<Ax>, Option<One>, Vec<One>) = match act {
             Act::Press(id) | Act::SetText(id, _) | Act::Scroll(Some(id), ..) => {
                 let seen = self.note(o, |n| n.controls.iter().find(|(c, _)| c.id == *id).cloned())?;
                 let (then, el) = seen.ok_or(Fail::LookAgain)?;
                 let now = sure_facts(&el, clock)?;
-                if !then.same(&now.control(id.clone(), w.frame)) {
+                // a page's name is its title and changes all the time; scrolling it is the same act whatever it is called
+                let scroll = matches!(act, Act::Scroll(..)) && now.role == "AXWebArea";
+                if !scroll && !then.same(&now.control(id.clone(), w.frame)) {
                     return Err(Fail::LookAgain);
                 }
                 (Some(el.clone()), Some((el, now)), vec![])
@@ -568,18 +621,20 @@ impl MacDriver {
                 }
             }
             Act::Type(_) | Act::Key(_) => {
-                let el = o.focus();
-                clock.check()?;
-                match el {
-                    Some(el) => {
-                        let f = sure_facts(&el, clock)?;
-                        (Some(el.clone()), (!is_holder(&f.role)).then_some((el, f)), vec![])
+                match o.sure_focus(clock)?.map(|el| ups(&el, clock)).transpose()?.and_then(|up| out_of_secure(up).into_iter().next()) {
+                    Some(u) => {
+                        let f = sure_facts(&u.el, clock)?;
+                        (Some(u.el.clone()), (!is_holder(&f.role)).then_some((u.el, f)), vec![])
                     }
                     None => (None, None, vec![]),
                 }
             }
             Act::Scroll(None, ..) | Act::Open => (None, None, vec![]),
         };
+        if let (Act::Press(_) | Act::Click(..), Some((el, f))) = (act, &control) {
+            let more = inside(el, f, s, self.max_nodes, clock)?;
+            under.extend(more.into_iter().filter(|(e, _)| !under.iter().any(|(u, _)| u == e)).collect::<Vec<_>>());
+        }
         let chain = at.map(|e| ups(&e, clock)).transpose()?.unwrap_or_default();
         let returns = matches!(act, Act::Type(_) | Act::Key(_));
         let default = if returns { default_button(o, &chain, clock)? } else { None };
@@ -596,12 +651,29 @@ impl MacDriver {
                 f.control(id, w.frame)
             };
             let t = Target { control: control.as_ref().map(&mut known), under: under.iter().map(&mut known).collect(),
-                             default: default.as_ref().map(&mut known), dialog };
-            let old = n.other.len().saturating_sub(400);
+                             default: default.as_ref().map(&mut known), dialog, partial: s.partial };
+            let old = n.other.len().saturating_sub(2 * MAX_NODES);
             n.other.drain(..old);
             t
         })?;
-        Ok((control.map(|c| c.0), target, w))
+        let default = default.map(|d| d.0).zip(target.default.clone());
+        Ok(Found { el: control.map(|c| c.0), target, default, win: w })
+    }
+
+    /// Directly before the real click: the point still hits what was judged.
+    fn same_spot(&self, o: &Open, act: &Act, (x, y): (f64, f64), f: &Found, s: &Snap) -> Result<(), Fail> {
+        let clock = o.clock(READ);
+        if matches!(act, Act::Click(..)) {
+            return if f.target.holds(&self.find(o, act, s, &clock)?.target) { Ok(()) } else { Err(Fail::LookAgain) };
+        }
+        let h = hit(o, &f.win.el, x + f.win.frame[0], y + f.win.frame[1], &clock)?;
+        let (Some(h), Some(c)) = (h, &f.target.control) else { return Err(Fail::LookAgain) };
+        let way: Vec<String> = h.under.iter().map(|(_, f)| f.control(String::new(), [0.0; 4]).name).collect();
+        if h.control.map(|c| c.0) == f.el && lands(&c.name, &f.target.under, &way) {
+            Ok(())
+        } else {
+            Err(Fail::Other("something else is at the middle of this control: use click there".into()))
+        }
     }
 
     fn do_act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail> {
@@ -613,20 +685,23 @@ impl MacDriver {
         let o = self.enter(app, false)?;
         let to = if front_mode { To::System } else { To::Pid(app.pid) };
         let clock = o.clock(READ);
-        let before = snap(&o, self.max_nodes, &clock)?;
-        let (el, now, w) = self.find(&o, act, &before, &clock)?;
-        if !target.holds(&now) {
+        let before = self.read(&o, &clock)?;
+        let found = self.find(&o, act, &before, &clock)?;
+        if !target.holds(&found.target) {
             return Err(Fail::LookAgain);
         }
-        let way = way(act, el.as_ref(), now.control.as_ref(), &w, to, &clock)?;
+        let el = found.el.as_ref();
+        let way = way(act, el, found.target.control.as_ref(), &found.win, to, &clock)?;
 
         // from here on the app is touched; a refusal puts it back
         let (focus, front) = (before.focus.clone(), ax::front_pid().filter(|p| front_mode && *p != app.pid));
-        let needs_focus = matches!(way, Way::Press(_) | Way::SetText(_) | Way::PageKeys(_));
-        let moves = el.as_ref().filter(|e| needs_focus && focus.as_ref() != Some(*e));
+        // a web page presses without it, and may name a row anew when it gets the focus
+        let web = self.note(&o, |n| n.web.flatten().is_some())?;
+        let needs_focus = matches!(way, Way::SetText(_) | Way::PageKeys(_)) || (matches!(way, Way::Press(_)) && !web);
+        let moves = el.filter(|e| needs_focus && focus.as_ref() != Some(*e) && e.can_set("AXFocused"));
         let r = (|| {
             if front.is_none() && moves.is_none() {
-                return self.finish(&o, act, &way, (el.as_ref(), &now, &w), &before, to, &clock);
+                return self.finish(&o, act, &way, &found, &before, to, &clock);
             }
             if front.is_some() {
                 bring(app, &o.ended)?;
@@ -636,12 +711,13 @@ impl MacDriver {
                 el.set_flag("AXFocused", true);   // many controls need it
             }
             sleep(Duration::from_millis(50));
-            let before = snap(&o, self.max_nodes, &clock)?;
-            let (el, now, w) = self.find(&o, act, &before, &clock)?;
-            if !target.holds(&now) {
+            let clock = o.clock(READ);
+            let before = self.read(&o, &clock)?;
+            let found = self.find(&o, act, &before, &clock)?;
+            if !target.holds(&found.target) {
                 return Err(Fail::LookAgain);
             }
-            self.finish(&o, act, &way, (el.as_ref(), &now, &w), &before, to, &clock)
+            self.finish(&o, act, &way, &found, &before, to, &clock)
         })();
         if r.is_err() {
             if let Some(el) = moves.filter(|_| o.focus() != focus) {
@@ -659,46 +735,77 @@ impl MacDriver {
     }
 
     /// Do the act on the target that was found, and read what it changed.
-    fn finish(&self, o: &Open, act: &Act, way: &Way, (el, now, w): (Option<&Ax>, &Target, &Win), before: &Snap, to: To, clock: &Clock) -> Result<Outcome, Fail> {
-        let c = now.control.as_ref();
+    fn finish(&self, o: &Open, act: &Act, way: &Way, f: &Found, before: &Snap, to: To, clock: &Clock) -> Result<Outcome, Fail> {
+        let (el, c) = (f.el.as_ref(), f.target.control.as_ref());
         let secure = c.is_some_and(|c| c.secure);
         let writes = matches!(act, Act::SetText(..) | Act::Type(_));
         let text = el.filter(|_| (writes || matches!(act, Act::Key(_))) && c.is_some_and(is_text)).and_then(|e| Some((e, field(e)?)));
         // the control once more: reading the dialog and the field took time
         if let (Some(el), Some(c)) = (el, c) {
-            if !c.same(&sure_facts(el, clock)?.control(c.id.clone(), w.frame)) {
+            if !c.same(&sure_facts(el, clock)?.control(c.id.clone(), f.win.frame)) {
                 return Err(Fail::LookAgain);
             }
         }
         clock.check()?;
-        perform(o, act, way, el, c, w, to)?;
+        if let Way::Click(x, y) = way {
+            self.same_spot(o, act, (*x, *y), f, before)?;
+        }
+        let web = self.note(o, |n| n.web.flatten().is_some())?;
+        perform(o, act, way, f, web, to)?;
 
         if secure && writes {
             return Ok(Outcome::NotKnown);   // what it changed is not readable
         }
-        let Ok((then, web)) = self.note(o, |n| (std::mem::take(&mut n.lines), n.web.flatten().is_some())) else { return Ok(Outcome::NotKnown) };
+        let Ok(then) = self.note(o, |n| std::mem::take(&mut n.lines)) else { return Ok(Outcome::NotKnown) };
         let focus_counts = matches!(way, Way::Click(..) | Way::Key(_));
         let only_field = match act {
             Act::SetText(..) => true,
-            Act::Type(t) => text.is_some() && !t.chars().any(line_break),
+            Act::Type(_) => text.is_some(),
             _ => false,
         };
         let t = Instant::now();
+        let then: Vec<_> = then.into_iter().map(|t| renamed(&before.lines, t)).collect();
+        let (then_bare, before_bare) = (then.iter().map(bare).collect::<Vec<_>>(), bare(&before.lines));
+        // since when only numbers differ, and how they stood a moment later, when a scroll has come to its end
+        let (mut ticked, mut stood): (Option<Instant>, Option<(Instant, Lines<Ax>)>) = (None, None);
         let mut changed;
         loop {
+            if web {
+                o.ax.nudge(f.win.frame);
+            }
             let field = text.as_ref().and_then(|(e, was)| field(e).map(|now| (was, now)));
             changed = match (act, field) {
                 (Act::SetText(_, want), Some((was, now))) => set_changed(&was.0, &now.0, want),
+                (Act::Type(t), Some((was, now))) => typed_changed(&was.0, was.1, &now.0, t),
                 (_, Some((was, now))) => Some(now != *was),
                 _ => None,
             };
             if changed != Some(true) && !only_field {
                 // what is missing from a reading would look like a change
-                changed = snap(o, self.max_nodes, &o.clock(READ)).ok().filter(|s| !s.cut).and_then(|s| {
-                    if focus_counts && s.focus != before.focus { Some(true) } else { evidence(&then, &before.lines, &s.lines) }
+                changed = self.read(o, &o.clock(READ)).ok().filter(|s| before.comparable(s)).and_then(|s| {
+                    if let Act::Type(t) = act {
+                        return shows(&then, &before.lines, &s.lines, t);
+                    }
+                    if focus_counts && s.focus != before.focus {
+                        return Some(true);
+                    }
+                    let lines = renamed(&before.lines, s.lines);
+                    let r = evidence(&then, &before.lines, &lines);
+                    if r != Some(true) || evidence(&then_bare, &before_bare, &bare(&lines)) == Some(true) {
+                        return r;
+                    }
+                    if let Some((at, then_stood)) = &stood {
+                        let still = at.elapsed() >= TICK && evidence(&then, &before.lines, &at_rest(then_stood, lines)) == Some(true);
+                        return still.then_some(true);
+                    }
+                    if ticked.get_or_insert_with(Instant::now).elapsed() >= CALM {
+                        stood = Some((Instant::now(), lines));
+                    }
+                    None
                 });
             }
-            if changed == Some(true) || t.elapsed() >= SETTLE {
+            let over = ticked.map_or(t.elapsed() >= SETTLE, |at| at.elapsed() >= CALM + TICK + Duration::from_millis(400));
+            if changed == Some(true) || over {
                 break;
             }
             if o.stopped().is_err() {
@@ -785,11 +892,11 @@ impl Driver for MacDriver {
             if !granted().0 {
                 return Err(Fail::Permission("Screen Recording"));
             }
-            let s = snap(&o, self.max_nodes, &o.clock(READ))?;
+            let s = self.read(&o, &o.clock(READ))?;
             let w = s.win?;
             let n = self.next.fetch_add(1, Relaxed);
-            let (mut controls, mut left_out): (Vec<(Control, Ax)>, bool) = (vec![], s.cut);
-            let lines = if s.cut { vec![] } else { vec![s.lines] };
+            let (mut controls, mut left_out): (Vec<(Control, Ax)>, bool) = (vec![], s.cut || s.partial);
+            let lines = if s.cut || s.partial { vec![] } else { vec![s.lines] };
             for node in s.nodes.into_iter().filter(|n| n.facts.frame[2] >= 1.0 && n.facts.frame[3] >= 1.0) {
                 let c = node.facts.control(format!("{n}-{}", controls.len() + 1), w.frame);
                 if c.can_press || is_text(&c) || matches!(c.role.as_str(), "AXScrollArea" | "AXWebArea") {
@@ -815,8 +922,8 @@ impl Driver for MacDriver {
             }
             let o = self.enter(app, true)?;
             let clock = o.clock(READ);
-            let s = snap(&o, self.max_nodes, &clock)?;
-            let t = self.find(&o, act, &s, &clock)?.1;
+            let s = self.read(&o, &clock)?;
+            let t = self.find(&o, act, &s, &clock)?.target;
             self.note(&o, |n| {
                 n.lines.truncate(1);
                 n.lines.push(s.lines);

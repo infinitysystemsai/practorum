@@ -41,13 +41,16 @@ pub enum Fail {
 pub struct Target {
     /// None: not known.
     pub control: Option<Control>,
-    /// A click on a point: everything between what is there and `control`, from the inside out.
+    /// A press or a click: everything between the point and `control`, from the inside out, and the named things inside
+    /// `control`. Empty for a password field.
     pub under: Vec<Control>,
     /// A key or typed text: the button Return presses in that window.
     pub default: Option<Control>,
     /// The text of the sheet or dialog the control is in, or that is open in the window; "" when there is none. An open
     /// dialog that shows no text says NO_DIALOG_TEXT.
     pub dialog: String,
+    /// The window has too much in it to read whole: something may be open in it that is not known here.
+    pub partial: bool,
 }
 
 pub const NO_DIALOG_TEXT: &str = "(an open dialog that shows no text)";
@@ -61,6 +64,7 @@ impl Target {
             _ => false,
         };
         self.dialog == now.dialog
+            && (self.partial || !now.partial)   // else less is known than when it was judged
             && same(&self.control, &now.control)
             && same(&self.default, &now.default)
             && self.under.len() == now.under.len()
@@ -367,6 +371,9 @@ mod tests {
                     t(Some(send()), vec![send()]), t(Some(send()), vec![other, send()])] {
             assert!(!then.holds(&now) && !now.holds(&then), "{now:?}");
         }
+        // less is known now than when it was judged; more is fine
+        let part = Target { partial: true, ..then.clone() };
+        assert!(!then.holds(&part) && part.holds(&then) && part.holds(&part.clone()));
     }
 
     #[test]
