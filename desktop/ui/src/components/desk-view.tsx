@@ -46,19 +46,19 @@ function Shot({ pic, size, alt, className, onSize }: { pic: DeskPicture; size: S
 function Picture({ pic, className, onShown }: { pic: DeskPicture; className: string; onShown?: (pic: DeskPicture, ok: boolean) => void }) {
   const [open, setOpen] = useState(false), [got, setGot] = useState<{ of: string; size: Size | null } | null>(null)
   const size = got?.of === pic.jpeg_base64 ? got.size : null, app = pic.app, at = pointIn(pic, size)
-  const alt = at ? t("The newest picture of “{app}”, with an arrow where the agent acts", { app }) : t("The newest picture of “{app}”", { app })
+  const alt = at ? t("What the agent saw last of “{app}”, with an arrow where it acts", { app }) : t("What the agent saw last of “{app}”", { app })
   return (
     <div className="desk-picture min-w-0">
       <button className="block max-w-full cursor-zoom-in overflow-hidden rounded-md border bg-muted outline-none focus-visible:ring-3 focus-visible:ring-ring/50" aria-label={t("Enlarge {name}", { name: alt })} onClick={() => setOpen(true)}>
         <Shot pic={pic} size={size} alt={alt} className={className} onSize={(s) => { setGot({ of: pic.jpeg_base64, size: s }); onShown?.(pic, !!s) }} />
       </button>
       {pic.arrow && size && !at && <p className="desk-outside mt-1 text-xs text-muted-foreground">{t("The place is outside this picture.")}</p>}
-      <Lightbox open={open} onOpenChange={setOpen} title={t("The newest picture of “{app}”", { app })}><div className="desk-picture"><Shot pic={pic} size={size} alt={alt} /></div></Lightbox>
+      <Lightbox open={open} onOpenChange={setOpen} title={t("What the agent saw last of “{app}”", { app })}><div className="desk-picture"><Shot pic={pic} size={size} alt={alt} /></div></Lightbox>
     </div>
   )
 }
 
-/** The newest picture while the agent works, under the bar. */
+/** The picture of the last look while the agent works, under the bar. */
 export function LivePicture({ pic }: { pic: DeskPicture }) {
   return (
     <div className="desk-live mt-2 flex shrink-0 items-end gap-3 text-xs text-muted-foreground">
@@ -127,7 +127,8 @@ export function DeskCard({ row, q, visible }: { row: DeskRow; q: DeskQuestion; v
               <p className="desk-why text-xs wrap-anywhere whitespace-pre-wrap text-muted-foreground"><Said text={q.why} /></p>
               {state !== "there" && <p className="desk-no-picture text-xs text-muted-foreground">{state === "reading" ? t("Reading the picture…") : t("No picture of this app.")}</p>}
             </div>
-            {pic && came !== false && <div className="top-3 min-w-0 self-start @lg:sticky @lg:max-w-1/2"><Picture pic={pic} className="max-h-48" onShown={onShown} /></div>}
+            {pic && came !== false && <div className="top-3 min-w-0 self-start @lg:sticky @lg:max-w-1/2"><Picture pic={pic} className="max-h-48" onShown={onShown} />
+              <p className="desk-last mt-1 text-xs text-muted-foreground">{t("What the agent saw last. It may have acted since then.")}</p></div>}
           </div>
         </div>
         {/* in a low tile its line is always kept, so the answers do not move when the picture comes */}

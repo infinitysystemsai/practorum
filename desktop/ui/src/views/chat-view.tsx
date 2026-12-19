@@ -927,7 +927,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
         <div className={cn("relative flex flex-col", ask ? "min-h-24" : "min-h-0", empty ? "mt-auto" : "flex-1")}>
         {pin >= 0 && (
           <button id={I("chat-pinned")} title={t("Back to this message")} onClick={() => goRow(pin, true)}
-            className="absolute inset-x-0 top-0 z-10 flex items-center gap-2 border-b bg-background/95 px-3 py-1.5 text-left text-xs">
+            className="absolute inset-x-0 top-0 z-10 flex items-center gap-2 border-b bg-background px-3 py-1.5 text-left text-xs">
             <CornerUpLeft className="size-3.5 shrink-0 text-muted-foreground" /><span className="truncate">{pinText}</span>
           </button>
         )}

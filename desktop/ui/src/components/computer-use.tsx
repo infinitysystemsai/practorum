@@ -130,6 +130,7 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
           <p className="font-medium">{t("macOS permissions")}</p>
           <Permissions open={open} />
           <p className="text-muted-foreground">{t("Practorum needs both. You can turn them off in System Settings › Privacy & Security any time.")}</p>
+          <p id="computer-first-picture" className="text-muted-foreground">{t("At the first picture macOS may show a window about screen recording in front of your app. Practorum cannot prevent that.")}</p>
         </div>
       </DialogContent>
     </Dialog>
