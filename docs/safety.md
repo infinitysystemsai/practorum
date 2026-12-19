@@ -190,8 +190,8 @@ The guards:
   Mac (Accessibility) and send keystrokes through System Events (Automation); the dialog in the chat says so.
 - **The limit of these guards.** In a chat with computer use on, the agent CLI and every command it runs can use
   Practorum's Accessibility and Screen Recording permission directly, without the app list or your answer. A program
-  such a chat leaves running keeps the permission until it ends. Commands still follow the chat's access level. Give Practorum these permissions only while you use
-  this.
+  such a chat leaves running keeps the permission until it ends. Commands still follow the chat's access level. Give
+  Practorum these permissions only while you use this.
 
 ## Run guards
 
