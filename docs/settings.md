@@ -15,7 +15,10 @@
   a run of the kinds you pick (builds, QA passes, automations) starts in one of the repos you pick, so the agent and
   the checks can read them; they never go into a brief or a run's records. The names and scopes are in
   `~/.practorum/run-secrets.json`, the values in the Keychain (`practorum.run-secrets`); names that change how programs
-  run (`PATH`, `HOME`, `NODE_OPTIONS`, `DYLD_*`, `GIT_*`, proxies …) are refused.
+  run (`PATH`, `HOME`, `NODE_OPTIONS`, `DYLD_*`, `GIT_*`, proxies …) are refused. **Hide from the agent** gives the run a
+  placeholder and puts the real key in on the way to the **Hosts** you name, in one **Header** (`Authorization`, or one such
+  as `X-Api-Key`): the agent can use the key but not read it. The value moves to a store of its own
+  (`practorum.hidden-secrets`). Which tools work with it is in [safety.md](safety.md).
 - **Account** (Settings → Account) is optional: everything on this computer works with no account and no network.
   Sign in with GitHub opens the browser (PKCE: the verifier stays in memory, and a `practorum://auth` link for a
   sign-in the app did not start is ignored); the session goes to the keychain (`practorum.account`). The page shows

@@ -70,6 +70,36 @@ computer (it starts with its keys in its environment); a key in a connector's ad
 keys. A build on the CLI's own sign-in, a chat and a run with no sandbox can still read the Keychain, where the app
 keeps these keys (above).
 
+**Run secrets hidden from the agent.** With **Hide from the agent** on (Settings → Secrets → For runs), a run's commands get
+a placeholder in place of the key: the agent, its checks, the setup command and the services. They go out through a small
+proxy in the engine. It opens the TLS of exactly the hosts you name and puts the key into the one header you name. It does
+not read the traffic to any other host. The rules above hold here too, and these:
+
+- A certificate is made for the run, for those hosts only. The key that signs it is never written to a file and is dropped
+  after one use. No certificate goes into the Keychain: the run's commands learn of it from variables such as `SSL_CERT_FILE`
+  and `NODE_EXTRA_CA_CERTS`, with a file in `~/.practorum/ca` that also has the certificates this computer trusts.
+- A tool that does not accept the certificate gets no answer and no key. The run says so. The real key is never given instead.
+- When the key cannot be hidden, the run goes without it and says why: no sandbox, no `openssl`, a value with fewer than 20
+  letters and digits.
+- On macOS the value is in a keychain file of its own, in `~/.practorum/hidden`, which no sandboxed command may open. On
+  Linux it is in the Secret Service, and a run with a hidden secret cannot reach that, its agent CLI included.
+- In such a run a command cannot use Docker (on macOS any other socket outside its worktree and the temp folders too): a
+  container could open what the sandbox closes.
+- **Codex**: the commands Codex runs get no placeholder, and in such a run they get no network and cannot ask for more rights. With a
+  network they could ask the Keychain themselves. The run's checks, setup and services do get the placeholder.
+
+| Tool | With a hidden key |
+|---|---|
+| `curl`, `git` over https, npm, pip, uv, cargo, Python (`urllib`, `requests`, `httpx`), Node 24 | works |
+| Go programs such as `gh` | on Linux yes; on macOS they refuse the certificate |
+| The Python 3.9 of macOS with `urllib`; Node 18 | does not work |
+| HTTP/2 only (gRPC), web sockets, signed requests (AWS), a key in an address or a body | does not work |
+
+While a host has a hidden key, a tool that refuses the certificate cannot reach that host at all in this run. A company certificate that is
+only in the Keychain is not known to the run's tools: name its file in `SSL_CERT_FILE` before you start the app. A company proxy
+in `HTTPS_PROXY` stays in use when it is an `http://` one. Not covered: a run with no sandbox, a chat, a Docker that
+listens on a network port, and, on Linux, a run that has no hidden secret itself.
+
 `~/.claude` and `~/.claude.json` are not writable on purpose: a real sandboxed `claude -p` build runs without
 them, and the settings and hooks there would run unsandboxed later. Things this list leaves out (a pnpm
 store in `~/Library/pnpm`, Go modules in `~/go`) fail inside the sandbox: turn it off for such repos.

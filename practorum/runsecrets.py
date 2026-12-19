@@ -4,6 +4,11 @@
                                              "repos": ["/abs/repo", ...] or ["*"] for every repo}]}
     values: Keychain, service "practorum.run-secrets", account = the name (desktop/src-tauri/src/run_secrets.rs)
 
+An entry with `"hidden": {"hosts": ["api.example.com"], "header": "Authorization"}` is hidden from the agent: its value is
+in a store of its own (connectors.hidden_get), and the run's sandboxed commands get a placeholder, for which the engine
+puts the value in on the way to those hosts (gateway.py). Where that cannot be done the run goes without the secret and
+says why; the value is never given instead.
+
 When a run of a kind starts in a repo, the secrets scoped to both go into the engine's environment, so the agent and
 the checks can read them; they never go into a brief. A value also never goes into the run's records: ContextSpace
 masks every value set here. A name that would change how programs run (PATH, DYLD_*, GIT_*, ...) is never set.
@@ -16,6 +21,7 @@ import re
 import tempfile
 from pathlib import Path
 
+from . import gateway
 from .wsl import HANDED, to_wsl
 
 SERVICE = "practorum.run-secrets"
@@ -34,6 +40,8 @@ def _take() -> dict[str, str]:
 
 _GIVEN = _take()
 VALUES: set[str] = set()   # every value set in this process, masked in records
+HIDING: list[str] = []     # the secrets of this run that are hidden from its agent, also when they could not be given
+LEFT_OUT: list[str] = []   # why one of them was not given, for the run's records
 _NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 # also what sends the agent CLIs, gh or a package manager elsewhere (a proxy, a model URL or its headers, a config
 # folder, a package index, the certificates trusted)
@@ -79,31 +87,109 @@ def _real(p) -> str:
     return os.path.realpath(str(p))
 
 
-def env_for(kind: str, repo, get=None) -> dict[str, str]:
-    """The secrets for a run of `kind` in `repo`: {name: value}. `get(name)` reads a value (the Keychain)."""
-    if kind not in KINDS:
-        return {}
-    if get is None:
-        from .connectors import keychain_get
-        get = lambda name: _GIVEN.get(name) or keychain_get(name, SERVICE)   # noqa: E731
-    out = {}
-    for e in _entries():
+def _scoped(kind: str, repo) -> list[dict]:
+    """The entries for a run of `kind` in `repo`."""
+    out = []
+    for e in _entries() if kind in KINDS else []:
         name, kinds, repos = str(e.get("name") or ""), e.get("kinds") or [], e.get("repos") or []
         if not valid_name(name) or kind not in kinds or not isinstance(repos, list):
             continue
         if "*" not in repos and _real(repo) not in {_real(p) for p in (to_wsl(r) for r in repos if isinstance(r, str)) if os.path.isabs(p)}:
             continue
-        value = get(name)
-        if value:
-            out[name] = value
+        out.append(e)
     return out
 
 
-def apply(kind: str, repo, get=None) -> None:
-    """Put this run's secrets into the environment of this process and of everything it starts."""
+def env_for(kind: str, repo, get=None) -> dict[str, str]:
+    """The secrets for a run of `kind` in `repo` that are not hidden: {name: value}. `get(name)` reads a value (the Keychain)."""
+    if get is None:
+        from .connectors import keychain_get
+        get = lambda name: _GIVEN.get(name) or keychain_get(name, SERVICE)   # noqa: E731
+    return {e["name"]: v for e in _scoped(kind, repo) if "hidden" not in e and (v := get(e["name"]))}
+
+
+def _places(hidden) -> tuple[list[str], str]:
+    """(hosts, header) of a hidden entry; ValueError when one is not valid. Keep in step with `hidden` in run_secrets.rs."""
+    from .sandbox import host_port
+    h = hidden if isinstance(hidden, dict) else {}
+    hosts, header = h.get("hosts"), h.get("header") or "Authorization"
+    if not isinstance(hosts, list) or not hosts or not all(isinstance(x, str) and "/" not in x for x in hosts):
+        raise ValueError("it names no host")
+    hosts = [host_port(x) for x in hosts]
+    for x in hosts:
+        if x.rsplit(":", 1)[0] == "localhost" or x.startswith("127."):
+            raise ValueError(f"{x} is on this computer, where no proxy is used")
+    if not isinstance(header, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", header) or header.lower() in _HEADERS:
+        raise ValueError(f"{header!r} is not a header for a key")
+    return hosts, header
+
+
+# headers the proxy reads, sets or drops itself (gateway.request_head)
+_HEADERS = {"host", "connection", "keep-alive", "proxy-connection", "proxy-authorization", "upgrade", "http2-settings", "te",
+            "accept-encoding", "content-length", "transfer-encoding", "range", "if-range", "expect"}
+
+
+def _hide(kind: str, repo, get=None) -> None:
+    if get is None:
+        from .connectors import hidden_get
+        get = lambda name: _GIVEN.get(name) or hidden_get(name)   # noqa: E731
+    found = {}
+    for e in _scoped(kind, repo):
+        if "hidden" not in e:
+            continue
+        name = e["name"]
+        HIDING.append(name)
+        os.environ.pop(name, None)   # the user's own shell may have it: nothing this engine starts gets it from there
+        try:
+            places = _places(e["hidden"])
+            value = get(name)
+            if not value:
+                raise ValueError("its value could not be read (save it again in Settings, Secrets)")
+            VALUES.add(value)
+            if not gateway.shaped(value):
+                raise ValueError("it is too short to hide, or is not one plain word")
+            found[name] = (value, *places)
+        except ValueError as why:
+            LEFT_OUT.append(f"{name} is hidden from the agent and was not given to this run: {why}")
+    if found:
+        try:
+            gateway.hide(found)
+        except ValueError as why:
+            LEFT_OUT.extend(f"{n} is hidden from the agent and was not given to this run: {why}" for n in found)
+
+
+def apply(kind: str, repo, get=None, get_hidden=None) -> None:
+    """Put this run's secrets into the environment of this process and of everything it starts; the hidden ones stay in
+    this process (gateway.hide)."""
     got = env_for(kind, repo, get)
     VALUES.update(v for v in got.values() if len(v) >= 4)   # a shorter value would mask ordinary words
     os.environ.update(got)
+    _hide(kind, repo, get_hidden)
+
+
+def tell(record, boxed: bool) -> None:
+    """Say in the run's records (`record(event)`) which hidden secrets it goes without, and later which tool refused one.
+    `boxed`: its commands run in the sandbox, without which no placeholder is given."""
+    for text in LEFT_OUT + ([] if boxed or not gateway.opening else [
+            f"{n} is hidden from the agent and was not given to this run: there is no sandbox to hide it behind"
+            for n in gateway.opening.placeholders]):
+        record({"event": "warning", "text": text})
+    if gateway.opening:
+        gateway.opening.tell = record
+
+
+def hint(codex: bool = False) -> str:
+    """What an agent whose commands get placeholders is told about them; "" with none."""
+    o = gateway.opening
+    if not o:
+        return ""
+    at = {n: ", ".join(h.removesuffix(":443") for h, keys in o.hosts.items() if n in keys) for n in o.placeholders}
+    if codex:
+        return ("\nThese variables are set for the checks, the setup and the services, but not for the commands you run: "
+                + ", ".join(at) + ". Do not ask for them and do not write code that works without them.\n")
+    return ("\nThese variables hold placeholders, not the real keys. Use them as they are: the real key is put in on the way to the host. "
+            + "; ".join(f"{n}: {h}" for n, h in at.items()) + ". A certificate error there means that the tool cannot be used with a "
+            "hidden key. Do not work around it and do not turn certificate checks off: use another tool, or say so.\n")
 
 
 def mask(text: str) -> str:

@@ -281,7 +281,7 @@ pub(crate) fn runtime(out: Option<(bool, String)>) -> Value {
     }
     if !has("bwrap") {
         return block("Practorum needs bubblewrap in WSL", format!("bubblewrap (bwrap) is not installed in {distro}, and it keeps \
-            each agent to its worktree. Run `wsl sudo apt install -y bubblewrap` in PowerShell (Ubuntu, Debian), then click Retry."));
+            each agent to its worktree. Run `wsl sudo apt install -y bubblewrap openssl` in PowerShell (Ubuntu, Debian), then click Retry."));
     }
     let sandbox = if text.lines().any(|l| l.trim() == "bwrap=ok") { String::new() } else {
         format!("bwrap could not make its namespace in {distro}, so agents are not kept to their worktree. Run `wsl --update` in \
@@ -407,7 +407,7 @@ mod tests {
         let (ok, m) = msg(runtime(Some((true, GOOD.replace("Python 3.12.3", "Python 3.10.12")))));
         assert!(!ok && m.contains("3.10.12"), "{m}");
         let (ok, m) = msg(runtime(Some((true, GOOD.replace("has=bwrap\nbwrap=ok\n", "")))));
-        assert!(!ok && m.contains("`wsl sudo apt install -y bubblewrap`"), "{m}");
+        assert!(!ok && m.contains("`wsl sudo apt install -y bubblewrap openssl`"), "{m}");
     }
 
     #[test]

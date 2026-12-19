@@ -4,7 +4,13 @@
 
 `local` gives the address on this computer that stands for one service: a model source (providers.py) or a remote
 connector (connectors.py). It answers only to a request that carries the placeholder, so another program on this
-computer cannot use the key. The rules of every exchange:
+computer cannot use the key.
+
+`hide` is for the run secrets hidden from the agent (runsecrets.py), whose services the tools call by their own address:
+the sandbox's proxy (sandbox.py) opens the TLS of exactly their hosts, with a certificate made for this run that only the
+run's own commands are told to trust (`variables`). A tool that does not trust it gets no answer, and never the key.
+
+The rules of every exchange:
 
 - The key goes only to the service it belongs to, only into its one header (inside `Basic` too), never into a URL or a body.
 - The service's own certificate is checked as always.
@@ -16,22 +22,29 @@ computer cannot use the key. The rules of every exchange:
 A key lives in this process's memory only, and a placeholder is worth nothing once the process ends.
 """
 from __future__ import annotations
+import atexit
 import base64
 import binascii
+import contextlib
 import http.client
-import json
+import ipaddress
 import os
 import re
 import secrets
 import select
+import shlex
+import shutil
 import socket
 import socketserver
 import ssl
 import string
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Callable
 
 Origin = tuple[str, str, int]   # ("https", "api.example.com", 443)
@@ -65,6 +78,7 @@ class Key:
     def __init__(self, value: str, get: Callable[[], str] | None = None, life: float = 0.0):
         self.values = [value]   # the last one is in use; an answer may still repeat an older one
         self.placeholder = shaped(value) or "practorum-" + "".join(secrets.choice(_ALNUM) for _ in range(32))
+        self.uses = 0   # the requests it went out with
         self._get, self._life, self._end = get, life, time.monotonic() + life
         self._lock = threading.Lock()
 
@@ -231,11 +245,16 @@ def _forms(real: bytes, shown: bytes) -> list[tuple[bytes, bytes]]:
     return [(a, b if len(a) == len(b) else b"*" * len(a)) for a, b in zip(ways(real), ways(shown))]
 
 
+def _words(value: str) -> list[str]:
+    """What may be the key in a value of several words (`ApiKey <key>`, `Custom id=..., key=<key>`)."""
+    first, *rest = [w for w in re.split(r"[\s,;]+", value) if w] or [""]
+    return [x.strip("\"'") for w in rest for x in (w, w.partition("=")[2])] + ([first] if rest and shaped(first) else [])
+
+
 def put_back(keys: list[tuple[str, Key]], pairs: list) -> list[tuple[bytes, bytes]]:
     """What to replace in an answer of the service that has `keys`, the longest first."""
-    both = [*pairs, *((v.encode(), k.placeholder.encode()) for _, k in keys for v in k.values),
-            # a value of several words (`Custom id=..., key=...`): each one that could be a key
-            *((w.encode(), b"*" * len(w)) for _, k in keys for v in k.values for w in re.split(r'[\s,;="]+', v) if w != v and shaped(w))]
+    both = [*pairs, *((w.encode(), b"*" * len(w)) for _, k in keys for v in k.values for w in _words(v)),
+            *((v.encode(), k.placeholder.encode()) for _, k in keys for v in k.values)]
     forms = {a: b for x, y in both if len(x) >= PUT_BACK_MIN for a, b in reversed(_forms(x, y))}
     return sorted(forms.items(), key=lambda p: -len(p[0]))
 
@@ -244,7 +263,8 @@ class Answer:
     """A service's answer on its way to the tool, fed as it comes: `swaps` are replaced in its head and its body, and
     nothing of it waits longer than it takes to see that it is not the start of one of them."""
     def __init__(self, swaps: list[tuple[bytes, bytes]], moved: tuple[str, str] | None = None):
-        self.swaps, self.moved = swaps, moved
+        self.swaps, self.moved = dict(swaps), moved
+        self._any = re.compile(b"|".join(re.escape(a) for a, _ in swaps) or b"(?!)")   # the longest first
         self.status = 0
         self._in, self._held, self._state, self._left, self._events = b"", b"", "head", 0, False
         self._longest = max((len(a) for a, _ in swaps), default=0)
@@ -265,12 +285,16 @@ class Answer:
 
     def _swap(self, data: bytes, last: bool = False) -> bytes:
         data = self._held + data
-        for a, b in self.swaps:
-            data = data.replace(a, b)
+        # what may be the start of one is looked for before anything is replaced: a short one can be a part of a longer one
         keep = 0 if last else next((n for n in range(min(self._longest - 1, len(data)), 0, -1)
-                                    if any(len(a) > n and data.endswith(a[:n]) for a, _ in self.swaps)), 0)
-        self._held = data[len(data) - keep:] if keep else b""
-        return data[:len(data) - keep]
+                                    if any(len(a) > n and a.startswith(data[-n:]) for a in self.swaps)), 0)
+        out, at, cut = b"", 0, len(data) - keep
+        for m in self._any.finditer(data):
+            if m.start() >= cut:
+                break
+            out, at = out + data[at:m.start()] + self.swaps[m[0]], m.end()
+        self._held = data[max(at, cut):]
+        return out + data[at:max(at, cut)]
 
     def _line(self, end: bytes) -> bytes | None:
         line, found, rest = self._in.partition(end)
@@ -363,7 +387,9 @@ def _chunk(data: bytes) -> bytes:
 
 # ---------- both sides ----------
 
-_CA_VARS = ("SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "CODEX_CA_CERTIFICATE")   # where a user names a company's own certificate
+# the variables that name a file of certificates, for one tool or the other: a user names a company's own there
+_CA_VARS = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "PIP_CERT", "CARGO_HTTP_CAINFO",
+            "NODE_EXTRA_CA_CERTS", "CODEX_CA_CERTIFICATE")
 
 
 def _context() -> ssl.SSLContext:
@@ -379,30 +405,38 @@ def _context() -> ssl.SSLContext:
     return ctx
 
 
-def connect(to: Origin, timeout: float = 15.0) -> socket.socket:
-    """A connection to the service, through the proxy the user's environment names when it names one."""
-    scheme, host, port = to
+def raw(host: str, port: int, scheme: str = "https", timeout: float = 15.0) -> socket.socket:
+    """A plain connection to `host`, through the proxy the user's environment names for `scheme` when it names one."""
     proxy = "" if urllib.request.proxy_bypass_environment(f"{host}:{port}") or host in ("localhost", "127.0.0.1", "::1") \
         else urllib.request.getproxies_environment().get(scheme, "")
     try:
-        if proxy:
-            p = urllib.parse.urlsplit(proxy if "://" in proxy else f"http://{proxy}")
-            if p.scheme != "http" or not p.hostname:
-                raise Refused(502, f"the proxy in your environment is not an http:// one, so {host} cannot be reached through it")
-            args = (p.hostname, p.port or 80)
-        else:
-            args = (host, port)
-        c = http.client.HTTPSConnection(*args, timeout=timeout, context=_context()) if scheme == "https" \
-            else http.client.HTTPConnection(*args, timeout=timeout)
-        if proxy:
-            user = f"{urllib.parse.unquote(p.username)}:{urllib.parse.unquote(p.password or '')}" if p.username else ""
-            c.set_tunnel(host, port, {"Proxy-Authorization": "Basic " + base64.b64encode(user.encode()).decode()} if user else {})
+        if not proxy:
+            return socket.create_connection((host, port), timeout)
+        p = urllib.parse.urlsplit(proxy if "://" in proxy else f"http://{proxy}")
+        if p.scheme != "http" or not p.hostname:
+            raise Refused(502, f"the proxy in your environment is not an http:// one, so {host} cannot be reached through it")
+        c = http.client.HTTPConnection(p.hostname, p.port or 80, timeout=timeout)
+        user = f"{urllib.parse.unquote(p.username)}:{urllib.parse.unquote(p.password or '')}" if p.username else ""
+        c.set_tunnel(host, port, {"Proxy-Authorization": "Basic " + base64.b64encode(user.encode()).decode()} if user else {})
         c.connect()
         return c.sock
-    except ssl.SSLCertVerificationError as e:
-        raise Refused(502, f"the certificate of {host} is not trusted: {e.verify_message}") from None
     except (OSError, http.client.HTTPException) as e:
         raise Refused(502, f"{host} cannot be reached: {e}") from None
+
+
+def connect(to: Origin) -> socket.socket:
+    """A connection to the service, its certificate checked."""
+    scheme, host, port = to
+    c = raw(host, port, scheme)
+    if scheme != "https":
+        return c
+    try:
+        return _context().wrap_socket(c, server_hostname=host)
+    except OSError as e:
+        c.close()
+        why = f"the certificate of {host} is not trusted: {e.verify_message}" if isinstance(e, ssl.SSLCertVerificationError) \
+            else f"{host} cannot be reached: {e}"
+        raise Refused(502, why) from None
 
 
 def _read_head(c: socket.socket) -> tuple[bytes, bytes] | None:
@@ -427,6 +461,162 @@ def say(c: socket.socket, code: int, text: str) -> None:
               % (code, http.client.responses.get(code, "Refused").encode(), len(body), body))
 
 
+# ---------- the hosts of hidden run secrets ----------
+
+class Opening:
+    """What this process hides from its run: `placeholders` {name: placeholder}, `hosts` {"host:port": {name: key}}."""
+    def __init__(self, placeholders: dict[str, str], hosts: dict[str, dict[str, Key]], context: ssl.SSLContext, file: str):
+        self.placeholders, self.hosts, self.context, self.file = placeholders, hosts, context, file
+        self.refused: list[dict] = []
+        self.tell: Callable[[dict], None] = lambda record: None   # the run's own records
+
+    def used(self) -> list[dict]:
+        return [{"event": "hidden_secret", "name": n, "host": h.removesuffix(":443"), "status": "used", "times": k.uses}
+                for h, keys in self.hosts.items() for n, k in keys.items() if k.uses]
+
+
+opening: Opening | None = None
+PLACEHOLDERS = "PRACTORUM_PLACEHOLDERS"   # the engine's environment has them under this name, the run's commands under their own
+
+
+def hide(secrets_: dict[str, tuple[str, list[str], str]]) -> None:
+    """Keep these run secrets from the run's commands: {name: (value, ["host:port", ...], header)}. They get the
+    placeholders, and a request of theirs to one of the hosts gets the key. ValueError when that cannot be done."""
+    global opening
+    hosts: dict[str, dict[str, Key]] = {}
+    places, found = {}, []
+    for name, (value, at, header) in secrets_.items():
+        places[name] = shaped(value)
+        if places[name] is None:
+            raise ValueError(f"{name} is too short to hide, or is not one plain word")
+        for h in at:
+            key = Key(value)   # one for each host, so that its uses are counted there
+            key.placeholder = places[name]
+            hosts.setdefault(h, {})[name] = key
+            found.append((("https", *_split(h)), header.lower(), key))
+    context, file = _certificate(list(hosts))
+    with _lock:
+        for to, header, key in found:
+            _keys.setdefault(to, []).append((header, key))
+    opening = Opening(places, hosts, context, file)
+    os.environ[PLACEHOLDERS] = "export " + " ".join(f"{n}={shlex.quote(p)}" for n, p in places.items())
+
+
+def _split(host_port: str) -> tuple[str, int]:
+    host, _, port = host_port.rpartition(":")
+    return host, int(port)
+
+
+def _openssl(*args: str, key: bytes = b"") -> bytes:
+    """What openssl prints. A private key goes in and comes out on a pipe: no file ever holds one."""
+    tool = "/usr/bin/openssl" if os.access("/usr/bin/openssl", os.X_OK) else shutil.which("openssl")
+    if not tool:
+        raise ValueError("openssl is not installed, and hiding a secret needs it")
+    try:
+        r = subprocess.run([tool, *args], input=key, capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ValueError(f"openssl could not be run: {e}") from None
+    if r.returncode or not r.stdout:
+        raise ValueError("openssl could not make a certificate: " + " ".join(r.stderr.decode("utf-8", "replace").split())[-200:])
+    return r.stdout
+
+
+def _certificate(hosts: list[str]) -> tuple[ssl.SSLContext, str]:
+    """(the TLS side for exactly these hosts, the file of the certificates the run's commands trust). The key that signs is
+    made, used once and dropped here, so nothing can sign for another host; the other key stays in this process."""
+    from .connectors import hidden_dir, private_dir
+    names = []
+    for h in sorted({_split(h)[0] for h in hosts}):
+        try:
+            names.append(f"IP:{ipaddress.ip_address(h)}")
+        except ValueError:
+            names.append(f"DNS:{h}")
+    conf = ("[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=Practorum, this run only\n"
+            "[ca]\nbasicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign\nsubjectKeyIdentifier=hash\n"
+            "[leaf]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n"
+            f"subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\nsubjectAltName={','.join(names)}\n")
+    new = ("ecparam", "-genkey", "-name", "prime256v1", "-noout")
+    # 30 days: a run may wait long for its user or a usage limit, and the key ends with this process anyway
+    days = ("-sha256", "-days", "30")
+    try:
+        # in the folder no sandboxed command may enter: none can change a file here before it is used
+        with tempfile.TemporaryDirectory(dir=private_dir(hidden_dir())) as d:
+            at = lambda n: os.path.join(d, n)   # noqa: E731
+            Path(at("conf")).write_text(conf)
+            signer = _openssl(*new)
+            ours = _openssl("req", "-x509", "-new", "-key", "/dev/stdin", "-config", at("conf"), "-extensions", "ca", *days, key=signer)
+            Path(at("ca")).write_bytes(ours)
+            key = _openssl(*new)
+            Path(at("csr")).write_bytes(_openssl("req", "-new", "-key", "/dev/stdin", "-config", at("conf"), "-subj", "/CN=Practorum", key=key))
+            Path(at("crt")).write_bytes(_openssl("x509", "-req", "-in", at("csr"), "-CA", at("ca"), "-CAkey", "/dev/stdin", "-set_serial",
+                                                 str(secrets.randbits(63)), "-extfile", at("conf"), "-extensions", "leaf", *days, key=signer))
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.set_alpn_protocols(["http/1.1"])
+            with tempfile.TemporaryFile(dir=d) as f:   # a file with no name: the only way in for ssl
+                f.write(key)
+                f.flush()
+                f.seek(0)
+                ctx.load_cert_chain(at("crt"), f"/dev/fd/{f.fileno()}")
+        return ctx, _trusted(ours)
+    except (OSError, ssl.SSLError) as e:
+        raise ValueError(f"its certificate could not be made: {e}") from None
+
+
+def _trusted(ours: bytes) -> str:
+    """A file with this computer's certificates, those of the files the user's variables name, and `ours`."""
+    from .connectors import _state, private_dir
+    default = ssl.get_default_verify_paths()
+    system = next((f for f in (default.openssl_cafile, "/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt",
+                               "/etc/pki/tls/certs/ca-bundle.crt") if os.path.isfile(f)), "")
+    files = [f for f in dict.fromkeys([system, *(os.environ.get(v, "") for v in _CA_VARS)]) if f and os.path.isfile(f)]
+    if not files:
+        raise ValueError("this computer's own certificates were not found")
+    d = private_dir(_state() / "ca")
+    for old in d.glob("*.pem"):   # of an engine that was killed
+        with contextlib.suppress(OSError, ValueError):
+            try:
+                os.kill(int(old.stem), 0)
+            except ProcessLookupError:
+                old.unlink()
+    out = d / f"{os.getpid()}.pem"
+    out.unlink(missing_ok=True)
+    out.write_bytes(b"\n".join([*(Path(f).read_bytes() for f in files), ours]))
+    atexit.register(out.unlink, missing_ok=True)
+    return str(out)
+
+
+def variables(port: int) -> list[str]:
+    """What sends the run's tools through the proxy at `port` and lets them trust this run's certificate, as NAME=value."""
+    o, proxy, here = opening, f"http://127.0.0.1:{port}", "localhost,127.0.0.1,::1"
+    return [f"HTTPS_PROXY={proxy}", f"https_proxy={proxy}", f"NO_PROXY={here}", f"no_proxy={here}", "NODE_USE_ENV_PROXY=1",
+            *(f"{v}={o.file}" for v in _CA_VARS if o)]
+
+
+# puts the placeholders into the environment, not on the command line, which other users of this computer can read
+GIVE = ["/bin/sh", "-c", f'eval "${PLACEHOLDERS}"; unset {PLACEHOLDERS}; exec "$@"', "sh"]
+
+
+def open_tls(c: socket.socket, host_port: str) -> None:
+    """The tool's side of a tunnel to a host with a hidden secret: TLS with this run's certificate, then one exchange."""
+    o, to = opening, ("https", *_split(host_port))
+    c.settimeout(30)
+    if not c.recv(1, socket.MSG_PEEK):
+        return   # opened ahead of need and never used
+    try:
+        t = o.context.wrap_socket(c, server_side=True)
+    except (ssl.SSLError, ConnectionError):   # it hung up on the certificate: it gets no key, and the run says so
+        for name in o.hosts[host_port]:
+            record = {"event": "hidden_secret", "name": name, "host": host_port.removesuffix(":443"), "status": "refused"}
+            with _lock:
+                new = record not in o.refused
+                o.refused += [record] if new else []
+            if new:
+                o.tell(record)
+        return
+    with t:
+        exchange(t, to, {_netloc(to), host_port})
+
+
 def exchange(c: socket.socket, to: Origin, hosts: set[str], here: str = "") -> None:
     """One request from a tool on `c` to the service `to`, and its answer. `here`: the local address, where only a request
     with a placeholder passes; without it any request does, and one with a placeholder gets the key."""
@@ -443,6 +633,8 @@ def exchange(c: socket.socket, to: Origin, hosts: set[str], here: str = "") -> N
             if here and not used:
                 raise Refused(401, "this address answers only to the program it was made for")
             up = connect(to)
+            for k in used:
+                k.uses += 1
             answer = Answer(put_back(keys, pairs), (f"{to[0]}://{_netloc(to)}", here) if here else None)
             _pipe(c, up, head + got[1], answer)
             if answer.status == 401:

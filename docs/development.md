@@ -23,7 +23,7 @@ Tests and the code layout.
       gitutil.py      worktrees, commits, guarded merge
       chat.py         chat threads (one agent, saved as files)
       sandbox.py      confine a command's file writes (sandbox-exec, bwrap)
-      gateway.py      keys the agent never holds: placeholders, and the local address that adds the real key
+      gateway.py      keys the agent never holds: placeholders, the local address and the opened TLS that add the real key
       ask_mcp.py      MCP server: the agent asks the user, the app answers
       track_mcp.py  MCP server: a track lead agent's tools (start work through the app, tasks, logbook)
       mac_mcp.py      MCP server: computer use for a chat that turned it on (guards, approvals, macOS tools)

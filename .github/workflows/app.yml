@@ -49,13 +49,22 @@ jobs:
           WSL_UTF8: 1
         run: |
           wsl --install -d Ubuntu-24.04 --no-launch
-          wsl -d Ubuntu-24.04 -u root -- sh -c "useradd -m -s /bin/bash dev && printf '\n[user]\ndefault=dev\n' >> /etc/wsl.conf && apt-get update -qq && apt-get install -y -qq bubblewrap git python3 lsof >/dev/null"
+          wsl -d Ubuntu-24.04 -u root -- sh -c "useradd -m -s /bin/bash dev && printf '\n[user]\ndefault=dev\n' >> /etc/wsl.conf && apt-get update -qq && apt-get install -y -qq bubblewrap git python3 lsof curl openssl >/dev/null"
           wsl --terminate Ubuntu-24.04
           wsl -- sh -c "git config --global user.name ci; git config --global user.email ci@example.test; git config --global core.autocrlf input; mkdir ~/demo; cd ~/demo; git init -qb main; echo '# demo' > README.md; git add -A; git commit -qm First; whoami; bwrap --version"
           git config --global user.name ci; git config --global user.email ci@example.test
           # made by Windows git with its default line endings, as most repos on C: are
           git init -qb main C:\work\demo; Set-Content C:\work\demo\README.md "# demo"
           git -C C:\work\demo add -A; git -C C:\work\demo commit -qm First; git -C C:\work\demo config --get core.autocrlf
+
+      # the keys the agent does not hold, in the sandbox of WSL with the tools there (in its own file system: the sandbox
+      # closes the Windows drives)
+      - name: Engine tests of hidden keys, in WSL
+        shell: pwsh
+        env:
+          WSL_UTF8: 1
+        run: |
+          wsl -- sh -c 'mkdir -p ~/src && tar -cf - practorum tests | tar -xf - -C ~/src && cd ~/src && python3 -m unittest tests.test_gateway tests.test_hidden_keys tests.test_hidden_secrets'
 
       - name: Drive the app
         shell: pwsh

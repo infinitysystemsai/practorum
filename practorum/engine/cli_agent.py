@@ -1123,7 +1123,8 @@ class CliAgentEngine:
         is its own, outside that sandbox), and without --approve-for-me, whose review could let a command run outside
         the sandbox. It reads everywhere: the folders set as unreadable (and ~/.ssh, ~/.gnupg) are said not to hold
         for it. It gets none of the extra writable folders: its sandbox would not keep the git folders and run folders
-        in them read-only (another repo's hooks, a run's settings), as practorum/sandbox.py does."""
+        in them read-only (another repo's hooks, a run's settings), as practorum/sandbox.py does.
+        In a run with a hidden secret they get no network and no such review either."""
         if self.backend.name != "codex" or not sandboxed:
             return argv
         net = sandboxing.settings()
@@ -1134,7 +1135,10 @@ class CliAgentEngine:
             sink({"event": "warning", "text": "the sandbox's extra writable folders (Settings, Sandbox) are not given "
                                               "to Codex: its own sandbox would not protect the git folders in them"})
         extra = []
-        if net["network"] == "limited":
+        if runsecrets.HIDING and sink:
+            sink({"event": "warning", "text": f"Codex's own commands do not get {', '.join(runsecrets.HIDING)} (hidden from the agent) and have "
+                                              "no network in this run; the checks, the setup and the services do get it"})
+        if net["network"] == "limited" or runsecrets.HIDING:   # with a network its commands could ask the keychain for the values
             argv = [x for a in argv for x in (["--sandbox", "workspace-write"] if a == "--approve-for-me" else [a])]
             extra += ["-c", "sandbox_workspace_write.network_access=false"]
         return argv[:2] + extra + argv[2:]
@@ -1342,6 +1346,7 @@ class CliAgentEngine:
             argv += self._permission_argv(sink)
         if self.ask and not write and self.backend.prompt_via == "arg":   # a read call keeps its permission checks
             argv[1:1] = [f"--allowedTools=mcp__{ASK}__ask_user"]
+        prompt += runsecrets.hint(self.backend.name == "codex") if writable and sandboxing.kind() else ""
         stdin = None
         if self.backend.prompt_via == "arg":
             argv = argv + [prompt]
@@ -1612,6 +1617,7 @@ class CliAgentEngine:
         if env:
             prompt += ("\nThese services are running for you (their ports): "
                        + ", ".join(f"{k}={v}" for k, v in env.items()) + ".\n")
+        prompt += runsecrets.hint(self.backend.name == "codex") if self.sandbox and sandboxing.kind() else ""
         argv = self._argv(self.backend.stream_argv) + self._permission_argv(sink)
         stdin_data = None
         if self.backend.prompt_via == "arg":

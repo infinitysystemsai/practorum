@@ -337,6 +337,20 @@ def certificate(folder: str, host: str) -> str:
     return f
 
 
+class WordsTest(unittest.TestCase):
+    def test_each_word_of_a_longer_value_is_cleaned_wherever_the_answer_is_cut(self):
+        for value, words in (("ApiKey abcd1234efgh5678", ["abcd1234efgh5678"]), (f"{KEY} second-part", [KEY, "second-part"]),
+                             ("Custom id=abcdefgh, key='k1k2k3k4k5'", ["abcdefgh", "k1k2k3k4k5"])):
+            for text in (value, *words):
+                whole = f"a {text} b {text}".encode()
+                for at in range(len(whole)):
+                    a = Answer(gateway.put_back([("x", Key(value))], []))
+                    got = a.feed(b"HTTP/1.1 200 OK\r\n\r\n" + whole[:at]) + a.feed(whole[at:]) + a.end()
+                    for w in words:
+                        self.assertNotIn(w.encode(), got, (text, at))
+                    self.assertEqual(len(got.partition(b"\r\n\r\n")[2]), len(whole))
+
+
 @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
 class CertificateTest(Case):
     def test_the_key_goes_only_to_a_service_whose_certificate_is_right(self):

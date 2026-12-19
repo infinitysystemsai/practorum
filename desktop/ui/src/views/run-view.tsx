@@ -3,7 +3,7 @@ import { SecretRunBar } from "@/components/secret-stop"
 import { Contained } from "@/components/error-boundary"
 import {
   ChevronDown, ChevronRight, CircleAlert, Clock, Coins, Copy, ExternalLink, FileSearch, FileText, GitCommitHorizontal, GitMerge, GitPullRequestArrow, GitPullRequestDraft,
-  CircleCheck, CircleDashed, Trash2, Hammer, Layers, Loader2, MessageSquarePlus, MoreHorizontal, Network, Pause, Play, ShieldAlert, ShieldCheck, SkipForward, Square, Waypoints,
+  CircleCheck, CircleDashed, Trash2, Hammer, KeyRound, Layers, Loader2, MessageSquarePlus, MoreHorizontal, Network, Pause, Play, ShieldAlert, ShieldCheck, SkipForward, Square, Waypoints,
 } from "lucide-react"
 import { toast } from "sonner"
 import { DeleteRunDialog } from "@/components/delete-run"
@@ -88,7 +88,7 @@ function checkDetail(c: Check) {
 
 const LOG_TONE: Record<string, string> = {
   merged: "text-brand", run_done: "text-brand", judge: "text-chart-4", tool_call: "text-info", spawn: "text-info",
-  plan_done: "text-warning", plan_start: "text-warning", warning: "text-warning", question: "text-info", run_paused: "text-warning", run_resumed: "text-brand", reasoning: "italic text-muted-foreground",
+  plan_done: "text-warning", plan_start: "text-warning", warning: "text-warning", hidden_secret: "text-muted-foreground", question: "text-info", run_paused: "text-warning", run_resumed: "text-brand", reasoning: "italic text-muted-foreground",
   usage: "text-muted-foreground", validation_failed: "text-destructive", feature_failed: "text-destructive", run_failed: "text-destructive", merge_conflict: "text-warning", replan: "text-warning",
 }
 // records keep their identity as the log grows, so only new lines render
@@ -499,6 +499,8 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
     catch (e) { toast.error(t("Could not skip: {error}", { error: errorText(e) })); return false }
   }
   const merged = log.filter((r) => r.event === "merged")
+  // a tool that refused the certificate of a hidden secret's host: said once for each, also after a resume
+  const refused = [...new Set(log.filter((r) => r.event === "hidden_secret" && r.status === "refused").map(logMessage))]
   const sessions = (data.tree && data.tree.sessions) || {}
   const ids = Object.keys(sessions).sort((a, b) => (sessions[a].role === "orchestrator" ? 0 : 1) - (sessions[b].role === "orchestrator" ? 0 : 1))
   const featureStatus = (title?: string) => features.find((f) => f.id === title)?.status
@@ -737,6 +739,13 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
               </div>
             )
           })}
+        </div>
+      )}
+
+      {refused.length > 0 && (
+        <div id="hidden-refused" className="flex gap-3 rounded-lg border border-warning/30 bg-warning/5 p-4 text-sm">
+          <KeyRound className="mt-0.5 size-4 shrink-0 text-warning" />
+          <div className="min-w-0 flex-1">{refused.map((x) => <p key={x}>{x}</p>)}</div>
         </div>
       )}
 

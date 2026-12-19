@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import gitutil
+from . import gateway, gitutil, runsecrets
 from . import readiness as ready
 from . import sandbox as sandboxing
 from . import services
@@ -282,6 +282,7 @@ class Practorum:
             self.budget.used_steps = _int((space.meta() or {}).get("used_steps"))
             self.budget.on_steps = lambda n: space.update_meta(used_steps=n)
             space.on_record = lambda rec: self._count(rec, space, orch)
+            runsecrets.tell(lambda rec: space.append_record(orch, rec), bool(self.sandbox and sandboxing.kind()))
             why = gitutil.blocker(self.repo)
             if why:
                 raise RunFailed(f"{why}, then start again")
@@ -327,6 +328,8 @@ class Practorum:
         except OSError:
             pass   # the terminal record below matters more than the state files
         try:
+            for rec in gateway.opening.used() if gateway.opening else []:
+                space.append_record(orch, rec)
             if waiting is not None:   # a plan waits again (a re-plan brought new commands): the app shows it again
                 (space.root / "run.approved").unlink(missing_ok=True)
             space.append_record(orch, {"event": "plan_ready", **waiting} if waiting is not None else

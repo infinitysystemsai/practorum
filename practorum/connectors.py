@@ -32,6 +32,7 @@ from typing import Callable
 from . import gateway
 
 SERVICE = "practorum.connectors"
+HIDDEN_SERVICE = "practorum.hidden-secrets"   # its own, so that an app from before it finds no value to give away
 EARLY = 120   # renew a token that expires within this many seconds
 LOOK = 60.0   # how often an engine looks whether a sign-in it uses needs that
 RENEWAL_LOCK = "oauth.lock"   # beside connectors.json, as the app's (connectors/oauth.rs)
@@ -44,13 +45,14 @@ def _secret_tool(args: list[str], stdin: str = "") -> subprocess.CompletedProces
         return None
 
 
-def keychain_get(account: str, service: str = SERVICE) -> str | None:
-    """A Keychain secret, or None. `-g` prints `"text"`, or `0x<HEX>  "..."` for other bytes."""
+def keychain_get(account: str, service: str = SERVICE, file: str = "") -> str | None:
+    """A Keychain secret, or None. `-g` prints `"text"`, or `0x<HEX>  "..."` for other bytes. `file`: a keychain file of
+    our own in place of the user's keychains (macOS)."""
     if sys.platform.startswith("linux"):
         r = _secret_tool(["lookup", "service", service, "account", account])
         return r.stdout if r is not None and r.returncode == 0 else None
     try:
-        r = subprocess.run(["security", "find-generic-password", "-s", service, "-a", account, "-g"],
+        r = subprocess.run(["security", "find-generic-password", "-s", service, "-a", account, "-g", *([file] if file else [])],
                            capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -63,10 +65,35 @@ def keychain_get(account: str, service: str = SERVICE) -> str | None:
     return None
 
 
+def _quoted(v: str) -> str:   # for a line of `security -i`
+    return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def hidden_dir() -> Path:
+    """Where the keychain file of the hidden run secrets is (macOS): the sandbox lets no command into this folder."""
+    return _state() / "hidden"
+
+
+def hidden_get(name: str, password: Callable[[str, str], str | None] = keychain_get) -> str | None:
+    """The value of a run secret that is hidden from the agent, or None (desktop/src-tauri/src/keychain.rs saves it). On
+    macOS it is in a keychain file of its own, whose random password is in the login keychain: an agent that uses its own
+    sign-in may read the password, but not the file."""
+    if sys.platform != "darwin":
+        return keychain_get(name, HIDDEN_SERVICE)
+    file = os.path.join(os.path.realpath(hidden_dir()), "keys.keychain-db")
+    pw = password(file, HIDDEN_SERVICE) if os.path.isfile(file) else None
+    if not pw or len(pw) + len(file) > 2000 or re.search(r"[\r\n]", pw + file):
+        return None
+    try:   # a read of a keychain that is still locked would open a password window, so only after this one went well
+        r = subprocess.run(["security", "-i"], input=f"unlock-keychain -p {_quoted(pw)} {_quoted(file)}\n",
+                           capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return keychain_get(name, HIDDEN_SERVICE, file) if r.returncode == 0 and not r.stderr.strip() else None
+
+
 def keychain_put(account: str, secret: str | None) -> None:
     """Save a Keychain secret (None deletes it). Like the app, the secret goes to `security -i` on stdin."""
-    def q(v: str) -> str:
-        return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
     if sys.platform.startswith("linux"):   # the secret goes on stdin here too, never on the command line
         _secret_tool(["clear", "service", SERVICE, "account", account] if secret is None else
                      ["store", f"--label={SERVICE}", "service", SERVICE, "account", account], secret or "")
@@ -74,7 +101,7 @@ def keychain_put(account: str, secret: str | None) -> None:
     if secret is None:
         args, line = ["security", "delete-generic-password", "-s", SERVICE, "-a", account], None
     else:
-        line = f"add-generic-password -U -s {q(SERVICE)} -a {q(account)} -w {q(secret)}\n"
+        line = f"add-generic-password -U -s {_quoted(SERVICE)} -a {_quoted(account)} -w {_quoted(secret)}\n"
         if "\n" in secret or "\r" in secret or len(line.encode()) > 4096:   # one command per line, at most 4096 bytes
             return
         args = ["security", "-i"]

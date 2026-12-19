@@ -35,7 +35,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import gateway
+from . import connectors, gateway, runsecrets
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 
@@ -246,11 +246,14 @@ def settings() -> dict:
 
 class _Proxy(socketserver.ThreadingTCPServer):
     daemon_threads = True
+    request_queue_size = 128   # a package manager opens many tunnels at once
     allowed: frozenset
+    every: bool   # the network is open: any host passes
 
 
 class _Tunnel(socketserver.BaseRequestHandler):
-    """One CONNECT to an allowed host:port, piped both ways; anything else gets a refusal and is closed."""
+    """One CONNECT to an allowed host:port, piped both ways; anything else gets a refusal and is closed. The tunnel to a host
+    with a hidden run secret ends here instead, so that the key can be put in (gateway.open_tls)."""
     def handle(self):
         try:
             self._handle(self.request)
@@ -273,12 +276,19 @@ class _Tunnel(socketserver.BaseRequestHandler):
             target = host_port(m.group(1)) if ":" in m.group(1) else ""
         except ValueError:
             target = ""
-        if target not in self.server.allowed:
+        every = self.server.every and re.fullmatch(r"[^\s/@]+:\d{1,5}", m.group(1))
+        if target not in self.server.allowed and not every:
             return c.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
-        host, port = target.rsplit(":", 1)
+        if gateway.opening and target in gateway.opening.hosts:
+            if head.split(b"\r\n\r\n", 1)[1]:   # it did not wait for the answer: these bytes could not be opened
+                return c.sendall(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+            c.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            return gateway.open_tls(c, target)
+        host, port = (target or m.group(1)).rsplit(":", 1)
         try:
-            up = socket.create_connection((host, int(port)), timeout=10)
-        except OSError:
+            # "open": the user's own proxy stays in use, as ours took its place in the commands' environment
+            up = gateway.raw(host.strip("[]"), int(port)) if every else socket.create_connection((host, int(port)), timeout=10)
+        except (OSError, OverflowError, gateway.Refused):
             return c.sendall(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
         with up:
             c.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -298,17 +308,17 @@ class _Tunnel(socketserver.BaseRequestHandler):
                     (up if s is c else c).sendall(data)
 
 
-_proxies: dict[frozenset, int] = {}
+_proxies: dict[tuple[frozenset, bool], int] = {}
 _lock = threading.Lock()
 
 
-def proxy_port(hosts: list[str]) -> int:
-    """The port of this process's proxy for exactly `hosts` (host:port each), started on first use."""
-    key = frozenset(host_port(h) for h in hosts)
+def proxy_port(hosts: list[str], every: bool = False) -> int:
+    """The port of this process's proxy for exactly `hosts` (host:port each), or for `every` host, started on first use."""
+    key = frozenset(host_port(h) for h in hosts), every
     with _lock:
         if key not in _proxies:
             srv = _Proxy(("127.0.0.1", 0), _Tunnel)
-            srv.allowed = key
+            srv.allowed, srv.every = key
             threading.Thread(target=srv.serve_forever, daemon=True).start()
             _proxies[key] = srv.server_address[1]
         return _proxies[key]
@@ -376,13 +386,24 @@ def merge_key_dir() -> Path:
     return state_dir() / "merge-key"
 
 
+# besides a socket in its worktree or a temp folder, what a command of a run with a hidden secret may connect to: the lookup
+# of host names and the system log. Not Docker's: a container it starts can read any file of the user
+_SOCKETS = ("/private/var/run/mDNSResponder", "/private/var/run/syslog")
+
+
+def _containers(home: Path) -> list[str]:
+    """Where the sockets of container programs are on Linux (a rootless one's is under /run/user, closed as a whole)."""
+    return [os.path.realpath(p) for p in ("/run/docker.sock", "/var/run/docker.sock", "/run/podman", "/run/containerd",
+                                          home / ".docker/run", home / ".docker/desktop")]
+
+
 def _quote(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (), hide: list[str] = (),
             limited: bool = False, git_under: list[str] = (), own: list[str] = (), ports: list[int] = (),
-            fixed: list[str] = (), noexec: list[str] = (), launch: bool = False, private: list[str] = ()) -> str:
+            fixed: list[str] = (), noexec: list[str] = (), launch: bool = False, private: list[str] = (), sockets: list[str] = ()) -> str:
     """A sandbox-exec profile: everything allowed, file writes only under `folders` and `prefixes`,
     never to `protect`; no reads under `hide`; no starting apps through LaunchServices and no Apple events (both run
     outside). `limited`: outbound connections only to localhost:`ports` and the unix sockets under `own`: no other local
@@ -392,10 +413,13 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
     `fixed`: folders that may not be renamed or removed themselves (what is inside them stays writable).
     `noexec`: programs that may not be started. `launch`: the one LaunchServices name an app-bundle browser needs to
     start (it still cannot start other apps: the other names stay closed). `private`: folders no command may read,
-    write or connect to a socket in (even under a default writable folder), but for its `own` roots inside them."""
+    write or connect to a socket in (even under a default writable folder), but for its `own` roots inside them.
+    `sockets`: when given, the only places of unix sockets it may connect to."""
     allow = [f"(subpath {_quote(f)})" for f in dict.fromkeys(folders)] + [f"(prefix {_quote(p)})" for p in prefixes]
     # the last matching rule wins, so the allow list overrides the deny before it, and `protect` overrides both
-    deny = "".join(f"(deny file-read* file-write* (subpath {_quote(q)}))\n"
+    deny = "(deny network-outbound (remote unix-socket))\n" * bool(sockets) + "".join(
+        f"(allow network-outbound (remote unix-socket (subpath {_quote(f)})))\n" for f in sockets)
+    deny += "".join(f"(deny file-read* file-write* (subpath {_quote(q)}))\n"
                    f"(deny network-outbound (remote unix-socket (subpath {_quote(q)})))\n" for q in private)
     mine = [f for f in own if any(_within(f, q) for q in private)]
     deny += "".join(f"(allow file-read* file-write* (subpath {_quote(f)}))\n"
@@ -430,6 +454,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     network limited, it reaches outside only `hosts` (the model host: host:port each) and the user's hosts.
     `signin`: `argv` is the agent CLI, which reads and saves its sign-in in the Keychain (with `security`); anything
     else may neither read the Keychain files nor run `security` (a copy of it would still find no file to read).
+    In a run with a hidden secret (gateway.hide) its tools get the placeholders and go through this process's proxy.
     `launch`: `argv` is the QA browser from an app bundle (see profile). `source`: `argv` is the agent CLI on a model
     source: without `signin` it still reads its settings and skills in its own folder."""
     k, net = kind(), settings()
@@ -448,17 +473,22 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     # shortcut: bwrap gets no such rule (a read-only bind of a folder on the way would make all of it read-only)
     roots = list(dict.fromkeys(folders))
     merge_key = os.path.realpath(merge_key_dir())
-    fixed = [d for h in [*protect, merge_key] for d in _on_the_way(h, roots, prefixes)]
-    hide = _hidden(Path.home()) + net["hidden"] + [merge_key]
+    closed = [merge_key, os.path.realpath(connectors.hidden_dir())]   # the keys of merge records and of hidden run secrets
+    fixed = [d for h in [*protect, *closed] for d in _on_the_way(h, roots, prefixes)]
+    hide = _hidden(Path.home()) + net["hidden"] + closed
     qa = os.path.realpath(qa_root())
     keychains = _real(Path.home() / "Library/Keychains")
     hide += [] if signin or not os.path.isdir(keychains) else [keychains]
     claude_home, codex_home = _agent_homes()
     hide += [] if signin else [codex_home]
+    opening = gateway.opening
+    if opening and not limited:
+        argv = ["/usr/bin/env", *gateway.variables(proxy_port([], True)), *gateway.GIVE, *argv]
     if k == "sandbox-exec":
         via, ports = [], []
         if limited:   # the CLIs and most tools take a proxy from the environment; whatever ignores it gets no network
-            ports = [proxy_port([*hosts, *net['hosts']])]
+            ports = [proxy_port([*hosts, *net['hosts'], *(opening.hosts if opening else ())])]   # a hidden secret's host is meant to be reached
+            argv = ["/usr/bin/env", *gateway.variables(ports[0]), *gateway.GIVE, *argv] if opening else argv
             with _lock:
                 ports += _service_ports
             # a local host:port named in Settings (a database on this Mac) is reached directly: NO_PROXY below
@@ -470,8 +500,9 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
             proxy = f"http://127.0.0.1:{ports[0]}"
             via = ["/usr/bin/env", f"HTTPS_PROXY={proxy}", f"https_proxy={proxy}", f"HTTP_PROXY={proxy}",
                    f"http_proxy={proxy}", "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1"]
-        return [SANDBOX_EXEC, "-p", profile(folders, prefixes, protect + net["hidden"] + [merge_key], hide, limited, net["writable"], own, ports, fixed,
-                                            [] if signin else [SECURITY], launch, [qa]), *via, *argv]
+        return [SANDBOX_EXEC, "-p", profile(folders, prefixes, protect + net["hidden"] + closed, hide, limited, net["writable"], own, ports, fixed,
+                                            [] if signin else [SECURITY], launch, [qa],
+                                            [*_SOCKETS, *folders] if runsecrets.HIDING else []), *via, *argv]
     inside = [p for f in net["writable"] for p in _git_inside(f, names=(".git", ".practorum"))]
     protect += [p for p in inside if os.path.basename(p) == ".git"]   # a checkout in an extra folder keeps its .git
     out = [bwrap(), "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev"]
@@ -495,18 +526,22 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     # A CLI saves a sign-in by renaming a new file over it, which drops a mask on the file itself: so whole folders,
     # made now if missing, since bwrap masks only what exists
     # shortcut: a bus on an abstract socket (DBUS_SESSION_BUS_ADDRESS=unix:abstract=...) is still reachable, needs --unshare-net
+    if runsecrets.HIDING:
+        hide += _containers(Path.home())
+    signin_bus = signin and not runsecrets.HIDING   # closed to the agent CLI too: its sign-in is a file, and the keyring has the values
     for d in [] if signin else [claude_home, codex_home]:
         os.makedirs(d, mode=0o700, exist_ok=True)
-    secrets = [] if signin else [f"/run/user/{os.getuid()}"]   # the bus and the keyring sockets
+    secrets = [] if signin_bus else [f"/run/user/{os.getuid()}"]   # the bus and the keyring sockets
     out += [] if signin else ["--tmpfs", claude_home]   # before what the user hides, which may be in it
     for e in sorted(os.listdir(claude_home)) if source and not signin else []:   # its settings and skills come back, its sign-in does not
         f = os.path.join(claude_home, e)
         if not e.startswith(".credentials"):   # a link stays a link: what it leads to may be closed
             out += ["--symlink", os.readlink(f), f] if os.path.islink(f) else ["--ro-bind-try", f, f]
-    os.makedirs(merge_key, mode=0o700, exist_ok=True)   # made now too: a key made while this runs stays hidden
+    for d in closed:
+        os.makedirs(d, mode=0o700, exist_ok=True)   # made now too: a key made while this runs stays hidden
     for p in hide + secrets:
         out += ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/dev/null", p] if os.path.exists(p) else []
-    out += [] if signin else ["--unsetenv", "DBUS_SESSION_BUS_ADDRESS"]
+    out += [] if signin_bus else ["--unsetenv", "DBUS_SESSION_BUS_ADDRESS"]
     # the QA recordings: only a pass's own folder in them comes back. Made now if missing: bwrap hides only what
     # exists, and a pass may start while this command runs
     os.makedirs(qa, mode=0o700, exist_ok=True)
