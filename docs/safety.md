@@ -196,7 +196,8 @@ each request, asks you, acts and answers. macOS only for now.
   stays there.
 - **What others keep**: pictures and texts of the apps go to the AI provider of the chat. The agent's CLI also keeps its own
   session files (`~/.claude/projects`, `~/.codex/sessions`), which hold what the agent saw and all it typed, secrets too.
-- **Stop**: the Stop button in the bar under the chat header (this chat), or ⌘. anywhere in Practorum (every chat). The
+- **Stop**: the Stop button in the bar under the chat header (this chat), **Stop the agent in …** in the menu-bar item (that
+  chat), or ⌘. anywhere in Practorum (every chat). The
   agent does nothing more in other apps in that turn, every yes is gone and the switch is off.
 - **macOS permissions**: Practorum needs Accessibility (to read and use controls) and Screen Recording (for pictures). It
   does not need Automation any more. The agent's programs do not get these permissions.

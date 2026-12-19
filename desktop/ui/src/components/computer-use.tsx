@@ -9,7 +9,7 @@ import { t } from "@/lib/i18n"
 import { LivePicture, Said } from "@/components/desk-view"
 import { useArmed, useDeskFailed, useDeskKnown, useDeskPicture } from "@/lib/desk"
 import { quoteNames } from "@/lib/format"
-import { invoke, type Computer, type DeskKnown, type DeskRow } from "@/lib/tauri"
+import { invoke, onEvent, type Computer, type DeskKnown, type DeskRow } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { toastError, errorText } from "@/lib/errors"
 
@@ -165,6 +165,8 @@ export function useStopKey() {
     }
     addEventListener("keydown", h, true); return () => removeEventListener("keydown", h, true)
   }, [])
+  // a Stop from the menu bar or the keys for any app (shell.rs stop_agents), said here too: notifications may be off
+  useEffect(() => onEvent<string>("stop-failed", (error) => { toast.error(t("Stopped, but something went wrong: {error}", { error })) }), [])
 }
 
 /** The bar under the header while computer use is on or an app is in use: what the agent does, the newest picture and Stop. */

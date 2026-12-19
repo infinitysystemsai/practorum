@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter as _, Manager as _, Runtime, WebviewWindow};
 
+use super::tray::Click;
 use super::{all_runs, chat_state, chats_root, projects, read_pid, engine_alive, state_dir, valid_chat_id, valid_space};
 
 /// The badge for an unread count: none at 0.
@@ -336,6 +337,24 @@ pub fn quit_app<R: Runtime>(app: AppHandle<R>) {
     app.exit(0);
 }
 
+/// The user's Stop from outside the windows, for one chat's agent or all (None). On its own thread: it waits for the chats'
+/// files. `say`: tell also when it went well.
+pub(crate) fn stop_agents<R: Runtime>(app: &AppHandle<R>, chat: Option<String>, say: bool) {
+    use tauri_plugin_notification::NotificationExt as _;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let note = |title: &str, body: &str| app.notification().builder().title(title).body(body).show();
+        match super::computer::stop_computer(chat) {
+            Ok(_) if say => _ = note("Stopped: no agent works in your apps", ""),
+            Ok(_) => {}
+            Err(e) => {
+                let _ = note("Stopped, but something went wrong", &e);
+                let _ = app.emit("stop-failed", e);   // notifications may be off
+            }
+        }
+    });
+}
+
 /// The app menu's and the menu-bar item's actions. The UI carries out most (`menu` with the id, sent to the
 /// front window, which comes up first); a toggle of the menu-bar item does not bring a window up.
 pub fn on_menu<R: Runtime>(app: &AppHandle<R>, e: tauri::menu::MenuEvent) {
@@ -346,6 +365,11 @@ pub fn on_menu<R: Runtime>(app: &AppHandle<R>, e: tauri::menu::MenuEvent) {
         "pause-automations" => if let Some(w) = primary(app) { let _ = app.emit_to(w.label(), "menu", "pause-automations"); },
         id if id.starts_with("recent:") => if let Some(t) = super::tray::recent_target(id) && let Some(label) = front(app) {
             let _ = app.emit_to(label.as_str(), "notification-open", t);
+        },
+        id if id.starts_with("agent-") => match super::tray::agent_click(id, super::desk::at_work) {
+            Some(Click::Open(t)) => if let Some(label) = front(app) { let _ = app.emit_to(label.as_str(), "notification-open", t); },
+            Some(Click::Stop(chat)) => stop_agents(app, chat, false),
+            _ => {}
         },
         id => if let Some(label) = front(app) { let _ = app.emit_to(label.as_str(), "menu", id); },
     }

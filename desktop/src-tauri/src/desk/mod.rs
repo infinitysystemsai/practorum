@@ -472,6 +472,17 @@ pub(crate) fn stop(chat: Option<&str>) -> Result<(), String> {
     saved
 }
 
+/// A chat's title for a place outside the windows: cleaned and cut like the names in a question.
+pub(crate) fn chat_title(chat: &str) -> String {
+    let title = label(&APP.known(chat).title);
+    if title.is_empty() { "Chat".into() } else { title }
+}
+
+/// Whether a chat has a turn that Stop can end, or an app.
+pub(crate) fn at_work(chat: &str) -> bool {
+    lock(&APP.turns).contains_key(chat) || desk_status().iter().any(|r| r["chat"] == chat)
+}
+
 // ---------- commands ----------
 
 /// The user's answer to a question of `desk_status`.

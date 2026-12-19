@@ -86,7 +86,8 @@ Python (engines and their helpers) is stopped and waited for, so none reads a ha
   another run or chat (a list row's menu has Open in new window); settings are shared (a window takes what another one saved), the Inbox is the same, and
   each window watches its own run and chat. Closing a window while another stays open just closes it.
 - **Menu-bar item** (`tray.rs`): a template icon (a ring when idle, a dot inside while runs or chat turns work, a
-  full disc while the Inbox has unread items) with the unread count beside it, a status line, and Open, New run,
+  full disc while the Inbox has unread items or an agent asks about another app) with the unread count beside it, a status
+  line, what each chat's agent does in your apps (a click opens the chat) with its own Stop, and Open, New run,
   New chat, Open Inbox, Pause all automations (pauses the running ones; again resumes only those) and Quit.
 - **Quitting**: ⌘Q or closing the last window while a run's engine or a chat turn works, or while a loop or goal waits
   for its next turn (unless loops keep running when the app is closed), asks first. Runs and chat turns

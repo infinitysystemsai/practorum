@@ -1,21 +1,24 @@
 // The menu-bar item: whether something waits for you, works, or nothing runs; the unread count next to
-// it; and quick actions (open, new run, new chat, Inbox, the recent runs and chats, pause all automations, quit).
+// it; what the chats' agents do in the user's apps, each with its Stop; and quick actions (open, new run, new chat, Inbox, the
+// recent runs and chats, pause all automations, quit).
 // Its menu ids go through shell::on_menu like the app menu's. A template icon, so macOS draws it for a dark or
 // light bar.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager as _, Wry};
+use tauri::{AppHandle, Listener as _, Manager as _, Wry};
 
-use super::{chats_root, dir_mtime, projects, read_json, shell, state_dir};
+use super::{desk, chats_root, dir_mtime, projects, read_json, shell, state_dir};
 
 /// The Inbox's unread count, as the UI last set it for the Dock badge.
 pub static UNREAD: AtomicU32 = AtomicU32::new(0);
@@ -29,13 +32,14 @@ fn plural(one: &str, other: &str, n: usize) -> String {
     (if n == 1 { one } else { other }).replace("{n}", &n.to_string())
 }
 
-/// Unread Inbox items win over running work: they wait for you.
-fn status(work: (usize, usize), unread: u32) -> (State, String) {
+/// Unread Inbox items and the questions of agents win over running work: they wait for you.
+fn status(work: (usize, usize), unread: u32, asks: usize) -> (State, String) {
     let mut parts = Vec::new();
+    if asks > 0 { parts.push(plural("{n} question", "{n} questions", asks)); }
     if unread > 0 { parts.push(format!("{unread} unread")); }
     if work.0 > 0 { parts.push(plural("{n} run", "{n} runs", work.0)); }
     if work.1 > 0 { parts.push(plural("{n} chat", "{n} chats", work.1)); }
-    let state = if unread > 0 { State::NeedsYou } else if work != (0, 0) { State::Running } else { State::Idle };
+    let state = if unread > 0 || asks > 0 { State::NeedsYou } else if work != (0, 0) { State::Running } else { State::Idle };
     let head = match state { State::NeedsYou => "Needs you", State::Running => "Running", State::Idle => "Idle" };
     (state, if parts.is_empty() { head.to_string() } else { format!("{head}: {}", parts.join(", ")) })
 }
@@ -128,7 +132,130 @@ fn show_recent(app: &AppHandle, items: &[Recent]) {
     let _ = it.recent.set_enabled(!items.is_empty());
 }
 
-struct Items { status: MenuItem<Wry>, pause: CheckMenuItem<Wry>, recent: Submenu<Wry> }
+// ---------- the agents in the user's apps ----------
+
+const CHATS_MAX: usize = 5;
+const STOP_ALL: &str = "agent-stop-all";
+
+/// One item of the agents' part. The id holds the chat, never a place in the list.
+#[derive(Clone, Debug, PartialEq)]
+struct Line { id: String, text: String, on: bool }
+
+/// The agents' part of the menu, from `desk_status`: what each chat's agent does, which opens the chat, and its Stop.
+fn agent_lines(rows: &[Value], title: impl Fn(&str) -> String) -> Vec<Line> {
+    let line = |id: String, text: String, on| Line { id, text: text.replace('&', "&&"), on };
+    let name = |r: &Value| format!("“{}”", r["app"].as_str().unwrap_or(""));
+    let mut chats: Vec<(&str, Vec<&Value>)> = Vec::new();
+    for r in rows {
+        let Some(c) = r["chat"].as_str() else { continue };
+        match chats.iter_mut().find(|x| x.0 == c) {
+            Some(x) => x.1.push(r),
+            None => chats.push((c, vec![r])),
+        }
+    }
+    let mut out = Vec::new();
+    for (chat, rows) in chats.iter().take(CHATS_MAX) {
+        let names = rows.iter().take(2).map(|r| name(r)).collect::<Vec<_>>().join(", ");
+        let names = if rows.len() > 2 { format!("{names} and {} more", rows.len() - 2) } else { names };
+        let find = |f: &dyn Fn(&Value) -> bool| rows.iter().copied().find(|r| f(r));
+        let what = if let Some(r) = find(&|r| r["question"].is_object()) {
+            format!("{}: asks for your OK", name(r))
+        } else if let Some(r) = find(&|r| r["mode"] == "front") {
+            format!("{}: {}", name(r), if r["waiting"] == true { "waits to use your mouse" } else { "uses your mouse" })
+        } else if let Some(r) = find(&|r| r["waiting"] == true) {
+            format!("Waits: you are using {}", name(r))
+        } else {
+            format!("{names}: working in the background")
+        };
+        out.push(line(format!("agent-open:{chat}"), format!("{what} · {}", title(chat)), true));
+        out.push(line(format!("agent-stop:{chat}"), format!("Stop the agent in {names}"), true));
+    }
+    if chats.len() > CHATS_MAX { out.push(line("agent-more".into(), format!("and {} more", chats.len() - CHATS_MAX), false)); }
+    if chats.len() > 1 { out.push(line(STOP_ALL.into(), "Stop all agents in apps".into(), true)); }
+    out
+}
+
+/// What the menu shows next. While it is open each item keeps its place, so a click aimed at one Stop never lands on
+/// another: an item that is gone can do nothing, and a new chat comes in when the menu is closed.
+fn keep_place(shown: &[Line], now: Vec<Line>, open: bool) -> Vec<Line> {
+    if !open { return now }
+    let works = !now.is_empty();
+    shown.iter().map(|old| now.iter().find(|l| l.id == old.id).cloned()
+        .unwrap_or_else(|| Line { on: works && old.id == STOP_ALL, ..old.clone() })).collect()
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Click { Open(Value), Stop(Option<String>), Nothing }
+
+/// What a click on an item of the agents' part does; None: it is not of that part. `works`: whether the chat has a turn
+/// that can be stopped.
+pub(crate) fn agent_click(id: &str, works: impl Fn(&str) -> bool) -> Option<Click> {
+    let what = id.strip_prefix("agent-")?;
+    if id == STOP_ALL { return Some(Click::Stop(None)) }
+    Some(match what.split_once(':') {
+        Some(("open", c)) => shell::notification_target(&HashMap::from([("chat".to_string(), json!(c))])).map_or(Click::Nothing, Click::Open),
+        Some(("stop", c)) if works(c) => Click::Stop(Some(c.into())),
+        _ => Click::Nothing,
+    })
+}
+
+/// Whether a menu of the app is open now.
+static OPEN: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// The agents' part as it is in the menu, with the line under it. Used on the main thread only.
+    static SHOWN: RefCell<(Vec<(Line, MenuItem<Wry>)>, Option<PredefinedMenuItem<Wry>>)> = const { RefCell::new((Vec::new(), None)) };
+}
+
+/// On the main thread, so no menu opens in the middle of it.
+fn show_agents(app: &AppHandle, now: Vec<Line>) -> tauri::Result<()> {
+    const AT: usize = 2;   // under the status line and its separator
+    let Some(menu) = app.try_state::<Items>().map(|i| i.menu.clone()) else { return Ok(()) };
+    let (mut old, sep) = SHOWN.take();
+    let shown: Vec<Line> = old.iter().map(|x| x.0.clone()).collect();
+    let next = keep_place(&shown, now, OPEN.load(Ordering::Relaxed));
+    if shown.iter().map(|l| &l.id).eq(next.iter().map(|l| &l.id)) {
+        for ((line, item), new) in old.iter_mut().zip(next) {
+            if line.text != new.text { let _ = item.set_text(&new.text); }
+            if line.on != new.on { let _ = item.set_enabled(new.on); }
+            *line = new;
+        }
+        SHOWN.set((old, sep));
+        return Ok(());
+    }
+    for (_, item) in &old { let _ = menu.remove(item); }
+    if let Some(s) = &sep { let _ = menu.remove(s); }
+    let mut items = Vec::new();
+    for (i, l) in next.into_iter().enumerate() {
+        let item = MenuItem::with_id(app, &l.id, &l.text, l.on, None::<&str>)?;
+        menu.insert(&item, AT + i)?;
+        items.push((l, item));
+        SHOWN.set((items.clone(), None));   // what is in the menu, should the next one fail
+    }
+    let sep = if items.is_empty() { None } else { Some(PredefinedMenuItem::separator(app)?) };
+    if let Some(s) = &sep { menu.insert(s, AT + items.len())?; }
+    SHOWN.set((items, sep));
+    Ok(())
+}
+
+/// Tells when a menu of the app opens and closes.
+#[cfg(target_os = "macos")]
+fn watch_menus(wake: std::sync::mpsc::Sender<()>) {
+    use objc2_app_kit::{NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification};
+    use objc2_foundation::{NSNotification, NSNotificationCenter};
+    // SAFETY: the names are constants of AppKit, and the block can be called from any thread
+    for (name, open) in unsafe { [(NSMenuDidBeginTrackingNotification, true), (NSMenuDidEndTrackingNotification, false)] } {
+        let wake = wake.clone();
+        let block = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
+            OPEN.store(open, Ordering::Relaxed);
+            let _ = wake.send(());
+        });
+        let watch = unsafe { NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) };
+        std::mem::forget(watch);   // for as long as the app runs
+    }
+}
+
+struct Items { menu: Menu<Wry>, status: MenuItem<Wry>, pause: CheckMenuItem<Wry>, recent: Submenu<Wry> }
 
 /// The menu's items: id, label.
 const ITEMS: &[(&str, &str)] = &[("tray-open", "Open practorum"), ("new-run", "New Run…"), ("new-chat", "New Chat"),
@@ -145,12 +272,25 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
         &item("new-chat")?, &item("inbox")?, &recent, &sep()?, &pause, &sep()?, &item("quit")?])?;
     TrayIconBuilder::with_id(ID).icon_templated(icon(State::Idle)).menu(&menu).show_menu_on_left_click(true)
         .tooltip("practorum: Idle").build(app)?;
-    app.manage(Items { status: line, pause, recent });
+    app.manage(Items { menu, status: line, pause, recent });
     let handle = h.clone();
+    // a change in what the agents do, or a menu that opens or closes, is looked at now and not at the next second
+    let (wake, woken) = channel();
+    #[cfg(target_os = "macos")]
+    watch_menus(wake.clone());
+    h.listen_any("desk-changed", move |_| _ = wake.send(()));
     std::thread::spawn(move || {
-        let (mut last, mut work, mut shown) = (None, (0, 0), None);
-        for tick in 0u64.. {
-            if tick % 4 == 0 {
+        let (mut last, mut work, mut shown, mut looked, mut agents) = (None, (0, 0), None, None::<Instant>, None);
+        loop {
+            let rows = desk::desk_status();
+            let now = (agent_lines(&rows, desk::chat_title), OPEN.load(Ordering::Relaxed));
+            if agents.as_ref() != Some(&now) {
+                let (app, lines) = (handle.clone(), now.0.clone());
+                let _ = handle.run_on_main_thread(move || _ = show_agents(&app, lines));
+                agents = Some(now);
+            }
+            if looked.is_none_or(|t| t.elapsed() >= Duration::from_secs(4)) {
+                looked = Some(Instant::now());
                 work = shell::work_in_flight(&state_dir(), &chats_root());   // the costlier looks: every 4 s
                 let recent = recent_work(&state_dir(), &chats_root());
                 if shown.as_ref() != Some(&recent) {
@@ -159,12 +299,14 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
                 }
             }
             let unread = UNREAD.load(Ordering::Relaxed);
-            let now = (status(work, unread), unread);
+            let asks = rows.iter().filter(|r| r["question"].is_object()).count();
+            let now = (status(work, unread, asks), unread);
             if last.as_ref() != Some(&now) {
                 show(&handle, &now.0, unread);
                 last = Some(now);
             }
-            std::thread::sleep(Duration::from_secs(1));
+            let _ = woken.recv_timeout(Duration::from_secs(1));
+            woken.try_iter().for_each(drop);
         }
     });
     Ok(())
@@ -195,11 +337,92 @@ mod tests {
 
     #[test]
     fn the_status_says_what_waits_and_what_works() {
-        assert_eq!(status((0, 0), 0), (State::Idle, "Idle".into()));
-        assert_eq!(status((1, 0), 0), (State::Running, "Running: 1 run".into()));
-        assert_eq!(status((2, 3), 0), (State::Running, "Running: 2 runs, 3 chats".into()));
-        assert_eq!(status((0, 1), 4), (State::NeedsYou, "Needs you: 4 unread, 1 chat".into()));
-        assert_eq!(status((0, 0), 1), (State::NeedsYou, "Needs you: 1 unread".into()));
+        assert_eq!(status((0, 0), 0, 0), (State::Idle, "Idle".into()));
+        assert_eq!(status((1, 0), 0, 0), (State::Running, "Running: 1 run".into()));
+        assert_eq!(status((2, 3), 0, 0), (State::Running, "Running: 2 runs, 3 chats".into()));
+        assert_eq!(status((0, 1), 4, 0), (State::NeedsYou, "Needs you: 4 unread, 1 chat".into()));
+        assert_eq!(status((0, 0), 1, 0), (State::NeedsYou, "Needs you: 1 unread".into()));
+        assert_eq!(status((0, 1), 0, 1), (State::NeedsYou, "Needs you: 1 question, 1 chat".into()), "also when no window counted it");
+        assert_eq!(status((0, 2), 1, 2), (State::NeedsYou, "Needs you: 2 questions, 1 unread, 2 chats".into()));
+    }
+
+    fn row(chat: &str, app: &str, mode: &str, waiting: bool, asks: bool) -> Value {
+        json!({ "chat": chat, "app": app, "mode": mode, "waiting": waiting, "question": asks.then(|| json!({ "id": "q" })) })
+    }
+
+    fn lines(rows: &[Value]) -> Vec<(String, String, bool)> {
+        agent_lines(rows, |c| format!("Title {c}")).into_iter().map(|l| (l.id, l.text, l.on)).collect()
+    }
+
+    #[test]
+    fn the_agents_part_names_each_chat_at_work_and_its_stop() {
+        assert!(lines(&[]).is_empty(), "nobody works: nothing of it");
+        let l = |id: &str, text: &str| (id.to_string(), text.to_string(), true);
+        let one = |r: Value| lines(&[r])[0].1.clone();
+        assert_eq!(lines(&[row("a1", "Notes", "background", false, false)]),
+            [l("agent-open:a1", "“Notes”: working in the background · Title a1"), l("agent-stop:a1", "Stop the agent in “Notes”")]);
+        assert_eq!(one(row("a1", "Notes", "front", false, false)), "“Notes”: uses your mouse · Title a1");
+        assert_eq!(one(row("a1", "Notes", "front", true, false)), "“Notes”: waits to use your mouse · Title a1");
+        assert_eq!(one(row("a1", "Notes", "background", true, true)), "“Notes”: asks for your OK · Title a1");
+        assert_eq!(one(row("a1", "Notes", "front", true, true)), "“Notes”: asks for your OK · Title a1");
+        assert_eq!(one(row("a1", "Notes", "background", true, false)), "Waits: you are using “Notes” · Title a1");
+        // a chat with more than one app has one line; what needs the user goes first
+        let two = lines(&[row("a1", "Notes", "background", false, false), row("a1", "Mail", "background", false, false)]);
+        assert_eq!(two, [l("agent-open:a1", "“Notes”, “Mail”: working in the background · Title a1"), l("agent-stop:a1", "Stop the agent in “Notes”, “Mail”")]);
+        let asks = lines(&[row("a1", "Notes", "background", false, false), row("a1", "Mail", "background", true, true)]);
+        assert_eq!(asks[0].1, "“Mail”: asks for your OK · Title a1");
+        let many: Vec<Value> = ["A", "B", "C", "D"].iter().map(|a| row("a1", a, "background", false, false)).collect();
+        assert_eq!(lines(&many)[1].1, "Stop the agent in “A”, “B” and 2 more");
+        // an & is a menu's sign for a key
+        assert_eq!(one(row("a1", "Q&A", "background", false, false)), "“Q&&A”: working in the background · Title a1");
+    }
+
+    #[test]
+    fn more_than_one_chat_has_a_stop_for_all_and_more_than_five_are_counted() {
+        let rows = |n: usize| (0..n).map(|i| row(&format!("c{i}"), &format!("App {i}"), "background", false, false)).collect::<Vec<_>>();
+        let ids = |n: usize| lines(&rows(n)).into_iter().map(|l| l.0).collect::<Vec<_>>();
+        assert_eq!(ids(2), ["agent-open:c0", "agent-stop:c0", "agent-open:c1", "agent-stop:c1", "agent-stop-all"]);
+        let seven = lines(&rows(7));
+        assert_eq!(seven.len(), 12);
+        assert_eq!(seven[10], ("agent-more".into(), "and 2 more".into(), false));
+        assert_eq!(seven[11], ("agent-stop-all".into(), "Stop all agents in apps".into(), true));
+        assert!(!ids(5).contains(&"agent-more".to_string()));
+    }
+
+    #[test]
+    fn under_an_open_menu_no_item_takes_the_place_of_another() {
+        let of = |rows: &[Value]| agent_lines(rows, |_| String::new());
+        let (a, b) = (row("a1", "Notes", "background", false, false), row("b2", "Mail", "background", false, false));
+        let both = of(&[a.clone(), b.clone()]);
+        // the first chat is done: closed, its lines go; open, they stay in their place and can do nothing
+        assert_eq!(keep_place(&both, of(std::slice::from_ref(&b)), false), of(std::slice::from_ref(&b)));
+        let open = keep_place(&both, of(std::slice::from_ref(&b)), true);
+        assert_eq!(open.iter().map(|l| (l.id.as_str(), l.on)).collect::<Vec<_>>(),
+            [("agent-open:a1", false), ("agent-stop:a1", false), ("agent-open:b2", true), ("agent-stop:b2", true), ("agent-stop-all", true)]);
+        assert!(keep_place(&both, vec![], true).iter().all(|l| !l.on), "nobody works any more");
+        // what a line says goes on changing, and a chat that starts now waits until the menu is closed
+        let asks = of(&[row("a1", "Notes", "background", true, true), b.clone(), row("c3", "Maps", "background", false, false)]);
+        let open = keep_place(&both, asks.clone(), true);
+        assert_eq!(open.iter().map(|l| &l.id).collect::<Vec<_>>(), both.iter().map(|l| &l.id).collect::<Vec<_>>());
+        assert!(open[0].text.contains("asks for your OK"));
+        assert_eq!(keep_place(&both, asks.clone(), false), asks);
+        assert!(keep_place(&[], of(&[a]), true).is_empty());
+    }
+
+    #[test]
+    fn a_click_stops_the_chat_its_item_was_made_for_and_no_other() {
+        let click = |id: &str| agent_click(id, |c| c == "a1");
+        assert_eq!(click("agent-open:a1"), Some(Click::Open(json!({ "chat": "a1" }))));
+        assert_eq!(click("agent-open:c0de"), Some(Click::Open(json!({ "chat": "c0de" }))), "to read what it did");
+        assert_eq!(click("agent-stop:a1"), Some(Click::Stop(Some("a1".into()))));
+        assert_eq!(click("agent-stop-all"), Some(Click::Stop(None)));
+        // its turn is over, so there is nothing to stop; and never a Stop for all by mistake
+        for old in ["agent-stop:b2", "agent-stop:", "agent-stop:../a1", "agent-more"] {
+            assert_eq!(click(old), Some(Click::Nothing), "{old}");
+        }
+        for other in ["inbox", "recent:chat:a1", "stop"] {
+            assert_eq!(click(other), None, "{other}");
+        }
     }
 
     #[test]

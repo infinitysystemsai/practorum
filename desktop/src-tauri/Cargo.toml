@@ -56,8 +56,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSFileManager", "NSGeometry", "NSSet", "NSString", "NSURL", "NSValue", "NSRange", "NSBundle", "objc2-core-foundation"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSWorkspace", "NSAlert", "NSButton", "NSControl", "NSView", "NSResponder", "NSTextField", "NSApplication", "NSCell", "NSWindow", "NSGraphics", "NSRunningApplication", "libc"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSFileManager", "NSGeometry", "NSSet", "NSString", "NSURL", "NSValue", "NSRange", "NSBundle", "NSNotification", "NSOperation", "block2", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSWorkspace", "NSAlert", "NSButton", "NSControl", "NSView", "NSResponder", "NSTextField", "NSApplication", "NSCell", "NSWindow", "NSGraphics", "NSRunningApplication", "NSMenu", "libc"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration", "WKWebsiteDataStore", "WKWebsiteDataRecord"] }
 
 
