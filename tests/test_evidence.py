@@ -1,15 +1,24 @@
 """The signed merge record: what a run writes after each merge, and what `prac verify` finds when it was changed."""
+import base64
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
 from practorum import evidence, runsecrets, sandbox
+from practorum.contract import Check
+from practorum.engine.fake import FakeEngine
+from practorum.runner import Practorum
+from practorum.space import ContextSpace
+from tests.test_loop import BRIEF, _init_repo
+
+WARNING = "merge record is off: open the app to renew the Team plan"
 
 
 class StateCase(unittest.TestCase):
@@ -117,3 +126,198 @@ class SignedLinesTest(StateCase):
         f = self.root / "merges.jsonl"
         self.assertNotIn("s3cret-value-123", f.read_text())
         self.assertEqual(evidence.verify(f)["problems"], [])
+
+
+class TestsPassEngine(FakeEngine):
+    """The fake engine, whose plans also have a command check for each feature."""
+    def plan(self, brief, cwd=None, sink=None):
+        c = super().plan(brief, cwd, sink)
+        for f in c.features:
+            f.checks.append(Check(id=f"{f.id}-cmd", kind="tests_pass", params={"command": f"echo {f.id}"}))
+        return c
+
+
+class RunCase(StateCase):
+    def setUp(self):
+        super().setUp()
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        _init_repo(self.repo)
+        self.space = self.tmp / "space"
+
+    def account(self, **payload):
+        """The app's account file, with a token that holds `payload`."""
+        body = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+        (self.state / "account.json").write_text(json.dumps({"me": {}, "token": f"e30.{body}.c2ln"}))
+
+    def team(self):
+        self.account(plan="team", ent=["relay", "evidence_record"], exp=int(time.time()) + 3600)
+
+    def practorum(self, engine=None, **kw) -> Practorum:
+        return Practorum(self.repo, engine or FakeEngine(), space_root=self.space, **kw)
+
+    def run_brief(self, engine=None, **kw):
+        rep = self.practorum(engine, **kw).run(BRIEF)
+        self.assertEqual(rep.status, "done", rep.reason)
+
+    def records(self) -> list[dict]:
+        return [json.loads(json.loads(x)["record"]) for x in (self.space / "merges.jsonl").read_text().splitlines()]
+
+    def warnings(self) -> list[str]:
+        return [r["text"] for r in ContextSpace(self.space).all_records() if r.get("event") == "warning" and "merge record" in r["text"]]
+
+    def git(self, *a) -> str:
+        return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=u", "-c", "user.email=u@localhost", *a],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+
+@unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen")
+class RunRecordTest(RunCase):
+    def setUp(self):
+        super().setUp()
+        self.team()
+
+    def test_a_run_leaves_one_verified_line_per_merge(self):
+        before = self.git("rev-parse", "HEAD")
+        self.run_brief()
+        got = evidence.verify(self.space, repo=self.repo)
+        self.assertEqual((got["merges"], got["problems"]), (2, []))
+        self.assertEqual(got["notes"], ["signed on this computer"])
+        first, second = self.records()
+        self.assertEqual((first["run"], first["before"], second["before"]), ("space", before, first["head"]))
+        self.assertEqual(second["head"], self.git("rev-parse", "HEAD"))
+        self.assertEqual(first["feature"], {"id": "f1", "description": "create alpha", "expected": [], "deps": [], "stage": "", "attempts": 1,
+                                            "spec": {"action": "writefile", "path": "alpha.txt", "content": "alpha"}})
+        self.assertTrue(all(c["status"] == "pass" for c in first["checks"]))
+        self.assertEqual(first["builder"], {"engine": "fake", "model": ""})
+        self.assertIsNone(first["reviewer"])
+        self.assertFalse(first["commands_approved"])
+        self.assertFalse(first["replanned"])
+        self.assertEqual(second["tree"], second["tested_tree"])
+        self.assertEqual((first["rechecked"], second["rechecked"]), ([], [c["id"] for c in first["checks"]]))
+        self.assertEqual(self.warnings(), [])
+
+    def test_a_failure_to_record_never_fails_the_run(self):
+        with mock.patch.object(evidence, "append", side_effect=OSError("disk full")):
+            self.run_brief()
+        self.assertEqual(self.warnings(), ["merge record of f1: disk full", "merge record of f2: disk full"])
+
+    def test_an_unsigned_line_is_warned_about_once_per_run(self):
+        with mock.patch.object(evidence.shutil, "which", return_value=None):
+            self.run_brief()
+        self.assertEqual(len(self.warnings()), 1, self.warnings())
+        self.assertIn("ssh-keygen", self.warnings()[0])
+        self.assertEqual(evidence.verify(self.space)["problems"], ["line 1: not signed", "line 2: not signed"])
+
+    def test_a_changed_check_output_shows_and_a_missing_one_is_noted(self):
+        self.run_brief(TestsPassEngine())
+        self.assertEqual(evidence.verify(self.space, repo=self.repo)["problems"], [])
+        check = next(c for c in self.records()[0]["checks"] if c["kind"] == "tests_pass")
+        log = self.space / check["log"]
+        self.assertFalse(os.path.isabs(check["log"]))
+        with log.open("a") as f:
+            f.write("more")
+        self.assertEqual(evidence.verify(self.space)["problems"], ["line 1: the output of check f1-cmd was changed"])
+        log.unlink()
+        got = evidence.verify(self.space)
+        self.assertEqual(got["problems"], [])
+        self.assertIn("the output of these checks is not here, so it was not compared: f1-cmd", got["notes"])
+
+    def test_a_record_names_no_file_outside_its_run(self):
+        (self.tmp / "secret").write_text("x")
+        evidence.append(self.root, {"checks": [{"id": "c", "log": "../secret", "log_sha256": "0"}]})
+        self.assertEqual(evidence.verify(self.root)["problems"], [], "not read, so not compared")
+
+    def test_a_rewritten_commit_shows(self):
+        self.run_brief()
+        evidence.append(self.space, {**self.records()[1], "head": "1" * 40})
+        self.assertEqual(evidence.verify(self.space, repo=self.repo)["problems"], [f"line 3: commit {'1' * 40} is not in this repo"])
+        evidence.append(self.space, {**self.records()[1], "head": "--help"})
+        self.assertIn("line 4: commit --help is not in this repo", evidence.verify(self.space, repo=self.repo)["problems"])
+
+    def test_a_commit_taken_off_the_branch_is_noted(self):
+        self.run_brief()
+        head = self.records()[1]["head"]
+        self.git("commit", "--amend", "-m", "other words")
+        got = evidence.verify(self.space, repo=self.repo)
+        self.assertEqual(got["problems"], [])
+        self.assertIn(f"line 2: commit {head} is not in the branch that is checked out", got["notes"])
+
+    def test_code_committed_after_the_last_check_is_named(self):
+        gate = Practorum._gate
+
+        def commit_meanwhile(*a, **kw):   # the user commits while the merge gate runs
+            (self.repo / "mine.txt").write_text("mine")
+            self.git("add", "mine.txt")
+            self.git("commit", "-m", "mine")
+            return gate(*a, **kw)
+        with mock.patch.object(Practorum, "_gate", staticmethod(commit_meanwhile)):
+            self.run_brief()
+        got = evidence.verify(self.space, repo=self.repo)
+        self.assertEqual(got["problems"], [])
+        self.assertIn("line 2: the merged code differs from the code the checks ran on", got["notes"])
+
+    def test_a_missing_last_line_shows(self):
+        self.run_brief()
+        f = self.space / "merges.jsonl"
+        f.write_text(f.read_text().splitlines()[0] + "\n")
+        self.assertEqual(evidence.verify(self.space)["problems"], ["merge of f2 has no line"])
+
+    def test_resume_continues_the_chain(self):
+        rep = self.practorum(FakeEngine(break_always={"f2"}), max_attempts=1).run(BRIEF)
+        self.assertEqual(rep.status, "failed")
+        rep = self.practorum().resume(self.space)
+        self.assertEqual(rep.status, "done", rep.reason)
+        self.assertEqual([r["n"] for r in self.records()], [1, 2])
+        self.assertEqual(evidence.verify(self.space, repo=self.repo)["problems"], [])
+
+    def test_the_reviewer_is_named(self):
+        self.run_brief(validator_engine=FakeEngine(label="second"))
+        self.assertEqual(self.records()[0]["reviewer"], {"engine": "second", "model": "", "ok": True, "note": "second: looks correct"})
+        self.assertNotIn("judge", [c["kind"] for c in self.records()[0]["checks"]])
+        self.assertEqual(self.records()[1]["rechecked"], ["f1-exists"], "the gate runs no review again")
+
+    def test_approved_commands_and_a_replanned_feature_are_named(self):
+        engine = TestsPassEngine(break_always={"f1"}, replans={"f1": "f1b :: alpha again :: writefile alpha.txt = alpha"})
+        rep = self.practorum(engine, max_attempts=1).run(BRIEF, approve=True)
+        self.assertEqual(rep.status, "awaiting_approval", rep.reason)
+        rep = self.practorum(engine, max_attempts=1).resume(self.space)
+        self.assertEqual(rep.status, "awaiting_approval", "the new feature's command was not approved yet")
+        rep = self.practorum(engine, max_attempts=1).resume(self.space)
+        self.assertEqual(rep.status, "done", rep.reason)
+        self.assertEqual({r["feature"]["id"]: (r["commands_approved"], r["replanned"]) for r in self.records()},
+                         {"f2": (True, False), "f1b": (True, True)})
+
+
+@unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen")
+class WhoGetsItTest(RunCase):
+    """Writing a record is for a Team plan, as the app's own token says."""
+    def test_without_the_entitlement_nothing_is_written_or_said(self):
+        later = int(time.time()) + 3600
+        for n, token in enumerate((None, {"ent": ["relay"], "exp": later}, {"ent": "evidence_record", "exp": later},
+                                   {"ent": ["evidence_record"]}, [], "not a token")):
+            self.space = self.tmp / f"space{n}"
+            if isinstance(token, str):
+                (self.state / "account.json").write_text(json.dumps({"token": token}))
+            elif token is not None:
+                (self.account(**token) if token else (self.state / "account.json").write_text("{"))
+            with self.subTest(token=token):
+                self.assertEqual(evidence.entitled(), "off")
+                self.run_brief()
+                self.assertFalse((self.space / "merges.jsonl").exists())
+                self.assertEqual(self.warnings(), [])
+                self.git("rm", "-q", "-r", "alpha.txt", "sub")
+                self.git("commit", "-q", "-m", "again")
+
+    def test_an_expired_token_writes_nothing_and_warns_once(self):
+        self.account(ent=["evidence_record"], exp=int(time.time()) - 1)
+        self.run_brief()
+        self.assertFalse((self.space / "merges.jsonl").exists())
+        self.assertEqual(self.warnings(), [WARNING])
+
+    def test_a_plan_that_started_halfway_leaves_the_first_merge_without_a_line(self):
+        self.practorum(FakeEngine(break_always={"f2"}), max_attempts=1).run(BRIEF)
+        self.team()
+        self.practorum().resume(self.space)
+        got = evidence.verify(self.space, repo=self.repo)
+        self.assertEqual((got["merges"], got["problems"]), (1, ["merge of f1 has no line"]))

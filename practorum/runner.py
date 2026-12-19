@@ -31,6 +31,7 @@ from .budget import Budget, BudgetExceeded
 from .contract import Contract, Feature, Check, safe_id
 from .engine import UsageLimit
 from .engine.cli_agent import handoff_text
+from .evidence import record_merge
 from .space import ContextSpace
 from .tree import SessionTree
 from .wsl import MARK
@@ -519,11 +520,17 @@ class Practorum:
                     continue
                 if ok:
                     self.budget.check()
+                    before = gitutil.head(self.repo)
                     conflict, reason = self._land(f, base, branch, worktree, contract)
                     if not reason:
+                        landed = [c.id for g in contract.features if g.status == "validated" for c in g.checks if c.kind != "judge"]
                         f.status = "validated"
                         done_ids.add(f.id)
                         remaining.pop(f.id, None)
+                        record_merge(
+                            space, self.repo, f, before=before, branch=branch, rechecked=landed,
+                            commands_approved=self._approved is not None and set(_commands([f])) <= self._approved,
+                            builder=self.engine, reviewer=self.validator_engine)
                         gitutil.discard_work(self.repo, worktree, branch)
                         space.append_record(orch, {"event": "merged", "feature": f.id,
                                                    "commitId": f.commit_id,
