@@ -890,7 +890,7 @@ class Practorum:
                     if c.kind != "tests_pass" or "fails_before" not in c.params:
                         continue
                     passed, c.detail = fails_before(
-                        self.repo, base, self._at(res.worktree), c, branch=f"{res.branch}-before",
+                        self.repo, base, res.commit_id or base, c, branch=f"{res.branch}-before",
                         worktree=res.worktree.with_name(f"{res.worktree.name}-before"), lock=repo_lock, record=note,
                         evidence=evidence, sandbox=self.sandbox, profile=self.worktree_profile, at=self._at)
                     log = evidence_file(evidence, c, "-before")

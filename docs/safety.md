@@ -199,6 +199,15 @@ The guards:
   result as a whole: a user test or a whole-repo check (`final_checks`). A plan without one fails right after
   planning with that reason. `run --allow-no-e2e` (Settings → General → Run limits, or New run → Advanced) allows it; the choice is saved
   with the run.
+- **A test must fail before the fix.** For a bug fix the planner can name the test files of a `tests_pass` check
+  (`"params": {"command": "…", "fails_before": ["tests/test_login.py"]}`, 1 to 20 files). Once the feature's checks passed, the
+  same command runs on the code from before the change, with only those files copied in from the build's commit. It must fail
+  there; a test that passes on both proves nothing, and the attempt fails with "the test also passes without the change". The
+  old code gets a checkout of its own, with the worktree setup, the sandbox, the environment and services of its own as the
+  normal check has, and it is removed afterwards. A timeout, a program that cannot start (exit 126 or 127), one killed from
+  outside, or a setup or service that fails is not a proof either. The merge gate does not run it again. The output is kept
+  beside the check's as `<check>-before.log`. The limit: a test can also fail on the old code for a simple reason, for
+  example because it imports a function the fix added, or needs a package only the build installed. The log shows why.
 - **The builder's issues need an answer.** When a builder hands off `issues_found`, the feature merges only after the
   reviewer (else the builder's engine) reads the tree and confirms each issue is handled or harmless
   (`issue_review` in the log). An open one fails the attempt with the issue's text as the reason.

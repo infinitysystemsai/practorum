@@ -12,7 +12,9 @@ The parts of a run and what the loop does today.
 2. **Context space** — a run folder: shared documents + a per-session record log.
 3. **Session tree** — one planner session and the builder sessions it starts.
 4. **Builder** — builds one feature in its own worktree, commits, writes a handoff.
-5. **Check** — tests each feature against its own checks. The **merge gate**
+5. **Check** — tests each feature against its own checks. A check of a bug fix can also
+   prove its test: the same command must fail on the code before the change (`fails_before`, see
+   [Run guards](safety.md#run-guards); `fails_before` in the log). The **merge gate**
    then re-runs the checks on the merged result (this feature plus everything
    already landed) and merges only on a pass. An optional judge engine reviews
    each feature too; it can only fail a feature, never pass one.

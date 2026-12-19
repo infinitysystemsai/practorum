@@ -46,21 +46,22 @@ class Case(unittest.TestCase):
     def leftovers(self) -> tuple[list, str]:
         """(work checkouts git still lists, work branches)"""
         trees = [ln for ln in gitutil._git(self.repo, "worktree", "list", "--porcelain").splitlines() if ln.startswith("worktree ")]
-        return trees[1:], gitutil._git(self.repo, "branch", "--list", "practorum-work/*", "t-*")
+        return [ln for ln in trees[1:] if not ln.endswith("/build")], gitutil._git(self.repo, "branch", "--list", "practorum-work/*", "t-*")
 
 
 class FailsBeforeTest(Case):
-    """validator.fails_before, with a plain folder as the build's checkout."""
+    """validator.fails_before; what the tests put in `build` is committed as the build's work."""
     def setUp(self):
         super().setUp()
         self.build, self.old, self.logs = self.tmp / "build", self.tmp / "old", self.tmp / "evidence"
-        self.build.mkdir()
+        gitutil.worktree_add(self.repo, self.build, "build", self.base)
         (self.build / "calc.py").write_text(FIX)
         (self.build / "test_calc.py").write_text(TEST)
 
     def check(self, files=("test_calc.py",), command=f"{PY} test_calc.py", sandbox=True, **kw):
         c = Check(id="c1", kind="tests_pass", params={"command": command, "fails_before": list(files) if isinstance(files, tuple) else files})
-        out = validator.fails_before(self.repo, self.base, self.build, c, worktree=self.old, branch="t-before",
+        commit = gitutil.commit_all(self.build, "the build") or gitutil.head(self.build)
+        out = validator.fails_before(self.repo, self.base, commit, c, worktree=self.old, branch="t-before",
                                      lock=threading.Lock(), record=lambda ev: None, sandbox=sandbox, evidence=self.logs, **kw)
         self.assertFalse(self.old.exists(), "the temporary worktree is gone")
         self.assertEqual(self.leftovers(), ([], ""))
@@ -112,7 +113,14 @@ class FailsBeforeTest(Case):
         for path in ("t.py", "dir/t.py"):
             ok, detail = self.check((path,), f"{PY} {path}")
             self.assertFalse(ok)
-            self.assertIn("link", detail)
+            self.assertIn("no plain file " + path, detail)
+
+    def test_a_file_the_build_did_not_commit_is_missing(self):
+        (self.build / ".gitignore").write_text("t.py\n")
+        (self.build / "t.py").write_text("raise SystemExit(1)\n")
+        ok, detail = self.check(("t.py",), f"{PY} t.py")
+        self.assertFalse(ok)
+        self.assertIn("t.py", detail)
 
     def test_a_link_in_the_old_code_is_never_written_through(self):
         outside = self.tmp / "outside"
@@ -125,20 +133,17 @@ class FailsBeforeTest(Case):
         for path in ("t.py", "dir/t.py"):
             (self.build / path).write_text("raise SystemExit(1)\n")
             ok, detail = self.check((path,), f"{PY} {path}")
-            self.assertFalse(ok)
-            self.assertIn("link", detail)
+            self.assertTrue(ok, detail)   # the file took the link's place
         self.assertEqual((outside / "t.py").read_text(), "the user's file")
 
-    def test_a_folder_of_the_same_name_in_the_old_code_takes_no_file(self):
+    def test_a_folder_of_the_same_name_in_the_old_code_leads_nowhere(self):
         outside = self.tmp / "outside.py"
         outside.write_text("the user's file")
         (self.repo / "t.py").mkdir()
         (self.repo / "t.py" / "t.py").symlink_to(outside)
         self.base = gitutil.commit_all(self.repo, "a folder named like a file")
         (self.build / "t.py").write_text("raise SystemExit(1)\n")
-        ok, detail = self.check(("t.py",), f"{PY} t.py")
-        self.assertFalse(ok)
-        self.assertIn("could not run it on the old code", detail)
+        self.check(("t.py",), f"{PY} t.py")
         self.assertEqual(outside.read_text(), "the user's file")
 
     def test_a_timeout_is_not_a_proof(self):
