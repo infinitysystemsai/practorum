@@ -48,7 +48,7 @@ class Feature:
     spec: dict = field(default_factory=dict)   # what the worker must do
     checks: list[Check] = field(default_factory=list)
     deps: list[str] = field(default_factory=list)  # feature ids that must land first
-    status: str = "pending"   # pending | building | built | validated | failed | skipped
+    status: str = "pending"   # pending | building | built | merge_waiting | validated | failed | skipped
     worker_session: str | None = None
     commit_id: str | None = None
     attempts: int = 0

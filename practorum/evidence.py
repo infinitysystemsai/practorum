@@ -151,9 +151,10 @@ def entitled() -> str:
 
 
 def record_merge(space: ContextSpace, repo: Path, feature: Feature, *, before: str, branch: str, commands_approved: bool,
-                 landed: list[Feature], builder, reviewer) -> None:
+                 landed: list[Feature], builder, reviewer, approved_by_user: bool | None = None) -> None:
     """Sign a record of the merge that just landed `feature`, while its work `branch` is still there. `landed`: the
-    features merged before it, whose checks the merge gate ran again. Never raises: what goes wrong is a warning in the feature's session. A stop waits until the line is whole."""
+    features merged before it, whose checks the merge gate ran again. `approved_by_user`: True when the user said yes to
+    this merge, None when nobody was asked. Never raises: what goes wrong is a warning in the feature's session. A stop waits until the line is whole."""
     def warn(text: str, once: bool = False) -> None:
         if once and any(r.get("event") == "warning" and str(r.get("text")).endswith(text) for r in space.all_records()):
             return
@@ -164,7 +165,9 @@ def record_merge(space: ContextSpace, repo: Path, feature: Feature, *, before: s
         try:
             plan = entitled()
             if plan == "on":
-                why = append(space.root, _merge(space, repo, feature, before, branch, commands_approved, landed, builder, reviewer))
+                why = append(space.root, {
+                    **_merge(space, repo, feature, before, branch, commands_approved, landed, builder, reviewer),
+                    "approved_by_user": approved_by_user})
                 if why:
                     warn(why, once=True)
             elif plan == "expired":
@@ -176,6 +179,11 @@ def record_merge(space: ContextSpace, repo: Path, feature: Feature, *, before: s
                 pass   # the run's own next record meets the same disk or budget
 
 
+def replanned(space: ContextSpace, f: Feature) -> bool:
+    """Was `f` planned during the run: by a re-plan, or as the repair of a whole-repo check?"""
+    return "repair" in f.spec or any(r.get("event") == "replan" and f.id in r["into"] for r in space.all_records())
+
+
 def _merge(space, repo, f: Feature, before: str, branch: str, commands_approved: bool, landed: list[Feature], builder, reviewer) -> dict:
     def engine(e) -> dict:
         return {"engine": e.name, "model": getattr(e, "model", None) or ""}
@@ -185,7 +193,7 @@ def _merge(space, repo, f: Feature, before: str, branch: str, commands_approved:
         "feature": {"id": f.id, "description": f.description, "spec": f.spec, "expected": f.expected, "deps": f.deps,
                     "stage": f.milestone, "attempts": f.attempts},
         "commands_approved": commands_approved,
-        "replanned": "repair" in f.spec or any(r.get("event") == "replan" and f.id in r["into"] for r in space.all_records()),
+        "replanned": replanned(space, f),
         "checks": [{"id": c.id, "kind": c.kind, "params": c.params, "status": c.status,
                     "log": os.path.relpath(c.log, space.root) if c.log else "",
                     "log_sha256": (_log_sha(space.root, os.path.relpath(c.log, space.root)) or "") if c.log else ""}
