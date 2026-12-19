@@ -62,6 +62,18 @@ class ArgvTest(unittest.TestCase):
             # the CLI finds profiles in the folder and the ones above it: an untrusted chat runs as none
             self.assertEqual(calls, ["reviewer", None, None])
 
+    def test_a_change_of_meta_is_never_written_through_a_link(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = ChatStore(Path(d) / "chats")
+            cid = store.new("claude-code")
+            mine = Path(d) / "mine.txt"
+            mine.write_text("mine")
+            tmp = store.root / cid / f"meta.json.{os.getpid()}.{threading.get_ident()}.tmp"
+            tmp.symlink_to(mine)   # an agent can guess the name
+            store.set_meta(cid, title="T")
+            self.assertEqual((mine.read_text(), store.meta(cid)["title"]), ("mine", "T"))
+            self.assertFalse((store.root / cid / "meta.json").is_symlink() or tmp.is_symlink())
+
     def test_claude_chats_stream_partial_text_and_codex_does_not(self):
         self.assertIn("--include-partial-messages", chat_argv("claude-code", None, "high", False))
         self.assertNotIn("--include-partial-messages", chat_argv("codex", None, "high", False))

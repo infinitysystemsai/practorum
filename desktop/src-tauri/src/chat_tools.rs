@@ -71,10 +71,8 @@ impl Drop for LockFile {
 }
 
 fn write_messages(dir: &Path, msgs: &[Value]) -> Result<(), String> {
-    let tmp = dir.join("messages.jsonl.tmp");
-    fs::write(&tmp, msgs.iter().map(|m| format!("{m}\n")).collect::<String>())
-        .and_then(|_| fs::rename(&tmp, dir.join("messages.jsonl")))
-        .map_err(|e| e.to_string())
+    let text: String = msgs.iter().map(|m| format!("{m}\n")).collect();
+    super::unread::write_replace(&dir.join("messages.jsonl.tmp"), &dir.join("messages.jsonl"), text.as_bytes()).map_err(|e| e.to_string())
 }
 
 fn busy(dir: &Path) -> bool {
@@ -1034,6 +1032,20 @@ mod tests {
         assert_eq!(fs::read_to_string(&mine).unwrap(), "mine");
         assert!(fs::symlink_metadata(dir.join("meta.json")).unwrap().is_file());
         assert_eq!(read_json(&dir.join("meta.json")).unwrap(), json!({"id": "0a", "archived": true}));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn messages_are_never_written_through_a_link() {
+        let root = tmp("messages-link");
+        let dir = chat(&root, "0a", json!({"id": "0a"}), &[]);
+        let mine = root.join("mine.txt");
+        fs::write(&mine, "mine").unwrap();
+        std::os::unix::fs::symlink(&mine, dir.join("messages.jsonl.tmp")).unwrap();
+        write_messages(&dir, &[json!({"event": "x"})]).unwrap();
+        assert_eq!(fs::read_to_string(&mine).unwrap(), "mine");
+        assert!(fs::symlink_metadata(dir.join("messages.jsonl")).unwrap().is_file());
+        assert_eq!(fs::read_to_string(dir.join("messages.jsonl")).unwrap(), "{\"event\":\"x\"}\n");
     }
 
     #[test]

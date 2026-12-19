@@ -136,7 +136,9 @@ class ChatStore:
             m.update(kw)
             m["updated"] = _now()
             tmp = d / f"meta.json.{os.getpid()}.{threading.get_ident()}.tmp"
-            tmp.write_text(json.dumps(m, indent=2))
+            tmp.unlink(missing_ok=True)   # a link the agent put there goes: nothing is written through it
+            with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666), "w") as f:
+                json.dump(m, f, indent=2)
             os.replace(tmp, d / "meta.json")
 
     def append(self, cid: str, record: dict) -> None:
