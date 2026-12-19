@@ -74,7 +74,7 @@ fn controls() -> Vec<Control> {
     vec![ctl("1-1", "AXButton", "Bold"), ctl("1-2", "AXButton", "Send"), body(), ctl("1-4", "AXButton", "")]
 }
 fn seen(controls: Vec<Control>) -> Seen {
-    Seen { jpeg: vec![1, 2, 3], controls, covered: false, left_out: false }
+    Seen { jpeg: vec![1, 2, 3], controls, covered: false, left_out: false, no_page: false }
 }
 fn listed() -> Known {
     let apps = ["Notes", "Mail"].map(|n| (n.to_string(), format!("com.apple.{n}"))).to_vec();
@@ -295,6 +295,59 @@ fn the_first_look_asks_once_and_gives_the_picture_and_the_controls() {
     assert!(r.done("a", "app_state", json!({"app": "Notes"})).ok);
     r.d.set_app(AppId { pid: 150, ..notes() });
     assert_eq!(r.step("a", "app_state", json!({"app": "Notes"})), Step::Ask);
+}
+
+#[test]
+fn with_two_copies_of_an_app_the_question_names_the_one_and_it_stays_that_one() {
+    let (old, new) = (notes(), AppId { pid: 150, started: 9, ..notes() });
+    let asks = |r: &Rig, chat: &str| {
+        let mut j = r.job(chat, "see", json!({"app": "Notes"}));
+        assert_eq!(r.desk.step(&mut j), Step::Ask);
+        (j, r.question(chat)["text"].as_str().unwrap().to_string())
+    };
+    const PLAIN: &str = "Let the agent look at and work in “Notes”?";
+    let r = rig();
+    r.d.set_window(&old, "Plan");
+    assert_eq!(asks(&r, "a").1, PLAIN, "one copy");
+    // `resolve` gives the new one now
+    for (title_old, title_new, says) in [
+        (None, "Work", ""),   // the other one shows no window: nobody can take it for this one
+        (Some("Plan"), "W “x”\u{202e}", " Another copy of it runs too. This is the one with the window “W \"x\"”."),
+        (Some("Plan"), " ", " Another copy of it runs too. The window of this one has no title."),
+    ] {
+        let r = rig();
+        title_old.into_iter().for_each(|t| r.d.set_window(&old, t));
+        r.d.add_app(new.clone());
+        r.d.set_window(&new, title_new);
+        let (mut j, q) = asks(&r, "a");
+        assert_eq!(q, format!("{PLAIN}{says}"));
+        r.say("a", "deny").unwrap();
+        r.reply(&mut j);
+        assert_eq!(r.w.notes.lock().unwrap()[0].1, format!("{PLAIN} You said no."), "the chat's file keeps no title");
+    }
+
+    let r = rig();
+    let (mut j, _) = asks(&r, "a");
+    r.d.add_app(new.clone());   // it starts while the question is open
+    r.say("a", "allow_app").unwrap();
+    assert!(r.reply(&mut j).ok);
+    for (tool, args) in [("press", press("1-1")), ("key", json!({"app": "Notes", "combo": "left"})), ("see", json!({"app": "Notes"}))] {
+        assert!(r.done("a", tool, args).ok, "{tool}");
+    }
+    assert!(r.d.acts().iter().map(|a| a.0.pid).eq([old.pid, old.pid]));
+    // it is gone: the yes is not for the other one
+    r.d.set_app(new);
+    asks(&r, "a");
+}
+
+#[test]
+fn a_page_that_loaded_behind_other_windows_is_said_to_be_unreadable_and_what_helps() {
+    let r = rig();
+    r.d.set_seen(&notes(), Seen { covered: true, left_out: true, no_page: true, ..seen(controls()) });
+    let t = r.look("a", "Notes").text;
+    assert!(t.contains("The web page in it cannot be read") && t.contains("bring a part of this window into sight"), "{t}");
+    r.d.set_seen(&notes(), Seen { covered: true, ..seen(controls()) });
+    assert!(!r.look("a", "Notes").text.contains("web page"));
 }
 
 #[test]
@@ -724,19 +777,31 @@ fn stop_is_at_once_also_when_the_driver_hangs() {
 
 #[test]
 fn an_end_that_comes_during_an_act_keeps_what_the_act_did() {
-    for (front, outcome, did) in [(false, Outcome::Done, "Done."), (false, Outcome::NotKnown, "It is not known"), (true, Outcome::Done, "Done.")] {
+    let typed = Err(Fail::Partly("the focus moved".into(), Some((26, 1510))));
+    for (front, outcome, did, then) in [
+        (false, Ok(Outcome::Done), "Done.", "The last act was done."), (true, Ok(Outcome::Done), "Done.", "The last act was done."),
+        (false, Ok(Outcome::NoVisibleChange), "Nothing visible", "The last act changed nothing visible."),
+        (false, Ok(Outcome::NotKnown), "It is not known", "It is not known if the last act worked."),
+        (false, Err(Fail::Partly("x".into(), None)), "It did not work", "It is not known if the last act worked."),
+        (false, typed, "It did not work: the focus moved after 26", "The last act typed 26 of 1510 characters."),
+        (false, Err(Fail::LookAgain), "The window changed", "The last act was not done."),
+    ] {
         for stop in [true, false] {
             let r = rig();
             if front { mouse(&r) } else { _ = r.look("a", "Notes") }
             let desk = r.desk.clone();
             r.d.on("act", move |_| if stop { desk.stop(Some("a")) } else { desk.reset(Some("a")) });
-            r.d.push_result(Ok(outcome.clone()));
+            r.d.push_result(outcome.clone());
             let t = r.done("a", "press", press("1-1"));
             assert_eq!(r.d.acts().len(), 1);
-            assert!(t.text.starts_with(did) && !t.text.contains("othing was done"), "{}", t.text);
-            assert!(t.text.contains(if stop { "pressed Stop" } else { "settings of computer use changed" }), "{}", t.text);
+            assert!(!t.text.contains("othing was done"), "{}", t.text);
+            if stop {
+                assert_eq!(t.text, format!("{STOPPED} {then}"), "the reason comes first");
+            } else {
+                assert!(t.text.starts_with(did) && t.text.contains("settings of computer use changed"), "{}", t.text);
+            }
             // an error would make the agent do it again
-            assert_eq!((t.stop, t.ok), (stop, !stop));
+            assert_eq!((t.stop, t.ok), (stop, !stop && outcome.is_ok()));
         }
     }
 }
@@ -1123,7 +1188,7 @@ fn a_mouse_moved_during_an_act_ends_the_turn() {
     mouse(&r);
     r.d.on("act", |d| d.set_pointer(Some((8.0, 7.0))));
     let t = r.done("a", "press", press("1-1"));
-    assert!(!t.ok && t.stop && t.text.contains("Done.") && t.text.contains("moved the mouse"), "{}", t.text);
+    assert!(!t.ok && t.stop && t.text.starts_with(MOVED) && t.text.ends_with("The last act was done."), "{}", t.text);
     assert!(r.done("a", "see", json!({"app": "Notes"})).stop);
     assert!(r.released(&notes()));
 }
@@ -1182,7 +1247,7 @@ fn a_move_just_before_the_act_is_seen_after_it() {
     // the app in front is read once when a step begins, and once between the last check and the act
     r.d.on("front", |d| d.on("front", |d| d.set_pointer(Some((20.0, 0.0)))));
     let t = r.done("a", "press", press("1-1"));
-    assert!(t.stop && t.text.contains("Done."), "{}", t.text);
+    assert!(t.stop && t.text.ends_with("The last act was done."), "{}", t.text);
 }
 
 #[test]

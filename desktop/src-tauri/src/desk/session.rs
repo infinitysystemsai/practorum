@@ -362,6 +362,17 @@ fn failed(app: &AppId, f: Fail) -> Reply {
     })
 }
 
+/// What an act came to when the turn ended meanwhile.
+fn came_to(result: &Result<Outcome, Fail>) -> String {
+    match result {
+        Ok(Outcome::Done) => "The last act was done.".into(),
+        Ok(Outcome::NoVisibleChange) => "The last act changed nothing visible.".into(),
+        Ok(Outcome::NotKnown) | Err(Fail::Partly(_, None)) => "It is not known if the last act worked.".into(),
+        Err(Fail::Partly(_, Some((n, of)))) => format!("The last act typed {n} of {of} characters."),
+        Err(_) => "The last act was not done.".into(),
+    }
+}
+
 fn needs_mouse(app: &AppId, why: &str) -> String {
     format!("This does not work in {} in the background: {why}. You can ask the user for the mouse with ask_for_mouse.", quoted(&app.name))
 }
@@ -574,14 +585,14 @@ impl Desk {
             Call::Release => return Ok(Step::Answer(self.release(job))),
             _ if !known.on => return Err(no(off(&known))),
             Call::See(name) => {
-                let app = self.find(&known, &name)?;
+                let app = self.find(&job.chat, &known, &name)?;
                 match self.enter(job, &app, false)? {
                     Some(s) => Ok(s),
                     None => self.see(job, &app),
                 }
             }
             Call::AppState(name) => {
-                let app = self.find(&known, &name)?;
+                let app = self.find(&job.chat, &known, &name)?;
                 match self.enter(job, &app, false)? {
                     Some(s) => Ok(s),
                     None => self.app_state(job, &app),
@@ -589,7 +600,7 @@ impl Desk {
             }
             Call::AskForMouse(reason) => {
                 let last = self.lock().sessions.get(&job.chat).and_then(|s| s.last.clone());
-                let app = self.still(&last.ok_or_else(|| no("Look at the app first with see."))?)?;
+                let app = self.still(&job.chat, &last.ok_or_else(|| no("Look at the app first with see."))?)?;
                 if let Some(s) = self.enter(job, &app, false)? {
                     return Ok(s);
                 }
@@ -602,11 +613,11 @@ impl Desk {
             }
             Call::Act(name, act, effect) => {
                 let app = match (&name, &act) {
-                    (Some(n), _) => self.find(&known, n)?,
+                    (Some(n), _) => self.find(&job.chat, &known, n)?,
                     (None, Act::Press(id) | Act::SetText(id, _)) => {
                         let seen = |s: &Session| s.seen.iter().find(|l| l.ids.contains(id)).map(|l| l.app.clone());
                         let app = self.lock().sessions.get(&job.chat).and_then(seen);
-                        self.still(&app.ok_or_else(|| no(LOOK_FIRST))?)?
+                        self.still(&job.chat, &app.ok_or_else(|| no(LOOK_FIRST))?)?
                     }
                     _ => return Err(no(LOOK_FIRST)),
                 };
@@ -616,15 +627,25 @@ impl Desk {
     }
 
     /// The app by the name the user confirmed it under, so no other app can call itself that.
-    fn find(&self, known: &Known, name: &str) -> Result<AppId, Reply> {
+    fn find(&self, chat: &str, known: &Known, name: &str) -> Result<AppId, Reply> {
         let low = name.to_lowercase();
         let id = known.apps.iter().find(|(n, id)| !id.is_empty() && n.to_lowercase() == low).map_or(name, |a| a.1.as_str());
-        self.driver.resolve(id).ok_or_else(|| no(format!("No app with the name {} was found.", quoted(name))))
+        self.one(chat, id).ok_or_else(|| no(format!("No app with the name {} was found.", quoted(name))))
     }
 
     /// The app, when it is still that process.
-    fn still(&self, app: &AppId) -> Result<AppId, Reply> {
-        self.driver.resolve(&app.id).filter(|now| same(now, app)).ok_or_else(|| no(LOOK_AGAIN))
+    fn still(&self, chat: &str, app: &AppId) -> Result<AppId, Reply> {
+        self.one(chat, &app.id).filter(|now| same(now, app)).ok_or_else(|| no(LOOK_AGAIN))
+    }
+
+    /// The app with this name or bundle id. Of several copies that run: the one the user allowed in this chat.
+    fn one(&self, chat: &str, name: &str) -> Option<AppId> {
+        let first = self.driver.resolve(name)?;
+        let allowed = |a: &AppId| self.lock().sessions.get(chat).is_some_and(|s| s.gate.allowed(a));
+        if first.pid == 0 || allowed(&first) {
+            return Some(first);
+        }
+        Some(self.driver.copies(&first.id).into_iter().map(|c| c.0).find(allowed).unwrap_or(first))
     }
 
     /// The world for the gate, read now.
@@ -685,8 +706,20 @@ impl Desk {
         if verdict.is_none() {
             return Ok(None);
         }
-        let text = format!("Let the agent look at and work in {name}?");
-        self.ask(job, app.clone(), None, text.clone(), text, "Pictures of its windows go to the AI provider of this chat.".into(), APP).map(Some)
+        let kept = format!("Let the agent look at and work in {name}?");
+        let text = format!("{kept}{}", self.which(app));
+        self.ask(job, app.clone(), None, text, kept, "Pictures of its windows go to the AI provider of this chat.".into(), APP).map(Some)
+    }
+
+    /// For the question about an app: which copy it is, when another one shows a window too.
+    fn which(&self, app: &AppId) -> String {
+        let (mine, others): (Vec<_>, Vec<_>) = self.driver.copies(&app.id).into_iter().partition(|c| same(&c.0, app));
+        if others.iter().all(|c| c.1.is_none()) {
+            return String::new();
+        }
+        let title = mine.into_iter().find_map(|c| c.1).map(|t| clean(&t, 100)).filter(|t| !t.is_empty());
+        let this = title.map_or("The window of this one has no title.".into(), |t| format!("This is the one with the window “{t}”."));
+        format!(" Another copy of it runs too. {this}")
     }
 
     fn hold(&self, job: &Job, app: &AppId) -> Result<(), Reply> {
@@ -925,6 +958,10 @@ impl Desk {
         if seen.covered {
             text += " Another window covers it, so the picture may be old.";
         }
+        if seen.no_page {
+            text += " The web page in it cannot be read: a page that loads behind other windows shows no controls before it was in sight. \
+                     What helps: ask the user to bring a part of this window into sight for a few seconds, then look again.";
+        }
         // as base64, which is what is sent
         let image = Some(jpeg).filter(|j| j.len().div_ceil(3) * 4 <= PICTURE_MAX);
         if image.is_none() {
@@ -1058,6 +1095,7 @@ impl Desk {
             Err(Fail::Partly(..)) => format!("Tried to {what}: it did not work, or only in part"),
             Err(_) => format!("Tried to {what}: not done"),
         };
+        let came_to = came_to(&result);
         let mut reply = match result {
             Ok(Outcome::Done) => yes("Done."),
             Ok(Outcome::NoVisibleChange) => yes("Nothing visible changed. Look with see before you try again."),
@@ -1065,13 +1103,14 @@ impl Desk {
             Err(f) => failed(&app, f),
         };
         self.world.note(&job.chat, &line);
-        reply.text += &pushed.unwrap_or_default();
+        let pushed = pushed.unwrap_or_default();
+        reply.text += &pushed;
         // the act is over: what ended the session meanwhile must not hide what it did
         let ended = self.live(job).and_then(|()| self.lock().mine(job).map(|_| ()));
         match ended.and_then(|()| if front_mode { self.mouse_is_ours(job) } else { Ok(()) }) {
             Ok(()) => Ok(reply),
             Err(r) if r.text == CHANGED => Ok(Reply { text: format!("{} {CHANGED_SINCE}", reply.text), ..reply }),
-            Err(r) => Err(Reply { text: format!("{} {}", reply.text, r.text), ..r }),
+            Err(r) => Err(Reply { text: format!("{} {came_to}{pushed}", r.text), ..r }),
         }
     }
 

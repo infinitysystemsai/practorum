@@ -17,6 +17,7 @@
   <button id="ok">OK</button>
 </div>
 <button id="rows">Rows</button>
+<button id="again">Load again</button>
 <ul id="list"></ul>
 <div style="height: 4000px">A long page</div>
 <p>The end</p>
@@ -32,6 +33,7 @@
   $('#item').onclick = () => say('item')
   $('#remove').onclick = () => { $('#dialog').hidden = false; say('asked') }
   $('#ok').onclick = () => { $('#dialog').hidden = true; say('deleted') }
+  $('#again').onclick = () => location.reload()
   $('#rows').onclick = () => {
     const had = $('#list').children.length
     $('#list').innerHTML = had ? '' : Array.from({ length: 5000 }, (_, i) => `<li>Row ${i}</li>`).join('')

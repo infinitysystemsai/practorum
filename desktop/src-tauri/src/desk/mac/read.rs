@@ -404,6 +404,10 @@ pub struct Snap {
 }
 
 impl Snap {
+    /// Something of a web page was read, and not only the frame it stands in.
+    pub fn has_page(&self) -> bool {
+        self.nodes.iter().any(|n| n.web && n.facts.role != "AXWebArea")
+    }
     /// Whether what is missing from one of the two readings, or new in it, came or went between them.
     pub fn comparable(&self, now: &Snap) -> bool {
         !(self.cut || self.partial || now.cut || now.partial)

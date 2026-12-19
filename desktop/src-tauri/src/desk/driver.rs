@@ -18,6 +18,8 @@ pub struct Seen {
     pub covered: bool,
     /// Not every control of the window is listed here: there are too many, or not all of it could be read.
     pub left_out: bool,
+    /// The web page in it shows nothing of itself: it loaded while the window was covered.
+    pub no_page: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,6 +100,9 @@ pub fn went_to(there: &[i32], app: &AppId, before: Option<&AppId>) -> bool {
 
 pub trait Driver: Send + Sync {
     fn resolve(&self, name: &str) -> Option<AppId>;
+    /// The copies of an app that run, by its bundle id, each with the title of its top window on the screen. None: it has no
+    /// window there.
+    fn copies(&self, id: &str) -> Vec<(AppId, Option<String>)>;
     fn front(&self) -> Option<AppId>;
     /// The ids in it are valid until the next `see` of this app.
     fn see(&self, app: &AppId) -> Result<Seen, Fail>;
@@ -133,6 +138,7 @@ pub mod fake {
     #[derive(Default)]
     struct State {
         apps: Vec<AppId>,
+        windows: HashMap<i32, String>,
         seen: HashMap<String, Seen>,
         front: Option<AppId>,
         idle: Option<Duration>,
@@ -182,6 +188,13 @@ pub mod fake {
             st.apps.retain(|a| a.id != now.id);
             st.apps.push(now);
         }
+        /// One more copy, which `resolve` finds first.
+        pub fn add_app(&self, app: AppId) {
+            self.st().apps.insert(0, app);
+        }
+        pub fn set_window(&self, app: &AppId, title: &str) {
+            self.st().windows.insert(app.pid, title.into());
+        }
         /// An app `resolve` finds by its name or bundle id.
         pub fn with_app(self, app: AppId) -> Self {
             self.st().apps.push(app);
@@ -227,6 +240,10 @@ pub mod fake {
         fn resolve(&self, name: &str) -> Option<AppId> {
             let n = name.to_lowercase();
             self.st().apps.iter().find(|a| a.name.to_lowercase() == n || a.id.to_lowercase() == n).cloned()
+        }
+        fn copies(&self, id: &str) -> Vec<(AppId, Option<String>)> {
+            let st = self.st();
+            st.apps.iter().filter(|a| a.pid > 0 && a.id.eq_ignore_ascii_case(id)).map(|a| (a.clone(), st.windows.get(&a.pid).cloned())).collect()
         }
         fn front(&self) -> Option<AppId> {
             self.starts("front");
@@ -412,7 +429,7 @@ mod tests {
         assert_eq!(d.act(&a, &Act::Type("x".into()), &none, true), Ok(Outcome::Done));
         assert_eq!(d.acts().len(), 2);
         assert!(d.see(&a).is_err());
-        d.set_seen(&a, Seen { jpeg: vec![1], controls: vec![], covered: false, left_out: false });
+        d.set_seen(&a, Seen { jpeg: vec![1], controls: vec![], covered: false, left_out: false, no_page: false });
         assert_eq!(d.see(&a).unwrap().jpeg, vec![1]);
         d.set_locked(true);
         assert!(d.locked());
@@ -466,7 +483,7 @@ mod tests {
         let d = FakeDriver::default().with_app(a.clone());
         let press = Act::Press("1-2".into());
         assert_eq!(d.target(&a, &press), Err(Fail::LookAgain), "nothing seen yet");
-        d.set_seen(&a, Seen { jpeg: vec![], controls: vec![send()], covered: false, left_out: false });
+        d.set_seen(&a, Seen { jpeg: vec![], controls: vec![send()], covered: false, left_out: false, no_page: false });
         let t = d.target(&a, &press).unwrap();
         assert_eq!(t.control, Some(send()));
         d.set_target(Target { dialog: "Delete it?".into(), ..Default::default() });

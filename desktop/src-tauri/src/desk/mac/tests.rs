@@ -855,9 +855,11 @@ fn acts_in_a_page(web: &Web, flag: &str) {
     // covered by a window of the test
     let t = TestApp::build();
     let w = Ax::app(app.pid).unwrap().els("AXWindows").remove(0).frame();
-    t.launch(&["cover", &(w[0] - 10.0).to_string(), &(w[1] - 10.0).to_string(), &(w[2] + 20.0).to_string(), &(w[3] + 20.0).to_string()]);
+    let cover = [w[0] - 10.0, w[1] - 10.0, w[2] + 20.0, w[3] + 20.0].map(|n| n.to_string());
+    let cover = ["cover", &cover[0], &cover[1], &cover[2], &cover[3]];
+    t.launch(&cover);
     let s = d.see(app).unwrap();
-    assert!(s.covered);
+    assert!(s.covered && !s.no_page);
     row("press, covered", &press_of(&s, "Count"), "pressed 2");
     row("set text, covered", &Act::SetText(pick(&s, "Report name").id.clone(), "covered".into()), "field: covered");
     row("press a button that does nothing, covered", &press_of(&s, "Nothing"), "nothing at all");
@@ -880,6 +882,17 @@ fn acts_in_a_page(web: &Web, flag: &str) {
     }
     let state = || (ax.flag(flag), page(&ax.els("AXWindows").remove(0)));
     let on = state();
+    // loaded while it is covered
+    let again = press_of(&d.see(app).unwrap(), "Load again");
+    let t = TestApp::build();
+    t.launch(&cover);
+    println!("load again: {:?}", go(&d, app, &again));
+    sleep(Duration::from_secs(1));
+    let s = d.see(app).unwrap();
+    println!("a page that loaded while covered: no page {}, {} controls, the page says {}", s.no_page, s.controls.len(), web.says());
+    assert!(s.no_page && s.left_out && web.says().starts_with("ready"));
+    drop(t);
+
     d.release(app);
     let off = wait(Duration::from_secs(3), || !state().1);
     println!("| release | {flag}, page readable: was {on:?}, is {:?} | | |", state());
@@ -890,7 +903,7 @@ fn acts_in_a_page(web: &Web, flag: &str) {
     let s = d.see(app).unwrap();
     let page = s.controls.iter().any(|c| c.role == "AXWebArea");
     println!("a new session: covered {}, the page is there {page}, left out {}", s.covered, s.left_out);
-    assert!(page || s.left_out);
+    assert!(page || (s.left_out && s.no_page == s.covered));
     d.release(app);
 }
 

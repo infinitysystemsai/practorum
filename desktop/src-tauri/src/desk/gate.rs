@@ -77,6 +77,9 @@ impl Session {
     pub fn allow_app(&mut self, app: &AppId) {
         self.yes.add(app);
     }
+    pub fn allowed(&self, app: &AppId) -> bool {
+        self.yes.has(app)
+    }
     /// An app that did not run was opened: the yes goes to the process that runs now, and none is left for the next one.
     pub fn opened(&mut self, was: &AppId, now: Option<&AppId>) {
         if self.yes.has(was) {
@@ -154,7 +157,7 @@ pub fn access(s: &Session, app: &AppId, now: &Now) -> Option<Verdict> {
     if !s.listed(app) {
         return no(&format!("{} is not on this chat's app list", app.name));
     }
-    if !s.yes.has(app) {
+    if !s.allowed(app) {
         return Some(Verdict::AskApp);
     }
     None

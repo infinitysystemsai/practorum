@@ -364,7 +364,9 @@ fn type_text(o: &Open, el: Option<&Ax>, text: &str, web: bool, button: Option<&(
         }
         Ok(())
     };
-    all.iter().enumerate().try_for_each(|(i, c)| one(i, c).map_err(|f| f.began(Some((i, all.len())))))
+    // a Stop puts the app back as it was, which may move the focus: it is the reason then
+    let why = |f: Fail| o.stopped().err().unwrap_or(f);
+    all.iter().enumerate().try_for_each(|(i, c)| one(i, c).map_err(|f| why(f).began(Some((i, all.len())))))
 }
 
 /// What an act would hit, found in one reading.
@@ -646,7 +648,7 @@ impl MacDriver {
             fresh();
             s = snap(o, self.max_nodes, clock)?;
         }
-        s.partial |= s.win.is_ok() && !s.nodes.iter().any(|n| n.web && n.facts.role != "AXWebArea");
+        s.partial |= s.win.is_ok() && !s.has_page();
         Ok(s)
     }
 
@@ -922,7 +924,7 @@ impl MacDriver {
         let left = |max: Duration| PROGRAM.saturating_sub(t.elapsed()).min(max);
         let off = || ended.load(Relaxed);
         let count = |pid: i32| ax::windows().iter().filter(|w| w.pid == pid && w.layer == 0).count();
-        let was = copies(&app.id).first().map(|a| (a.pid, count(a.pid)));
+        let was = Some(app.pid).filter(|pid| *pid > 0).or_else(|| Some(copies(&app.id).first()?.pid)).map(|pid| (pid, count(pid)));
         run("/usr/bin/open", &["-g", "-b", &app.id], left(PROGRAM), ended).map_err(|e| Fail::Other(e).began(None))?;
         let done = match was {
             None => wait(left(PROGRAM), || off() || !copies(&app.id).is_empty()),
@@ -976,6 +978,18 @@ impl Driver for MacDriver {
         })
     }
 
+    fn copies(&self, id: &str) -> Vec<(AppId, Option<String>)> {
+        autoreleasepool(|_| {
+            let shown: Vec<_> = ax::windows().into_iter().filter(|w| w.layer == 0).collect();
+            let title = |pid: i32| {
+                // Chrome has small windows without a title over its own
+                let mut own = shown.iter().filter(|w| w.pid == pid).map(|w| w.title.trim()).peekable();
+                own.peek().copied().map(|top| own.find(|t| !t.is_empty()).unwrap_or(top).to_string())
+            };
+            copies(id).into_iter().map(|a| (a.clone(), title(a.pid))).collect()
+        })
+    }
+
     fn front(&self) -> Option<AppId> {
         autoreleasepool(|_| { let pid = ax::front_pid()?; app_id(&*ax::running(pid)?, pid) })
     }
@@ -987,6 +1001,7 @@ impl Driver for MacDriver {
                 return Err(Fail::Permission("Screen Recording"));
             }
             let s = self.read(&o, &o.clock(READ))?;
+            let no_page = !s.cut && self.note(&o, |n| n.web.flatten().is_some())? && !s.has_page();
             let w = s.win?;
             let n = self.next.fetch_add(1, Relaxed);
             let (mut controls, mut left_out): (Vec<(Control, Ax)>, bool) = (vec![], s.cut || s.partial);
@@ -1003,7 +1018,7 @@ impl Driver for MacDriver {
             }
             let jpeg = picture(&w, n, &o.ended);
             o.alive()?;
-            let seen = Seen { jpeg: jpeg?, controls: controls.iter().map(|(c, _)| c.clone()).collect(), covered: w.covered, left_out };
+            let seen = Seen { jpeg: jpeg?, controls: controls.iter().map(|(c, _)| c.clone()).collect(), covered: w.covered, left_out, no_page: no_page && w.covered };
             self.note(&o, |x| (x.controls, x.win, x.other, x.lines) = (controls, Some(w), vec![], lines))?;
             Ok(seen)
         })

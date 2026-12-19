@@ -21,6 +21,7 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
         let a = CommandLine.arguments
         if let i = a.firstIndex(of: "cover") {
             let n = a[(i + 1)...].compactMap(Double.init)
+            window.styleMask = .borderless   // under a title bar a browser still counts as seen
             window.setFrame(NSRect(x: n[0], y: NSScreen.screens[0].frame.height - n[1] - n[3], width: n[2], height: n[3]), display: true)
             window.level = .modalPanel   // also over a window that stays on top
             window.orderFrontRegardless()
