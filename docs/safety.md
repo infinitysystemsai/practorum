@@ -22,6 +22,8 @@ What protects you is the **approval step** and, after it, a **sandbox** for file
   automation has **Ask before building** on: its run stops at the plan, you get a
   notification, and the plan waits in the Inbox. Automations saved before the switch, and
   ones you turn it off for, build at once. Use those on repos and briefs you trust.
+- **A merge can wait for you too.** With `--merge-approval high` or `always` a run asks before it merges a feature
+  (off by default). See [Ask before merge](#ask-before-merge).
 - **Chat levels are enforced by the agent CLI.** Each engine has its own levels, from read-only to Full
   access, and the menu says what each one allows. They map to the CLI's own permission and sandbox
   options. Codex gets Full access (no sandbox) only after you confirm a warning.
@@ -296,10 +298,55 @@ The guards:
   A tester that has a headless browser in the repo (for example Playwright) may save screenshots; they are kept there
   too and shown as thumbnails under the user test.
 
+### Ask before merge
+
+`run --merge-approval` says when a feature that passed its checks waits for your yes before it is merged: `off` (the
+default), `always`, or `high`, only when the change is risky. The run shows what waits with `prac merge --space <run>`
+(see [Command line](command-line.md#ask-before-merge)). A **yes** merges it. A **no** builds it again: the builder is told
+your note, and it counts as a failed attempt.
+
+**What is risky is a fixed rule, not a model's opinion.** The risk is high when any of these is true, else low:
+
+- A changed path is about sign-in, secrets, payments, database migrations, or CI and deploy. Whole words count:
+  `auth/user.py` and `SignIn.tsx` do, `author.py` does not. A renamed file counts under both names.
+- A dependency file or a lock file changed.
+- More than 400 changed lines, or more than 20 changed files.
+- A test file was deleted, or moved to where it is no test.
+- The feature was not in the first plan: a re-plan made it, or it repairs a whole-repo check.
+
+The rule reads names and numbers only. A risky change in a file with a plain name is low, and so is a test that was
+emptied but not deleted. Use `always` when that is not enough. The words are in `practorum/risk.py`.
+
+**How it waits:**
+
+- Other features go on building. Features that depend on it, and later stages, wait too. An answer takes effect once the
+  builds in progress have ended. Waiting uses no steps and no time budget.
+- Your answer counts only for the commit you were shown. One for another commit, or a damaged file, is ignored, and the run
+  log says so.
+- When the branch moved before your yes, the merge gate runs again. When the code to merge is then no longer the same (the
+  same files, from the same to the same content), the run asks again.
+- After a stop, a crash or another end, the finished work stays. A resume waits again without a new build. When the work is
+  gone, the feature is built again and the log says why.
+- An automation asks too, when you set it (`automation install --merge-approval`). Nobody there means that it keeps waiting:
+  it never merges by itself. While it waits, its next runs are skipped.
+- A feature that changes nothing is not asked about.
+
+**Who can say yes.** The answer is a file in the run folder (`<run>/merge/<feature>.json`). Commands in the
+[sandbox](#sandbox) cannot write it: not the build agent, a check, the worktree setup or a service. The setting is fixed
+when the run starts. It is also kept in `~/.practorum/own-runs.txt`, so a changed `space.json` does not turn it off.
+Practorum cannot promise this:
+
+- With the sandbox off, or on a system without one: every command of the run can write the answer, or merge by itself.
+- For builds by Codex, which brings its own sandbox. That one does not open the run folder, but its automatic review can let
+  a command run outside it, and your own Codex settings can open more folders.
+- For a repo in a temp folder (`/tmp`, `$TMPDIR`), which every sandboxed command may write.
+- Against an agent outside the run that can run commands as you: a chat with full access, or a command you allow in a chat.
+
 ### Merge record
 
 With the Team plan, a run adds one signed line to `<run>/merges.jsonl` for each feature it merges: the feature as planned,
-whether you approved its check commands, each check with its result and the hash of its output, the checks of earlier
+whether you approved its check commands, whether you said yes to the merge (`approved_by_user`: `true`, or `null` when
+nobody was asked), each check with its result and the hash of its output, the checks of earlier
 features that ran again, the builder, the reviewer and its answer, and the commits and the code (git trees) before and
 after. Run secrets are masked before the line is signed. `prac verify` checks the file (see
 [Command line](command-line.md#check-a-merge-record)); checking needs no plan.

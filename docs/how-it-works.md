@@ -32,6 +32,9 @@ step cap offers "Raise the step cap and resume" (`approve --space <run> --budget
   A feature that conflicts with one that just landed is rebuilt on the new base.
 - **Cross-vendor check**: `--validator-engine` makes a different engine review
   each feature after the deterministic checks.
+- **Ask before merge** (`--merge-approval high` or `always`): a feature that passed waits for your yes, always or only
+  when its change is risky (`merge_waiting` and `merge_answer` in the log). Other features go on building. See
+  [Ask before merge](safety.md#ask-before-merge).
 - **Resume**: keeps the features that already landed and re-runs only the rest.
 - **Stages**: a bigger plan groups its features into 1 to 4 stages, built in order.
   The plan may also give whole-repo checks (`final_checks`, the full test suite). They run on

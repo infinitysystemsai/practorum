@@ -103,6 +103,19 @@ Inspect, continue, or open a pull request for a run:
     python3 -m practorum.cli pr --repo <repo> --space <repo>/.practorum/run-*
     python3 -m practorum.cli pr --repo <repo> --space <repo>/.practorum/run-* --draft   # as a draft PR
 
+### Ask before merge
+
+With `--merge-approval high` a run waits for your yes before it merges a risky change, with `always` before each merge
+(what is risky, and who can say yes: [Ask before merge](safety.md#ask-before-merge)):
+
+    python3 -m practorum.cli run --repo <repo> --brief brief.txt --engine claude-code --merge-approval high
+    python3 -m practorum.cli merge --space <repo>/.practorum/run-*                           # what waits, and why
+    python3 -m practorum.cli merge --space <repo>/.practorum/run-* --feature login           # yes: merge it
+    python3 -m practorum.cli merge --space <repo>/.practorum/run-* --feature login --reject --note "keep the old form"
+
+The answer is for the change the run shows at that moment. The setting is saved with the run, so `approve` and `resume`
+keep it. An answer you give while the run is stopped counts after a resume.
+
 ### Check a merge record
 
 With the Team plan, a run signs one line in `<run>/merges.jsonl` for each merge (what it holds and proves:
