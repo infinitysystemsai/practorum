@@ -2026,11 +2026,11 @@ const CHECKS = [
   ` },
   { name: "the prompt of the turn in view stays pinned while scrolling its reply", cfg: { chatLines: 200 }, body: `
     ${toChat} await __until(() => __q('[data-row="200"]')); const th = __q("#chat-thread"); __scrollTo(th, th.scrollHeight / 2);
-    const pin = await __until(() => __q("#chat-pinned")); const text = pin && pin.textContent, outside = !th.querySelector("#chat-pinned");
+    const pin = await __until(() => __q("#chat-pinned")); const text = pin && pin.textContent, outside = !th.querySelector("#chat-pinned"), solid = !!pin && !/[/]|rgba/.test(getComputedStyle(pin).backgroundColor);
     if (pin) pin.click(); const row0 = await __until(() => __q('[data-row="0"]')); await __sleep(100);
     const aligned = !!row0 && Math.abs(row0.getBoundingClientRect().top - th.getBoundingClientRect().top) <= 2;
     const focused = document.activeElement === row0, gone = !__q("#chat-pinned"), latest = !!__q("#chat-latest");
-    return { ok: text === "hi" && outside && aligned && focused && gone && latest, detail: JSON.stringify({ text, outside, aligned, focused, gone, latest }) };
+    return { ok: text === "hi" && outside && solid && aligned && focused && gone && latest, detail: JSON.stringify({ text, outside, solid, aligned, focused, gone, latest }) };
   ` },
   { name: "artifacts are grouped by kind with a Links group", cfg: { chatCwd: "/demo", chatTail: [
       { event: "tool_call", id: "w1", name: "Write", diff: { path: "/demo/docs/notes.md", old: "", new: "n" } }, { event: "tool_result", id: "w1", ok: true },
@@ -4352,7 +4352,7 @@ const CHECKS = [
     __q('[data-tool="computer"]').click(); await __until(() => __q("#computer-dialog"));
     const switchOff = __sw("#computer-on") === "false";
     await scan("computer use dialog");
-    const words = __q("#computer-dialog").textContent, told = ["in the background", "you keep your mouse and keyboard", "first time", "sends, deletes or pays", "before it uses your mouse", "⌘.", "AI provider", "does not keep"].filter((w) => !words.toLowerCase().includes(w.toLowerCase()));
+    const words = __q("#computer-dialog").textContent, told = ["in the background", "you keep your mouse and keyboard", "first time", "sends, deletes or pays", "before it uses your mouse", "At the first picture", "⌘.", "AI provider", "does not keep"].filter((w) => !words.toLowerCase().includes(w.toLowerCase()));
     const old = /Each action|Automation|preview|Move the mouse \\(/i.test(words);
     __set(__q("#computer-app"), "Safari"); __q("#computer-app").form.requestSubmit();
     const listed = await __until(() => [...document.querySelectorAll(".computer-app")].some((c) => c.textContent === "“Safari”"));
@@ -4385,6 +4385,7 @@ const CHECKS = [
       if (__q(".desk-text").textContent !== DESK_Q[k].text || __q(".desk-why").textContent !== DESK_Q[k].why) bad.push(k + " text");
       if (c.getAttribute("role") !== "group" || !head.textContent.includes("Notes") || __q('.desk-card [role="status"]').textContent !== head.textContent) bad.push(k + " name");
       if ((k === "app") !== !!__q(".desk-no-picture") || (k === "app") === !!__q(".desk-card .desk-picture img")) bad.push(k + " picture");
+      if ((k === "app") === !!__q(".desk-card .desk-last")) bad.push(k + " how old the picture is");
       if (/\\d{5}|Preview/.test(c.textContent)) bad.push(k + " label");
       if (k === "unsure" ? __q(".desk-session")?.textContent !== "Until you press Stop, it no longer asks in “Notes” when it is not sure what a click or key does. It still asks before a Return or Space that may press or send something, and before it sends, deletes or pays." : !!__q(".desk-session")) bad.push(k + " session text");
       await scan(k);
