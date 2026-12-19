@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { t } from "@/lib/i18n"
-import { LivePicture } from "@/components/desk-view"
+import { LivePicture, Said } from "@/components/desk-view"
 import { useArmed, useDeskFailed, useDeskKnown, useDeskPicture } from "@/lib/desk"
 import { quoteNames } from "@/lib/format"
 import { invoke, type Computer, type DeskKnown, type DeskRow } from "@/lib/tauri"
@@ -52,16 +52,12 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
   chat: string; computer?: Computer; untrusted?: boolean; onChanged: () => void }) {
   const [app, setApp] = useState(""), [busy, setBusy] = useState(false), on = !!computer?.on
   const known = useDeskKnown(chat, computer, open)
-  // while the switch is off the core keeps no list: what the user saved here since the dialog opened stays theirs
-  const [mine, setMine] = useState<string[]>([])
-  useEffect(() => setMine([]), [open, chat])
-  const own = (a: string) => !!known && !known.on && mine.some((m) => m.toLowerCase() === a.toLowerCase())
-  const yes = known ? [...known.apps, ...known.open.filter(own)] : [], open_ = known ? known.open.filter((a) => !own(a)) : [], more = known?.more ?? 0
+  const yes = known?.apps ?? [], open_ = known?.open ?? [], more = known?.more ?? 0
   const unconfirmed = !!known && (open_.length > 0 || more > 0 || (on && !known.on)), held = busy || !known || unconfirmed
-  const box = useRef<HTMLDivElement>(null), { armed, now } = useArmed(JSON.stringify([on, known ?? null, mine, unconfirmed]), box)
+  const top = useRef<HTMLDivElement>(null), box = useRef<HTMLDivElement>(null), { armed, all, now } = useArmed(JSON.stringify([on, known ?? null]), box, open && unconfirmed)
   async function save(next: { on: boolean; apps: string[] }) {
     setBusy(true)
-    try { const c = await invoke<Computer | null>("set_chat_computer", { id: chat, ...next }); setMine(c?.apps ?? next.apps); onChanged(); return true }
+    try { await invoke("set_chat_computer", { id: chat, ...next }); onChanged(); return true }
     catch (e) { toastError(e, t("Could not save it")); return false }
     finally { setBusy(false) }
   }
@@ -73,7 +69,7 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
   const turn = (v: boolean) => v ? save({ on: true, apps: yes }) : known ? save({ on: false, apps: yes }) : stopComputer(chat).then(onChanged)
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent id="computer-dialog" className="sm:max-w-lg">
+      <DialogContent id="computer-dialog" className="sm:max-w-lg" ref={top} initialFocus={top}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><ShieldAlert className="size-4 text-warning" />{t("Computer use")}</DialogTitle>
           <DialogDescription>
@@ -82,10 +78,14 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
         </DialogHeader>
         {unconfirmed && (
           <div ref={box} id="computer-unconfirmed" role="status" className="flex flex-col gap-2 rounded-lg border border-warning/40 bg-warning/5 p-3 text-xs">
-            <p className="wrap-anywhere">{open_.length ? t("Not confirmed: {apps}. The agent cannot use them yet.", { apps: quoteNames(open_, more) }) : t("Computer use is on in this chat, but you did not confirm it yet.")}
-              {open_.length > 0 && <> {yes.length ? t("The list is now: {apps}.", { apps: quoteNames([...yes, ...open_]) }) : t("Confirm the list if you want all of it, or remove them.")}</>}</p>
-            <div className="flex flex-wrap gap-2">
-              <Button id="computer-confirm" data-yes size="xs" disabled={busy || untrusted || !armed} onClick={() => { if (now()) save({ on, apps: [...yes, ...open_] }) }}>{yes.length + open_.length ? t("Confirm this list") : t("Confirm")}</Button>
+            <p className="wrap-anywhere"><Said read="name" text={[
+              on && !known?.on && t("Computer use is on in this chat, but you did not confirm it yet."),
+              open_.length > 0 && t("Not confirmed: {apps}. The agent cannot use them yet.", { apps: quoteNames(open_, more) }),
+              yes.length > 0 ? t("The list is now: {apps}.", { apps: quoteNames([...yes, ...open_]) }) : open_.length > 0 && t("Confirm the list if you want all of it, or remove them."),
+            ].filter(Boolean).join(" ")} /></p>
+            {!all && <p className="computer-more font-medium">{t("Scroll to see all of it.")}</p>}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button id="computer-confirm" data-yes size="xs" disabled={busy || untrusted || !armed || !all} onClick={() => { if (all && now()) save({ on, apps: [...yes, ...open_] }) }}>{yes.length + open_.length ? t("Confirm this list") : t("Confirm")}</Button>
               {(open_.length > 0 || more > 0) && <Button id="computer-remove" size="xs" variant="outline" disabled={busy} onClick={() => save({ on: on && !!known?.on, apps: yes })}>{t("Remove them")}</Button>}
             </div>
           </div>

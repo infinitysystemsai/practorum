@@ -509,7 +509,7 @@ const desk = `
   const DESK_Q = ${JSON.stringify(DESK_Q)}, deskOrig = __TAURI__.core.invoke;
   window.__comp = { c1: { on: true, apps: ["Notes", "Safari"] } };
   window.__desk = { rows: [], pic: null, n: 0, known: null, slow: 0, picSlow: 0, fail: {} };
-  const deskKnown = (id) => __desk.known || { on: !!__comp[id]?.on, apps: __comp[id]?.on ? __comp[id].apps : [], open: __comp[id]?.on ? [] : __comp[id]?.apps || [], more: 0 };
+  const deskKnown = (id) => __desk.known || { on: !!__comp[id]?.on, apps: __comp[id]?.apps || [], open: [], more: 0 };
   __TAURI__.core.invoke = async (cmd, args) => {
     if (cmd.startsWith("desk_") || cmd === "set_chat_computer" || cmd === "stop_computer") __calls.push({ cmd, args });
     if (cmd === "read_chat") { const r = await deskOrig(cmd, args); if (__comp[args.id]) r.meta.computer = { ...__comp[args.id] }; return r; }
@@ -4341,7 +4341,7 @@ const CHECKS = [
       if (cmd === "set_chat_computer") { __calls.push({ cmd, args }); if (args.apps.some((a) => /terminal/i.test(a))) throw "Terminal is on the deny list: the agent never operates it";
         return (__comp[args.id] = { on: args.on, apps: args.apps }); }
       if (cmd === "stop_computer") { __calls.push({ cmd, args }); for (const k in __comp) __comp[k].on = false; return 1; }
-      if (cmd === "desk_confirmed") { const c = __comp[args.id ?? args.chat] || { on: false, apps: [] }; return { on: c.on, apps: c.on ? c.apps : [], open: c.on ? [] : c.apps, more: 0 }; }
+      if (cmd === "desk_confirmed") { const c = __comp[args.id ?? args.chat] || { on: false, apps: [] }; return { on: c.on, apps: c.apps, open: [], more: 0 }; }
       return orig(cmd, args);
     };
     ${toChat}
@@ -4444,6 +4444,35 @@ const CHECKS = [
     await see("window "); __q("#chat-layout").click(); await __until(() => __q('[role="menuitemradio"][data-layout="4"]')); __q('[role="menuitemradio"][data-layout="4"]').click();
     await __until(() => __q('#chat-tiles[data-layout="4"] .desk-card')); __key(document.activeElement, "Escape"); await __until(() => !__q('[role="menuitemradio"]')); await __sleep(200); await see("tile ");
     return { ok: !bad.length, detail: bad.join("; ") };` })),
+  ...[[1100, 760, 1], [600, 434], [480, 347]].map(([width, height, tile]) => ({ name: "background mode: with the user in the message box a new card comes into sight and the caret stays; no Allow while the question is out of sight, " + (tile ? "tile" : width), cfg: { width, height, chatCwd: "/demo", chatRunning: true }, body: `
+    ${desk}
+    ${tile ? `__q("#chat-layout").click(); await __until(() => __q('[role="menuitemradio"][data-layout="4"]')); __q('[role="menuitemradio"][data-layout="4"]').click(); await __sleep(300); __key(document.activeElement, "Escape"); await __until(() => !__q('[role="menuitemradio"]')); await __sleep(200);` : ""}
+    const r = {}, box = [...document.querySelectorAll('[data-chat="c1"] textarea')].pop(), tile = () => card().closest(".chat-tile").getBoundingClientRect();
+    const whole = (e) => { const b = e.getBoundingClientRect(); return b.top >= tile().top - 1 && b.bottom <= Math.min(tile().bottom, innerHeight) + 1; }, yes = () => [...document.querySelectorAll('.desk-card [data-answer]:not([data-answer="deny"])')].filter((b) => !b.disabled).map((b) => b.dataset.answer).join();
+    __set(box, "half a sentence"); picture(900, 600, [300, 200]);
+    for (const k of ["once", "app", "mouse", "unsure"]) {
+      rows(row()); await __until(() => !card()); box.focus(); box.setSelectionRange(4, 4); box.scrollIntoView({ block: "end" });
+      ask("q-" + k, k); await __until(() => card()?.dataset.id === "q-" + k); await __until(() => yes(), 4000); await __sleep(100);
+      const first = [whole(__q(".desk-scroll")), whole(btn("deny")), yes().includes(k === "app" ? "allow_app" : "allow_once"), document.activeElement === box && box.selectionStart === 4];
+      const col = card().parentElement.parentElement, bad = []; for (let y = 0, end = 0; !end; y += 30) { col.scrollTop = y; end = col.scrollTop < y; await __sleep(620); if (yes() && !whole(__q(".desk-scroll"))) bad.push([y, yes()]); }
+      if (first.includes(false) || bad.length) r[k] = { first, bad };
+    }
+    return { ok: !Object.keys(r).length, detail: JSON.stringify(r) };` })),
+  { name: "background mode: a long list is confirmed only after every name was in sight, and the dialog opens at its top", cfg: { width: 720, height: 520 }, body: `
+    ${desk}
+    const names = Array.from({ length: 20 }, (_, i) => "App number " + i + " " + "x".repeat(40)), r = {}, conf = () => __q("#computer-confirm"), d = () => __q("#computer-dialog");
+    __desk.known = { on: true, apps: names.slice(0, 8), open: names.slice(8), more: 7 }; file({ on: true, apps: names }); __tell(); await __until(() => __q("#chat-computer-bar .computer-state").textContent.includes("App number 19")); __q(".computer-check").click(); await __until(conf); await __sleep(900);
+    r.top = d().scrollTop === 0; r.off = conf().disabled; d().scrollTop = d().scrollHeight; await __sleep(900); conf().scrollIntoView({ block: "start" }); await __sleep(900); r.jump = conf().disabled; conf().click(); r.none = sets().length === 0; r.says = !!__q("#computer-unconfirmed .computer-more");
+    for (let y = 0; y < 900; y += 60) { d().scrollTop = y; await __sleep(120); } conf().scrollIntoView({ block: "end" }); r.read = await __until(() => !conf().disabled); r.quiet = !__q("#computer-unconfirmed .computer-more");
+    __desk.known = { on: true, apps: names.slice(1, 8), open: [...names.slice(8), "Evil"], more: 7 }; __tell(); await __until(() => __q("#computer-unconfirmed").textContent.includes("Evil")); conf().scrollIntoView({ block: "start" }); await __sleep(900); r.anew = conf().disabled;
+    for (let y = 0; y < 900; y += 60) { d().scrollTop = y; await __sleep(120); } conf().scrollIntoView({ block: "end" }); await __until(() => !conf().disabled); conf().click(); r.sent = await __until(() => sets()[0]?.apps.length === 20 && sets()[0].apps.at(-1) === "Evil");
+    return { ok: Object.values(r).every(Boolean), detail: JSON.stringify(r) };` },
+  { name: "background mode: the same picture with a new arrow is there at once; a card that is not on screen is not looked at", cfg: { chatRunning: true }, body: `
+    ${desk}
+    picture(800, 600, [10, 10]); ask("q-1", "once"); await allowed(); picture(800, 600, [400, 300]); __tell(); await __until(() => __q(".desk-card .desk-arrow").style.left === "50%"); await __sleep(700);
+    const same = [__q(".desk-no-picture")?.textContent || "", btn("allow_once").disabled]; let n = 0; const o = Element.prototype.querySelectorAll; Element.prototype.querySelectorAll = function (s) { if (s === "[data-yes]") n++; return o.call(this, s); };
+    await __sleep(200); const seen = n; __q('.mtab[data-mode="inbox"]').click(); await __until(() => !card()?.checkVisibility()); await __sleep(50); n = 0; await __sleep(400);
+    return { ok: same[0] === "" && !same[1] && seen > 0 && n === 0, detail: JSON.stringify({ same, seen, hidden: n }) };` },
   { name: "background mode: the arrow stands at its point of a scaled picture, also in the large one; the picture is read again on each change and kept nowhere", cfg: {}, body: `
     ${desk}
     const at = (root) => { const i = __q(root + " .desk-picture img").getBoundingClientRect(), a = __q(root + " .desk-arrow").getBoundingClientRect(); return [(a.left - i.left) / i.width, (a.top - i.top) / i.height, i.width]; };
@@ -4570,10 +4599,13 @@ const CHECKS = [
     __desk.fail = { desk_confirmed: 1 }; file({ on: true, apps: ["X"] }); r.unknown = await __until(() => __q("#computer-unread") && chips() === "" && held() && !conf());
     __q("#computer-on").click(); r.offAlways = await __until(() => __calls.some((x) => x.cmd === "stop_computer" && x.args.id === "c1"));
     return { ok: Object.values(r).every(Boolean) && !found.length, detail: JSON.stringify({ ...r, chips: chips(), sets: sets(), axe: found }) };` },
-  { name: "background mode: a switched-off list you did not write here is confirmed or removed first; what you add here stays yours", cfg: {}, body: `
+  { name: "background mode: after Stop the list stays confirmed and the switch alone turns it on again; a name somebody else wrote is confirmed or removed first", cfg: {}, body: `
     ${desk}
     const r = {}, chips = () => [...document.querySelectorAll(".computer-app")].map((c) => c.querySelector(".computer-name").textContent + (c.querySelector(".computer-open") ? "?" : "")).join();
-    __desk.known = null; file({ on: false, apps: ["Evil"] }); await __until(() => !__q("#chat-computer-bar")); __q("#chat-tools").click(); await __until(() => __q('[data-tool="computer"]')); __q('[data-tool="computer"]').click();
+    __q(".computer-stop").click(); await __until(() => !__q("#chat-computer-bar")); __q("#chat-tools").click(); await __until(() => __q('[data-tool="computer"]')); __q('[data-tool="computer"]').click();
+    r.stopped = await __until(() => chips() === "Notes,Safari" && !__q("#computer-unconfirmed")); await __until(() => !__q("#computer-on").matches("[data-disabled], :disabled")); __q("#computer-on").click();
+    r.again = await __until(() => sets()[0]?.on === true && sets()[0].apps.join() === "Notes,Safari"); await __until(() => __q("#chat-computer-bar")); __key(document.activeElement, "Escape"); await __until(() => !__q("#computer-dialog")); __calls.length = 0;
+    __desk.known = { on: false, apps: [], open: ["Evil"] }; file({ on: false, apps: ["Evil"] }); await __until(() => !__q("#chat-computer-bar")); __q("#chat-tools").click(); await __until(() => __q('[data-tool="computer"]')); __q('[data-tool="computer"]').click();
     await __until(() => chips() === "Evil?"); r.switch = __q("#computer-on").matches("[data-disabled], :disabled"); __q("#computer-remove").click(); r.removed = await __until(() => sets().length === 1 && sets()[0].on === false && sets()[0].apps.length === 0 && chips() === "");
     for (const a of ["Notes", "Mail"]) { await __until(() => !__q("#computer-app").disabled); __set(__q("#computer-app"), a); __q("#computer-app").form.requestSubmit(); await __until(() => chips().endsWith(a)); }
     r.mine = chips() === "Notes,Mail"; await __until(() => !__q("#computer-on").matches("[data-disabled], :disabled")); __q("#computer-on").click(); await __until(() => sets().length === 4);

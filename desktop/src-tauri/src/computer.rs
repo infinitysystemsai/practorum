@@ -1,6 +1,7 @@
 // Computer use: a chat's switch and app list, and the stop. Off by default; never on in a folder that is not trusted.
-// The switch is kept twice: in the chat's file, and in the app's own copy of what the user confirmed here. The copy is what
-// counts (desk); the file, which an agent can write, can only take away from it.
+// The switch and the list are kept twice: in the chat's file, and in the app's own copy of what the user confirmed here. The
+// copy is what counts (desk), and it keeps the names when the switch goes off; the file, which an agent can write, can only
+// take away from it.
 
 use std::fs;
 use std::io::ErrorKind::{NotADirectory, NotFound};
@@ -27,12 +28,10 @@ pub(crate) fn denied(app: &str) -> bool {
 pub fn set_chat_computer(id: String, on: bool, apps: Vec<String>) -> Result<Value, String> {
     let offs = desk::offs();
     // off counts first, whatever happens to the chat's file; on counts only once that file took it
-    let off = if on { Ok(()) } else { desk::switched_off(&id) };
+    let off = if on { Ok(()) } else { desk::switched_off(&id, false) };
     let c = set_in(&chats_root(), &state_dir(), &id, on, apps)?;
-    if on {
-        let names: Vec<String> = c["apps"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect();
-        desk::switched_on(&id, &names, offs)?;
-    }
+    let names: Vec<String> = c["apps"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect();
+    desk::saved(&id, on, &names, offs)?;
     off.map(|()| c)
 }
 

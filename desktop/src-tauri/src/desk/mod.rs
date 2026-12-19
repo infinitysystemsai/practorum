@@ -52,8 +52,8 @@ struct App {
     state: PathBuf,
     start: Instant,
     turns: Mutex<BTreeMap<String, Turn>>,
-    /// `desk-confirmed.json`: chat → its apps, for the chats where the user switched it on. Read once, before the first
-    /// turn: what something writes into the file later counts for nothing.
+    /// `desk-confirmed.json`: chat → the switch and the apps the user confirmed, which stay when it goes off. Read once, before
+    /// the first turn: what something writes into the file later counts for nothing.
     confirmed: Mutex<Option<Map<String, Value>>>,
     /// How often the user switched something off. Changes under the lock of `confirmed`.
     offs: AtomicU64,
@@ -93,16 +93,21 @@ fn valid_rid(rid: &str) -> bool {
     rid.len() == 14 && rid.starts_with("d-") && rid[2..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// The switch in the app's own copy; a copy of before it was written there was one that is on.
+fn is_on(copy: &Value) -> bool {
+    copy.get("on").is_none_or(|on| *on == true)
+}
+
 /// What counts of the switch and the list: the chat's file can only take away from what the user confirmed.
 fn compare(confirmed: Option<&Value>, meta: &Value) -> Known {
     let says: Vec<&str> = meta["computer"]["apps"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let field = |a: &Value, key: &str| a[key].as_str().unwrap_or("").to_string();
     let yes: Vec<(String, String)> = confirmed.and_then(|c| c["apps"].as_array()).into_iter().flatten().map(|a| (field(a, "name"), field(a, "id"))).collect();
     let is = |a: &(String, String), s: &str| a.0.to_lowercase() == s.to_lowercase() || (!a.1.is_empty() && a.1.eq_ignore_ascii_case(s));
-    let on = meta["computer"]["on"] == true;
+    let (on, counts) = (meta["computer"]["on"] == true, confirmed.is_some_and(is_on));
     Known {
-        on: on && confirmed.is_some(),
-        claims_on: on && confirmed.is_none(),
+        on: on && counts,
+        claims_on: on && !counts,
         claims: says.iter().filter(|s| !yes.iter().any(|a| is(a, s))).map(|s| s.to_string()).collect(),
         apps: yes.iter().filter(|a| says.iter().any(|s| is(a, s))).cloned().collect(),
         ..Default::default()
@@ -161,27 +166,34 @@ impl App {
         self.with_confirmed(|_, all| all.clone())
     }
 
-    /// The user switched computer use on for a chat with these apps: the name as typed, and the bundle id. `offs`: the count
-    /// when the user did that; a Stop since then wins.
-    fn allow(&self, chat: &str, apps: &[(String, String)], offs: u64) -> Result<(), String> {
+    /// The user saved the switch and these apps for a chat: the name as typed, and the bundle id. `offs`: the count when the
+    /// user did that; a Stop since then wins over on.
+    fn allow(&self, chat: &str, on: bool, apps: &[(String, String)], offs: u64) -> Result<(), String> {
         self.with_confirmed(|file, all| {
-            if self.offs.load(Ordering::Relaxed) != offs {
+            if on && self.offs.load(Ordering::Relaxed) != offs {
                 return Err("computer use was switched off in the meantime".into());
             }
             let apps: Vec<Value> = apps.iter().map(|(name, id)| json!({ "name": name, "id": id })).collect();
-            all.insert(chat.into(), json!({ "apps": apps }));
+            all.insert(chat.into(), json!({ "on": on, "apps": apps }));
             let saved = crate::permissions::write_json(file, &Value::Object(all.clone()));
             saved.inspect_err(|_| _ = all.remove(chat))
         })
     }
 
-    /// Off for one chat or all (None). It counts also when the file cannot be written.
-    fn forbid(&self, chat: Option<&str>) -> Result<(), String> {
+    /// Off for one chat or all (None); the names stay, unless `forget`. It counts also when the file cannot be written.
+    fn forbid(&self, chat: Option<&str>, forget: bool) -> Result<(), String> {
         self.with_confirmed(|file, all| {
             self.offs.fetch_add(1, Ordering::Relaxed);
-            let before = all.len();
-            all.retain(|c, _| chat.is_some_and(|x| x != c));
-            if all.len() == before { Ok(()) } else { crate::permissions::write_json(file, &Value::Object(all.clone())) }
+            let mut same = true;
+            all.retain(|c, copy| {
+                if chat.is_some_and(|x| x != c) || (!forget && !is_on(copy)) {
+                    return true;
+                }
+                same = false;
+                *copy = json!({ "on": false, "apps": copy["apps"] });
+                !forget
+            });
+            if same { Ok(()) } else { crate::permissions::write_json(file, &Value::Object(all.clone())) }
         })
     }
 
@@ -195,7 +207,7 @@ impl App {
     /// The new requests of every chat that may have one, oldest first. Each file is taken once: renamed, then read. What has
     /// not the name of a request is not touched.
     fn take(&self) -> Vec<Request> {
-        let mut chats: HashSet<String> = self.confirmed().into_iter().map(|c| c.0).collect();
+        let mut chats: HashSet<String> = self.confirmed().into_iter().filter(|c| is_on(&c.1)).map(|c| c.0).collect();
         chats.extend(lock(&self.turns).keys().cloned());
         let mut found = vec![];
         for chat in chats {
@@ -430,23 +442,24 @@ pub(crate) fn turn_ends(n: u64) {
     }
 }
 
-/// For `switched_on`: asked when the user's click arrives.
+/// For `saved`: asked when the user's click arrives.
 pub(crate) fn offs() -> u64 {
     APP.offs.load(Ordering::Relaxed)
 }
 
-/// The user confirmed computer use with these apps for a chat, in the app. Every yes of the old list ends.
-pub(crate) fn switched_on(chat: &str, names: &[String], offs: u64) -> Result<(), String> {
+/// The user saved the switch and these apps for a chat, in the app. Every yes of the old list ends.
+pub(crate) fn saved(chat: &str, on: bool, names: &[String], offs: u64) -> Result<(), String> {
     let Some(desk) = DESK.as_ref() else { return Ok(()) };
     let apps: Vec<(String, String)> = names.iter().map(|n| (n.clone(), desk.id_of(n))).collect();
-    let saved = APP.allow(chat, &apps, offs);
+    let saved = APP.allow(chat, on, &apps, offs);
     desk.reset(Some(chat));
     saved
 }
 
-pub(crate) fn switched_off(chat: &str) -> Result<(), String> {
+/// `forget`: the chat is deleted.
+pub(crate) fn switched_off(chat: &str, forget: bool) -> Result<(), String> {
     let Some(desk) = DESK.as_ref() else { return Ok(()) };
-    let saved = APP.forbid(Some(chat));
+    let saved = APP.forbid(Some(chat), forget);
     desk.reset(Some(chat));   // after it, so no question of this chat opens again
     saved
 }
@@ -454,7 +467,7 @@ pub(crate) fn switched_off(chat: &str) -> Result<(), String> {
 /// The user's Stop for one chat or all (None). Waits for no driver.
 pub(crate) fn stop(chat: Option<&str>) -> Result<(), String> {
     let Some(desk) = DESK.as_ref() else { return Ok(()) };
-    let saved = APP.forbid(chat);
+    let saved = APP.forbid(chat, false);
     desk.stop(chat);   // after it, so no question opens again
     saved
 }

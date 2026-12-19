@@ -69,9 +69,9 @@ export function LivePicture({ pic }: { pic: DeskPicture }) {
 }
 
 /** The core's text. What it quotes from an app or the agent has its own look, so no quote reads as a sentence of the app; in a
- *  quote the core leaves no “ or ”. */
-function Said({ text }: { text: string }) {
-  return text.split(/(“[^”]*”)/).map((x, i) => i % 2 ? <span key={i} className="desk-quote rounded-sm bg-foreground/10 box-decoration-clone px-0.5">{x}</span> : x)
+ *  quote the core leaves no “ or ”. `read`: a yes hangs on each quote (useArmed). */
+export function Said({ text, read }: { text: string; read?: string }) {
+  return text.split(/(“[^”]*”)/).map((x, i) => i % 2 ? <span key={i} data-read={read} className="desk-quote rounded-sm bg-foreground/10 box-decoration-clone px-0.5">{x}</span> : x)
 }
 
 const PICTURE_WAIT = 3000
@@ -80,14 +80,18 @@ const PICTURE_WAIT = 3000
  *  one the card gets tighter, so No, which comes first, and the other answers stay in sight. */
 export function DeskCard({ row, q, visible }: { row: DeskRow; q: DeskQuestion; visible: boolean }) {
   const pic = useDeskPicture(row, q.id, visible)
-  const [shown, setShown] = useState<{ pic: DeskPicture; ok: boolean } | null>(null), [late, setLate] = useState(false)
+  const [shown, setShown] = useState<{ jpeg: string; ok: boolean } | null>(null), [late, setLate] = useState(false)
   useEffect(() => { setLate(false); const id = setTimeout(() => setLate(true), PICTURE_WAIT); return () => clearTimeout(id) }, [q.id, visible])
-  const state = pic && shown?.pic === pic && shown.ok ? "there" : pic === null || (pic && shown?.pic === pic) || late ? "none" : "reading"
+  const came = pic && shown?.jpeg === pic.jpeg_base64 ? shown.ok : undefined   // the same picture with another arrow does not load again
+  const state = came ? "there" : pic === null || came === false || late ? "none" : "reading"
   const [busy, setBusy] = useState(false), sent = useRef(false), card = useRef<HTMLDivElement>(null)
-  const { armed, read, now } = useArmed(JSON.stringify([q, visible, state, row.picture]), card)
+  const { armed, read, now } = useArmed(JSON.stringify([q, state, row.picture]), card, visible)
   const off = busy || !armed, early = useRef(false)   // early: the press began while the buttons were off
+  // what must be in sight for each yes; No needs nothing but itself
+  const needs = (a: string) => a === "deny" ? [] : a === "allow_unnamed" ? ["question", "session"] : ["question"]
+  const held = (a: string) => off || (a !== "deny" && state === "reading") || !needs(a).every((x) => read.includes(x))
   async function answer(a: string) {
-    if (off || sent.current || !now() || (a !== "deny" && state === "reading")) return
+    if (held(a) || sent.current || !now(...needs(a))) return
     sent.current = true; setBusy(true)
     try { await invoke("desk_answer", { id: q.id, answer: a }) }
     catch (e) { toast.error(t("Your answer did not count: {error}", { error: errorText(e) })) }
@@ -104,7 +108,9 @@ export function DeskCard({ row, q, visible }: { row: DeskRow; q: DeskQuestion; v
     ro.observe(el); if (el.firstElementChild) ro.observe(el.firstElementChild)
     return () => ro.disconnect()
   }, [])
-  const onShown = useCallback((p: DeskPicture, ok: boolean) => setShown({ pic: p, ok }), [])
+  // a new question comes into sight, also while the user writes in the message box below it: the focus and the caret stay
+  useLayoutEffect(() => { if (visible) for (const el of [card, region]) el.current?.scrollIntoView({ block: "nearest" }) }, [visible])
+  const onShown = useCallback((p: DeskPicture, ok: boolean) => setShown({ jpeg: p.jpeg_base64, ok }), [])
   return (
     <div ref={card} role="group" aria-labelledby={"desk-head-" + q.id} data-id={q.id} className="desk-card flex gap-3 rounded-lg border border-info/30 bg-info/5 p-4 [@container_(max-height:31rem)]:p-2">
       <ShieldQuestion className="mt-0.5 size-4 shrink-0 text-info [@container_(max-height:31rem)]:hidden" />
@@ -114,25 +120,26 @@ export function DeskCard({ row, q, visible }: { row: DeskRow; q: DeskQuestion; v
           <span role="status" className="sr-only">{said}</span>
           <p id={"desk-head-" + q.id} className="text-sm font-medium wrap-anywhere">{heading}</p>
         </div>
-        <div ref={region} tabIndex={0} role="group" aria-label={t("What the agent asks")} className="desk-scroll @container max-h-[clamp(6rem,100cqh-29rem,18rem)] overflow-y-auto [@container_(max-height:31rem)]:max-h-18 rounded-md border bg-background/60 outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+        <div ref={region} data-read="question" tabIndex={0} role="group" aria-label={t("What the agent asks")} className="desk-scroll @container max-h-[clamp(6rem,100cqh-29rem,18rem)] overflow-y-auto [@container_(max-height:31rem)]:h-18 [@container_(max-height:31rem)]:max-h-none rounded-md border bg-background/60 outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
           <div className="flex flex-col gap-3 p-3 @lg:flex-row @max-md:p-2">
             <div className="flex min-w-0 flex-1 flex-col gap-2">
               <p className="desk-text text-sm wrap-anywhere whitespace-break-spaces"><Said text={q.text} /></p>
               <p className="desk-why text-xs wrap-anywhere whitespace-pre-wrap text-muted-foreground"><Said text={q.why} /></p>
               {state !== "there" && <p className="desk-no-picture text-xs text-muted-foreground">{state === "reading" ? t("Reading the picture…") : t("No picture of this app.")}</p>}
             </div>
-            {pic && !(shown?.pic === pic && !shown.ok) && <div className="top-3 min-w-0 self-start @lg:sticky @lg:max-w-1/2"><Picture pic={pic} className="max-h-48" onShown={onShown} /></div>}
+            {pic && came !== false && <div className="top-3 min-w-0 self-start @lg:sticky @lg:max-w-1/2"><Picture pic={pic} className="max-h-48" onShown={onShown} /></div>}
           </div>
         </div>
-        {more && <p className="desk-more -mt-1 [@container_(max-height:31rem)]:mt-0 text-xs font-medium">{t("Scroll to see all of it.")}</p>}
+        {/* in a low tile its line is always kept, so the answers do not move when the picture comes */}
+        <p className={cn("-mt-1 [@container_(max-height:31rem)]:mt-0 text-xs font-medium", more ? "desk-more" : "hidden [@container_(max-height:31rem)]:invisible [@container_(max-height:31rem)]:block")}>{t("Scroll to see all of it.")}</p>
         <div className="flex flex-col gap-2 [@container_(max-height:31rem)]:gap-1">
           <div className="flex flex-wrap gap-2 [@container_(max-height:31rem)]:gap-1" onPointerDownCapture={() => { early.current = off }}>
             {[...q.answers].sort((a, b) => Number(b === "deny") - Number(a === "deny")).map((a) => (
-              <Button key={a} data-answer={a} data-yes size="sm" className="h-auto min-h-8 max-w-full whitespace-normal [@container_(max-height:31rem)]:min-h-6 [@container_(max-height:31rem)]:px-1.5 [@container_(max-height:31rem)]:text-xs" variant={a === "allow_app" || a === "allow_once" ? "default" : "outline"} disabled={off || (a !== "deny" && state === "reading") || (a === "allow_unnamed" && !read)} onClick={(e) => { if (!early.current || !e.detail) answer(a) }}>
+              <Button key={a} data-answer={a} data-yes size="sm" className="h-auto min-h-8 max-w-full whitespace-normal [@container_(max-height:31rem)]:min-h-6 [@container_(max-height:31rem)]:px-1.5 [@container_(max-height:31rem)]:text-xs" variant={a === "allow_app" || a === "allow_once" ? "default" : "outline"} disabled={held(a)} onClick={(e) => { if (!early.current || !e.detail) answer(a) }}>
                 {a === "deny" ? <X /> : a !== "allow_unnamed" && <Check />}{q.mouse && a === "allow_once" ? t("Let it use the mouse") : t(ANSWERS[a] ?? a)}</Button>
             ))}
           </div>
-          {q.answers.includes("allow_unnamed") && <p data-read className="desk-session text-xs wrap-anywhere text-muted-foreground">
+          {q.answers.includes("allow_unnamed") && <p data-read="session" className="desk-session text-xs wrap-anywhere text-muted-foreground">
             {t("Until you press Stop, it no longer asks in “{app}” when it is not sure what a click or key does. It still asks before a Return or Space that may press or send something, and before it sends, deletes or pays.", { app: row.app })}</p>}
         </div>
       </div>

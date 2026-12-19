@@ -18,7 +18,7 @@ fn place() -> Place {
     fs::write(dir.join("messages.jsonl"), "{\"event\":\"turn_start\"}\n").unwrap();
     let p = Place { app: Arc::new(App::new(base.join("chats"), base.join("state"))), dir };
     p.meta(json!({"id": "ab12", "title": "T", "cwd": "", "computer": {"on": true, "apps": ["Notes"]}}));
-    p.app.allow("ab12", &[("Notes".into(), "com.apple.Notes".into())], 0).unwrap();
+    p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], 0).unwrap();
     p.app.turn_starts("ab12", false, &json!({"cwd": ""}));
     p
 }
@@ -170,8 +170,10 @@ fn the_window_learns_which_apps_the_user_confirmed() {
     let file = |apps: Value| fs::write(p.dir.join("meta.json"), json!({"computer": {"on": true, "apps": apps}}).to_string()).unwrap();
     file(json!(["Notes", "Safari"]));
     assert_eq!(p.app.list("ab12"), json!({"on": true, "apps": ["Notes"], "open": ["Safari"], "more": 0}));
-    p.app.forbid(None).unwrap();
-    assert_eq!(p.app.list("ab12"), json!({"on": false, "apps": [], "open": ["Notes", "Safari"], "more": 0}));
+    p.app.forbid(None, false).unwrap();
+    assert_eq!(p.app.list("ab12"), json!({"on": false, "apps": ["Notes"], "open": ["Safari"], "more": 0}), "a Stop forgets no name");
+    p.app.forbid(Some("ab12"), true).unwrap();
+    assert_eq!(p.app.list("ab12"), json!({"on": false, "apps": [], "open": ["Notes", "Safari"], "more": 0}), "a deleted chat is forgotten");
     assert_eq!(p.app.list("../x"), json!({"on": false, "apps": [], "open": [], "more": 0}));
 }
 
@@ -192,25 +194,54 @@ fn what_the_user_confirmed_outlives_the_app_but_not_an_edit_while_it_runs() {
     let p = place();
     let file = p.app.state.join("desk-confirmed.json");
     let again = || App::new(p.app.root.clone(), p.app.state.clone());
-    assert_eq!(again().confirmed().get("ab12"), Some(&json!({"apps": [{"name": "Notes", "id": "com.apple.Notes"}]})));
+    assert_eq!(again().confirmed().get("ab12"), Some(&json!({"on": true, "apps": [{"name": "Notes", "id": "com.apple.Notes"}]})));
     fs::write(&file, json!({"ab12": {"apps": [{"name": "Safari", "id": "com.apple.Safari"}]}}).to_string()).unwrap();
     assert_eq!(p.app.known("ab12").apps, [("Notes".to_string(), "com.apple.Notes".to_string())]);
-    p.app.allow("cd34", &[], 0).unwrap();
+    p.app.allow("cd34", true, &[], 0).unwrap();
     assert_eq!(again().confirmed().len(), 2, "what the app knows is written whole");
-    p.app.forbid(Some("ab12")).unwrap();
+    p.app.forbid(Some("ab12"), true).unwrap();
     assert!(!p.app.known("ab12").on && p.app.known("ab12").claims_on);
-    p.app.forbid(None).unwrap();
+    p.app.forbid(None, true).unwrap();
     assert!(again().confirmed().is_empty());
+}
+
+#[test]
+fn off_is_off_whatever_the_chats_file_says_and_the_confirmed_names_stay() {
+    let p = place();   // the chat's file says on for Notes, all the time
+    let notes = [("Notes".to_string(), "com.apple.Notes".to_string())];
+    let off = |app: &App| { let k = app.known("ab12"); !k.on && k.claims_on && k.apps == notes && k.claims.is_empty() };
+    let again = || App::new(p.app.root.clone(), p.app.state.clone());
+    for chat in [None, Some("ab12")] {
+        p.app.forbid(chat, false).unwrap();
+        assert!(off(&p.app) && off(&again()), "Stop, and a restart after it: {chat:?}");
+        let n = p.app.offs.load(Ordering::Relaxed);
+        p.app.allow("ab12", true, &notes, n).unwrap();
+        assert!(p.app.known("ab12").on);
+    }
+    // the switch off, with the list as the user left it, also when a Stop came in between
+    p.app.allow("ab12", false, &notes, 0).unwrap();
+    assert!(off(&p.app) && off(&again()));
+    // nothing of a chat that is off is taken without a turn, and the desk refuses what comes in one
+    let desk = Arc::new(Desk::new(Arc::new(FakeDriver::default()), p.app.clone()));
+    p.ask(1, "see", json!({"app": "Notes"}));
+    work(&desk, &p.app, &mut p.app.take());
+    assert!(p.refused(1).contains("not confirmed") && desk.status().is_empty(), "{}", p.refused(1));
+    // a copy of before the switch was in it counts as it did; one with something else there is off
+    for (on, counts) in [(None, true), (Some(json!(true)), true), (Some(json!(false)), false), (Some(json!("true")), false)] {
+        let mut c = json!({"apps": [{"name": "Notes", "id": "com.apple.Notes"}]});
+        on.into_iter().for_each(|on| c["on"] = on);
+        assert_eq!(compare(Some(&c), &json!({"computer": {"on": true, "apps": ["Notes"]}})).on, counts, "{c}");
+    }
 }
 
 #[test]
 fn a_yes_that_was_on_its_way_when_the_user_said_stop_does_not_count() {
     let p = place();
     let then = p.app.offs.load(Ordering::Relaxed);
-    p.app.forbid(None).unwrap();
-    assert!(p.app.allow("ab12", &[], then).is_err());
-    assert!(p.app.confirmed().is_empty());
-    p.app.allow("ab12", &[], then + 1).unwrap();
+    p.app.forbid(None, false).unwrap();
+    assert!(p.app.allow("ab12", true, &[], then).is_err());
+    assert!(!p.app.known("ab12").on);
+    p.app.allow("ab12", true, &[], then + 1).unwrap();
 }
 
 #[test]

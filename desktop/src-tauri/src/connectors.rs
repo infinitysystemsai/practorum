@@ -73,6 +73,13 @@ pub fn valid_name(n: &str) -> bool {
     (1..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
+/// Whether its tools would carry the name of one of Practorum's own servers: the engine leaves such a connector out
+/// (`_keep_own_names` in practorum/engine/cli_agent.py, the same rule and names).
+fn own_name(n: &str) -> bool {
+    let word = n.replace('.', "_") + "__";
+    ["practorum__", "track__", "practorum_mac__", "practorum_browser__"].iter().any(|own| word.starts_with(own))
+}
+
 fn valid_key(field: &str, k: &str) -> bool {
     let first_ok = k.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_' || field == "headers");
     first_ok && k.len() <= 128 && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || (field == "headers" && b == b'-'))
@@ -209,6 +216,9 @@ fn secret_keys(server: &Value) -> Vec<String> {
 pub fn save_server(path: &Path, kc: &dyn Keychain, name: &str, server: &Value, original: Option<&str>) -> Result<(), String> {
     if !valid_name(name) {
         return Err("a name may use letters, digits, '.', '_' and '-' only".into());
+    }
+    if own_name(name) && original != Some(name) {
+        return Err(format!("Practorum uses the name {name} itself: give the connector another one"));
     }
     let mut server = clean(server)?;
     let _one = file_lock();
@@ -565,7 +575,7 @@ pub fn import(path: &Path, kc: &dyn Keychain, home: &Path, picks: &[Value]) -> R
             return Err(format!("{name} is no longer in {src}"));
         };
         let base: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '-' }).take(56).collect();
-        let base = if base.is_empty() { "server".to_string() } else { base };
+        let base = if base.is_empty() { "server".to_string() } else if own_name(&base) { format!("my-{base}") } else { base };
         let taken = load(path, kc)?;
         let taken = taken["mcpServers"].as_object().cloned().unwrap_or_default();
         let unique = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}")))
@@ -1071,6 +1081,16 @@ mod tests {
         assert!(load(&path, &kc).unwrap()["mcpServers"].get("gh").is_none());
         // names and keys are checked; a taken name is refused
         assert!(save_server(&path, &kc, "a/b", &json!({"command": "x"}), None).is_err());
+        // our own servers' names, also as the CLIs write them; one that is there already can still be edited or renamed
+        for own in ["practorum", "track", "practorum_mac", "practorum.mac", "practorum_browser", "track__x"] {
+            assert!(save_server(&path, &kc, own, &json!({"command": "x"}), None).unwrap_err().contains("itself"), "{own}");
+            assert!(save_server(&path, &kc, own, &json!({"command": "x"}), Some("gh")).is_err(), "{own}");
+        }
+        let mut cfg = load(&path, &kc).unwrap();
+        servers_mut(&mut cfg).insert("track".into(), json!({"command": "x"}));
+        write(&path, &cfg).unwrap();
+        save_server(&path, &kc, "track", &json!({"command": "y"}), Some("track")).unwrap();
+        save_server(&path, &kc, "tracker", &json!({"command": "y"}), Some("track")).unwrap();
         assert!(save_server(&path, &kc, "x", &json!({"command": "x", "env": {"BAD KEY": "v"}}), None).is_err());
         assert!(save_server(&path, &kc, "lin", &json!({"command": "x"}), None).is_err());
         assert!(save_server(&path, &kc, "y", &json!({"type": "http", "url": "ftp://x"}), None).is_err());
@@ -1156,7 +1176,7 @@ mod tests {
         put(".claude.json", r#"{"projects": {"/x": {"mcpServers": {"nested": {"command": "no"}}}},
             "mcpServers": {"sentry": {"type": "http", "url": "https://mcp.sentry.dev/mcp", "headers": {"Authorization": "Bearer sn"}},
                            "old": {"type": "sse", "url": "https://x.test/sse"}}}"#);
-        put(".cursor/mcp.json", r#"{"mcpServers": {"github": {"command": "npx", "args": ["gh2"]}}}"#);
+        put(".cursor/mcp.json", r#"{"mcpServers": {"github": {"command": "npx", "args": ["gh2"]}, "track__x": {"command": "x"}}}"#);
         put("Library/Application Support/Code/User/mcp.json",
             r#"{"servers": {"my fs": {"type": "stdio", "command": "mcp-fs", "args": ["/tmp"]}, "api": {"type": "http", "url": "https://api.test/mcp"}}}"#);
         put(".codeium/windsurf/mcp_config.json", "{ not json");
@@ -1179,9 +1199,9 @@ mod tests {
         let (dir, kc) = (tmp("import"), MemKeychain::default());
         let path = dir.join("connectors.json");
         let picks = [json!({"source": "claude-desktop", "name": "github"}), json!({"source": "cursor", "name": "github"}),
-                     json!({"source": "claude-code", "name": "sentry"}), json!({"source": "vscode", "name": "my fs"})];
+                     json!({"source": "claude-code", "name": "sentry"}), json!({"source": "vscode", "name": "my fs"}), json!({"source": "cursor", "name": "track__x"})];
         let added = import(&path, &kc, &home, &picks).unwrap();
-        assert_eq!(added, ["github", "github-2", "sentry", "my-fs"]);
+        assert_eq!(added, ["github", "github-2", "sentry", "my-fs", "my-track__x"]);
         assert_eq!(secret(&kc, "github/GITHUB_TOKEN").as_deref(), Some("ghp_desk"));
         assert_eq!(secret(&kc, "sentry/Authorization").as_deref(), Some("Bearer sn"));
         let text = fs::read_to_string(&path).unwrap();

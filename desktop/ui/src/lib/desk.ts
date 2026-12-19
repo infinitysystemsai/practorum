@@ -62,27 +62,40 @@ export function useDeskKnown(chat: string, computer: Computer | undefined, want:
 }
 
 const STILL = 500
-/** Whether all of each `what` in `root` can be seen, with nothing on top. */
-function inSight(root: HTMLElement | null, what = "[data-yes]") {
-  const all = [...root?.querySelectorAll(what) ?? []]
-  return !!root && all.every((b) => {
-    const r = b.getBoundingClientRect()
-    return r.width > 0 && [[r.left + 3, r.top + 3], [r.right - 3, r.bottom - 3]].every(([x, y]) => root.contains(document.elementFromPoint(x, y)))
-  })
+/** Whether all of `el` can be seen in `root`, with nothing on top. */
+function seen(root: HTMLElement, el: Element) {
+  const r = el.getBoundingClientRect()
+  return r.width > 0 && [[r.left + 3, r.top + 3], [r.right - 3, r.bottom - 3]].every(([x, y]) => root.contains(document.elementFromPoint(x, y)))
 }
+/** The parts of `root` a yes hangs on: its answers (`data-yes`), and what they count for (`data-read`, with a name). */
+const parts = (root: HTMLElement | null, what: string) => root ? [...root.querySelectorAll<HTMLElement>(`[data-${what}]`)] : []
 /** A click meant for something else is no yes: `armed` only after what is asked (`key`) stood still for half a second, in
- *  sight of the user. A window that gets the focus, a page or chat that comes back and a dialog that closes start it anew.
- *  `now` asks once more, at the click. `read`: all of the `[data-read]` text is in sight too. */
-export function useArmed(key: string, root: RefObject<HTMLElement | null>) {
-  const [was, setWas] = useState(key), [on, setOn] = useState(false), [read, setRead] = useState(false), since = useRef(Infinity)
-  if (was !== key) { setWas(key); setOn(false) }
+ *  sight of the user. A window that gets the focus, a page or chat that comes back, a dialog that closes and a text that comes
+ *  into sight start it anew. `read`: the texts in sight now; `all`: each was in sight since `key` changed. `now` asks once
+ *  more, at the click. Nothing is looked at unless `on`. */
+export function useArmed(key: string, root: RefObject<HTMLElement | null>, on: boolean) {
+  const [was, setWas] = useState(key), [armed, setArmed] = useState(false), [read, setRead] = useState(""), [all, setAll] = useState(false), since = useRef(Infinity)
+  if (was !== key) { setWas(key); setArmed(false); setRead(""); setAll(false) }
   useEffect(() => {
-    const anew = () => { since.current = performance.now(); setOn(false) }
-    anew()
-    const id = setInterval(() => { setRead(inSight(root.current, "[data-read]")); if (!inSight(root.current)) anew(); else if (performance.now() - since.current >= STILL) setOn(true) }, 50)
+    if (!on) return
+    const anew = () => { since.current = performance.now(); setArmed(false) }, ever = new Set<HTMLElement>()
+    let last = ""
+    const look = () => {
+      const el = root.current, texts = parts(el, "read"), here = texts.filter((x) => seen(el!, x)), names = here.map((x) => x.dataset.read).join(" ")
+      here.forEach((x) => ever.add(x))
+      setRead(names); setAll(texts.every((x) => ever.has(x)))
+      if (names !== last || !el || !parts(el, "yes").every((b) => seen(el, b))) anew()
+      else if (performance.now() - since.current >= STILL) setArmed(true)
+      last = names
+    }
+    anew(); look()
+    const id = setInterval(look, 50)
     addEventListener("focus", anew); addEventListener("blur", anew); document.addEventListener("visibilitychange", anew)
-    return () => { clearInterval(id); removeEventListener("focus", anew); removeEventListener("blur", anew); document.removeEventListener("visibilitychange", anew) }
-  }, [key, root])
-  const now = useCallback(() => performance.now() - since.current >= STILL && inSight(root.current), [root])
-  return { armed: on && was === key, read, now }
+    return () => { since.current = Infinity; clearInterval(id); removeEventListener("focus", anew); removeEventListener("blur", anew); document.removeEventListener("visibilitychange", anew) }
+  }, [key, root, on])
+  const now = useCallback((...texts: string[]) => {
+    const el = root.current
+    return performance.now() - since.current >= STILL && !!el && parts(el, "yes").every((b) => seen(el, b)) && parts(el, "read").every((x) => !texts.includes(x.dataset.read!) || seen(el, x))
+  }, [root])
+  return { armed: on && armed && was === key, read: read.split(" "), all, now }
 }
