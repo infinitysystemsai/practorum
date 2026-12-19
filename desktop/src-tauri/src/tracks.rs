@@ -1797,8 +1797,8 @@ mod tests {
         fs::write(&records, "{\"ts\":\"2\",\"event\":\"run_done\"}\n{\"ts\":\"3\",\"event\":\"run_failed\",\"reason\":\"tests fail\"}\n").unwrap();
         wake_tick(&state, &chats, t0 + 7200.0, &mut |_, _| panic!("past the daily wake limit"));
         assert_eq!(lines(&root(&state).join(&id).join("events.jsonl")).len(), 2);
-        // a day later it goes, with the reason
-        wake_tick(&state, &chats, t0 + DAY + 1.0, &mut |_, t| { sent.push((String::new(), t.into())); Ok(()) });
+        // past a day later (the saved time can read back a hair off) it goes, with the reason
+        wake_tick(&state, &chats, t0 + DAY + 2.0, &mut |_, t| { sent.push((String::new(), t.into())); Ok(()) });
         assert!(sent.len() == 2 && sent[1].1.contains(": failed") && sent[1].1.contains("tests fail"), "{sent:?}");
         // a check-in after checkin_hours without news
         update(&state, &id, json!({"checkin_hours": 24, "wake_per_day": 12}).as_object().unwrap()).unwrap();

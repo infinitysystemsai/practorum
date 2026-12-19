@@ -1247,9 +1247,9 @@ const CHECKS = [
     ${toChat} await __until(() => __q(".question-card")); await __sleep(100);
     const one = document.querySelectorAll(".question-card").length, pos = (__q(".question-card .q-pos") || {}).textContent, first = __q(".question-card").dataset.id;
     const opt = (text) => [...document.querySelectorAll(".question-card .q-option")].find((b) => b.textContent.startsWith(text));
-    opt("3000").click(); await __until(() => __q('.question-card[data-id="q-n2"]')); await __sleep(600);   // a card in the place of one just answered takes clicks after a moment
+    opt("3000").click(); await __until(() => __q('.question-card[data-id="q-n2"] .q-option:not([disabled])'));   // a card in the place of one just answered takes clicks after a moment
     opt("web").click();
-    const w = await __until(() => __q('.question-card[data-id="q-w1"]')); await __sleep(600);   // a card in the place of one just answered takes clicks after a moment
+    const w = await __until(() => __q('.question-card[data-id="q-w1"] .q-option:not([disabled])'));   // a card in the place of one just answered takes clicks after a moment
     const ctx = (__q(".question-card .q-context strong") || {}).textContent, rec = !!opt("SQLite")?.querySelector(".q-rec");
     const note = (__q(".question-card .q-late") || {}).textContent || "";
     opt("SQLite").click(); await __until(() => __count("steer_chat") === 1); const st = __calls.find((x) => x.cmd === "steer_chat").args.text;
@@ -3770,7 +3770,7 @@ const CHECKS = [
       { event: "question", kind: "permission", id: "q-r1", tool: "Bash", text: "Allow Bash?", input: { command: "git status --short" }, risk: "read-only", pattern: "git status *", subject: "git status --short" },
       { event: "question", kind: "permission", id: "q-r2", tool: "Bash", text: "Allow Bash?", input: { command: "npm run build" }, risk: "runs shell", pattern: "npm run *", subject: "npm run build" },
       { event: "question", kind: "permission", id: "q-r4", tool: "Bash", text: "Allow Bash?", input: { command: "ls -la" }, risk: "read-only", pattern: "ls *", subject: "ls -la" }] }, body: `
-    ${toChat} const card = async (id) => { await __until(() => __q('.question-card[data-id="' + id + '"]')); await __sleep(600); return __q('.question-card[data-id="' + id + '"]'); };   // a card in the place of one just answered takes clicks after a moment
+    ${toChat} const card = async (id) => { await __until(() => __q('.question-card[data-id="' + id + '"] .q-allow:not([disabled])')); return __q('.question-card[data-id="' + id + '"]'); };   // a card in the place of one just answered takes clicks after a moment
     const open = async (x) => { x.querySelector(".q-always").click(); await __until(() => x.querySelector(".q-pattern")); return x.querySelector(".q-pattern").parentElement.contains(x.querySelector(".q-always-save")); };
     const a = await card("q-r1"), riskA = a.querySelector(".q-risk").textContent, besideA = await open(a), shownA = a.querySelector(".q-pattern").value;
     a.querySelector(".q-allow-chat").click(); await __until(() => __count("answer_question") === 1);
@@ -3794,7 +3794,7 @@ const CHECKS = [
       { event: "question", kind: "permission", id: "q-m2", tool: "Bash", text: "Allow Bash?", input: { command: "ls" }, risk: "read-only", pattern: "ls", subject: "ls" }] }, body: `
     ${toChat} await __until(() => __q('.question-card[data-id="q-m1"]'));   // one card at a time (1 of N)
     __q('.question-card[data-id="q-m1"] .q-always').click(); await __until(() => __q('.question-card[data-id="q-m1"] .q-always-save')); __q('.question-card[data-id="q-m1"] .q-always-save').click(); await __until(() => __count("answer_question") === 1);
-    await __until(() => __q('.question-card[data-id="q-m2"]')); await __sleep(600);   // a card in the place of one just answered takes clicks after a moment
+    await __until(() => __q('.question-card[data-id="q-m2"] .q-allow:not([disabled])'));   // a card in the place of one just answered takes clicks after a moment
     __q('.question-card[data-id="q-m2"] .q-always').click(); await __until(() => __q('.question-card[data-id="q-m2"] .q-always-save')); __q('.question-card[data-id="q-m2"] .q-always-save').click(); await __until(() => __count("answer_question") === 2);
     const [r1, r2] = __calls.filter((x) => x.cmd === "add_permission_rule").map((x) => x.args);
     return { ok: r1.tool === "mcp__gh__list" && r1.bind === "a".repeat(64) && r2.tool === "Bash" && r2.bind == null,
