@@ -61,7 +61,11 @@ record. The rules:
 
 - The key goes only to the service it belongs to, and only in its one header. The service's certificate is checked.
 - The address answers only to a request that holds the placeholder. Once the engine ends, the placeholder is worth nothing.
-- When the service repeats the key in an answer, the agent sees the placeholder.
+- When the service repeats the key in an answer, or 8 or more characters of it, the agent sees the placeholder: in plain text, in
+  base64 and with the usual escapes. Another way to write it (reversed, in capitals, with spaces in it) is not seen. So give a key
+  only to a service you trust with it.
+- The placeholder must stand alone in its header: after one word such as `Bearer`, or as the user or the password of `Basic`.
+  Any other text beside it is refused.
 
 **The agent can use the key but not read it.** A command may call the service with the placeholder, so give the key few
 rights. Not covered: the agent CLI's own sign-in and the cloud sign-in of Bedrock and Vertex; a connector that is a program on this
@@ -80,11 +84,14 @@ not read the traffic to any other host. The rules above hold here too, and these
   and `NODE_EXTRA_CA_CERTS`, with a file in `~/.practorum/ca` that also has the certificates this computer trusts.
 - A tool that does not accept the certificate gets no answer and no key. The run says so. The real key is never given instead.
 - When the key cannot be hidden, the run goes without it and says why: no sandbox, no `openssl`, a value with fewer than 20
-  letters and digits.
+  letters and digits, the same value in a variable of your own shell (every program you start can read that), or, on Linux, a
+  session bus that the sandbox cannot close.
 - On macOS the value is in a keychain file of its own, in `~/.practorum/hidden`, which no sandboxed command may open. On
-  Linux it is in the Secret Service, and a run with a hidden secret cannot reach that, its agent CLI included.
-- In such a run a command cannot use Docker (on macOS any other socket outside its worktree and the temp folders too): a
-  container could open what the sandbox closes.
+  Linux it is in the Secret Service. Once a secret is hidden, no sandboxed command reaches that, the agent CLI included, unless the bus
+  is one that cannot be closed.
+- In such a run a command cannot use Docker, as a container could open what the sandbox closes, nor an open `tmux` or `screen`.
+  On macOS it reaches no socket and no named pipe outside its worktree and a temp folder of its own (`TMPDIR`), and it cannot
+  remove or move a folder in `/tmp`. On Linux `/tmp` is that folder: the command does not see what else is in yours.
 - **Codex**: the commands Codex runs get no placeholder, and in such a run they get no network and cannot ask for more rights. With a
   network they could ask the Keychain themselves. The run's checks, setup and services do get the placeholder.
 
@@ -97,8 +104,13 @@ not read the traffic to any other host. The rules above hold here too, and these
 
 While a host has a hidden key, a tool that refuses the certificate cannot reach that host at all in this run. A company certificate that is
 only in the Keychain is not known to the run's tools: name its file in `SSL_CERT_FILE` before you start the app. A company proxy
-in `HTTPS_PROXY` stays in use when it is an `http://` one. Not covered: a run with no sandbox, a chat, a Docker that
-listens on a network port, and, on Linux, a run that has no hidden secret itself.
+in `HTTPS_PROXY` stays in use when it is an `http://` one, so while a run goes on, a program on this computer can use that
+proxy, with its sign-in, through the engine.
+
+Not covered: a run with no sandbox; a chat; a program of yours that takes commands on a network port (Docker, a browser's
+debugging port) or, on Linux, through X11; a run with no hidden secret of its own that uses Docker, or Codex with the network on:
+it can ask for the store. On macOS a command of another run can see the placeholder and use the key while this run goes on, but
+not read it.
 
 `~/.claude` and `~/.claude.json` are not writable on purpose: a real sandboxed `claude -p` build runs without
 them, and the settings and hooks there would run unsandboxed later. Things this list leaves out (a pnpm

@@ -483,9 +483,9 @@ pub fn engine_config() -> Option<PathBuf> {
 /// The same, without the connectors in `off` (a chat's own choice, chat_off).
 pub fn engine_config_without(off: &[String]) -> Option<PathBuf> {
     let (path, kc) = store();
-    // in the app's state, beside the connectors file: a sandboxed build may write the temp folder, and the judge
-    // reads this file outside the sandbox (practorum/connectors.py writes to the same folder)
-    config_for_engine(&path, kc, &path.with_file_name("mcp"), off)
+    // in the one folder of the app's state that no sandboxed command may read: the engine makes the agent CLI's own file
+    // from it, without the keys, and deletes it (hide_keys in practorum/connectors.py)
+    config_for_engine(&path, kc, &path.with_file_name("hidden"), off)
 }
 
 // ---------- import from other apps ----------

@@ -18,6 +18,7 @@ import contextlib
 import json
 import os
 import re
+import sys
 import tempfile
 from pathlib import Path
 
@@ -83,6 +84,11 @@ def _entries() -> list[dict]:
     return [e for e in got if isinstance(e, dict)] if isinstance(got, list) else []
 
 
+def any_hidden() -> bool:
+    """Whether this computer keeps a secret hidden from the agent, for this run or another."""
+    return any("hidden" in e for e in _entries())
+
+
 def _real(p) -> str:
     return os.path.realpath(str(p))
 
@@ -133,13 +139,14 @@ def _hide(kind: str, repo, get=None) -> None:
     if get is None:
         from .connectors import hidden_get
         get = lambda name: _GIVEN.get(name) or hidden_get(name)   # noqa: E731
-    found = {}
+    from .sandbox import session_bus
+    found, started = {}, dict(os.environ)
     for e in _scoped(kind, repo):
         if "hidden" not in e:
             continue
         name = e["name"]
         HIDING.append(name)
-        os.environ.pop(name, None)   # the user's own shell may have it: nothing this engine starts gets it from there
+        os.environ.pop(name, None)   # the user's own shell may have another: nothing this engine starts gets it from there
         try:
             places = _places(e["hidden"])
             value = get(name)
@@ -148,6 +155,15 @@ def _hide(kind: str, repo, get=None) -> None:
             VALUES.add(value)
             if not gateway.shaped(value):
                 raise ValueError("it is too short to hide, or is not one plain word")
+            at = [n for n, v in started.items() if value in v]
+            for n in at:
+                os.environ.pop(n, None)
+            if at:   # the system shows a program's start environment to the user's other programs, also in the sandbox
+                raise ValueError(f"the variable {at[0]} of your own environment has the same value, where the agent could read it. "
+                                 "Take it out there (your shell's start files) and open Practorum again")
+            if sys.platform.startswith("linux") and session_bus()[1]:
+                raise ValueError("the bus of your desktop session has an address the sandbox cannot close, and over it the agent "
+                                 "could read your keyring")
             found[name] = (value, *places)
         except ValueError as why:
             LEFT_OUT.append(f"{name} is hidden from the agent and was not given to this run: {why}")

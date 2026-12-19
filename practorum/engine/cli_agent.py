@@ -1060,7 +1060,7 @@ class CliAgentEngine:
         self.model, p_argv, p_env, self._provider_error = model, [], {}, ""
         try:
             if mcp_config:
-                connectors.hide_keys(mcp_config)   # now: before any command of the run could read them
+                mcp_config = connectors.hide_keys(mcp_config)   # now: before any command of the run could read them
         except (OSError, ValueError) as e:
             self._provider_error = f"the connectors' keys could not be kept from the agent: {e}"
         try:   # a model of a model source ("@<id>/<model>"): the CLI gets the plain id plus that source's flags and env

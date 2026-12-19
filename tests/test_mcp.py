@@ -301,13 +301,13 @@ class ConnectorsFileTests(unittest.TestCase):
         try:
             self.assertEqual(stat.S_IMODE(os.stat(f).st_mode), 0o600)
             self.assertEqual(json.loads(f.read_text())["mcpServers"]["gh"]["env"], {"T": "v"})
-            # beside the connectors file (the app's state), never the temp folder a sandboxed build may write
-            self.assertEqual((f.parent, stat.S_IMODE(os.stat(f.parent).st_mode)), (p.parent / "mcp", 0o700))
+            # beside the connectors file (the app's state), in the folder no sandboxed command may read
+            self.assertEqual((f.parent, stat.S_IMODE(os.stat(f.parent).st_mode)), (p.parent / "hidden", 0o700))
         finally:
             f.unlink()
-        (p.parent / "mcp").rmdir()
+        (p.parent / "hidden").rmdir()
         elsewhere = Path(tempfile.mkdtemp())
-        (p.parent / "mcp").symlink_to(elsewhere)   # a folder that is a link is refused, nothing written
+        (p.parent / "hidden").symlink_to(elsewhere)   # a folder that is a link is refused, nothing written
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertIsNone(connectors.resolved_file(p, {"gh/T": "v"}.get))
         self.assertEqual(list(elsewhere.iterdir()), [])

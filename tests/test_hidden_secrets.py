@@ -306,9 +306,9 @@ class CertificateTest(World):
 
 
 class EntryTest(World):
-    def apply(self, entry, value=KEY, kind="build"):
+    def apply(self, entry, value=KEY, kind="build", **env):
         (self.state / "run-secrets.json").write_text(json.dumps({"secrets": [{"name": "PAY_KEY", "kinds": ["build"], "repos": ["*"], **entry}]}))
-        with mock.patch.dict(os.environ, {"PAY_KEY": KEY}):   # the user's own shell had it
+        with mock.patch.dict(os.environ, env or {"PAY_KEY": "sk_test_an_older_one_of_the_users_shell"}):
             runsecrets.apply(kind, self.root, get=lambda n: "plain-" + KEY, get_hidden=lambda n: value)
             self.env = dict(os.environ)
             return os.environ.get("PAY_KEY")
@@ -317,6 +317,7 @@ class EntryTest(World):
         self.assertIsNone(self.apply({"hidden": ENTRY}))
         self.assertEqual(runsecrets.mask(f"x {KEY} y"), "x [redacted] y")
         self.assertNotIn(KEY, json.dumps(self.env))
+        self.assertNotIn("PAY_KEY", self.env)
         self.assertIn(gateway.opening.placeholders["PAY_KEY"], self.env[gateway.PLACEHOLDERS])
 
     def test_an_entry_that_is_not_hidden_works_as_before(self):
@@ -339,8 +340,38 @@ class EntryTest(World):
         self.assertTrue(runsecrets.HIDING, "the ways to the store stay closed in this run too")
 
     def test_a_run_of_another_kind_has_nothing_to_do_with_it(self):
-        self.assertEqual(self.apply({"hidden": ENTRY}, kind="qa"), KEY)
+        self.assertEqual(self.apply({"hidden": ENTRY}, kind="qa", PAY_KEY=KEY), KEY)
         self.assertEqual((gateway.opening, runsecrets.HIDING, runsecrets.LEFT_OUT), (None, [], []))
+
+    def test_a_key_that_is_in_the_environment_already_is_not_given(self):
+        # the system shows what a program started with to the user's other programs, also after it is taken out
+        for name, value in (("PAY_KEY", KEY), ("DATABASE_URL", f"https://x:{KEY}@db.test/")):
+            runsecrets.LEFT_OUT.clear()
+            self.assertIsNone(self.apply({"hidden": ENTRY}, **{name: value}))
+            self.assertIsNone(gateway.opening)
+            self.assertIn(f"the variable {name} of your own environment has the same value", runsecrets.LEFT_OUT[0])
+            self.assertNotIn(KEY, runsecrets.LEFT_OUT[0] + json.dumps(self.env))
+
+    def test_on_linux_a_session_bus_no_mount_can_close_means_no_secret(self):
+        for address, paths, other in (("unix:path=/run/user/1/bus", ["/run/user/1/bus"], False), ("", [], False),
+                                      ("unix:guid=1,path=/srv/a%20b", ["/srv/a b"], False), ("unix:abstract=/tmp/dbus-x,guid=1", [], True),
+                                      ("unix:path=/srv/x;tcp:host=localhost,port=1", ["/srv/x"], True), ("autolaunch:", [], True)):
+            with mock.patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": address}):
+                self.assertEqual(sandbox.session_bus(), ([os.path.realpath(p) for p in paths], other), address)
+                runsecrets.LEFT_OUT.clear()
+                with mock.patch.object(runsecrets.sys, "platform", "linux"):
+                    self.apply({"hidden": ENTRY}, OTHER="x")
+                self.assertEqual("cannot close" in "".join(runsecrets.LEFT_OUT), other)
+
+    def test_on_linux_a_secret_hidden_for_another_run_closes_the_bus_for_the_agent_cli(self):
+        bus = self.root / "bus"
+        bus.touch()
+        with mock.patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}"}), mock.patch.object(sandbox, "kind", return_value="bwrap"):
+            for hidden, closed in ({}, False), ({"hidden": ENTRY}, True):
+                self.apply(hidden, kind="automation")
+                argv = sandbox.wrap(["claude"], [self.root / "w"], signin=True)
+                self.assertEqual((str(bus) in argv, "DBUS_SESSION_BUS_ADDRESS" in argv), (closed, closed))
+        self.assertEqual(runsecrets.HIDING, [])
 
     def test_rule_9_without_a_sandbox_there_is_no_placeholder_and_the_run_says_so(self):
         self.hide()
@@ -363,6 +394,75 @@ class EntryTest(World):
         self.assertIn("DBUS_SESSION_BUS_ADDRESS", argv)
         self.assertEqual(argv[-len(gateway.GIVE) - 1:], [*gateway.GIVE, "claude"])
         self.assertNotIn(self.place, " ".join(argv), "other users can read a command line")
+
+
+# a command that tries the socket of another program, where it is and moved to where the command may connect
+DOORS = r"""
+import json, os, socket, stat, sys, tempfile
+def works(fn, *a):
+    try:
+        fn(*a)
+        return True
+    except OSError:
+        return False
+def connect(p):
+    if stat.S_ISFIFO(os.stat(p).st_mode):
+        os.close(os.open(p, os.O_WRONLY | os.O_NONBLOCK))
+        return
+    os.chdir(os.path.dirname(p))
+    socket.socket(socket.AF_UNIX).connect(os.path.basename(p))
+def own():
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(os.path.join(tempfile.gettempdir(), "own"))
+    s.listen()
+    connect(os.path.join(tempfile.gettempdir(), "own"))
+    os.mkfifo("own-pipe")
+    os.close(os.open("own-pipe", os.O_RDWR))
+    open("/dev/stdout", "w").close()
+    os.rmdir(tempfile.mkdtemp())
+doors, mine, got = sys.argv[1:], os.getcwd(), {}
+for n, p in enumerate(doors):
+    d = os.path.dirname(p)
+    got[p] = [works(connect, p), works(os.rename, p, f"{mine}/s{n}") and works(connect, f"{mine}/s{n}"),
+              works(os.rename, d, f"{mine}/d{n}") and works(connect, f"{mine}/d{n}/{os.path.basename(p)}")]
+    got["file beside " + p] = works(lambda: open(d + "/file", "w").close())
+got["own"] = works(own)
+print(json.dumps(got))
+"""
+
+
+@unittest.skipUnless(sandbox.kind(), "needs a sandbox")
+class DoorsTest(World):
+    """An open terminal program (tmux, screen) keeps a socket or a named pipe in a temp folder, and types what it is sent there."""
+    def test_a_socket_or_pipe_in_a_temp_folder_is_closed_and_cannot_be_moved(self):
+        doors = []
+        for base in dict.fromkeys(("/tmp", os.environ.get("TMPDIR") or "/tmp")):
+            d = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory(dir=base, prefix="door-")))
+            s = socket.socket(socket.AF_UNIX)
+            self.addCleanup(s.close)
+            here = os.getcwd()
+            os.chdir(d)   # its path may be longer than a socket's name
+            try:
+                s.bind("s")
+            finally:
+                os.chdir(here)
+            s.listen()
+            pipe = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory(dir=base, prefix="door-"))) + "/p"
+            os.mkfifo(pipe)
+            self.addCleanup(os.close, os.open(pipe, os.O_RDWR | os.O_NONBLOCK))
+            doors += [f"{d}/s", pipe]
+        work = self.root / "w"
+        work.mkdir()
+        run = lambda: json.loads(subprocess.run(sandbox.wrap([sys.executable, "-c", DOORS, *doors], [work]), cwd=work,   # noqa: E731
+                                                capture_output=True, text=True, check=True).stdout)
+        self.hide()
+        got = run()
+        for p in doors:
+            self.assertEqual(got[p], [False] * 3, p)
+            self.assertEqual(got["file beside " + p], sandbox.kind() == "sandbox-exec", "only the socket is closed; bwrap shows an empty temp folder")
+        self.assertTrue(got["own"], "its own tools' sockets work")
+        runsecrets.HIDING.clear()
+        self.assertEqual([x[0] for p, x in run().items() if p in doors], [True] * len(doors), "and with no hidden secret all is as before")
 
 
 @unittest.skipUnless(sys.platform == "darwin", "a keychain file")

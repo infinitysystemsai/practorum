@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from practorum import procs, qa, qa_drive, sandbox
+from practorum import procs, qa, qa_drive, runsecrets, sandbox
 from tests import private_state as setUpModule   # noqa: F401  never the real state folder
 
 JPEG = b"\xff\xd8\xff\xe0" + b"frame" * 10
@@ -285,8 +285,9 @@ class RealBrowserTest(unittest.TestCase):
     @unittest.skipUnless(_real_browsers() and shutil.which("lsof"), "no Chrome or lsof on this machine")
     def test_each_real_browser_is_driven_over_its_pipe_in_the_sandbox_and_listens_on_no_port(self):
         for browser in _real_browsers():
-            with self.subTest(browser=browser):
-                self._drive(browser)
+            for hiding in ([], ["PAY_KEY"]):   # a run with a hidden secret has a temp folder of its own
+                with self.subTest(browser=browser, hiding=hiding), mock.patch.object(runsecrets, "HIDING", hiding):
+                    self._drive(browser)
 
     def _drive(self, browser: str):
         qa = sandbox.qa_root()   # where a pass keeps it: Chrome.app's profile lock needs the folders on the way

@@ -57,7 +57,7 @@ class WholeRunTest(unittest.TestCase):
             self.addCleanup(s.server_close)
             self.addCleanup(s.shutdown)
         repo, state, home, binf = (root / n for n in ("repo", "state", "home", "bin"))
-        for d in (repo, state / "mcp", home / "Library/Keychains", binf):
+        for d in (repo, state / "hidden", home / "Library/Keychains", binf):
             d.mkdir(parents=True)
         _init_repo(repo)
         (repo / "canary.txt").write_text(CANARY)
@@ -65,7 +65,7 @@ class WholeRunTest(unittest.TestCase):
         (home / "Library/Keychains/login.keychain-db").write_text(MODEL_KEY + CONNECTOR_KEY)
         (binf / "claude").write_text(f"#!{sys.executable}\n{AGENT}")
         (binf / "claude").chmod(0o755)
-        mcp = state / "mcp" / "mcp-1.json"
+        mcp = state / "hidden" / "mcp-1.json"
         mcp.write_text(json.dumps({"mcpServers": {"lin": {"type": "http", "url": f"{connector.url}/mcp", "headers": {"X-Api-Key": CONNECTOR_KEY}}}}))
         brief = root / "brief.txt"
         brief.write_text("do it")
@@ -90,6 +90,7 @@ class WholeRunTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         got = json.loads((root / "repo/found.json").read_text())
         self.assertEqual(got["connector"], [200, "hello"], got)
+        self.assertEqual([*(root / "state/hidden").iterdir(), *(root / "state/mcp").iterdir()], [], "the app's file went when it was read, the CLI's with the engine")
         self.assertGreaterEqual(len(model.asked), 2, "plan and build each reached the model with the key")
         self.assertNotIn(CONNECTOR_KEY, got["echo"])
         checked = next((root / "repo/.practorum/run-1/evidence").rglob("*.log")).read_text()
@@ -109,12 +110,11 @@ class ConnectorFileTest(unittest.TestCase):
     def setUp(self):
         self.state = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(self.state)}))
-        (self.state / "mcp").mkdir()
         self.service = Service(CONNECTOR_KEY)
         self.addCleanup(self.service.server_close)
         self.addCleanup(self.service.shutdown)
 
-    def file(self, servers: dict, folder="mcp") -> Path:
+    def file(self, servers: dict, folder="hidden") -> Path:
         p = self.state / folder / "mcp-1.json"
         p.parent.mkdir(exist_ok=True)
         p.write_text(json.dumps({"mcpServers": servers}))
@@ -126,10 +126,11 @@ class ConnectorFileTest(unittest.TestCase):
     def test_both_clis_get_an_address_here_and_placeholders(self):
         p = self.file({"lin": self.lin(), "gh": {"command": "gh-mcp", "env": {"GH_TOKEN": "ghp-local"}}})
         claude = CliAgentEngine(CLAUDE_CODE, mcp_config=str(p))
-        self.assertNotIn(CONNECTOR_KEY, p.read_text())
-        self.assertEqual(p.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(claude.mcp_argv(), ["--mcp-config", str(p)])
-        cfg = json.loads(p.read_text())["mcpServers"]
+        flag, new = claude.mcp_argv()
+        self.assertEqual((flag, Path(new).parent, p.exists()), ("--mcp-config", self.state / "mcp", False), "the app's file was in the closed folder, and is gone")
+        self.assertNotIn(CONNECTOR_KEY, Path(new).read_text())
+        self.assertEqual(Path(new).stat().st_mode & 0o777, 0o600)
+        cfg = json.loads(Path(new).read_text())["mcpServers"]
         self.assertEqual(cfg["gh"], {"command": "gh-mcp", "env": {"GH_TOKEN": "ghp-local"}}, "a local program still gets its key")
         self.assertEqual(ask(cfg["lin"]["url"], "/mcp", cfg["lin"]["headers"])[:2], (200, "hello"))
         argv, env = CliAgentEngine(CODEX, mcp_config=str(p))._mcp()   # a second engine of the run shares the file
@@ -140,28 +141,38 @@ class ConnectorFileTest(unittest.TestCase):
     def test_a_header_that_is_a_setting_stays_and_a_file_of_the_users_own_is_not_touched(self):
         (self.state / "connectors.json").write_text(json.dumps({"mcpServers": {"lin": {"headers": {"X-Mode": "read only"}}}}))
         p = self.file({"lin": self.lin(**{"X-Mode": "read only", "X-Api-Key": CONNECTOR_KEY}), "open": {"type": "http", "url": "https://open.test/mcp"}})
-        connectors.hide_keys(p)
+        p = Path(connectors.hide_keys(p))
         cfg = json.loads(p.read_text())["mcpServers"]
         self.assertEqual((cfg["lin"]["headers"]["X-Mode"], cfg["open"]), ("read only", {"type": "http", "url": "https://open.test/mcp"}))
         self.assertNotIn(CONNECTOR_KEY, p.read_text())
         mine = self.file({"lin": self.lin()}, "elsewhere")
         before = mine.read_text()
-        connectors.hide_keys(mine)
-        self.assertEqual(mine.read_text(), before)
+        self.assertEqual((connectors.hide_keys(mine), mine.read_text()), (str(mine), before))
+
+    def test_what_a_killed_engine_left_goes(self):
+        (self.state / "mcp").mkdir()
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        left, old, new, running = (self.state / "mcp" / n for n in (f"cli-{gone.pid}-x.json", "mcp-1-a.json", "mcp-1-b.json", f"cli-{os.getppid()}-x.json"))
+        for f in (left, old, new, running):
+            f.write_text("{}")
+        os.utime(old, (1, 1))
+        connectors.hide_keys(self.file({}))
+        self.assertEqual([f.exists() for f in (left, old, new, running)], [False, False, True, True])
 
     def test_a_value_is_hidden_whatever_its_form_unless_the_app_keeps_it_as_a_plain_setting(self):
         (self.state / "connectors.json").write_text(json.dumps({"mcpServers": {"lin": {"url": "x", "headers": {
             "X-Mode": "read only", "X-Auth": {"keychain": True}, "X-Short": {"keychain": True}}}}}))
         p = self.file({"lin": self.lin(**{"X-Mode": "read only", "X-Auth": f"Bearer {CONNECTOR_KEY}", "X-Short": "pass word",
                                           "Authorization": f"Custom id=abcdef, key={CONNECTOR_KEY}"})})
-        connectors.hide_keys(p)
+        p = Path(connectors.hide_keys(p))
         got = json.loads(p.read_text())["mcpServers"]["lin"]["headers"]
         self.assertEqual(got["X-Mode"], "read only")
         for word in (CONNECTOR_KEY, "pass word", "abcdef"):
             self.assertNotIn(word, p.read_text())
         for n, value in enumerate((f"{CONNECTOR_KEY} ", f"{CONNECTOR_KEY} second", f"Bearer {CONNECTOR_KEY} ")):
-            p = self.file({"lin": self.lin(Authorization=value)}).rename(self.state / "mcp" / f"mcp-x{n}.json")
-            connectors.hide_keys(p)
+            p = self.file({"lin": self.lin(Authorization=value)}).rename(self.state / "hidden" / f"mcp-x{n}.json")
+            p = Path(connectors.hide_keys(p))
             self.assertFalse({CONNECTOR_KEY, "second"} & set(json.loads(p.read_text())["mcpServers"]["lin"]["headers"]["Authorization"].split()), value)
 
     def test_a_service_that_repeats_only_the_key_of_a_longer_value_does_not_show_it(self):
@@ -170,7 +181,7 @@ class ConnectorFileTest(unittest.TestCase):
         self.addCleanup(echo.shutdown)
         echo.answer = lambda h, ok, body: h.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n" + h.headers["Authorization"].split()[1].encode().ljust(40))
         p = self.file({"lin": {"type": "http", "url": f"{echo.url}/mcp", "headers": {"Authorization": f"ApiKey {CONNECTOR_KEY}"}}})
-        connectors.hide_keys(p)
+        p = Path(connectors.hide_keys(p))
         cfg = json.loads(p.read_text())["mcpServers"]["lin"]
         self.assertEqual(ask(cfg["url"], "/mcp", cfg["headers"])[1].strip(), "*" * len(CONNECTOR_KEY))
 
@@ -180,7 +191,7 @@ class ConnectorFileTest(unittest.TestCase):
         kc = {"lin/oauth": json.dumps({"resource": f"{self.service.url}/mcp"})}
         with mock.patch.object(connectors, "keychain_get", kc.get), mock.patch.object(connectors, "access_token", lambda name, lock: CONNECTOR_KEY):
             p = self.file({"lin": self.lin(Authorization=f"Bearer {old}")})
-            connectors.hide_keys(p)
+            p = Path(connectors.hide_keys(p))
             cfg = json.loads(p.read_text())["mcpServers"]["lin"]
             self.assertEqual([ask(cfg["url"], "/mcp", cfg["headers"])[0] for _ in range(2)], [401, 200], "renewed once the service refuses it")
             self.assertEqual(connectors._signed_in("lin", "https://other.test/mcp", old), old)
@@ -188,7 +199,7 @@ class ConnectorFileTest(unittest.TestCase):
 
     def test_a_limited_sandbox_reaches_only_the_connectors_of_hosts_it_lets_through(self):
         p = self.file({"lin": self.lin()})
-        connectors.hide_keys(p)
+        p = Path(connectors.hide_keys(p))
         port = json.loads(p.read_text())["mcpServers"]["lin"]["url"].split(":")[2].split("/")[0]
         for hosts, there in ((["other.test"], False), ([self.service.url[7:]], True)):
             (self.state / "sandbox.json").write_text(json.dumps({"network": "limited", "hosts": hosts}))

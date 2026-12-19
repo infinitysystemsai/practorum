@@ -8,7 +8,8 @@ and the user's hosts (macOS only; Linux refuses a limited build). macOS uses
 Elsewhere, or when neither tool is there, `kind()` is "" and `wrap` leaves the command as it is.
 
 What may be written besides the roots a caller gives (see docs/safety.md, Sandbox):
-  temp folders  $TMPDIR, /tmp, /private/tmp, /private/var/folders; and /dev (/dev/null, ttys)
+  temp folders  $TMPDIR, /tmp, /private/tmp, /private/var/folders; and /dev (/dev/null, ttys). A run with a hidden
+                secret has one of its own (`run_temp`), as another program's socket in a shared one is a way out
   tool caches   ~/.cache, ~/Library/Caches, ~/.npm, ~/.cargo/registry, ~/.cargo/git
   sign-in       ~/Library/Keychains/login.keychain-db (macOS) or ~/.claude/.credentials.json (Linux), for the agent
                 CLI only (`signin`): the claude CLI saves a refreshed sign-in there. Every other sandboxed command
@@ -21,17 +22,21 @@ where the state folder is under a temp folder. So is the key that signs merge re
 and hooks there run unsandboxed later.
 """
 from __future__ import annotations
+import atexit
 import functools
 import json
 import os
 import re
 import select
+import shutil
 import socket
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.parse
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -244,9 +249,7 @@ def settings() -> dict:
         raise ValueError(f"{p} is not valid: {e}") from None
 
 
-class _Proxy(socketserver.ThreadingTCPServer):
-    daemon_threads = True
-    request_queue_size = 128   # a package manager opens many tunnels at once
+class _Proxy(gateway.Server):
     allowed: frozenset
     every: bool   # the network is open: any host passes
 
@@ -349,7 +352,7 @@ def _real(p) -> str:
 
 def _defaults(home: Path, signin: bool = False) -> tuple[list[str], list[str]]:
     """(folders, path prefixes) every sandboxed command may write; `signin`: the agent CLI's, which saves its sign-in."""
-    folders = [os.environ.get("TMPDIR") or "/tmp", "/tmp", "/private/tmp", "/private/var/folders", "/dev",
+    folders = [*_temps(), "/dev",
                home / ".cache", home / "Library/Caches", home / ".npm", home / ".cargo/registry", home / ".cargo/git"]
     if signin and sys.platform.startswith("linux"):   # Linux has no Keychain: the claude CLI refreshes its sign-in in this file
         folders.append(Path(_agent_homes()[0]) / ".credentials.json")
@@ -386,15 +389,48 @@ def merge_key_dir() -> Path:
     return state_dir() / "merge-key"
 
 
-# besides a socket in its worktree or a temp folder, what a command of a run with a hidden secret may connect to: the lookup
-# of host names and the system log. Not Docker's: a container it starts can read any file of the user
+# besides a socket in its worktree or the run's own temp folder, what a command of a run with a hidden secret may connect to:
+# the lookup of host names and the system log. Not Docker's, whose containers can read any file of the user, and not those in
+# the shared temp folders, where an open terminal program (tmux, screen: a named pipe on macOS) takes keys to type
 _SOCKETS = ("/private/var/run/mDNSResponder", "/private/var/run/syslog")
 
 
 def _containers(home: Path) -> list[str]:
-    """Where the sockets of container programs are on Linux (a rootless one's is under /run/user, closed as a whole)."""
-    return [os.path.realpath(p) for p in ("/run/docker.sock", "/var/run/docker.sock", "/run/podman", "/run/containerd",
-                                          home / ".docker/run", home / ".docker/desktop")]
+    """Where the sockets of container and terminal programs are on Linux (a rootless one's is under /run/user, closed as a
+    whole, and tmux's in the temp folder, which a run with a hidden secret has of its own)."""
+    return [os.path.realpath(p) for p in ("/run/docker.sock", "/var/run/docker.sock", "/run/podman", "/run/containerd", "/run/crio",
+                                          "/var/lib/lxd/unix.socket", "/var/snap/lxd/common/lxd/unix.socket", "/run/incus",
+                                          "/var/lib/incus/unix.socket", home / ".docker/run", home / ".docker/desktop",
+                                          "/run/screen", home / ".screen")]
+
+
+def session_bus() -> tuple[list[str], bool]:
+    """(the sockets of this Linux session's bus, whether it has an address no mount can close). Over the bus a command reads the
+    user's keyring and starts programs outside the sandbox."""
+    paths, other = [], False
+    for a in filter(None, os.environ.get("DBUS_SESSION_BUS_ADDRESS", "").split(";")):
+        m = re.match(r"unix:(?:[^,]*,)*path=([^,]+)", a)
+        paths += [os.path.realpath(urllib.parse.unquote(m[1]))] if m else []
+        other |= not m
+    return paths, other
+
+
+_temp = ""
+
+
+def run_temp() -> str:
+    """A temp folder of this process's own, for a run with a hidden secret: the sockets of its own tools go there."""
+    global _temp
+    with _lock:
+        if not _temp:   # a short path: a socket's name has room for about 100 characters
+            _temp = os.path.realpath(tempfile.mkdtemp(prefix="pr-", dir="/tmp"))
+            atexit.register(shutil.rmtree, _temp, True)
+        return _temp
+
+
+def _temps() -> list[str]:
+    """The temp folders this computer's programs share."""
+    return list(dict.fromkeys(map(_real, [os.environ.get("TMPDIR") or "/tmp", "/tmp", "/private/tmp", "/private/var/folders"])))
 
 
 def _quote(s: str) -> str:
@@ -414,11 +450,21 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
     `noexec`: programs that may not be started. `launch`: the one LaunchServices name an app-bundle browser needs to
     start (it still cannot start other apps: the other names stay closed). `private`: folders no command may read,
     write or connect to a socket in (even under a default writable folder), but for its `own` roots inside them.
-    `sockets`: when given, the only places of unix sockets it may connect to."""
+    `sockets`: when given, the only places (roots of its own) of named pipes it may write to and of unix sockets it may connect
+    to, with _SOCKETS. So it may not bring one there: not move one, nor a folder that could have one out of the shared temp
+    folders (which also keeps it from removing a folder there)."""
     allow = [f"(subpath {_quote(f)})" for f in dict.fromkeys(folders)] + [f"(prefix {_quote(p)})" for p in prefixes]
     # the last matching rule wins, so the allow list overrides the deny before it, and `protect` overrides both
-    deny = "(deny network-outbound (remote unix-socket))\n" * bool(sockets) + "".join(
-        f"(allow network-outbound (remote unix-socket (subpath {_quote(f)})))\n" for f in sockets)
+    # shortcut: a folder with a socket in a tool cache may still be moved, as package managers move folders there
+    deny = ""
+    if sockets:
+        # exceptions inside each rule: an `allow` after it would also win over the rules for `.git` below
+        but = "".join(f"(require-not (subpath {_quote(f)}))" for f in sockets)
+        deny = "(deny network-outbound (remote unix-socket))\n" + "".join(
+            f"(allow network-outbound (remote unix-socket (subpath {_quote(f)})))\n" for f in [*_SOCKETS, *sockets])
+        deny += "".join(f"(deny file-write* (require-all (subpath {_quote(f)}) (require-any (vnode-type SOCKET) (vnode-type FIFO)) {but}))\n"
+                        for f in dict.fromkeys(folders) if f != "/dev")   # /dev/stdout may be a pipe
+        deny += "".join(f"(deny file-write-unlink (require-all (subpath {_quote(f)}) (vnode-type DIRECTORY) {but}))\n" for f in _temps())
     deny += "".join(f"(deny file-read* file-write* (subpath {_quote(q)}))\n"
                    f"(deny network-outbound (remote unix-socket (subpath {_quote(q)})))\n" for q in private)
     mine = [f for f in own if any(_within(f, q) for q in private)]
@@ -486,6 +532,9 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
         argv = ["/usr/bin/env", *gateway.variables(proxy_port([], True)), *gateway.GIVE, *argv]
     if k == "sandbox-exec":
         via, ports = [], []
+        if runsecrets.HIDING:
+            # Chrome, and what is built on it, reads only a variable of its own
+            argv = ["/usr/bin/env", f"TMPDIR={run_temp()}", f"MAC_CHROMIUM_TMPDIR={run_temp()}", *argv]
         if limited:   # the CLIs and most tools take a proxy from the environment; whatever ignores it gets no network
             ports = [proxy_port([*hosts, *net['hosts'], *(opening.hosts if opening else ())])]   # a hidden secret's host is meant to be reached
             argv = ["/usr/bin/env", *gateway.variables(ports[0]), *gateway.GIVE, *argv] if opening else argv
@@ -502,7 +551,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
                    f"http_proxy={proxy}", "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1"]
         return [SANDBOX_EXEC, "-p", profile(folders, prefixes, protect + net["hidden"] + closed, hide, limited, net["writable"], own, ports, fixed,
                                             [] if signin else [SECURITY], launch, [qa],
-                                            [*_SOCKETS, *folders] if runsecrets.HIDING else []), *via, *argv]
+                                            [*own, run_temp()] if runsecrets.HIDING else []), *via, *argv]
     inside = [p for f in net["writable"] for p in _git_inside(f, names=(".git", ".practorum"))]
     protect += [p for p in inside if os.path.basename(p) == ".git"]   # a checkout in an extra folder keeps its .git
     out = [bwrap(), "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev"]
@@ -511,9 +560,15 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
         for p in dict.fromkeys(["/mnt", *windows_drives(), "/run/WSL", sock]):
             out += ["--tmpfs", p] if p == "/mnt" or (os.path.isdir(p) and not _within(p, "/mnt")) else []
         out += ["--ro-bind", "/dev/null", "/init", "--unsetenv", "WSL_INTEROP"]
+    # in a run with a hidden secret the temp folders are the run's own, with no socket of another program in them
+    temps = [t for t in _temps() if os.path.isdir(t)] if runsecrets.HIDING else []
+    for t in temps:
+        out += ["--bind-try", run_temp(), t]
     for f in dict.fromkeys(folders):
-        if f != "/dev":
+        if f != "/dev" and f not in temps:
             out += ["--bind-try", f, f]   # a folder that does not exist is skipped
+    if opening and temps:   # it may be in one of them
+        out += ["--ro-bind", opening.file, opening.file]
     # shortcut: a `.practorum` made after this start is not covered (bwrap binds only what exists); macOS denies by name
     run_dirs = [p for p in inside if os.path.basename(p) == ".practorum"]
     for p in run_dirs:
@@ -525,13 +580,16 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     # Linux keeps claude's sign-in in a file and every other secret in Secret Service, reached over the session bus.
     # A CLI saves a sign-in by renaming a new file over it, which drops a mask on the file itself: so whole folders,
     # made now if missing, since bwrap masks only what exists
-    # shortcut: a bus on an abstract socket (DBUS_SESSION_BUS_ADDRESS=unix:abstract=...) is still reachable, needs --unshare-net
+    # shortcut: a bus on an abstract socket (DBUS_SESSION_BUS_ADDRESS=unix:abstract=...) is still reachable, needs --unshare-net;
+    # a hidden secret is not given there (runsecrets._hide)
     if runsecrets.HIDING:
         hide += _containers(Path.home())
-    signin_bus = signin and not runsecrets.HIDING   # closed to the agent CLI too: its sign-in is a file, and the keyring has the values
+    # closed to the agent CLI too once any secret is hidden, in this run or another: its sign-in is a file, and the keyring has
+    # the values
+    signin_bus = signin and not runsecrets.any_hidden()
     for d in [] if signin else [claude_home, codex_home]:
         os.makedirs(d, mode=0o700, exist_ok=True)
-    secrets = [] if signin_bus else [f"/run/user/{os.getuid()}"]   # the bus and the keyring sockets
+    secrets = [] if signin_bus else [f"/run/user/{os.getuid()}", *session_bus()[0]]   # the bus and the keyring sockets
     out += [] if signin else ["--tmpfs", claude_home]   # before what the user hides, which may be in it
     for e in sorted(os.listdir(claude_home)) if source and not signin else []:   # its settings and skills come back, its sign-in does not
         f = os.path.join(claude_home, e)

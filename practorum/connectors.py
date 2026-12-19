@@ -7,11 +7,12 @@ with service "practorum.connectors" and account "<server>/<KEY>"; disabled serve
 `"oauth": true` adds `Authorization: Bearer <access token>` from the sign-in items (keychain.rs),
 renewing the token first when it expires within 2 minutes (connectors/oauth.rs).
 
-That file is for one engine, which takes the keys of the remote servers out of it before it starts any command
-(`hide_keys`): the agent CLI gets an address on this computer and placeholders (practorum/gateway.py). A local server's
+That file is for one engine and goes into a folder that no sandboxed command may read. The engine makes the agent CLI's file
+from it, without the keys of the remote servers, and deletes it (`hide_keys`): the agent CLI gets an address on this computer and placeholders (practorum/gateway.py). A local server's
 keys stay: the CLI starts that program with them in its environment.
 """
 from __future__ import annotations
+import atexit
 import contextlib
 import fcntl
 import json
@@ -70,7 +71,8 @@ def _quoted(v: str) -> str:   # for a line of `security -i`
 
 
 def hidden_dir() -> Path:
-    """Where the keychain file of the hidden run secrets is (macOS): the sandbox lets no command into this folder."""
+    """What no sandboxed command may read, of this run or another: the keychain file of the hidden run secrets (macOS), and a
+    connectors file between the app and the engine it is for."""
     return _state() / "hidden"
 
 
@@ -276,8 +278,7 @@ def private_dir(d: Path) -> Path:
 
 def resolved_file(path: Path, get: Callable[[str], str | None] = keychain_get) -> Path | None:
     """Write the resolved config to a new 0600 file (the caller deletes it), or None if nothing is enabled. It goes in
-    `mcp` beside the connectors file, in the app's state, as the app's own does (connectors.rs): never the temp folder,
-    which a sandboxed build may write, while the judge reads it outside the sandbox."""
+    `hidden` beside the connectors file, as the app's own does (connectors.rs)."""
     try:
         cfg = json.loads(Path(path).read_text())
     except (OSError, ValueError):
@@ -286,7 +287,7 @@ def resolved_file(path: Path, get: Callable[[str], str | None] = keychain_get) -
     if not resolved["mcpServers"]:
         return None
     try:
-        fd, name = tempfile.mkstemp(prefix="mcp-", suffix=".json", dir=private_dir(Path(path).parent / "mcp"))   # 0600
+        fd, name = tempfile.mkstemp(prefix="mcp-", suffix=".json", dir=private_dir(Path(path).parent / "hidden"))   # 0600
     except OSError as e:
         print(f"connectors not passed on: {e}", file=sys.stderr)
         return None
@@ -317,25 +318,26 @@ def _signed_in(name: str, url: str, given: str) -> str:
     return (access_token(name, lock=_state() / RENEWAL_LOCK) if same else None) or given
 
 
-_took: set[str] = set()
+_made: dict[str, str] = {}   # a file this process was given -> the one it made from it
 _taking = threading.Lock()
 
 
-def hide_keys(path) -> None:
-    """Take the header values of the remote servers out of a resolved connectors file: each such server gets its local
-    address and placeholders. Only in the app's own folder of them, where a file is for one engine; a file the user names
-    stays as it is. Once per file: this process's engines share it."""
-    p = os.path.realpath(path)
-    if os.path.dirname(p) != os.path.realpath(_state() / "mcp"):
-        return
+def hide_keys(path) -> str:
+    """The connectors file for the agent CLI in place of the resolved one at `path`, which is deleted: in it each remote server
+    has a local address and placeholders for its header values. Only for the app's own files, which are for one engine; a
+    file the user names stays as it is. Once per file: this process's engines share it. The new one is in `<state>/mcp`: not
+    the temp folder, which a sandboxed build may write, while the judge reads it outside the sandbox."""
+    p, ours = os.path.realpath(path), _state() / "mcp"
+    if os.path.dirname(p) not in (os.path.realpath(hidden_dir()), os.path.realpath(ours)):
+        return str(path)
     with _taking:
-        if p in _took:
-            return
+        if p in _made:
+            return _made[p]
         try:
             cfg = json.loads(Path(p).read_text())
             servers = [(n, s) for n, s in cfg["mcpServers"].items() if isinstance(s, dict) and s.get("url") and s.get("headers")]
         except (OSError, ValueError, KeyError, AttributeError):
-            return   # no file, no connectors
+            return str(path)   # no file, no connectors
         for name, s in servers:
             url, keys = str(s["url"]), {}
             for h, v in s["headers"].items():
@@ -348,9 +350,20 @@ def hide_keys(path) -> None:
                 s["headers"][h] = f"{start} {keys[h].placeholder}" if auth else keys[h].placeholder
             if keys:
                 s["url"] = gateway.local(url, keys)
-        if servers:
-            fd, tmp = tempfile.mkstemp(prefix="mcp-", suffix=".json", dir=os.path.dirname(p))   # 0600
-            with os.fdopen(fd, "w") as f:
-                json.dump(cfg, f)
-            os.replace(tmp, p)
-        _took.add(p)
+        for old in private_dir(ours).glob("cli-*.json"):   # of an engine that was killed
+            with contextlib.suppress(OSError, ValueError):
+                try:
+                    os.kill(int(old.name.split("-")[1]), 0)
+                except ProcessLookupError:
+                    old.unlink()
+        for old in ours.glob("mcp-*.json"):   # of an app from before these went into `hidden`
+            with contextlib.suppress(OSError):
+                if time.time() - old.stat().st_mtime > 3 * 86400:
+                    old.unlink()
+        fd, new = tempfile.mkstemp(prefix=f"cli-{os.getpid()}-", suffix=".json", dir=ours)   # 0600
+        atexit.register(Path(new).unlink, missing_ok=True)
+        with os.fdopen(fd, "w") as f:
+            json.dump(cfg, f)
+        Path(p).unlink()
+        _made[p] = new
+        return new

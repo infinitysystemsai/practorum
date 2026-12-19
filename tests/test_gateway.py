@@ -3,6 +3,8 @@ import base64
 import http.client
 import http.server
 import os
+import random
+import resource
 import shutil
 import socket
 import socketserver
@@ -141,6 +143,10 @@ class PlaceholderTest(unittest.TestCase):
             self.assertNotEqual(a[len(start):], key[len(start):])
             self.assertEqual([c for c in a if not c.isalnum()], [c for c in key if not c.isalnum()])
 
+    def test_the_start_of_a_key_of_no_known_kind_is_not_shown(self):
+        for key in ("correct-horse-battery-staple-7", "acme_prod_" + "k7" * 12, "dapi" + "0f" * 16):
+            self.assertFalse(gateway.shaped(key).startswith(key[:4]), key)   # 1 in 14 million by chance
+
     def test_a_key_too_short_or_with_a_space_has_none_of_its_own_shape(self):
         for key in ("short", "sk_test_12345", "a b" * 20, "", "x" * 19, "é" * 40):
             self.assertIsNone(gateway.shaped(key), key)
@@ -185,6 +191,48 @@ class LocalAddressTest(Case):
         self.assertEqual(status, 200)
         self.assertEqual(text, f"you sent {b64('me:' + key.placeholder)} s", "and goes back in as the placeholder")
         self.assertEqual(ask(url, "/", {"Authorization": b64("me:other")})[0], 401)
+
+    def test_the_key_goes_in_only_where_the_placeholder_stands_as_a_key_does(self):
+        p, b64 = self.key.placeholder, lambda v: "Basic " + base64.b64encode(v.encode()).decode()
+        fine = (p, f"Bearer {p}", f"Token token={p}", f'GenieKey "{p}"', b64(f"me:{p}"), b64(f"{p}:"))
+        for value in fine:
+            self.assertEqual(ask(self.url, "/", {"Authorization": value})[0], 200 if value == f"Bearer {p}" else 401, value)
+        for value in (f"Bearer x{p}", f"Bearer {p}x", f"Bearer {'x' * 30} {p}", f"{'x' * 21} {p}", f"Bearer {p} {p}", f"Bearer {p},a=b",
+                      b64(f"me:x{p}"), b64(f"me:{p}x"), b64(p), b64(f"{p}:{p}")):
+            status, text, _ = ask(self.url, "/", {"Authorization": value})
+            self.assertEqual(status, 400, value)
+            self.assertIn("more than the placeholder", text)
+        got = raw(self.url, f"GET / HTTP/1.1\r\nHost: {self.url[7:-3]}\r\nAuthorization: {'x' * 30}\r\nAuthorization: Bearer {p}\r\n\r\n".encode())
+        self.assertTrue(got.startswith(b"HTTP/1.1 400"), got)
+        self.assertEqual(len(self.service.asked), len(fine))
+
+    def test_both_parts_of_basic_may_be_keys(self):
+        b64 = lambda a, b: "Basic " + base64.b64encode(f"{a}:{b}".encode()).decode()
+        user, word = Key("made-up-account-name-0a1b2c3d4e5f"), Key("9f8e7d6c5b4a39281706f5e4d3c2b1a0")
+        service = self.serve(value=b64(user.values[0], word.values[0]))
+        for keys in ((user, word), (word, user)):
+            with mock.patch.object(gateway, "_keys", {}):
+                url = gateway.local(service.url, {"Authorization": keys[0]})
+                gateway.local(service.url, {"Authorization": keys[1]})
+                sent = b64(user.placeholder, word.placeholder)
+                self.assertEqual(ask(url, "/echo", {"Authorization": sent})[:2], (200, f"you sent {sent} s"))
+
+    def test_more_connections_than_it_holds_wait_their_turn(self):
+        self.assertGreaterEqual(resource.getrlimit(resource.RLIMIT_NOFILE)[0], 1024)
+        with mock.patch.object(gateway, "MANY", 2), mock.patch.object(gateway, "_local", {}):
+            url = gateway.local(self.service.url, {"Authorization": self.key})
+        at = ("127.0.0.1", int(url.rpartition(":")[2]))
+        idle = [socket.create_connection(at, timeout=5) for _ in range(2)]
+        time.sleep(0.2)
+        got = []
+        t = threading.Thread(target=lambda: got.append(ask(url, "/", self.auth)[0]))
+        t.start()
+        t.join(0.5)
+        self.assertEqual(got, [])
+        for c in idle:
+            c.close()
+        t.join(10)
+        self.assertEqual(got, [200])
 
     def test_an_answer_that_repeats_the_key_shows_the_placeholder(self):
         _, text, r = ask(self.url, "/echo", self.auth)
@@ -337,9 +385,58 @@ def certificate(folder: str, host: str) -> str:
     return f
 
 
+class PiecesTest(unittest.TestCase):
+    """A service that shows a part of the key, or writes it another way."""
+    def seen(self, key: Key, text: bytes, cuts=()) -> bytes:
+        a = Answer(gateway.put_back([("x", key)], []))
+        data, out, at = b"HTTP/1.1 200 OK\r\n\r\n" + text, b"", 0
+        for cut in [*sorted(cuts), len(data)]:
+            out, at = out + a.feed(data[at:cut]), cut
+        out = (out + a.end()).partition(b"\r\n\r\n")[2]
+        self.assertEqual(len(out), len(text))
+        return out
+
+    def test_no_eight_characters_of_the_key_come_through_however_it_is_cut(self):
+        rnd = random.Random(7)
+        for real in (KEY, "ab/cd+EF" * 5, "correct-horse-battery-staple-7"):
+            key = Key(real)
+            key.placeholder = "".join("Q" if c.isalnum() else c for c in real)   # none of the key in it by chance
+            secret = {real[i:i + 8] for i in range(len(real) - 7)}
+            for _ in range(600):
+                a, b = sorted(rnd.sample(range(len(real) + 1), 2))
+                text = "x" * rnd.randrange(40) + real[a:b] + rnd.choice(["", "...", " s", real[:9], real])
+                got = self.seen(key, text.encode(), rnd.sample(range(len(text) + 19), rnd.randrange(4))).decode()
+                self.assertEqual([w for w in secret if w in got], [], (text, got))
+                if b - a < 8 and text.endswith("x" * 3 + real[a:b]):
+                    self.assertEqual(got, text, "a short piece is an ordinary word")
+
+    def test_other_ways_to_write_it(self):
+        real = "ab/cd+EF=g&" * 4
+        key = Key(real)
+        js = "".join(c if c.isalnum() else f"\\u{ord(c):04X}" for c in real)
+        for text in (urllib.parse.quote(real), urllib.parse.quote(real).lower(), urllib.parse.quote(urllib.parse.quote(real, safe="")),
+                     real.replace("/", "\\/"), js, js.replace("\\u002B", "\\u002b").replace("\\u002F", "\\u002f"), real.replace("&", "&amp;").replace("/", "&#x2F;")
+                     .replace("+", "&#x2B;").replace("=", "&#x3D;")):
+            got = self.seen(key, f"<{text}>".encode()).decode()
+            self.assertEqual([got[i:i + 12] for i in range(1, len(text) - 11) if got[i:i + 12] == text[i:i + 12]], [], got)
+
+    def test_base64_after_any_other_text(self):
+        key = Key("a1/B2+c3Dx7/Pq9+wE5r/Ty8+uI4o/As6+dF2gZ")
+        for before in ("", "u", "me", "you:", "Bearer "):
+            for enc in (base64.b64encode, base64.urlsafe_b64encode):
+                got = self.seen(key, enc(f"{before}{key.values[0]}:x".encode())).decode()
+                self.assertEqual(base64.b64decode(got, altchars=b"-_" if enc is base64.urlsafe_b64encode else None)[len(before) + 1:-4],
+                                 key.placeholder.encode()[1:-2], before)
+
+    def test_ordinary_text_is_not_changed(self):
+        key = Key("local-gateway-key")   # more a word than a key: only all of it goes
+        self.assertEqual(self.seen(key, b"a gateway-key and the local-gateway"), b"a gateway-key and the local-gateway")
+        self.assertNotIn(b"local-gateway-key", self.seen(key, b"a local-gateway-key", (25,)))
+
+
 class WordsTest(unittest.TestCase):
     def test_each_word_of_a_longer_value_is_cleaned_wherever_the_answer_is_cut(self):
-        for value, words in (("ApiKey abcd1234efgh5678", ["abcd1234efgh5678"]), (f"{KEY} second-part", [KEY, "second-part"]),
+        for value, words in (("ApiKey abcd1234efgh5678", ["abcd1234efgh5678"]), (f"{KEY} second-part", [KEY, "second-part"]), ("X abcd1234", ["abcd1234"]),
                              ("Custom id=abcdefgh, key='k1k2k3k4k5'", ["abcdefgh", "k1k2k3k4k5"])):
             for text in (value, *words):
                 whole = f"a {text} b {text}".encode()
@@ -425,7 +522,8 @@ class AnswerTest(unittest.TestCase):
 
     def test_answers_that_cannot_be_read_are_refused(self):
         for bad in (b"hello\r\n\r\n", b"HTTP/1.1 101 Switching\r\n\r\n", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n",
-                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n", b"x" * (70 << 10)):
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n", b"x" * (70 << 10),
+                    b"HTTP/1.1 200 OK\r\nContent-Encoding:\r\n gzip\r\n\r\n", b"HTTP/1.1 200 OK\r\nA: b\nContent-Encoding: gzip\r\n\r\n"):
             with self.assertRaises(Refused):
                 self.whole(bad, [], 65536)
 

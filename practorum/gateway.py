@@ -13,11 +13,13 @@ run's own commands are told to trust (`variables`). A tool that does not trust i
 The rules of every exchange:
 
 - The key goes only to the service it belongs to, only into its one header (inside `Basic` too), never into a URL or a body.
+- In that header the placeholder stands where a key stands, with no text of the tool's own around it: a service that repeats a
+  part of the header, as many do for a wrong key, would let the tool choose which part of the key it sees.
 - The service's own certificate is checked as always.
 - The request names the right host, once, in plain header lines; else it is refused (421, 400): a front server shared by
   several services could pass the key to another one.
 - HTTP/1.1, one request per connection, so nothing after the first one needs reading.
-- The answer comes uncompressed and whole, and where it repeats the key the placeholder goes back in.
+- The answer comes uncompressed and whole, and where it repeats the key, or 8 characters of it, the placeholder goes back in.
 
 A key lives in this process's memory only, and a placeholder is worth nothing once the process ends.
 """
@@ -30,6 +32,7 @@ import http.client
 import ipaddress
 import os
 import re
+import resource
 import secrets
 import select
 import shlex
@@ -50,9 +53,12 @@ from typing import Callable
 Origin = tuple[str, str, int]   # ("https", "api.example.com", 443)
 
 _ALNUM = string.ascii_letters + string.digits
-_START = re.compile(r"(?:[A-Za-z]{2,10}[_.-])(?:[a-z]{2,8}\d{0,2}[_-]){0,2}")   # sk_test_, ghp_, sk-ant-api03-
+# the starts that say what kind of key it is. Only known ones: the start of another key may be a part of its secret
+_START = re.compile(r"[spr]k_(?:test|live)_|whsec_|gh[a-z]_|github_pat_|glpat-|sk-(?:[a-z]{3,7}\d{0,2}-){0,2}|xox[a-z]-|lin_(?:api|oauth)_|"
+                    r"npm_|pypi-|hf_|shp[a-z]{2}_|SG\.|AIza|phc_|re_")
 RANDOM_MIN = 20    # random characters a placeholder needs, so that nobody guesses it
-PUT_BACK_MIN = 8   # a shorter key is not put back in answers: it would change ordinary words
+PUT_BACK_MIN = 8   # a shorter key, or piece of one, is not put back in answers: it would change ordinary words
+MANY = 128         # connections each server here holds at once; the next one waits. One takes two files of this process
 HEAD_MAX = 64 * 1024
 BUFFER = 1 << 20
 IDLE = 1800.0      # seconds an exchange may be silent: a model may think for long before it answers
@@ -102,13 +108,41 @@ _keys: dict[Origin, list[tuple[str, Key]]] = {}   # what goes to each service: (
 _local: dict[Origin, "_Server"] = {}
 
 
-class _Server(socketserver.ThreadingTCPServer):
+def _more_files() -> None:
+    """Room for MANY connections on each server: macOS starts an app's programs with 256 files. Not more than 1024, as
+    `select` takes no file above that."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    want = 1024 if hard == resource.RLIM_INFINITY else min(hard, 1024)
+    if soft != resource.RLIM_INFINITY and soft < want:
+        with contextlib.suppress(OSError, ValueError):
+            resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+
+
+class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
     request_queue_size = 128   # one connection per request: a client may open many at once
-    origin: Origin
+
+    def __init__(self, *args):
+        _more_files()
+        self._free = threading.BoundedSemaphore(MANY)
+        super().__init__(*args)
+
+    def process_request(self, request, client_address):
+        self._free.acquire()
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._free.release()
 
     def handle_error(self, request, client_address):
         pass   # a tool that hung up; nothing about a request is printed
+
+
+class _Server(Server):
+    origin: Origin
 
 
 class _Local(socketserver.BaseRequestHandler):
@@ -192,6 +226,25 @@ def _basic(value: bytes) -> bytes | None:
         return None
 
 
+# what may stand around a placeholder: `P`, `Bearer P`, `Token token="P"`
+_ALONE = rb"(?:[A-Za-z][A-Za-z0-9_-]{0,19} +)?(?:[A-Za-z][A-Za-z0-9_-]{0,19}=)?(\"?)%s\1"
+
+
+def _put_in(value: bytes, mine: bytes, real: bytes) -> bytes | None:
+    """A header value with the key `real` in place of its placeholder `mine`; None when that is not in it. Refused when it is
+    not there as a key is, so that no tool can move the key to the part of the header a service repeats."""
+    plain = None if mine in value else _basic(value)
+    if mine not in (value if plain is None else plain):
+        return None
+    if plain is None:
+        if re.fullmatch(_ALONE % re.escape(mine), value):
+            return value.replace(mine, real)
+    elif plain.count(mine) == 1 and (plain.startswith(mine + b":") or plain.endswith(b":" + mine)):
+        return b"Basic " + base64.b64encode(plain.replace(mine, real))
+    raise Refused(400, "this request has more than the placeholder where the key goes. Send it alone, after one word such as "
+                       "Bearer, or as the user or the password of Basic")
+
+
 def request_head(head: bytes, to: Origin, hosts: set[str], keys: list[tuple[str, Key]]) -> tuple[bytes, list[Key], list]:
     """(the head the service gets, the keys put into it, [(what went out, what the tool sent)]) for a request's head."""
     lines = head.split(b"\r\n")
@@ -206,24 +259,23 @@ def request_head(head: bytes, to: Origin, hosts: set[str], keys: list[tuple[str,
         seen.setdefault(low, []).append(value)
         if low == b"host" or low in _DROPPED:
             continue
+        sent = value
         for header, key in keys:
             if header.encode() != low:
                 continue
-            mine = key.placeholder.encode()
-            plain = None if mine in value else _basic(value)
-            if plain is None and mine not in value or plain is not None and mine not in plain:
-                continue
             real = key.now().encode()
+            new = _put_in(value, key.placeholder.encode(), real)
+            if new is None:
+                continue
             if re.search(rb"[\x00-\x1f\x7f]", real):
                 raise Refused(502, "the key cannot be sent in a header")
-            sent = value
-            if plain is None:
-                value = value.replace(mine, real)
-            else:
-                value = b"Basic " + base64.b64encode(plain.replace(mine, real))
-                pairs.append((value[6:], sent.partition(b" ")[2].strip()))
+            if new.startswith(b"Basic "):   # in an answer it goes back to what the tool sent
+                pairs.append((new[6:], sent.partition(b" ")[2].strip()))
+            value = new
             used.append(key)
         out.append(name + b": " + value)
+    if used and any(len(seen.get(h.encode(), [])) > 1 for h, _ in keys):
+        raise Refused(400, "this request has the header of the key twice")
     if [h.decode("latin-1").lower() for h in seen.get(b"host", [])] not in [[h] for h in hosts]:
         raise Refused(421, "this request names another host than the one it was sent to")
     length, coding = seen.get(b"content-length", []), seen.get(b"transfer-encoding", [])
@@ -237,37 +289,47 @@ def request_head(head: bytes, to: Origin, hosts: set[str], keys: list[tuple[str,
 
 # ---------- the answer ----------
 
+_HTML = {b"&": b"&amp;", b"<": b"&lt;", b">": b"&gt;", b'"': b"&quot;", b"'": b"&#39;", b"/": b"&#x2F;", b"+": b"&#x2B;",
+         b"=": b"&#x3D;", b"`": b"&#x60;"}
+
+
 def _forms(real: bytes, shown: bytes) -> list[tuple[bytes, bytes]]:
     """(a way `real` may be written in an answer, what goes there instead, of the same length)."""
     def ways(v: bytes) -> list[bytes]:
-        q = urllib.parse.quote_from_bytes(v, safe="").encode()
-        return [v, v.replace(b"/", b"\\/"), q, re.sub(rb"%..", lambda m: m[0].lower(), q)]
+        q, path = (urllib.parse.quote_from_bytes(v, safe=x).encode() for x in ("", "/"))
+        low = lambda x: re.sub(rb"%..", lambda m: m[0].lower(), x)   # noqa: E731
+        js = re.sub(rb"[^\w.-]", lambda m: b"\\u%04X" % ord(m[0]), v)
+        out = [v, v.replace(b"/", b"\\/"), q, low(q), path, low(path), q.replace(b"%", b"%25"), js,
+               re.sub(rb"\\u....", lambda m: m[0].lower(), js), re.sub(rb"[&<>\"'/+=`]", lambda m: _HTML[m[0]], v)]
+        for before in range(3):   # in base64, after any other text: only the characters that hold nothing of that text
+            x = base64.b64encode(b"\0" * before + v).rstrip(b"=")
+            x = x[-(-8 * before // 6):(len(v) + before) * 8 // 6]
+            out += [x, x.translate(bytes.maketrans(b"+/", b"-_"))]
+        return out
     return [(a, b if len(a) == len(b) else b"*" * len(a)) for a, b in zip(ways(real), ways(shown))]
 
 
-def _words(value: str) -> list[str]:
-    """What may be the key in a value of several words (`ApiKey <key>`, `Custom id=..., key=<key>`)."""
-    first, *rest = [w for w in re.split(r"[\s,;]+", value) if w] or [""]
-    return [x.strip("\"'") for w in rest for x in (w, w.partition("=")[2])] + ([first] if rest and shaped(first) else [])
-
-
 def put_back(keys: list[tuple[str, Key]], pairs: list) -> list[tuple[bytes, bytes]]:
-    """What to replace in an answer of the service that has `keys`, the longest first."""
-    both = [*pairs, *((w.encode(), b"*" * len(w)) for _, k in keys for v in k.values for w in _words(v)),
-            *((v.encode(), k.placeholder.encode()) for _, k in keys for v in k.values)]
-    forms = {a: b for x, y in both if len(x) >= PUT_BACK_MIN for a, b in reversed(_forms(x, y))}
-    return sorted(forms.items(), key=lambda p: -len(p[0]))
+    """What to replace in an answer of the service that has `keys`."""
+    both = [*pairs, *((v.encode(), k.placeholder.encode()) for _, k in keys for v in k.values)]
+    return list({a: b for x, y in both if len(x) >= PUT_BACK_MIN for a, b in reversed(_forms(x, y))}.items())
+
+
+def _least(a: bytes) -> int:
+    """How long a piece of `a` must be to be replaced: all of it when it is one short word (`local-gateway`)."""
+    return PUT_BACK_MIN if b" " in a or sum(chr(c) in _ALNUM for c in a) >= RANDOM_MIN else len(a)
 
 
 class Answer:
-    """A service's answer on its way to the tool, fed as it comes: `swaps` are replaced in its head and its body, and
-    nothing of it waits longer than it takes to see that it is not the start of one of them."""
+    """A service's answer on its way to the tool, fed as it comes. Each piece of one of the `swaps` is replaced in its head
+    and its body, in place, as both have the same length: a service may show the start of a key, or cut it off. Nothing
+    waits longer than it takes to see that it is not such a piece."""
     def __init__(self, swaps: list[tuple[bytes, bytes]], moved: tuple[str, str] | None = None):
-        self.swaps, self.moved = dict(swaps), moved
-        self._any = re.compile(b"|".join(re.escape(a) for a, _ in swaps) or b"(?!)")   # the longest first
+        self.swaps, self.moved = [(a, b, _least(a)) for a, b in swaps], moved
+        self._longest = max((n for _, _, n in self.swaps), default=1)
         self.status = 0
-        self._in, self._held, self._state, self._left, self._events = b"", b"", "head", 0, False
-        self._longest = max((len(a) for a, _ in swaps), default=0)
+        # `_before`: the last bytes that have gone on, as they came; `_held`: those that wait
+        self._in, self._before, self._held, self._state, self._left, self._events = b"", b"", b"", "head", 0, False
 
     def feed(self, data: bytes) -> bytes:
         self._in += data
@@ -284,17 +346,25 @@ class Answer:
         return self._swap(b"", True) if self._state == "rest" else b""
 
     def _swap(self, data: bytes, last: bool = False) -> bytes:
-        data = self._held + data
-        # what may be the start of one is looked for before anything is replaced: a short one can be a part of a longer one
-        keep = 0 if last else next((n for n in range(min(self._longest - 1, len(data)), 0, -1)
-                                    if any(len(a) > n and a.startswith(data[-n:]) for a in self.swaps)), 0)
-        out, at, cut = b"", 0, len(data) - keep
-        for m in self._any.finditer(data):
-            if m.start() >= cut:
-                break
-            out, at = out + data[at:m.start()] + self.swaps[m[0]], m.end()
-        self._held = data[max(at, cut):]
-        return out + data[at:max(at, cut)]
+        data, gone = self._before + self._held + data, len(self._before)
+        out = bytearray(data)
+        for a, b, least in self.swaps:
+            for i in range(0, len(a) - 3, least - 3):   # each piece of `least` bytes has one of these 4 whole
+                part, at = a[i:i + 4], -1
+                while (at := data.find(part, at + 1)) >= 0:
+                    start, end = at, at + 4
+                    while start and start > at - i and data[start - 1] == a[start - 1 - at + i]:
+                        start -= 1
+                    while end < len(data) and end < at - i + len(a) and data[end] == a[end - at + i]:
+                        end += 1
+                    if end - start >= least:
+                        out[start:end] = b[start - at + i:end - at + i]
+        # a tail that may become such a piece waits; one that is long enough is replaced already
+        keep = 0 if last else next((n for n in range(min(self._longest - 1, len(data) - gone), 0, -1)
+                                    if any(n < least and data[-n:] in a for a, _, least in self.swaps)), 0)
+        cut = len(data) - keep
+        self._before, self._held = (b"", b"") if last else (data[max(0, cut - self._longest + 1):cut], data[cut:])
+        return bytes(out[gone:cut])
 
     def _line(self, end: bytes) -> bytes | None:
         line, found, rest = self._in.partition(end)
@@ -311,7 +381,8 @@ class Answer:
             return b""
         lines = self._swap(head, True).split(b"\r\n")
         m = re.match(rb"HTTP/1\.[01] (\d{3})", lines[0])
-        if not m or m[1] == b"101":
+        # a folded line or a line end of another kind: a tool could read a header there that is not seen here
+        if not m or m[1] == b"101" or any(x[:1] in (b" ", b"\t") or b"\r" in x or b"\n" in x for x in lines):
             raise Refused(502, "the service's answer cannot be read")
         status = int(m[1])
         if status < 200:   # 100 Continue: the real one follows
