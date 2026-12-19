@@ -19,7 +19,9 @@ The rules of every exchange:
 - The request names the right host, once, in plain header lines; else it is refused (421, 400): a front server shared by
   several services could pass the key to another one.
 - HTTP/1.1, one request per connection, so nothing after the first one needs reading.
-- The answer comes uncompressed and whole, and where it repeats the key, or 8 characters of it, the placeholder goes back in.
+- The answer comes uncompressed and whole, and where it repeats the key, the placeholder goes back in. An answer with only a part of
+  the key ends there, and the key is not used again: a service that repeats what a tool sends would else tell it, guess by guess,
+  which characters are right. For the same reason how long an answer waits here does not depend on the key.
 
 A key lives in this process's memory only, and a placeholder is worth nothing once the process ends.
 """
@@ -55,9 +57,14 @@ Origin = tuple[str, str, int]   # ("https", "api.example.com", 443)
 _ALNUM = string.ascii_letters + string.digits
 # the starts that say what kind of key it is. Only known ones: the start of another key may be a part of its secret
 _START = re.compile(r"[spr]k_(?:test|live)_|whsec_|gh[a-z]_|github_pat_|glpat-|sk-(?:[a-z]{3,7}\d{0,2}-){0,2}|xox[a-z]-|lin_(?:api|oauth)_|"
-                    r"npm_|pypi-|hf_|shp[a-z]{2}_|SG\.|AIza|phc_|re_")
+                    r"npm_|pypi-|hf_|shp[a-z]{2}_|SG\.|AIza|phc_|re_|"
+                    r"eyJ[\w-]+\.eyJ[\w-]+\.")   # a JWT: only its signature is secret, and other tokens of the service start the same
+_FIXED = "T3BlbkFJ"   # the same in the middle of every key of one service
 RANDOM_MIN = 20    # random characters a placeholder needs, so that nobody guesses it
-PUT_BACK_MIN = 8   # a shorter key, or piece of one, is not put back in answers: it would change ordinary words
+PUT_BACK_MIN = 8   # a shorter key, or word of one, is not put back in answers: it would change ordinary words
+# this many secret characters of a key in an answer are a part of it, not chance. Many services show the last 4: that leaves
+# 6 to guess at once, which no answer is long enough for
+PART_MIN = 10
 MANY = 128         # connections each server here holds at once; the next one waits. One takes two files of this process
 HEAD_MAX = 64 * 1024
 BUFFER = 1 << 20
@@ -75,7 +82,9 @@ def shaped(key: str) -> str | None:
         at = 0
     if sum(c in _ALNUM for c in key[at:]) < RANDOM_MIN:
         return None
-    return key[:at] + "".join(secrets.choice(_ALNUM) if c in _ALNUM else c for c in key[at:])
+    made = "".join(secrets.choice(_ALNUM) if c in _ALNUM else c for c in key[at:])
+    n = key.find(_FIXED, at) - at
+    return key[:at] + (made if n < 0 else made[:n] + _FIXED + made[n + len(_FIXED):])
 
 
 class Key:
@@ -196,6 +205,8 @@ def ports(hosts) -> list[int]:
 
 
 class Refused(Exception):
+    told = False   # whether a part of the answer is at the tool already
+
     def __init__(self, code: int, text: str):
         super().__init__(text)
         self.code = code
@@ -315,21 +326,36 @@ def put_back(keys: list[tuple[str, Key]], pairs: list) -> list[tuple[bytes, byte
     return list({a: b for x, y in both if len(x) >= PUT_BACK_MIN for a, b in reversed(_forms(x, y))}.items())
 
 
-def _least(a: bytes) -> int:
-    """How long a piece of `a` must be to be replaced: all of it when it is one short word (`local-gateway`)."""
-    return PUT_BACK_MIN if b" " in a or sum(chr(c) in _ALNUM for c in a) >= RANDOM_MIN else len(a)
+def _rule(a: bytes, b: bytes) -> tuple[int, bool]:
+    """(how many secret characters of `a` in an answer are a part of it, whether each whole word of it may go alone). A short
+    word (`local-gateway`) counts only whole."""
+    words = b" " in a or not b.strip(b"*")
+    return PUT_BACK_MIN if b" " in a else PART_MIN if sum(chr(c) in _ALNUM for c in a) >= RANDOM_MIN else len(a), words
+
+
+_over: set[bytes] = set()   # the keys an answer held a part of
+
+
+class Part(Refused):
+    def __init__(self):
+        super().__init__(502, "an answer of this service had a part of the key in it, so the key is not used again in this run")
+
+
+def _word(a: bytes, x: int, y: int) -> bool:
+    """Whether `a[x:y]` is made of whole words of `a`."""
+    return not any(0 < n < len(a) and chr(a[n - 1]) in _ALNUM and chr(a[n]) in _ALNUM for n in (x, y))
 
 
 class Answer:
-    """A service's answer on its way to the tool, fed as it comes. Each piece of one of the `swaps` is replaced in its head
-    and its body, in place, as both have the same length: a service may show the start of a key, or cut it off. Nothing
-    waits longer than it takes to see that it is not such a piece."""
-    def __init__(self, swaps: list[tuple[bytes, bytes]], moved: tuple[str, str] | None = None):
-        self.swaps, self.moved = [(a, b, _least(a)) for a, b in swaps], moved
-        self._longest = max((n for _, _, n in self.swaps), default=1)
+    """A service's answer on its way to the tool, fed as it comes. Where its head or its body has one of the `swaps`, the other
+    text goes there, in place, as both have the same length. With only a part of one it ends (`Part`), and so does every later
+    answer for the `real` keys. What waits is a tail of characters that a key may have, whether it is like this key or not."""
+    def __init__(self, swaps: list[tuple[bytes, bytes]], moved: tuple[str, str] | None = None, real: set[bytes] = frozenset()):
+        self.swaps, self.moved, self.real = [(a, b, *_rule(a, b)) for a, b in swaps], moved, real
+        self._longest = max((len(a) for a, _ in swaps), default=0)
+        self._kinds = {*_ALNUM.encode(), *(c for a, _ in swaps for c in a)}
         self.status = 0
-        # `_before`: the last bytes that have gone on, as they came; `_held`: those that wait
-        self._in, self._before, self._held, self._state, self._left, self._events = b"", b"", b"", "head", 0, False
+        self._in, self._held, self._state, self._left, self._events = b"", b"", "head", 0, False
 
     def feed(self, data: bytes) -> bytes:
         self._in += data
@@ -346,25 +372,38 @@ class Answer:
         return self._swap(b"", True) if self._state == "rest" else b""
 
     def _swap(self, data: bytes, last: bool = False) -> bytes:
-        data, gone = self._before + self._held + data, len(self._before)
-        out = bytearray(data)
-        for a, b, least in self.swaps:
+        if self.real & _over:
+            raise Part
+        data = self._held + data
+        out, whole, parts = bytearray(data), set(), set()
+        for a, b, least, words in self.swaps:
             for i in range(0, len(a) - 3, least - 3):   # each piece of `least` bytes has one of these 4 whole
                 part, at = a[i:i + 4], -1
                 while (at := data.find(part, at + 1)) >= 0:
-                    start, end = at, at + 4
-                    while start and start > at - i and data[start - 1] == a[start - 1 - at + i]:
+                    zero, start, end = at - i, at, at + 4   # `zero`: where all of `a` would start
+                    while start and start > zero and data[start - 1] == a[start - 1 - zero]:
                         start -= 1
-                    while end < len(data) and end < at - i + len(a) and data[end] == a[end - at + i]:
+                    while end < len(data) and end < zero + len(a) and data[end] == a[end - zero]:
                         end += 1
-                    if end - start >= least:
-                        out[start:end] = b[start - at + i:end - at + i]
-        # a tail that may become such a piece waits; one that is long enough is replaced already
-        keep = 0 if last else next((n for n in range(min(self._longest - 1, len(data) - gone), 0, -1)
-                                    if any(n < least and data[-n:] in a for a, _, least in self.swaps)), 0)
+                    x, y = start - zero, end - zero
+                    if y - x == len(a) or words and y - x >= least and _word(a, x, y):
+                        out[start:end] = b[x:y]
+                        whole.add((start, end))
+                    elif end == len(data) and not last:
+                        whole.add((start, end))   # more of it may come: it waits, as all of it is in the tail below
+                    elif sum(m != n for m, n in zip(a[x:y], b[x:y])) >= least:   # the rest of it is no secret
+                        parts.add((start, end))
+        if any(not any(s <= x and y <= e for s, e in whole) for x, y in parts):
+            _over.update(self.real)
+            raise Part
+        keep = 0
+        while not last and keep < min(self._longest, len(data)) and data[-1 - keep] in self._kinds:
+            keep += 1
         cut = len(data) - keep
-        self._before, self._held = (b"", b"") if last else (data[max(0, cut - self._longest + 1):cut], data[cut:])
-        return bytes(out[gone:cut])
+        for start, end in sorted(whole, reverse=True):   # never through one
+            cut = start if start < cut < end else cut
+        self._held = data[cut:]
+        return bytes(out[:cut])
 
     def _line(self, end: bytes) -> bytes | None:
         line, found, rest = self._in.partition(end)
@@ -700,18 +739,25 @@ def exchange(c: socket.socket, to: Origin, hosts: set[str], here: str = "") -> N
                 return
             with _lock:
                 keys = list(_keys.get(to, []))
+            real = {v.encode() for _, k in keys for v in k.values}
+            if real & _over:
+                raise Part
             head, used, pairs = request_head(got[0], to, hosts, keys)
             if here and not used:
                 raise Refused(401, "this address answers only to the program it was made for")
             up = connect(to)
             for k in used:
                 k.uses += 1
-            answer = Answer(put_back(keys, pairs), (f"{to[0]}://{_netloc(to)}", here) if here else None)
+            answer = Answer(put_back(keys, pairs), (f"{to[0]}://{_netloc(to)}", here) if here else None, real)
             _pipe(c, up, head + got[1], answer)
             if answer.status == 401:
                 for k in used:
                     k.refused()
         except Refused as e:
+            if isinstance(e, Part) and opening:
+                opening.tell({"event": "warning", "text": f"{_netloc(to)}: {e}"})
+            if e.told:
+                return
             say(c, e.code, str(e))
         except ValueError as e:   # a key helper that failed: it says why, and never with the key
             say(c, 502, str(e))
@@ -768,9 +814,9 @@ def _pipe(c: socket.socket, up: socket.socket, request: bytes, answer: Answer) -
                 continue
             try:
                 new = answer.feed(data) if data else answer.end()
-            except Refused:
+            except Refused as e:
                 if told:   # too late to say it in words: cut the answer off
-                    raise OSError("the answer cannot be passed on") from None
+                    e.told = True
                 raise
             told = told or bool(new)
             out[c] += new

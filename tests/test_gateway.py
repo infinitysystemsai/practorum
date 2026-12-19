@@ -2,6 +2,7 @@
 import base64
 import http.client
 import http.server
+import json
 import os
 import random
 import resource
@@ -396,19 +397,22 @@ class PiecesTest(unittest.TestCase):
         self.assertEqual(len(out), len(text))
         return out
 
-    def test_no_eight_characters_of_the_key_come_through_however_it_is_cut(self):
+    def test_all_of_the_key_is_replaced_and_an_answer_with_a_part_of_it_ends(self):
         rnd = random.Random(7)
-        for real in (KEY, "ab/cd+EF" * 5, "correct-horse-battery-staple-7"):
+        for real, start in ((KEY, 8), ("ab/cd+EF" * 5, 0)):
             key = Key(real)
-            key.placeholder = "".join("Q" if c.isalnum() else c for c in real)   # none of the key in it by chance
-            secret = {real[i:i + 8] for i in range(len(real) - 7)}
+            key.placeholder = real[:start] + "".join("Q" if c.isalnum() else c for c in real[start:])   # none of the key by chance
             for _ in range(600):
                 a, b = sorted(rnd.sample(range(len(real) + 1), 2))
-                text = "x" * rnd.randrange(40) + real[a:b] + rnd.choice(["", "...", " s", real[:9], real])
-                got = self.seen(key, text.encode(), rnd.sample(range(len(text) + 19), rnd.randrange(4))).decode()
-                self.assertEqual([w for w in secret if w in got], [], (text, got))
-                if b - a < 8 and text.endswith("x" * 3 + real[a:b]):
-                    self.assertEqual(got, text, "a short piece is an ordinary word")
+                text = "x" * rnd.randrange(40) + real[a:b] + rnd.choice(["", "...", " s", " " + real])
+                cuts = rnd.sample(range(len(text) + 19), rnd.randrange(4))
+                part = sum(c.isalnum() for c in real[max(a, start):b])
+                if b - a == len(real) or part < gateway.PART_MIN:
+                    got = self.seen(key, text.encode(), cuts).decode()
+                    self.assertEqual(got, text.replace(real, key.placeholder), "all of it, or a piece too short to tell")
+                else:
+                    with self.assertRaises(gateway.Part, msg=text):
+                        self.seen(key, text.encode(), cuts)
 
     def test_other_ways_to_write_it(self):
         real = "ab/cd+EF=g&" * 4
@@ -446,6 +450,73 @@ class WordsTest(unittest.TestCase):
                     for w in words:
                         self.assertNotIn(w.encode(), got, (text, at))
                     self.assertEqual(len(got.partition(b"\r\n\r\n")[2]), len(whole))
+
+
+class GuessTest(Case):
+    """A service that repeats what it is sent must not tell a tool whether a guess at the key is right."""
+    LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+    def setUp(self):
+        super().setUp()
+        over = mock.patch.object(gateway, "_over", set())
+        over.start()
+        self.addCleanup(over.stop)
+
+    def test_guesses_at_the_next_character_come_back_as_they_were(self):
+        secret = "4eC39HqLyjWDarjtT1zdp7dc"
+        for start in ("sk_test_", "github_pat_", "sk-ant-api03-", ""):
+            key = Key(start + secret)
+            url = gateway.local(self.serve_body().url, {"Authorization": key})
+            for known in range(gateway.PART_MIN - 1):
+                body = " ".join(start + secret[:known] + c for c in self.LETTERS)
+                status, text, _ = ask(url, "/", {"Authorization": f"Bearer {key.placeholder}"}, body.encode())
+                self.assertEqual((status, text), (200, body), (start, known))
+
+    def serve_body(self):
+        """A service that repeats the body."""
+        service = self.serve()
+        service.answer = lambda h, ok, body: (h.send_response(200), h.send_header("Content-Length", str(len(body))), h.end_headers(), h.wfile.write(body))
+        return service
+
+    def test_after_one_part_of_the_key_no_request_gets_an_answer(self):
+        key = Key(KEY)
+        service = self.serve_body()
+        url = gateway.local(service.url, {"Authorization": key})
+        other = gateway.local(self.serve_body().url, {"Authorization": key})   # the same key for another service
+        auth = {"Authorization": f"Bearer {key.placeholder}"}
+        self.assertEqual(ask(url, "/", auth, KEY.encode())[:2], (200, key.placeholder), "all of it is no guess")
+        waiting = Answer(gateway.put_back([("x", key)], []), real={KEY.encode()})   # an answer that has begun
+        waiting.feed(b"HTTP/1.1 200 OK\r\n\r\nhello ")
+        status, text, _ = ask(url, "/", auth, KEY[:20].encode() + b" " + KEY[:21].encode())
+        self.assertEqual(status, 502)
+        self.assertIn("not used again", text)
+        asked = len(service.asked)
+        for u in (url, other):
+            self.assertEqual(ask(u, "/", auth, b"hello")[0], 502)
+        self.assertEqual(len(service.asked), asked, "and the key does not go out")
+        with self.assertRaises(gateway.Part):
+            waiting.feed(b"more")
+
+    def test_what_waits_does_not_say_whether_a_guess_is_right(self):
+        key = Key(KEY)
+        swaps = gateway.put_back([("x", key)], [])
+        for right, wrong in (("sk_test_4eC39H", "sk_test_4eC39X"), ("4", "0"), ("jWDarjtT", "jWDarjtX")):
+            sizes = []
+            for guess in (right, wrong):
+                a = Answer(swaps)
+                a.feed(b"HTTP/1.1 200 OK\r\n\r\n")
+                sizes.append([len(a.feed(x)) for x in (b"a " + guess.encode(), b"b" * 300, b"\n")])
+            self.assertEqual(*sizes, right)
+
+    def test_tokens_of_one_service_that_start_the_same(self):
+        part = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()   # noqa: E731
+        public = part({"alg": "HS256", "typ": "JWT"}) + "." + part({"iss": "example", "role": "service"}) + "."
+        key = Key(public + "q1W2e3R4t5Y6u7I8o9P0a1S2d3F4g5H6")
+        self.assertTrue(key.placeholder.startswith(public))
+        other = public + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4"
+        url = gateway.local(self.serve_body().url, {"Authorization": key})
+        self.assertEqual(ask(url, "/", {"Authorization": f"Bearer {key.placeholder}"}, other.encode())[:2], (200, other), "another token is not this key")
+        self.assertIn("T3BlbkFJ", Key("sk-proj-" + "a1B2c3D4e5F6" * 2 + "T3BlbkFJ" + "g7H8i9J0k1L2" * 2).placeholder)
 
 
 @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
