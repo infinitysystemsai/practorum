@@ -3,6 +3,9 @@
 // MIT, Copyright (c) 2026 Freefall contributors; the licence text is in THIRD-PARTY-NOTICES.
 
 use std::ffi::c_void;
+use std::cell::Cell;
+use std::hash::{Hash, Hasher};
+use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -66,6 +69,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn CFGetTypeID(o: Obj) -> usize;
     fn CFEqual(a: Obj, b: Obj) -> u8;
+    fn CFHash(o: Obj) -> usize;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -91,9 +95,9 @@ unsafe extern "C" {
     fn CGWarpMouseCursorPosition(at: Pair) -> i32;
 }
 
-/// An object from a Create or Copy call: we own it.
-fn own(p: *mut AnyObject) -> Option<Retained<AnyObject>> {
-    // SAFETY: the callers pass only results of Create and Copy calls (+1), or null
+/// # Safety
+/// `p` is null or the result of a Create or Copy call, which we own from here on.
+unsafe fn own(p: *mut AnyObject) -> Option<Retained<AnyObject>> {
     unsafe { Retained::from_raw(p) }
 }
 
@@ -101,9 +105,19 @@ fn cast<T: DowncastTarget>(o: Retained<AnyObject>) -> Option<Retained<T>> {
     o.downcast::<T>().ok()
 }
 
+/// Not `to_string`, which ends the program on half a surrogate pair; another app may send one.
+pub fn string(s: &NSString) -> String {
+    let mut units = vec![0u16; s.length()];
+    if let Some(p) = NonNull::new(units.as_mut_ptr()).filter(|_| !units.is_empty()) {
+        // SAFETY: the buffer has room for the whole range
+        unsafe { s.getCharacters_range(p, NSRange::new(0, units.len())) };
+    }
+    String::from_utf16_lossy(&units)
+}
+
 /// A string another app sent.
 pub fn text_of(o: Retained<AnyObject>) -> Option<String> {
-    cast::<NSString>(o).map(|s| s.to_string())
+    cast::<NSString>(o).map(|s| string(&s))
 }
 
 pub fn num_of(o: Retained<AnyObject>) -> Option<f64> {
@@ -157,15 +171,57 @@ impl PartialEq for Ax {
     }
 }
 
+impl Eq for Ax {}
+
+impl Hash for Ax {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        unsafe { CFHash(&*self.0) }.hash(h);
+    }
+}
+
+// Answers that mean "there is no such attribute". Any other error means that something is there and was not read.
+const ABSENT: [i32; 3] = [-25205, -25208, -25212];
+
+/// A native text area answers "failure" for an identifier it does not have. These two only name a control that nothing
+/// else names, and a control without a name is never judged safe.
+fn absent(name: &str, code: i32) -> bool {
+    const FAILURE: i32 = -25200;
+    ABSENT.contains(&code) || (code == FAILURE && matches!(name, "AXIdentifier" | "AXPlaceholderValue"))
+}
+
+thread_local! {
+    static MISSED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// How many questions of this thread got no proper answer so far, of any process. The same number before and after a
+/// reading means that all of it was read; so no caller has to look at each single answer.
+pub fn missed() -> u32 {
+    MISSED.get()
+}
+
+fn miss_unless(fine: bool) {
+    if !fine {
+        MISSED.set(MISSED.get() + 1);
+    }
+}
+
+// In the answer to many questions, an error stands in the place of the value.
+fn error_of(o: &AnyObject) -> Option<i32> {
+    const ERROR: u32 = 5;
+    let mut code = 0i32;
+    let ok = unsafe { CFGetTypeID(o) == AXValueGetTypeID() && AXValueGetValue(o, ERROR, (&raw mut code).cast()) != 0 };
+    ok.then_some(code)
+}
+
 impl Ax {
     /// The timeout set on the system-wide element holds for every element this process talks to.
     pub fn limit_calls() {
-        if let Some(all) = own(unsafe { AXUIElementCreateSystemWide() }) {
+        if let Some(all) = unsafe { own(AXUIElementCreateSystemWide()) } {
             unsafe { AXUIElementSetMessagingTimeout(&*all, CALL) };
         }
     }
     pub fn app(pid: i32) -> Option<Ax> {
-        own(unsafe { AXUIElementCreateApplication(pid) }).map(Ax)
+        unsafe { own(AXUIElementCreateApplication(pid)) }.map(Ax)
     }
     pub fn pid(&self) -> i32 {
         let mut pid = 0;
@@ -192,15 +248,20 @@ impl Ax {
     pub fn get(&self, name: &str) -> Result<Retained<AnyObject>, i32> {
         let mut out = std::ptr::null_mut();
         let code = self.ask(|| unsafe { AXUIElementCopyAttributeValue(&*self.0, &*NSString::from_str(name), &mut out) });
-        own(out).filter(|_| code == 0).ok_or(code)
+        miss_unless(code == 0 || ABSENT.contains(&code));
+        unsafe { own(out) }.filter(|_| code == 0).ok_or(code)
     }
     /// Many attributes in one call, in the order of `names`; a missing one has another type and fails its cast.
+    /// Err(INVALID): the element is gone, which the caller must judge.
     pub fn many(&self, names: &[&str]) -> Result<Vec<Retained<AnyObject>>, i32> {
-        let names = NSArray::from_retained_slice(&names.iter().map(|n| NSString::from_str(n)).collect::<Vec<_>>());
+        let keys = NSArray::from_retained_slice(&names.iter().map(|n| NSString::from_str(n)).collect::<Vec<_>>());
         let mut out = std::ptr::null_mut();
-        let code = self.ask(|| unsafe { AXUIElementCopyMultipleAttributeValues(&*self.0, &*names, 0, &mut out) });
-        let all = own(out).filter(|_| code == 0).and_then(cast::<NSArray>).ok_or(code)?;
+        let code = self.ask(|| unsafe { AXUIElementCopyMultipleAttributeValues(&*self.0, &*keys, 0, &mut out) });
+        miss_unless(code == 0 || code == INVALID);
+        let all = unsafe { own(out) }.filter(|_| code == 0).and_then(cast::<NSArray>).ok_or(code)?;
         let all: Vec<_> = all.iter().collect();
+        all.iter().zip(names).for_each(|(o, n)| miss_unless(error_of(o).is_none_or(|c| absent(n, c))));
+        miss_unless(all.len() == names.len());
         if all.len() == names.len() { Ok(all) } else { Err(INVALID) }
     }
     pub fn text(&self, name: &str) -> Option<String> {
@@ -241,12 +302,13 @@ impl Ax {
     }
     pub fn set_range(&self, name: &str, start: usize, len: usize) -> i32 {
         let r = NSRange::new(start, len);
-        own(unsafe { AXValueCreate(RANGE, (&raw const r).cast()) }).map_or(INVALID, |v| self.set(name, &v))
+        unsafe { own(AXValueCreate(RANGE, (&raw const r).cast())) }.map_or(INVALID, |v| self.set(name, &v))
     }
     pub fn actions(&self) -> Vec<String> {
         let mut out = std::ptr::null_mut();
-        self.ask(|| unsafe { AXUIElementCopyActionNames(&*self.0, &mut out) });
-        own(out).and_then(cast::<NSArray>).map(|a| a.iter().filter_map(text_of).collect()).unwrap_or_default()
+        let code = self.ask(|| unsafe { AXUIElementCopyActionNames(&*self.0, &mut out) });
+        miss_unless(code != CANNOT_COMPLETE);
+        unsafe { own(out) }.and_then(cast::<NSArray>).map(|a| a.iter().filter_map(text_of).collect()).unwrap_or_default()
     }
     /// Not through `ask`: a press that opens a dialog runs into the timeout though the app is well.
     pub fn perform(&self, action: &str) -> i32 {
@@ -256,12 +318,15 @@ impl Ax {
     pub fn at(&self, x: f64, y: f64) -> Option<Ax> {
         let mut out = std::ptr::null_mut();
         let code = self.ask(|| unsafe { AXUIElementCopyElementAtPosition(&*self.0, x as f32, y as f32, &mut out) });
-        own(out).filter(|_| code == 0).and_then(el_of)
+        miss_unless(code == 0 || ABSENT.contains(&code));
+        unsafe { own(out) }.filter(|_| code == 0).and_then(el_of)
     }
 }
 
 /// A window as the window server knows it.
 pub struct CgWin {
+    /// "" without the Screen Recording permission.
+    pub title: String,
     pub wid: u32,
     pub pid: i32,
     pub layer: i64,
@@ -272,7 +337,7 @@ pub struct CgWin {
 /// The windows on the screen, front to back.
 pub fn windows() -> Vec<CgWin> {
     const ON_SCREEN_NO_DESKTOP: u32 = 1 | 16;
-    let Some(all) = own(unsafe { CGWindowListCopyWindowInfo(ON_SCREEN_NO_DESKTOP, 0) }).and_then(cast::<NSArray>) else { return vec![] };
+    let Some(all) = unsafe { own(CGWindowListCopyWindowInfo(ON_SCREEN_NO_DESKTOP, 0)) }.and_then(cast::<NSArray>) else { return vec![] };
     all.iter().filter_map(|w| {
         let w = cast::<NSDictionary>(w)?;
         let at = |d: &NSDictionary, k: &str| d.objectForKey(&NSString::from_str(k));
@@ -280,6 +345,7 @@ pub fn windows() -> Vec<CgWin> {
         let b = at(&w, "kCGWindowBounds").and_then(cast::<NSDictionary>)?;
         let side = |k: &str| at(&b, k).and_then(num_of);
         Some(CgWin {
+            title: at(&w, "kCGWindowName").and_then(text_of).unwrap_or_default(),
             wid: num("kCGWindowNumber")? as u32,
             pid: num("kCGWindowOwnerPID")? as i32,
             layer: num("kCGWindowLayer")? as i64,
@@ -297,7 +363,7 @@ pub fn displays() -> Vec<Frame> {
 
 /// Locked, or another user's session is in front. Not readable counts as locked.
 pub fn locked() -> bool {
-    let Some(d) = own(unsafe { CGSessionCopyCurrentDictionary() }).and_then(cast::<NSDictionary>) else { return true };
+    let Some(d) = unsafe { own(CGSessionCopyCurrentDictionary()) }.and_then(cast::<NSDictionary>) else { return true };
     let is = |k: &str| d.objectForKey(&NSString::from_str(k)).and_then(num_of).map(|n| n != 0.0);
     is("CGSSessionScreenIsLocked") == Some(true) || is("kCGSSessionOnConsoleKey") == Some(false)
 }
@@ -349,7 +415,7 @@ pub enum To {
 
 fn source() -> Option<Retained<AnyObject>> {
     const PRIVATE: i32 = -1;
-    let src = own(unsafe { CGEventSourceCreate(PRIVATE) })?;
+    let src = unsafe { own(CGEventSourceCreate(PRIVATE)) }?;
     // else the user's own input is held back for a moment after each event
     unsafe { CGEventSourceSetLocalEventsSuppressionInterval(&*src, 0.0) };
     Some(src)
@@ -367,7 +433,7 @@ pub fn key(to: To, code: u16, flags: u64, text: Option<&str>) {
     let Some(src) = source() else { return };
     let units: Option<Vec<u16>> = text.map(|t| t.encode_utf16().collect());
     for down in [true, false] {
-        let Some(e) = own(unsafe { CGEventCreateKeyboardEvent(&*src, code, down) }) else { return };
+        let Some(e) = (unsafe { own(CGEventCreateKeyboardEvent(&*src, code, down)) }) else { return };
         if let Some(u) = &units {
             unsafe { CGEventKeyboardSetUnicodeString(&*e, u.len(), u.as_ptr()) };
         }
@@ -382,7 +448,7 @@ pub fn key_code(c: &str) -> Option<u16> {
     let src = source()?;
     (0..51).find(|code| {
         let (mut out, mut n) = ([0u16; 4], 0);
-        if let Some(e) = own(unsafe { CGEventCreateKeyboardEvent(&*src, *code, true) }) {
+        if let Some(e) = unsafe { own(CGEventCreateKeyboardEvent(&*src, *code, true)) } {
             unsafe { CGEventKeyboardGetUnicodeString(&*e, 4, &mut n, out.as_mut_ptr()) };
         }
         String::from_utf16_lossy(&out[..n.min(4)]) == c
@@ -391,36 +457,44 @@ pub fn key_code(c: &str) -> Option<u16> {
 
 /// Where the user's pointer is.
 pub fn pointer() -> Option<(f64, f64)> {
-    own(unsafe { CGEventCreate(std::ptr::null()) }).map(|e| unsafe { CGEventGetLocation(&*e) }).map(|p| (p.x, p.y))
+    unsafe { own(CGEventCreate(std::ptr::null())) }.map(|e| unsafe { CGEventGetLocation(&*e) }).map(|p| (p.x, p.y))
 }
 
 /// How often the one function that moves the pointer ran.
 #[cfg(test)]
 pub static POINTER_USED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Do `act` with the real pointer at a point, then put the pointer back.
-fn with_pointer(x: f64, y: f64, act: impl FnOnce(&AnyObject, Pair)) {
+/// Do `act` with the real pointer at a point, then put the pointer back. `may` is asked before the pointer moves and
+/// again when it is there; false: it said no and nothing was done.
+fn with_pointer(x: f64, y: f64, may: impl Fn() -> bool, act: impl FnOnce(&AnyObject, Pair)) -> bool {
+    if !may() {
+        return false;
+    }
     #[cfg(test)]
     POINTER_USED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (Some(src), Some(old)) = (source(), pointer()) else { return };
+    let (Some(src), Some(old)) = (source(), pointer()) else { return false };
     const MOUSE_MOVED: u32 = 5;
     let at = Pair { x, y };
-    if let Some(e) = own(unsafe { CGEventCreateMouseEvent(&*src, MOUSE_MOVED, at, 0) }) {
+    if let Some(e) = unsafe { own(CGEventCreateMouseEvent(&*src, MOUSE_MOVED, at, 0)) } {
         send(&e, To::System);
     }
     std::thread::sleep(Duration::from_millis(30));
-    act(&src, at);
-    // the app must have taken the events before the pointer leaves
-    std::thread::sleep(Duration::from_millis(80));
+    let still = may();
+    if still {
+        act(&src, at);
+        // the app must have taken the events before the pointer leaves
+        std::thread::sleep(Duration::from_millis(80));
+    }
     unsafe { CGWarpMouseCursorPosition(Pair { x: old.0, y: old.1 }) };
+    still
 }
 
 /// A real click with the left button.
-pub fn click(x: f64, y: f64) {
+pub fn click(x: f64, y: f64, may: impl Fn() -> bool) -> bool {
     const CLICK_STATE: u32 = 1;
-    with_pointer(x, y, |src, at| {
+    with_pointer(x, y, may, |src, at| {
         for kind in [1, 2] {   // left button down, up
-            let Some(e) = own(unsafe { CGEventCreateMouseEvent(src, kind, at, 0) }) else { return };
+            let Some(e) = (unsafe { own(CGEventCreateMouseEvent(src, kind, at, 0)) }) else { return };
             unsafe {
                 CGEventSetIntegerValueField(&*e, CLICK_STATE, 1);
                 CGEventSetFlags(&*e, 0);
@@ -428,15 +502,15 @@ pub fn click(x: f64, y: f64) {
             send(&e, To::System);
             std::thread::sleep(Duration::from_millis(30));
         }
-    });
+    })
 }
 
 /// The real wheel at a point, in lines; up and left are positive.
-pub fn wheel(x: f64, y: f64, dy: i32, dx: i32) {
-    with_pointer(x, y, |src, _| {
+pub fn wheel(x: f64, y: f64, dy: i32, dx: i32, may: impl Fn() -> bool) -> bool {
+    with_pointer(x, y, may, |src, _| {
         const LINES: u32 = 1;
-        if let Some(e) = own(unsafe { CGEventCreateScrollWheelEvent2(src, LINES, 2, dy, dx, 0) }) {
+        if let Some(e) = unsafe { own(CGEventCreateScrollWheelEvent2(src, LINES, 2, dy, dx, 0)) } {
             send(&e, To::System);
         }
-    });
+    })
 }

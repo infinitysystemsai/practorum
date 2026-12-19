@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
 use regex::Regex;
 
-use super::driver::{parse_combo, private_use, Act, Combo, Control, Effect};
+use super::driver::{parse_combo, private_use, Act, Combo, Control, Effect, Target, NO_DIALOG_TEXT};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Risk {
@@ -262,7 +262,7 @@ fn enter(target: Option<&Control>, dialog_text: &str, app_id: &str) -> Risk {
 }
 
 // Return, as typed: Cocoa and the terminal also read these as a line break.
-fn line_break(c: char) -> bool {
+pub(super) fn line_break(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{3}' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
@@ -322,7 +322,8 @@ fn key(c: &Combo, target: Option<&Control>, dialog_text: &str, app_id: &str) -> 
     }
 }
 
-pub fn risk(act: &Act, target: Option<&Control>, dialog_text: &str, effect: Effect, app_id: &str) -> Risk {
+pub fn risk(act: &Act, t: &Target, effect: Effect, app_id: &str) -> Risk {
+    let (target, dialog_text) = (t.control.as_ref(), t.dialog.as_str());
     let by_act = match act {
         Act::Press(_) | Act::Click(..) => match target {
             Some(c) => control(c, dialog_text),
@@ -342,6 +343,15 @@ pub fn risk(act: &Act, target: Option<&Control>, dialog_text: &str, effect: Effe
         },
         _ => Risk::Plain,
     };
+    // an element with no name says nothing about what the click does; the control itself was judged above
+    let named = |c: &&Control| c.name.chars().any(char::is_alphanumeric);
+    let by_act = t.under.iter().filter(named).fold(by_act, |r, c| top(r, control(c, dialog_text)));
+    let returns = match act {
+        Act::Type(t) => t.chars().any(line_break),
+        Act::Key(k) => parse_combo(k).is_some_and(|c| c.key == "enter"),
+        _ => false,
+    };
+    let by_act = t.default.iter().filter(|_| returns).fold(by_act, |r, c| top(r, control(c, dialog_text)));
     let by_effect = match effect {
         Effect::None => Risk::Plain,
         Effect::Send => Risk::Risky("the agent says this sends something"),
@@ -350,6 +360,8 @@ pub fn risk(act: &Act, target: Option<&Control>, dialog_text: &str, effect: Effe
         Effect::Secret => Risk::Risky("the agent says this uses a secret"),
     };
     let r = top(by_act, by_effect);
+    // nobody knows what it asks, so also "Cancel" may be the wrong answer
+    let r = if dialog_text.contains(NO_DIALOG_TEXT) { top(r, Risk::Unsure("an open dialog shows no text")) } else { r };
     // the user may switch Unsure off for a session; in a risky dialog it must not be skipped
     match r {
         Risk::Unsure(_) => top(r, dialog_risky(dialog_text)),
@@ -360,11 +372,15 @@ pub fn risk(act: &Act, target: Option<&Control>, dialog_text: &str, effect: Effe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desk::driver::Dir;
+    use crate::desk::driver::{Dir, NO_DIALOG_TEXT};
 
     const MAIL: &str = "com.apple.mail";
     const NOTES: &str = "com.apple.notes";
     const DELETE_DIALOG: &str = "Delete Report 12? This cannot be undone.";
+
+    fn risk(act: &Act, control: Option<&Control>, dialog: &str, effect: Effect, app: &str) -> Risk {
+        super::risk(act, &Target { control: control.cloned(), dialog: dialog.into(), ..Default::default() }, effect, app)
+    }
 
     fn ctl(name: &str) -> Control {
         Control { id: "c1".into(), role: "AXButton".into(), name: name.into(), secure: false, can_press: true, frame: [0.0; 4] }
@@ -725,5 +741,50 @@ mod tests {
         for n in ["S\u{20dd}end", "send\u{20e3}", "Se\u{20e2}nd"] {
             assert!(is_risky(press(n, "", Effect::None)), "{n}");
         }
+    }
+
+    #[test]
+    fn return_is_also_a_press_on_the_default_button() {
+        let on = |act: Act, default: &str, dialog: &str, app: &str| {
+            super::risk(&act, &Target { control: Some(field(false)), default: Some(ctl(default)), dialog: dialog.into(), ..Default::default() }, Effect::None, app)
+        };
+        let enter = || Act::Key("enter".into());
+        for (name, app) in [("Send", "com.apple.TextEdit"), ("Delete", NOTES)] {
+            assert!(is_risky(on(enter(), name, "", app)), "{name}");
+            assert!(is_risky(on(Act::Key("shift+return".into()), name, "", app)), "{name}");
+            assert!(is_risky(on(Act::Type("a\nb".into()), name, "", app)), "{name} typed");
+            // nothing else presses it
+            assert_eq!(on(Act::Type("ab".into()), name, "", app), Risk::Plain);
+            assert_eq!(on(Act::Key("left".into()), name, "", app), Risk::Plain);
+        }
+        assert!(is_unsure(on(enter(), "", "", NOTES)), "a default button with no name");
+        assert_eq!(on(enter(), "OK", "", NOTES), Risk::Plain);
+        // the higher risk wins, whichever it is
+        assert!(is_risky(on(enter(), "OK", "", MAIL)));
+    }
+
+    #[test]
+    fn everything_under_a_point_is_judged() {
+        let click = |control: Option<&str>, under: &[&str], dialog: &str| {
+            let t = Target { control: control.map(ctl), under: under.iter().map(|n| ctl(n)).collect(), dialog: dialog.into(), ..Default::default() };
+            super::risk(&Act::Click(1.0, 1.0), &t, Effect::None, NOTES)
+        };
+        assert!(is_risky(click(Some("Row 3"), &["Delete"], "")));
+        assert!(is_risky(click(Some("Open"), &["", "icon", "Send it"], "")));
+        assert!(is_risky(click(None, &["Delete"], "")));
+        assert_eq!(click(Some("Open"), &["Report 12", ""], ""), Risk::Plain, "one with no name says nothing");
+        assert!(is_unsure(click(None, &["Report 12"], "")));
+        assert_eq!(click(Some("Cancel"), &["Cancel"], DELETE_DIALOG), Risk::Plain);
+    }
+
+    #[test]
+    fn nothing_is_plain_while_a_dialog_shows_no_text() {
+        for d in [NO_DIALOG_TEXT.to_string(), format!("{DELETE_DIALOG} {NO_DIALOG_TEXT}")] {
+            for n in ["OK", "Cancel", "Next"] {
+                assert_ne!(press(n, &d, Effect::None), Risk::Plain, "{n} {d}");
+            }
+            assert_ne!(key("a", Some(&field(false)), &d, NOTES), Risk::Plain);
+        }
+        assert!(is_unsure(press("OK", NO_DIALOG_TEXT, Effect::None)), "the marker itself is not a risky text");
     }
 }

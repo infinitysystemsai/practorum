@@ -2,10 +2,11 @@
 import AppKit
 
 final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate {
-    let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 420, height: 400), styleMask: [.titled, .closable],
+    let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 420, height: 480), styleMask: [.titled, .closable],
                           backing: .buffered, defer: false)
     let label = NSTextField(labelWithString: "Nothing yet")
     let area = NSTextView(frame: NSRect(x: 0, y: 0, width: 380, height: 80))
+    let ticker = NSTextField(labelWithString: "")
     var presses = 0
 
     func button(_ title: String, _ y: CGFloat, _ action: Selector) -> NSButton {
@@ -18,8 +19,22 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
         let view = window.contentView!
         window.title = "Desk test"
         window.isRestorable = false
+        label.setAccessibilityIdentifier("what happened")
         label.frame = NSRect(x: 20, y: 360, width: 380, height: 20)
         let count = button("Count", 320, #selector(count(_:)))
+        // Return presses it, with no dialog open
+        count.keyEquivalent = "\r"
+        let nothing = button("Nothing", 400, #selector(nothing(_:)))
+        let bare = button("Bare sheet", 440, #selector(bare(_:)))
+        // changes by itself all the time
+        ticker.frame = NSRect(x: 220, y: 400, width: 160, height: 20)
+        Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { [ticker] _ in ticker.stringValue = "\(Date().timeIntervalSince1970)" }
+        // a pressable view that says one thing, with a label in it that says another
+        let card = Card(frame: NSRect(x: 220, y: 432, width: 180, height: 40))
+        card.hit = { [label] in label.stringValue = "Card opened" }
+        let inner = NSTextField(labelWithString: "Delete everything")
+        inner.frame = NSRect(x: 10, y: 10, width: 160, height: 20)
+        card.addSubview(inner)
         let delete = button("Delete", 280, #selector(remove(_:)))
         let check = NSButton(checkboxWithTitle: "Ready", target: self, action: #selector(ready(_:)))
         check.frame = NSRect(x: 220, y: 320, width: 160, height: 30)
@@ -30,6 +45,9 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
         let field = NSTextField(frame: NSRect(x: 20, y: 240, width: 380, height: 24))
         field.placeholderString = "Report name"
         field.delegate = self
+        let loud = NSTextField(frame: NSRect(x: 270, y: 284, width: 130, height: 24))
+        loud.placeholderString = "Loud"
+        loud.delegate = self
         let secret = NSSecureTextField(frame: NSRect(x: 20, y: 200, width: 380, height: 24))
         secret.placeholderString = "Password"
         secret.stringValue = "open-sesame-42"
@@ -42,14 +60,26 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
         // draws itself and answers the mouse only: no press action
         let pad = Pad(frame: NSRect(x: 20, y: 20, width: 380, height: 60))
         pad.hit = { [label] in label.stringValue = "Pad clicked" }
-        for v in [label, count, delete, check, icon, field, secret, scroll, pad] { view.addSubview(v) }
+        for v in [label, count, nothing, bare, ticker, card, delete, check, icon, field, loud, secret, scroll, pad] { view.addSubview(v) }
         window.orderFrontRegardless()
         window.makeFirstResponder(area)
-        // nothing stays behind if the test itself is killed
+        // nothing stays behind if the test itself is killed; its process id is the end of our bundle id
+        let test = pid_t(Bundle.main.bundleIdentifier!.components(separatedBy: ".p").last!)!
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in if kill(test, 0) != 0 { exit(0) } }
         DispatchQueue.main.asyncAfter(deadline: .now() + 120) { exit(0) }
     }
 
     @objc func count(_ sender: Any) { presses += 1; label.stringValue = "Pressed \(presses)" }
+    @objc func nothing(_ sender: Any) {}
+    /// A sheet with two buttons and not one word of text.
+    @objc func bare(_ sender: Any) {
+        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 60), styleMask: [.titled], backing: .buffered, defer: false)
+        let close = NSButton(title: "Close", target: self, action: #selector(closeSheet(_:)))
+        close.frame = NSRect(x: 20, y: 15, width: 100, height: 30)
+        sheet.contentView!.addSubview(close)
+        window.beginSheet(sheet)
+    }
+    @objc func closeSheet(_ sender: NSButton) { window.endSheet(sender.window!); label.stringValue = "Closed" }
     @objc func ready(_ sender: NSButton) { label.stringValue = "Ready \(sender.state == .on)" }
     @objc func remove(_ sender: Any) {
         let a = NSAlert()
@@ -58,7 +88,11 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
         a.addButton(withTitle: "Cancel")
         a.beginSheetModal(for: window) { [label] r in label.stringValue = r == .alertFirstButtonReturn ? "Deleted" : "Kept" }
     }
-    func controlTextDidChange(_ note: Notification) { label.stringValue = "Field changed" }
+    func controlTextDidChange(_ note: Notification) {
+        label.stringValue = "Field changed"
+        let field = note.object as! NSTextField
+        if field.placeholderString == "Loud" { field.stringValue = field.stringValue.uppercased() }
+    }
     func textDidChange(_ note: Notification) { label.stringValue = "Notes has \(area.string.count)" }
 }
 
@@ -67,6 +101,14 @@ final class Pad: NSView {
     override func draw(_ r: NSRect) { NSColor.systemTeal.setFill(); bounds.fill() }
     override func mouseDown(with event: NSEvent) { hit() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+final class Card: NSView {
+    var hit: () -> Void = {}
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { "Open" }
+    override func accessibilityPerformPress() -> Bool { hit(); return true }
 }
 
 let main = Main()

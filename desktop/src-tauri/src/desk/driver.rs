@@ -16,6 +16,8 @@ pub struct Seen {
     pub jpeg: Vec<u8>,
     pub controls: Vec<Control>,
     pub covered: bool,
+    /// Not every control of the window is listed here: there are too many, or not all of it could be read.
+    pub left_out: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,19 +41,30 @@ pub enum Fail {
 pub struct Target {
     /// None: not known.
     pub control: Option<Control>,
-    /// The text of the sheet or dialog the control is in, or that is open in the window; "" when there is none.
+    /// A click on a point: everything between what is there and `control`, from the inside out.
+    pub under: Vec<Control>,
+    /// A key or typed text: the button Return presses in that window.
+    pub default: Option<Control>,
+    /// The text of the sheet or dialog the control is in, or that is open in the window; "" when there is none. An open
+    /// dialog that shows no text says NO_DIALOG_TEXT.
     pub dialog: String,
 }
+
+pub const NO_DIALOG_TEXT: &str = "(an open dialog that shows no text)";
 
 impl Target {
     /// Still the same target. A control may move; its id stands for one element of one process.
     pub fn holds(&self, now: &Target) -> bool {
+        let same = |a: &Option<Control>, b: &Option<Control>| match (a, b) {
+            (Some(a), Some(b)) => a.same(b),
+            (None, None) => true,
+            _ => false,
+        };
         self.dialog == now.dialog
-            && match (&self.control, &now.control) {
-                (Some(a), Some(b)) => a.same(b),
-                (None, None) => true,
-                _ => false,
-            }
+            && same(&self.control, &now.control)
+            && same(&self.default, &now.default)
+            && self.under.len() == now.under.len()
+            && self.under.iter().zip(&now.under).all(|(a, b)| a.same(b))
     }
 }
 
@@ -156,10 +169,10 @@ pub mod fake {
                 Act::Press(id) | Act::SetText(id, _) | Act::Scroll(Some(id), ..) => {
                     let seen = st.seen.get(&app.id.to_lowercase());
                     let c = seen.and_then(|s| s.controls.iter().find(|c| c.id == *id)).ok_or(Fail::LookAgain)?;
-                    Ok(Target { control: Some(c.clone()), dialog })
+                    Ok(Target { control: Some(c.clone()), dialog, ..Default::default() })
                 }
                 Act::Click(..) | Act::Type(_) | Act::Key(_) => Ok(st.target.clone()),
-                Act::Scroll(None, ..) | Act::Open => Ok(Target { control: None, dialog }),
+                Act::Scroll(None, ..) | Act::Open => Ok(Target { dialog, ..Default::default() }),
             }
         }
         fn act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail> {
@@ -311,7 +324,7 @@ mod tests {
         assert_eq!(d.act(&a, &Act::Type("x".into()), &none, true), Ok(Outcome::Done));
         assert_eq!(d.acts().len(), 2);
         assert!(d.see(&a).is_err());
-        d.set_seen(&a, Seen { jpeg: vec![1], controls: vec![], covered: false });
+        d.set_seen(&a, Seen { jpeg: vec![1], controls: vec![], covered: false, left_out: false });
         assert_eq!(d.see(&a).unwrap().jpeg, vec![1]);
         d.set_locked(true);
         assert!(d.locked());
@@ -325,7 +338,7 @@ mod tests {
 
     #[test]
     fn a_target_holds_only_while_it_is_the_same_control_and_dialog() {
-        let t = |c: Option<Control>, d: &str| Target { control: c, dialog: d.into() };
+        let t = |c: Option<Control>, d: &str| Target { control: c, dialog: d.into(), ..Default::default() };
         let then = t(Some(send()), "Sure?");
         assert!(then.holds(&then.clone()));
         assert!(then.holds(&t(Some(Control { frame: [9.0; 4], ..send() }), "Sure?")), "a moved control is the same one");
@@ -345,15 +358,27 @@ mod tests {
     }
 
     #[test]
+    fn a_target_holds_only_with_the_same_default_button_and_the_same_things_under_the_point() {
+        let t = |default: Option<Control>, under: Vec<Control>| Target { default, under, ..Default::default() };
+        let other = Control { name: "Cancel".into(), id: "1-9".into(), ..send() };
+        let then = t(Some(send()), vec![send(), other.clone()]);
+        assert!(then.holds(&then.clone()));
+        for now in [t(None, then.under.clone()), t(Some(other.clone()), then.under.clone()), t(Some(send()), vec![]),
+                    t(Some(send()), vec![send()]), t(Some(send()), vec![other, send()])] {
+            assert!(!then.holds(&now) && !now.holds(&then), "{now:?}");
+        }
+    }
+
+    #[test]
     fn the_fake_acts_only_on_the_target_it_gave() {
         let a = AppId { name: "Notes".into(), id: "com.apple.Notes".into(), pid: 1, started: 2 };
         let d = FakeDriver::default().with_app(a.clone());
         let press = Act::Press("1-2".into());
         assert_eq!(d.target(&a, &press), Err(Fail::LookAgain), "nothing seen yet");
-        d.set_seen(&a, Seen { jpeg: vec![], controls: vec![send()], covered: false });
+        d.set_seen(&a, Seen { jpeg: vec![], controls: vec![send()], covered: false, left_out: false });
         let t = d.target(&a, &press).unwrap();
         assert_eq!(t.control, Some(send()));
-        d.set_target(Target { control: None, dialog: "Delete it?".into() });
+        d.set_target(Target { dialog: "Delete it?".into(), ..Default::default() });
         assert_eq!(d.act(&a, &press, &t, false), Err(Fail::LookAgain), "a dialog opened in between");
         assert!(d.acts().is_empty());
         let t = d.target(&a, &press).unwrap();

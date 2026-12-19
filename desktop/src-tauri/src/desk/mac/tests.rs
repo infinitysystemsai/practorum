@@ -1,7 +1,11 @@
 use std::time::{Duration, Instant};
 
+use super::super::driver::{Effect, NO_DIALOG_TEXT};
+use super::super::risk::{risk, Risk};
+use super::read::{covered, name_of, words};
 use super::*;
 
+const NEVER: AtomicBool = AtomicBool::new(false);
 const SCREEN: [Frame; 1] = [[0.0, 0.0, 1000.0, 800.0]];
 
 #[test]
@@ -80,16 +84,52 @@ fn done_needs_a_change_that_was_read() {
 }
 
 #[test]
-fn a_tree_cut_short_is_compared_only_as_far_as_both_go() {
-    let v = |t: &str| t.chars().map(String::from).collect::<Vec<_>>();
-    let d = |a: &str, ap, b: &str, bp| differs((&v(a), ap), (&v(b), bp));
-    assert_eq!(d("abc", false, "abc", false), Some(false));
-    assert_eq!(d("abc", false, "abd", false), Some(true));
-    assert_eq!(d("abc", false, "abcd", false), Some(true));
-    assert_eq!(d("abc", true, "abcd", false), None, "the rest was not read");
-    assert_eq!(d("abc", false, "ab", true), None);
-    assert_eq!(d("abc", true, "axc", true), Some(true));
-    assert_eq!(d("", true, "", true), None);
+fn only_a_line_that_stood_still_before_the_act_is_evidence() {
+    let m = |v: &[(i32, &str)]| v.iter().map(|(k, t)| (*k, t.to_string())).collect::<HashMap<i32, String>>();
+    let evidence = |then: &HashMap<i32, String>, before: &_, after: &_| evidence(std::slice::from_ref(then), before, after);
+    let still = m(&[(1, "label"), (2, "10:01")]);
+    assert_eq!(evidence(&still, &still, &still), Some(false));
+    assert_eq!(evidence(&still, &still, &m(&[(1, "pressed"), (2, "10:01")])), Some(true));
+    assert_eq!(evidence(&still, &still, &m(&[(1, "label"), (2, "10:01"), (3, "new")])), Some(true));
+    assert_eq!(evidence(&still, &still, &m(&[(1, "label")])), Some(true), "gone");
+    // a clock that ticks between the readings before the act says nothing after it
+    let ticked = m(&[(1, "label"), (2, "10:02")]);
+    assert_eq!(evidence(&still, &ticked, &m(&[(1, "label"), (2, "10:03")])), None);
+    assert_eq!(evidence(&still, &ticked, &ticked), Some(false));
+    assert_eq!(evidence(&still, &ticked, &m(&[(1, "pressed"), (2, "10:03")])), Some(true));
+    assert_eq!(evidence(&m(&[(1, "label")]), &still, &m(&[(1, "label")])), None, "it came and went");
+    // it stood still since the target was asked for, but not since the look
+    assert_eq!(super::evidence(&[still, ticked.clone()], &ticked, &m(&[(1, "label"), (2, "10:03")])), None);
+    assert_eq!(super::evidence(&[], &ticked, &m(&[(1, "pressed"), (2, "10:02")])), Some(true));
+}
+
+#[test]
+fn set_text_is_done_only_with_the_text_that_was_asked_for() {
+    assert_eq!(set_changed("old", "new", "new"), Some(true));
+    assert_eq!(set_changed("old", "a\nb\nc", "a\r\nb\rc"), Some(true), "line ends differ between systems");
+    assert_eq!(set_changed("old", "old", "new"), Some(false));
+    assert_eq!(set_changed("new", "new", "new"), Some(false), "it was there before");
+    assert_eq!(set_changed("old", "NEW", "new"), None, "the app made something else of it");
+    assert_eq!(set_changed("old", "", "new"), None);
+}
+
+#[test]
+fn half_a_character_from_an_app_does_not_end_the_program() {
+    let units = [0x53u16, 0xd83d];
+    let s = unsafe { NSString::initWithCharacters_length(<NSString as objc2::AnyThread>::alloc(), std::ptr::NonNull::new(units.as_ptr().cast_mut()).unwrap(), 2) };
+    assert_eq!(ax::string(&s), "S\u{fffd}");
+    assert_eq!(ax::text_of(s.into()), Some("S\u{fffd}".into()));
+}
+
+#[test]
+fn stop_ends_a_program_that_runs() {
+    let ended = AtomicBool::new(false);
+    std::thread::scope(|x| {
+        let t = Instant::now();
+        x.spawn(|| { sleep(Duration::from_millis(100)); ended.store(true, Relaxed) });
+        assert!(run("/bin/sleep", &["30"], PROGRAM, &ended).is_err());
+        assert!(t.elapsed() < Duration::from_secs(1));
+    });
 }
 
 #[test]
@@ -121,11 +161,11 @@ fn a_shortcut_letter_has_its_place_on_a_us_keyboard() {
 #[test]
 fn a_program_that_hangs_is_killed() {
     let t = Instant::now();
-    assert!(run("/bin/sleep", &["30"], Duration::from_millis(200)).is_err());
+    assert!(run("/bin/sleep", &["30"], Duration::from_millis(200), &NEVER).is_err());
     assert!(t.elapsed() < Duration::from_secs(3));
-    assert!(run("/usr/bin/true", &[], Duration::from_secs(5)).is_ok());
-    assert!(run("/usr/bin/false", &[], Duration::from_secs(5)).is_err());
-    assert!(run("/no/such/program", &[], Duration::from_secs(5)).is_err());
+    assert!(run("/usr/bin/true", &[], Duration::from_secs(5), &NEVER).is_ok());
+    assert!(run("/usr/bin/false", &[], Duration::from_secs(5), &NEVER).is_err());
+    assert!(run("/no/such/program", &[], Duration::from_secs(5), &NEVER).is_err());
 }
 
 // ---------- live: PRACTORUM_LIVE_MAC=1, or =front for the real pointer too ----------
@@ -165,7 +205,7 @@ impl TestApp {
     /// One more copy, behind the app in front.
     fn launch(&self) -> AppId {
         let old: Vec<i32> = copies(&self.id).iter().map(|a| a.pid).collect();
-        run("/usr/bin/open", &["-g", "-n", self.bundle().to_str().unwrap()], PROGRAM).unwrap();
+        run("/usr/bin/open", &["-g", "-n", self.bundle().to_str().unwrap()], PROGRAM, &NEVER).unwrap();
         let fresh = || copies(&self.id).into_iter().find(|a| !old.contains(&a.pid));
         assert!(wait(PROGRAM, || fresh().is_some()));
         let app = fresh().unwrap();
@@ -184,7 +224,7 @@ impl Drop for TestApp {
     fn drop(&mut self) {
         self.quit();
         let lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
-        let _ = run(lsregister, &["-u", self.bundle().to_str().unwrap()], PROGRAM);
+        let _ = run(lsregister, &["-u", self.bundle().to_str().unwrap()], PROGRAM, &NEVER);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -211,7 +251,7 @@ fn go(d: &MacDriver, app: &AppId, act: &Act) -> Result<Outcome, Fail> {
 /// The label, read the plain way: it shows what happened.
 fn label(app: &AppId) -> String {
     let w = Ax::app(app.pid).unwrap().els("AXWindows").remove(0);
-    w.els("AXChildren").iter().find(|e| e.text("AXRole").as_deref() == Some("AXStaticText")).and_then(|e| e.text("AXValue")).unwrap()
+    w.els("AXChildren").iter().find(|e| e.text("AXIdentifier").as_deref() == Some("what happened")).and_then(|e| e.text("AXValue")).unwrap()
 }
 
 #[test]
@@ -326,8 +366,56 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     assert_eq!(d.target(&app, &press_of(&s, "Count")).unwrap().dialog, target.dialog, "open in the window");
     assert_eq!(d.target(&app, &middle(sheet)).unwrap(), target, "the same control by its place");
     let enter = d.target(&app, &Act::Key("enter".into())).unwrap();
-    assert!(enter.dialog.ends_with("undone. Delete"), "what Return would press: {enter:?}");
+    assert_eq!(enter.dialog, target.dialog, "the button is no part of what the dialog says");
+    assert_eq!(enter.default.as_ref().unwrap().name, "Delete", "what Return would press");
+    assert!(matches!(risk(&Act::Key("enter".into()), &enter, Effect::None, "com.apple.TextEdit"), Risk::Risky(_)), "{enter:?}");
     done(Act::Press(pick(&s, "Cancel").id.clone()), "Kept");
+
+    // with no dialog open Return has a button too
+    let s = d.see(&app).unwrap();
+    let enter = d.target(&app, &Act::Key("enter".into())).unwrap();
+    assert_eq!((enter.dialog.as_str(), enter.default.as_ref().unwrap().name.as_str()), ("", "Count"));
+    assert_eq!(d.target(&app, &press_of(&s, "Count")).unwrap().default, None, "a press does not press Return");
+
+    // a sheet with no text is still an open dialog
+    done(press_of(&s, "Bare sheet"), "a sheet");
+    let close = d.see(&app).unwrap();
+    let t1 = d.target(&app, &press_of(&close, "Close")).unwrap();
+    assert_eq!(t1.dialog, NO_DIALOG_TEXT);
+    assert!(matches!(risk(&press_of(&close, "Close"), &t1, Effect::None, &app.id), Risk::Unsure(_)));
+    done(press_of(&close, "Close"), "Closed");
+
+    // a point on a label inside something pressable: both are judged
+    let s = d.see(&app).unwrap();
+    let card = middle(pick(&s, "Open"));
+    let t1 = d.target(&app, &card).unwrap();
+    println!("{t1:?}");
+    assert_eq!(t1.control.as_ref().unwrap().name, "Open");
+    assert_eq!(t1.under.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Delete everything"]);
+    assert!(matches!(risk(&card, &t1, Effect::None, &app.id), Risk::Risky(_)));
+    done(card, "Card opened");
+
+    let s = d.see(&app).unwrap();
+    // a label that changes all the time is no proof, and a field that keeps something else is not done
+    assert_eq!(go(&d, &app, &press_of(&s, "Nothing")), Ok(Outcome::NotKnown));
+    assert_eq!(go(&d, &app, &Act::SetText(pick(&s, "Loud").id.clone(), "quiet".into())), Ok(Outcome::NotKnown));
+    assert_eq!(Ax::app(app.pid).unwrap().el("AXFocusedUIElement").unwrap().text("AXValue").as_deref(), Some("QUIET"));
+
+    // a refused act changes nothing, the focus neither
+    let focus = || Ax::app(app.pid).unwrap().el("AXFocusedUIElement");
+    let (was, set) = (focus(), Act::SetText(pick(&s, "Report name").id.clone(), "x".into()));
+    let mut other = d.target(&app, &set).unwrap();
+    other.dialog = "a dialog that has closed".into();
+    assert_eq!(d.act(&app, &set, &other, false), Err(Fail::LookAgain));
+    assert!(mouse(Act::Press(pick(&s, "Notes").id.clone()), false));
+    assert!(was.is_some() && focus() == was);
+
+    // not all of the window was read: that is said, and nothing may be done on it
+    let short = MacDriver { max_nodes: 8, ..MacDriver::new() };
+    let part = short.see(&app).unwrap();
+    assert!(part.left_out && !s.left_out);
+    assert!(matches!(short.target(&app, &Act::Key("enter".into())), Err(Fail::Other(_))));
+    assert!(matches!(short.target(&app, &press_of(&part, "Count")), Err(Fail::Other(_))));
 
     // a second copy covers the first; the first hangs; the second still answers
     let other = t.launch();
@@ -367,6 +455,13 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     assert!(app.pid > 0 && app.started > 0);
     assert_eq!(d.target(&app, &press_of(&s, "Count")), Err(Fail::LookAgain), "an id of the old process");
     assert!(d.see(&app).is_ok());
+
+    // an act after Stop does not start a new session
+    let press = Act::Key("left".into());
+    let old = d.target(&app, &press).unwrap();
+    d.release(&app);
+    assert_eq!(d.act(&app, &press, &old, false), Err(Fail::Other("stopped".into())));
+    assert!(d.notes().is_empty(), "nothing is remembered of a session that ended or a process that is gone");
 
     // Stop while it types
     d.see(&app).unwrap();
