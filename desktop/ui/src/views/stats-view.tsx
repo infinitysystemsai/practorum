@@ -234,7 +234,7 @@ export function StatsView({ onOpenRun }: { onOpenRun: (space: string) => void })
           <Tile id="stat-chats" label="Chats" value={String(s.chats)} note={tn(s.turns, "{n} turn", "{n} turns")} />
           <Tile id="stat-time" label="Active time" value={duration(s.activeMs)} />
           <Tile id="stat-tokens" label="Tokens" value={tokens(s.tokens)} />
-          <Tile id="stat-cost" label="Cost" value={money(s.costUsd)} note={t("API price the CLIs report")} />
+          <Tile id="stat-cost" label="Cost" value={money(s.costUsd)} note={t("At API prices, Codex estimated")} />
         </div>
         {(s.perPr || s.perFeature) && <div className="grid grid-cols-2 gap-3">
           <Tile id="stat-per-pr" label="Cost per merged pull request" value={money(s.perPr?.costUsd ?? null)}

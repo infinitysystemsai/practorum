@@ -659,7 +659,7 @@ def _readiness_flag(p: argparse.ArgumentParser) -> None:
 
 def _limit_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--budget-usd", type=float, default=0.0,
-                   help="stop when the run's agent calls cost more than this many USD (0: no cap; Codex reports no cost)")
+                   help="stop when the run's agent calls cost more than this many USD (0: no cap; Codex costs are estimated at API prices)")
     p.add_argument("--idle-minutes", type=float, default=10.0,
                    help="stop a build that streams no output for this many minutes; it counts as a failed attempt (0: never)")
 
