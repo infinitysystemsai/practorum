@@ -171,6 +171,22 @@ class FailsBeforeTest(Case):
         self.assertFalse(ok)
         self.assertIn("could not run it on the old code", detail)
 
+    def test_a_repo_the_setup_made_in_the_working_folder_runs_nothing(self):
+        from practorum.worker import worktree_file
+        (self.build / "app").mkdir()
+        for folder in (self.build, self.build / "app"):
+            (folder / "t.py").write_text("raise SystemExit(1)\n")
+        marker, objects = self.tmp / "ran-outside", self.repo.resolve() / ".git" / "objects"
+        # a repo of its own that knows the build's commit and names a program git runs on checkout
+        evil = (f"git init -q app && echo '{objects}' > app/.git/objects/info/alternates && "
+                f"git -C app config filter.x.smudge 'touch {marker}; cat' && echo '* filter=x' > app/.gitattributes")
+        worktree_file(self.repo).parent.mkdir(parents=True, exist_ok=True)
+        worktree_file(self.repo).write_text(json.dumps({"setup": evil}))
+        with gitutil.own_config():   # as in a run's own process
+            ok, detail = self.check(("t.py",), f"{PY} t.py", at=lambda wt: Path(wt) / "app")
+        self.assertFalse(marker.exists(), "git ran a program the setup named")
+        self.assertTrue(ok, detail)
+
     def test_it_runs_in_the_sandbox_of_the_old_checkout(self):
         with mock.patch.object(validator.sandboxing, "wrap", wraps=validator.sandboxing.wrap) as wrap:
             self.assertTrue(self.check()[0])

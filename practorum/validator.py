@@ -89,17 +89,18 @@ def _check_tests_pass(checkout: Path, c: Check, sandbox: bool = False, env: dict
     return (True, "ok") if code == 0 else (False, _why(code, out, err))
 
 
-def _copy_tests(commit: str, files: list[str], old: Path) -> str:
-    """Put the build's test files into the old code's folder `old`, from the build's commit: what will be merged, which
-    no process the build left running can swap for a link. Git replaces a link on the way, it never writes through one.
-    Returns why not ("" when done)."""
+def _copy_tests(repo: Path, commit: str, files: list[str], worktree: Path, git_dir: Path) -> str:
+    """Put the build's test `files` (paths from the repo's root) into the old code's checkout, from the build's commit:
+    what will be merged, which no process the build left running can swap for a link. Git replaces a link on the way, it
+    never writes through one. `git_dir` is the checkout's own, read before its setup ran: git never looks for a `.git`
+    there, where the setup could have put one that names programs. Returns why not ("" when done)."""
     from . import gitutil
-    files = [str(Path(f)) for f in files]
     for f in files:
-        r = gitutil.run(old, "--literal-pathspecs", "ls-tree", "-z", commit, "--", f)
+        r = gitutil.run(repo, "--literal-pathspecs", "ls-tree", "--full-tree", "-z", commit, "--", f)
         if r.returncode != 0 or not r.stdout.startswith("100"):   # 100644 or 100755: a file, not a folder or a link
             return f"fails_before: the build committed no plain file {f}"
-    r = gitutil.run(old, "--literal-pathspecs", *gitutil.NO_HOOKS, "checkout", commit, "--", *files)
+    r = gitutil.run(repo, f"--git-dir={git_dir}", f"--work-tree={worktree.resolve()}", "--literal-pathspecs", *gitutil.NO_HOOKS,
+                    "checkout", commit, "--", *files)
     if r.returncode != 0:
         raise gitutil.GitError(r.stderr.strip())
     return ""
@@ -127,9 +128,10 @@ def fails_before(repo: Path, base: str, commit: str, c: Check, *, worktree: Path
         with lock:
             gitutil.discard_work(repo, worktree, branch)   # leftovers of a killed run under the same name
             gitutil.worktree_add(repo, worktree, branch, base)
+        git_dir = Path(gitutil._git(worktree, "rev-parse", "--absolute-git-dir"))
         setup_worktree(repo, worktree, record, sandbox=sandbox, profile=profile)
         old = at(worktree)
-        why = _copy_tests(commit, files, old)
+        why = _copy_tests(repo, commit, [str(old.relative_to(worktree) / f) for f in files], worktree, git_dir)
         if why:
             return False, why
         with services.running(repo, worktree, evidence / "before", record, sandbox) as env:
