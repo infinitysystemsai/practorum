@@ -157,6 +157,28 @@ class RealSandboxTest(unittest.TestCase):
             (state / "permissions.json").write_text('{"deny_secret_reads": false}')
             self.assertEqual(self.sh(f"cat '{home}/.ssh/id_ed25519'").stdout, "key\n", "the switch turns it off")
 
+    def test_a_sandboxed_command_cannot_read_the_merge_key(self):
+        with mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(self.outside / "state")}):
+            d = sandbox.merge_key_dir()
+            d.mkdir(parents=True)
+            (d / "key").write_text("private")
+            for signin in (False, True):   # nor the agent CLI
+                r = subprocess.run(sandbox.wrap(["/bin/cat", str(d / "key")], [self.tree], signin=signin), capture_output=True, text=True)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertNotIn("private", r.stdout)
+
+    def test_a_sandboxed_command_cannot_replace_the_merge_key(self):
+        state = Path(tempfile.mkdtemp())   # a state folder in a temp folder, which a sandbox may write
+        self.addCleanup(shutil.rmtree, state, True)
+        with mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(state)}):
+            d = sandbox.merge_key_dir()
+            d.mkdir(parents=True)
+            self.sh(f"echo mine > '{d}/key'")
+            self.assertFalse((d / "key").exists())
+            (d / "key").write_text("private")
+            moved = self.sh(f"mv '{state}' '{state}-x'; cat '{state}-x/merge-key/key' '{d}/key'")
+            self.assertNotIn("private", moved.stdout, "nor move a folder above it, out from under the rule")
+
     def test_apps_cannot_be_started_through_launchservices(self):
         r = self.sh("/usr/bin/open -g -j -a TextEdit")   # refused before it starts anything
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -771,6 +793,16 @@ class UserPathsTest(unittest.TestCase):
 
 
 class LinuxBwrapTest(unittest.TestCase):
+    def test_the_merge_key_is_hidden_also_before_there_is_one(self):
+        state = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, state, True)
+        with mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(state)}), mock.patch.object(sandbox, "kind", return_value="bwrap"):
+            for signin in (False, True):
+                argv = sandbox.wrap(["make"], ["/w"], signin=signin)
+                d = os.path.realpath(sandbox.merge_key_dir())
+                self.assertEqual(argv[argv.index(d) - 1], "--tmpfs")
+            self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o700)
+
     def test_the_debs_own_bwrap_is_used_when_installed(self):
         with mock.patch.object(sandbox.os, "access", return_value=True):
             self.assertEqual(sandbox.bwrap(), "/usr/lib/practorum/bwrap")

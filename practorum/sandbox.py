@@ -16,7 +16,7 @@ What may be written besides the roots a caller gives (see docs/safety.md, Sandbo
                 reads any item that tool saved; nor may the agent CLI when the user saved a long-lived sign-in token,
                 which it then gets in its environment.
 A QA pass's recording and its browser's socket (`qa_root()`) are closed to every command but that pass's own, even
-where the state folder is under a temp folder.
+where the state folder is under a temp folder. So is the key that signs merge records (`merge_key_dir()`), to all.
 ~/.claude and ~/.claude.json are left out on purpose: the CLI runs without saving to them, and the settings
 and hooks there run unsandboxed later.
 """
@@ -367,6 +367,12 @@ def qa_root() -> Path:
     return state_dir() / "qa-rec"
 
 
+def merge_key_dir() -> Path:
+    """Where the key that signs merge records is kept (evidence.py): no sandboxed command may read or write there."""
+    from .worker import state_dir
+    return state_dir() / "merge-key"
+
+
 def _quote(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -436,8 +442,9 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     protect += [h for f in net["writable"] for h in _outside_hooks(f) + _bare_inside(f) if not any(_within(h, o) for o in own)]
     # shortcut: bwrap gets no such rule (a read-only bind of a folder on the way would make all of it read-only)
     roots = list(dict.fromkeys(folders))
-    fixed = [d for h in protect for d in _on_the_way(h, roots, prefixes)]
-    hide = _hidden(Path.home()) + net["hidden"]
+    merge_key = os.path.realpath(merge_key_dir())
+    fixed = [d for h in [*protect, merge_key] for d in _on_the_way(h, roots, prefixes)]
+    hide = _hidden(Path.home()) + net["hidden"] + [merge_key]
     qa = os.path.realpath(qa_root())
     keychains = _real(Path.home() / "Library/Keychains")
     hide += [] if signin or not os.path.isdir(keychains) else [keychains]
@@ -456,7 +463,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
             proxy = f"http://127.0.0.1:{ports[0]}"
             via = ["/usr/bin/env", f"HTTPS_PROXY={proxy}", f"https_proxy={proxy}", f"HTTP_PROXY={proxy}",
                    f"http_proxy={proxy}", "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1"]
-        return [SANDBOX_EXEC, "-p", profile(folders, prefixes, protect + net["hidden"], hide, limited, net["writable"], own, ports, fixed,
+        return [SANDBOX_EXEC, "-p", profile(folders, prefixes, protect + net["hidden"] + [merge_key], hide, limited, net["writable"], own, ports, fixed,
                                             [] if signin else [SECURITY], launch, [qa]), *via, *argv]
     inside = [p for f in net["writable"] for p in _git_inside(f, names=(".git", ".practorum"))]
     protect += [p for p in inside if os.path.basename(p) == ".git"]   # a checkout in an extra folder keeps its .git
@@ -484,6 +491,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     for d in [] if signin else [claude_home, codex_home]:
         os.makedirs(d, mode=0o700, exist_ok=True)
     secrets = [] if signin else [claude_home, f"/run/user/{os.getuid()}"]   # the bus and the keyring sockets
+    os.makedirs(merge_key, mode=0o700, exist_ok=True)   # made now too: a key made while this runs stays hidden
     for p in hide + secrets:
         out += ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/dev/null", p] if os.path.exists(p) else []
     out += [] if signin else ["--unsetenv", "DBUS_SESSION_BUS_ADDRESS"]
