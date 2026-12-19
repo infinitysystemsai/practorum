@@ -237,7 +237,11 @@ pub fn preview_file(root: String, path: String) -> Result<String, String> {
             std::thread::spawn(move || {
                 for c in l.incoming().flatten() {
                     let (r, p2) = (r.clone(), p2.clone());
-                    std::thread::spawn(move || { let _ = serve_file(c, &r, me, &p2); });
+                    std::thread::spawn(move || {
+                        let end = c.try_clone();
+                        let _ = serve_file(c, &r, me, &p2);
+                        if let Ok(mut c) = end { let _ = hang_up(&mut c); }
+                    });
                 }
             });
             map.insert(key, (me, pre.clone()));
@@ -420,7 +424,11 @@ fn header<'a>(h: &'a [(String, String)], name: &str) -> Option<&'a str> {
 fn respond(c: &mut TcpStream, status: &str, ctype: &str, body: &[u8]) -> io::Result<()> {
     write!(c, "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.len())?;
     c.write_all(body)?;
-    // closing with a request body unread resets the connection, and the answer can be lost with it
+    hang_up(c)
+}
+
+/// Closing with a request body unread resets the connection, and the answer can be lost with it.
+fn hang_up(c: &mut TcpStream) -> io::Result<()> {
     c.shutdown(Shutdown::Write)?;
     c.set_read_timeout(Some(Duration::from_millis(300)))?;
     let _ = io::copy(&mut c.take(1 << 20), &mut io::sink());

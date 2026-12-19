@@ -182,6 +182,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "its paths are Unix ones")]
     fn sandbox_folders_are_checked_before_they_are_saved() {
         let root = std::fs::canonicalize(tmp("sbx-folders")).unwrap();
         let (home, state) = (root.join("home"), root.join("home/.practorum"));

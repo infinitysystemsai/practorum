@@ -9,14 +9,15 @@ use super::{chats_root, practorum_py};
 
 const KINDS: [&str; 2] = ["claude-code", "codex"];
 
-/// What the webview sends, checked before it reaches the engine: a known CLI, and a plain absolute `.jsonl` path.
+/// What the webview sends, checked before it reaches the engine: a known CLI, and a plain absolute `.jsonl` path (as the
+/// engine lists it: a Linux one on Windows too).
 pub(crate) fn check(kind: &str, path: Option<&str>) -> Result<(), String> {
     if !KINDS.contains(&kind) {
         return Err("pick Claude Code or Codex".into());
     }
     if let Some(p) = path {
         let pp = Path::new(p);
-        let plain = pp.is_absolute() && p.len() <= 4096 && !p.contains('\0')
+        let plain = pp.has_root() && p.len() <= 4096 && !p.contains('\0')
             && pp.extension().is_some_and(|e| e == "jsonl")
             && pp.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_)));
         if !plain {

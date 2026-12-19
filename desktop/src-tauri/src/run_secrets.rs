@@ -58,7 +58,7 @@ fn save_in(file: &Path, kc: &dyn Keychain, name: &str, value: Option<&str>, kind
             folders = vec!["*".to_string()];
             break;
         }
-        let real = fs::canonicalize(r).ok().filter(|p| p.is_dir() && p != Path::new("/")).ok_or(format!("{r} is not a folder"))?;
+        let real = fs::canonicalize(r).ok().filter(|p| p.is_dir() && p.parent().is_some()).ok_or(format!("{r} is not a folder"))?;
         folders.push(real.to_string_lossy().into_owned());
     }
     if folders.is_empty() {

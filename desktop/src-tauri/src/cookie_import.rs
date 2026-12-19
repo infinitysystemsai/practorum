@@ -267,6 +267,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "runs /usr/bin/sqlite3")]
     fn reads_a_chrome_store_for_one_site_only() {
         let d = std::env::temp_dir().join(format!("cookie-import-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&d);

@@ -1501,6 +1501,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "its records name Windows paths, an agent's name WSL ones")]
     fn the_files_tab_list_comes_from_the_core_and_follows_a_running_item() {
         let (state, chats, repo) = setup();
         let m = create(&state, &chats, "Files", "Ship it", repo.to_str().unwrap(), "claude-code", "", "").unwrap();
@@ -1777,6 +1778,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "a Unix shell stands in for the engine")]
     fn a_finished_run_wakes_an_idle_orchestrator_once() {
         let (state, chats, id, chat, records, _) = woken("wake");
         let t0 = now() + WAKE_SETTLE + 1.0;
@@ -2036,7 +2038,7 @@ mod tests {
         let m = from_run(&state, &chats, space.to_str().unwrap(), "", "claude-code").unwrap();
         assert_eq!((m["name"].as_str(), m["goal"].as_str()), (Some("Add CSV export"), Some("Add CSV export\nwith a button")));
         let seed = read_json(&chats.join(m["chat"].as_str().unwrap()).join("meta.json")).unwrap()["seed"].as_str().unwrap().to_string();
-        for part in [space.join("documents/features.json").to_str().unwrap(), "validation.md", "f2: the button", "Add CSV export"] {
+        for part in [agent_path(&space.join("documents").join("features.json")).as_str(), "validation.md", "f2: the button", "Add CSV export"] {
             assert!(seed.contains(part), "{part} in {seed}");
         }
         assert!(!seed.contains("f1: the writer"), "finished features are not listed as unfinished");
@@ -2047,6 +2049,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "a Unix shell stands in for the engine")]
     fn a_chat_becomes_a_track_or_says_why_not() {
         let (state, chats, repo) = setup();
         let r = repo.to_str().unwrap();
@@ -2278,7 +2281,7 @@ mod tests {
         let m = create(&state, &chats, "w", "g", repo.to_str().unwrap(), "claude-code", "", "triage").unwrap();
         let seed = read_json(&chats.join(m["chat"].as_str().unwrap()).join("meta.json")).unwrap()["seed"].as_str().unwrap().to_string();
         assert!(seed.contains("fault-line") && seed.contains("advisory-remediation"), "{seed}");
-        assert!(seed.contains("starter_skills/fault-line/SKILL.md"), "with its path, for a brief");
+        assert!(seed.replace('\\', "/").contains("starter_skills/fault-line/SKILL.md"), "with its path, for a brief");
         let plain = create(&state, &chats, "w", "g", repo.to_str().unwrap(), "claude-code", "", "ship").unwrap();
         let seed = read_json(&chats.join(plain["chat"].as_str().unwrap()).join("meta.json")).unwrap()["seed"].as_str().unwrap().to_string();
         assert!(!seed.contains("starter_skills"), "a template without starter skills names none");

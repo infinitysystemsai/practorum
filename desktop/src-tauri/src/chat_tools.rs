@@ -986,7 +986,7 @@ mod tests {
         let c = side_command(&dir, &state, Path::new("/h"), "claude-code", Some("m1".into()), "low", &[s(&pic)], None).unwrap();
         let a = args(&c);
         let at = a.iter().position(|x| x == "--attach").unwrap();
-        assert_eq!(a[at + 1], s(&dir.join("attachments/a_b.png")), "a copy in the chat, with a plain name: {a:?}");
+        assert_eq!(a[at + 1], s(&dir.join("attachments").join("a_b.png")), "a copy in the chat, with a plain name: {a:?}");
         assert!(a.contains(&"--side".to_string()) && a.contains(&"--model=m1".to_string()) && a.contains(&"--autonomy=low".to_string()));
         assert!(side_command(&dir, &state, Path::new("/h"), "claude-code", None, "off", &["/no/such.png".into()], None).is_err());
         for bad in ["", "max", "high; rm"] {   // the engine's own default is High: never left to it
@@ -1033,6 +1033,7 @@ mod tests {
         }).collect();
         writers.into_iter().for_each(|w| w.join().unwrap());
         assert_eq!(read_json(&dir.join("meta.json")).unwrap().as_object().unwrap().len(), 1 + 8 * 25, "no change is lost");
+        if cfg!(windows) { return }   // there the lock is a file: the next test
         // the engine (practorum/chat.py set_meta) holds the same lock on the chat's folder while it changes meta.json
         let held = fs::File::open(&dir).unwrap();
         held.lock().unwrap();
@@ -1561,6 +1562,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "a Unix shell stands in for the engine")]
     fn switching_branch_stashes_or_commits_wip_and_refuses_while_another_chat_works_here() {
         let d = tmp("switch");
         let (root, r) = (d.join("chats"), repo(&d));

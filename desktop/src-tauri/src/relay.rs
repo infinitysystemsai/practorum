@@ -308,7 +308,7 @@ mod tests {
                 seen = (req.uri().to_string(), req.headers()["authorization"].to_str().unwrap().to_string());
                 Ok(res)
             }).unwrap();
-            std::thread::sleep(Duration::from_millis(1500));   // the client's read waits a second at most meanwhile
+            std::thread::sleep(Duration::from_millis(2500));   // the client's read waits a second at most meanwhile (Windows adds half a second)
             ws.send(Message::text(r#"{"type":"hello"}"#)).unwrap();
             let got = ws.read().unwrap();
             (seen, got)

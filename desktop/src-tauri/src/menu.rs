@@ -231,7 +231,7 @@ mod tests {
     fn a_new_window_is_transparent_like_the_first() {
         let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(conf["app"]["windows"][0]["transparent"], true);
-        let src = include_str!("menu.rs");
+        let src = include_str!("menu.rs").replace("\r\n", "\n");
         let body = &src[src.find("pub fn open_window").unwrap()..];
         let body = &body[..body.find("\n}\n").unwrap()];
         assert!(body.contains(".transparent(true)"), "open_window builds its window transparent");

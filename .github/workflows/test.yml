@@ -91,8 +91,8 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 60
-    # The engine tests are not run here: on Windows the engine runs inside WSL 2, that is on Linux, which the linux job
-    # tests; app.yml drives the installed app with WSL 2.
+    # Only a build: the engine runs inside WSL 2 on Windows, that is on Linux, which the linux job tests. app.yml runs the
+    # core tests on Windows and drives the installed app, on a machine with WSL 2.
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -114,13 +114,3 @@ jobs:
       - name: Desktop build
         working-directory: desktop/src-tauri
         run: cargo build
-
-      # shortcut: not yet blocking; many tests start Unix tools (sh, ps) as stand-ins. Drop continue-on-error once the
-      # suite has been made to pass on a Windows machine.
-      - name: Desktop backend tests
-        working-directory: desktop/src-tauri
-        continue-on-error: true
-        run: |
-          git config --global user.name ci
-          git config --global user.email ci@example.test
-          cargo test --lib

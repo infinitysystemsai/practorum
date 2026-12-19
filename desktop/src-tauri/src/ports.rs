@@ -244,6 +244,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "its listener is on Windows, the list is WSL's")]
     fn finds_a_listener_with_its_title() {
         let l = (41000..42000).find_map(|p| std::net::TcpListener::bind(("127.0.0.1", p)).ok()).unwrap();
         let port = l.local_addr().unwrap().port();
