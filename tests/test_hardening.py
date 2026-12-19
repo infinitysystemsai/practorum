@@ -432,6 +432,32 @@ class UserMergeTest(RepoCase):
             gitutil.merge_ff_or_noff(self.repo, "other", "m")
         self.assert_user_merge_intact()
 
+    def test_a_stop_during_a_merge_waits_until_the_merge_is_whole(self):
+        self.make_topic_branch()
+        _git(self.repo, "branch", "other", "main")
+        _git(self.repo, "checkout", "-q", "other")
+        (self.repo / "o.txt").write_text("o\n")
+        _git(self.repo, "add", "o.txt")
+        _git(self.repo, "commit", "-qm", "o")
+        _git(self.repo, "checkout", "-q", "main")
+        real, sessions = gitutil.run, []
+
+        def stopped_before(repo, *args, **kw):   # the app's stop arrives as git starts to merge
+            if "merge" in args:
+                sessions.append(kw.get("own_session"))
+                signal.raise_signal(signal.SIGTERM)
+            return real(repo, *args, **kw)
+        was = signal.signal(signal.SIGTERM, cli._interrupt)
+        try:
+            with mock.patch.object(gitutil, "run", stopped_before), self.assertRaises(KeyboardInterrupt):
+                gitutil.merge_ff_or_noff(self.repo, "other", "m")
+            self.assertIs(signal.getsignal(signal.SIGTERM), cli._interrupt)
+        finally:
+            signal.signal(signal.SIGTERM, was)
+        self.assertEqual(sessions, [True], "the stop goes to the engine's whole group: git must not be in it")
+        self.assertIsNone(gitutil.in_progress(self.repo))
+        self.assertTrue((self.repo / "o.txt").exists())
+
     def test_merge_helper_aborts_only_its_own_conflict(self):
         self.make_topic_branch()
         with self.assertRaises(gitutil.MergeConflict):

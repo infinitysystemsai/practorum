@@ -28,7 +28,7 @@ pub(crate) struct Homes {
 }
 
 fn homes() -> Homes {
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let home = crate::wsl::home();
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     Homes {
         claude: var("PRACTORUM_CLAUDE_HOME").unwrap_or_else(|| home.join(".claude")),
@@ -481,7 +481,7 @@ pub fn set_plugin_enabled(id: String, enabled: bool, scope: String, project: Opt
         crate::permissions::require_trusted_in(&crate::state_dir(), &dir)?;
         cmd.current_dir(dir);
     }
-    let out = cmd.output().map_err(|e| format!("could not start claude: {e}"))?;
+    let out = crate::wsl::inside(cmd).output().map_err(|e| format!("could not start claude: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {

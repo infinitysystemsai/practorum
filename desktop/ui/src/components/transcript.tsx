@@ -4,6 +4,7 @@ import { CopyButton, EditDiff, Img, Markdown, openInPanel } from "@/components/m
 import { artifactsOf, type Artifact } from "@/components/artifacts-panel"
 import { DataTable, tableOf } from "@/components/rich-card"
 import { invoke } from "@/lib/tauri"
+import { base, splitPath } from "@/lib/format"
 import { t, tn } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 import { toastError } from "@/lib/errors"
@@ -250,7 +251,7 @@ export function ActivityLine({ id, rows }: { id?: string; rows: Row[] }) {
 /** What find matches in a row that is not on screen: its text, tool name and detail, summary, todos, attachment names. */
 export function rowText(r: Row): string {
   const m = r.m
-  return [m.text, m.name, m.detail, m.summary, ...(m.todos || []).map((x) => x.text), ...(m.attachments || []).map((a) => a.split("/").pop() || ""),
+  return [m.text, m.name, m.detail, m.summary, ...(m.todos || []).map((x) => x.text), ...(m.attachments || []).map(base),
           ...(m.searches || []).flatMap((x) => [x.cmd, x.pattern || "", x.path || ""]), ...(m.files || []).map((f) => f.rel || f.path)].filter(Boolean).join("\n")
 }
 /** The same for an item of the thread (a group or a step holds several rows). */
@@ -331,7 +332,7 @@ function Recap({ m }: { m: AgentRecord }) {
       <p className="mt-1 whitespace-pre-wrap">{m.text}</p>
     </section>
   )
-  const r = m.recap, base = (f: string) => f.split("/").pop()
+  const r = m.recap
   return (
     <section className="sline e-recap ml-9 rounded-lg border border-info/30 bg-info/5 px-3 py-2 text-body" aria-label={t("Recap of the turn")}>
       <div className="flex items-center gap-2 font-medium"><History className="size-3.5 text-info" />
@@ -423,7 +424,7 @@ const IMAGE = /\.(png|jpe?g|gif|webp)$/i
 /** A file sent with a message: its name, and a thumbnail of an image (read through the core's checked image read). */
 /** A picture file on disk as a data: URL, read once `load` turns true ("" until then, or when it is not a picture). */
 function useImageData(path: string, load: boolean): string {
-  const at = path.lastIndexOf("/"), dir = path.slice(0, at), name = path.slice(at + 1)
+  const [dir, name] = splitPath(path)
   const [src, setSrc] = useState("")
   useEffect(() => {
     if (!load || !IMAGE.test(name)) return
@@ -450,7 +451,7 @@ function ToolImage({ src, alt }: { src: string; alt: string }) {
 }
 
 function Attachment({ path }: { path: string }) {
-  const name = path.slice(path.lastIndexOf("/") + 1), src = useImageData(path, true)
+  const name = base(path), src = useImageData(path, true)
   return (
     <span className="attachment flex max-w-56 flex-col gap-1 rounded-md border bg-background/60 p-1 text-xs" title={path}>
       {src && <img src={src} alt={name} className="max-h-32 rounded object-contain" />}

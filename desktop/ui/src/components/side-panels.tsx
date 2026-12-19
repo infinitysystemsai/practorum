@@ -135,7 +135,7 @@ export function PanelButtons({ panels, cwd, owner }: { panels: Panels; cwd: stri
       {PANELS.map((p) => {
         const off = !panelReady(p.id, cwd, owner), why = off ? panelWhy(p.id, owner) : ""
         const count = p.id === "browser" ? ports : 0
-        const label = (p.keys ? `${t(p.label)} (${p.keys})` : t(p.label)) + (count ? ", " + tn(count, "{n} dev server running", "{n} dev servers running") : "")
+        const label = (p.keys ? `${t(p.label)} (${t(p.keys)})` : t(p.label)) + (count ? ", " + tn(count, "{n} dev server running", "{n} dev servers running") : "")
         return (
         // aria-disabled, not disabled: a disabled button gets no hover or focus, so its tooltip would never show
         <Button key={p.id} id={"panel-" + p.id} size="icon-sm" variant="ghost" aria-disabled={off || undefined} data-why={why || undefined}

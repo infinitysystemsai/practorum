@@ -58,7 +58,9 @@ fn run_cleanup_for(state: &Path, repo: &Path, wt: &Path, limit: std::time::Durat
     let _ = writeln!(log, "== {} ({name}): {cmd}", wt.display());
     let (Ok(out), Ok(err)) = (log.try_clone(), log.try_clone()) else { return };
     let mut c = std::process::Command::new("/bin/sh");
-    c.arg("-c").arg(&cmd).current_dir(wt).stdin(std::process::Stdio::null()).stdout(out).stderr(err);
+    c.arg("-c").arg(&cmd).current_dir(wt);
+    let mut c = crate::wsl::inside(c);
+    c.stdin(std::process::Stdio::null()).stdout(out).stderr(err);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut c, 0);   // its own group: a timeout stops its children too
     let Ok(mut child) = c.spawn() else { let _ = writeln!(log, "could not start"); return };
@@ -232,7 +234,7 @@ fn dirty(p: &Path) -> Vec<String> {
 /// still be one of those.
 #[cfg(windows)]
 fn qa_alive(pid: i32) -> bool {
-    crate::wsl::alive(pid, "wsl.exe")   // started through wsl.exe, as every engine there
+    crate::wsl::linux_engine(pid.abs())   // the engine inside WSL writes the mark
 }
 
 #[cfg(unix)]
@@ -269,7 +271,9 @@ fn in_use(chats: &Path, top: &Path, p: &Path) -> bool {
 }
 
 fn size(p: &Path) -> u64 {
-    std::process::Command::new("du").arg("-sk").arg(p).output().ok()
+    let mut du = std::process::Command::new("du");
+    du.arg("-sk").arg(p);
+    crate::wsl::inside(du).output().ok()
         .and_then(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().and_then(|k| k.parse::<u64>().ok()))
         .map_or(0, |k| k * 1024)
 }

@@ -76,7 +76,8 @@ fn spawn(
     if cwd.is_empty() || !Path::new(cwd).is_dir() {
         return Err(format!("not a folder: {cwd}"));
     }
-    cmd.cwd(cwd);
+    // wsl.exe takes the folder itself; a long-path prefix (`\\?\`) is no folder to start a program in
+    if cfg!(windows) { cmd.args(["--cd", &crate::wsl::to_wsl(cwd)]) } else { cmd.cwd(cwd) }
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     if std::env::var_os("LANG").is_none() {

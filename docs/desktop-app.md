@@ -7,6 +7,23 @@ Install on any Mac (Apple Silicon):
 2. Open the `.dmg` from a release and drag Practorum to Applications. Open it from there, not from the disk image.
 3. A build without a Developer ID signature asks once: System Settings → Privacy & Security → Open Anyway.
 
+Install on Windows 10 or 11 (beta). The engine, git and the agents run inside WSL 2:
+
+1. In PowerShell as administrator run `wsl --install`, restart, and create the Linux user it asks for.
+2. In WSL (the Ubuntu app) run `sudo apt install -y git python3 bubblewrap lsof`, and install the agent CLI you use there
+   (`claude` or `codex`) and `gh`. The ones installed on Windows itself are not used. The app needs Python 3.11 or newer:
+   Ubuntu 24.04 has it.
+3. Run the `.exe` from a release. Keep projects in the Linux file system (`\\wsl.localhost\Ubuntu\home\you\code`):
+   projects on `C:` work, but are slow. For those, run `git config --global core.autocrlf input` once in WSL: Git for
+   Windows writes Windows line ends, and without it git in WSL shows every file as changed.
+
+On Windows and Linux the shortcuts are with Ctrl where this page writes ⌘, and Alt with a digit opens a row of the list.
+In the terminal panel Ctrl is the shell's: Ctrl+Shift+C copies and Ctrl+Shift+V pastes.
+
+Install on Linux (beta, x86-64, Ubuntu 22.04, Debian 12, Fedora 36 and later): install the `.deb`
+(`sudo apt install ./Practorum_*.deb`) or the `.rpm` (`sudo dnf install ./Practorum-*.rpm`). Install git and the agent
+CLI you use. The packages bring in `bubblewrap`, which keeps agents in their worktree.
+
 The app carries its own copy of this package. It looks for the engine in this order: Settings → Advanced
 → Engine location, then `PRACTORUM_HOME`, then the copy inside the app, then a source checkout
 (`~/Projects/practorum`). Updates: Settings → General → Check for updates.

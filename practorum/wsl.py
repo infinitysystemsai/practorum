@@ -21,6 +21,7 @@ from pathlib import Path
 _DRIVE = re.compile(r"([A-Za-z]):[\\/](.*)", re.S)
 _WSL_SHARE = re.compile(r"\\\\wsl(?:\$|\.localhost)\\[^\\]+(\\.*)?", re.I | re.S)
 _OPTION = re.compile(r"(--[\w-]+=)(.*)", re.S)
+MARK = "PRACTORUM_WINDOWS"   # set while a Windows app's engine runs
 LOGIN_WAIT = 4   # seconds a login shell gets to print its PATH, as the app gives one on macOS and Linux
 
 
@@ -37,6 +38,17 @@ def to_wsl(arg: str) -> str:
     if m := _WSL_SHARE.fullmatch(arg):
         return (m.group(1) or "\\").replace("\\", "/")
     return arg
+
+
+def from_wsl(path: str) -> str:
+    """A folder as the Windows app keeps it (`from_wsl` in desktop/src-tauri/src/wsl.rs); the path as it is when no
+    Windows app started this engine.
+    shortcut: names the share wsl.localhost; Windows 10 without WSL from the Store has only wsl$."""
+    if not os.environ.get(MARK) or not path.startswith("/"):
+        return path
+    if m := re.fullmatch(r"/mnt/([a-z])(?:/(.*))?", path, re.S):
+        return f"\\\\?\\{m.group(1).upper()}:\\" + (m.group(2) or "").replace("/", "\\")
+    return f"\\\\?\\UNC\\wsl.localhost\\{os.environ.get('WSL_DISTRO_NAME', '')}" + path.replace("/", "\\")
 
 
 def _login_path() -> str | None:
@@ -66,6 +78,7 @@ def main(argv: list[str]) -> None:
         os.setpgid(0, 0)
     if pid_file := os.environ.pop("PRACTORUM_WSL_PID", ""):
         Path(pid_file).write_text(str(os.getpid()))
+    os.environ[MARK] = "1"
     if path := _login_path():
         os.environ["PATH"] = path
     sys.argv = [module, *args]

@@ -64,11 +64,11 @@ fn action_args(action: &str, target: &str, scope: &str) -> Result<Vec<String>, S
 
 fn run(bin: &str, args: &[String], cwd: Option<&Path>) -> Result<String, String> {
     let mut cmd = Command::new(bin);
-    cmd.args(args).stdin(Stdio::null());
+    cmd.args(args);
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }
-    let out = cmd.output().map_err(|e| format!("could not start claude: {e}"))?;
+    let out = crate::wsl::inside(cmd).stdin(Stdio::null()).output().map_err(|e| format!("could not start claude: {e}"))?;
     let text = |b: &[u8]| String::from_utf8_lossy(b).trim().chars().take(600).collect::<String>();
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())

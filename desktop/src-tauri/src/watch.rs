@@ -92,10 +92,7 @@ fn alive(pid_file: &Path) -> bool {
     #[cfg(unix)]
     return super::read_pid(pid_file).is_some_and(|p| p > 1 && unsafe { libc::kill(p, 0) } == 0);
     #[cfg(not(unix))]
-    {
-        let _ = pid_file;
-        false
-    }
+    super::read_pid(pid_file).is_some_and(super::engine_alive)
 }
 
 fn sorted_dir(dir: &Path) -> Vec<PathBuf> {

@@ -95,7 +95,9 @@ fn add<R: Runtime>(app: &AppHandle<R>, sub: &Submenu<R>, entries: &[Entry], off:
             sub.append(&PredefinedMenuItem::separator(app)?)?;
         } else {
             let (text, on) = shown(e, &state);
-            sub.append(&MenuItem::with_id(app, e.0, text, on, key(e, off, &keys).as_deref())?)?;
+            // off the Mac the page answers the keys (shortcuts.ts): in the menu they would be taken from the terminal (Ctrl+W)
+            let key = if cfg!(target_os = "macos") { key(e, off, &keys) } else { None };
+            sub.append(&MenuItem::with_id(app, e.0, text, on, key.as_deref())?)?;
         }
     }
     Ok(())
@@ -111,17 +113,24 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, off: &[String]) -> tauri::Result<Me
     }
     main.append(&sep()?)?;
     add(app, &main, APP, off)?;
-    main.append_items(&[&sep()?, &PredefinedMenuItem::services(app, None)?, &sep()?,
-        &PredefinedMenuItem::hide(app, None)?, &PredefinedMenuItem::hide_others(app, None)?,
-        &PredefinedMenuItem::show_all(app, None)?, &sep()?,
-        &MenuItem::with_id(app, "quit", format!("Quit {name}"), true, Some("CmdOrCtrl+Q"))?])?;
+    // Services, Hide, Undo and Redo are the Mac's: elsewhere they do nothing here, and their keys (Ctrl+Z, Ctrl+M) and
+    // Quit's would be taken from the terminal and the text fields
+    let mac = cfg!(target_os = "macos");
+    if mac {
+        main.append_items(&[&sep()?, &PredefinedMenuItem::services(app, None)?, &sep()?,
+            &PredefinedMenuItem::hide(app, None)?, &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::show_all(app, None)?])?;
+    }
+    main.append_items(&[&sep()?, &MenuItem::with_id(app, "quit", format!("Quit {name}"), true, mac.then_some("CmdOrCtrl+Q"))?])?;
 
     let file = Submenu::new(app, "File", true)?;
     add(app, &file, FILE, off)?;
 
-    let edit = Submenu::with_items(app, "Edit", true, &[&PredefinedMenuItem::undo(app, None)?,
-        &PredefinedMenuItem::redo(app, None)?, &sep()?, &PredefinedMenuItem::cut(app, None)?,
-        &PredefinedMenuItem::copy(app, None)?, &PredefinedMenuItem::paste(app, None)?,
+    let edit = Submenu::new(app, "Edit", true)?;
+    if mac {
+        edit.append_items(&[&PredefinedMenuItem::undo(app, None)?, &PredefinedMenuItem::redo(app, None)?, &sep()?])?;
+    }
+    edit.append_items(&[&PredefinedMenuItem::cut(app, None)?, &PredefinedMenuItem::copy(app, None)?, &PredefinedMenuItem::paste(app, None)?,
         &PredefinedMenuItem::select_all(app, None)?, &sep()?])?;
     add(app, &edit, &[FIND], off)?;
 
@@ -129,8 +138,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, off: &[String]) -> tauri::Result<Me
     add(app, &view, VIEW, off)?;
     view.append_items(&[&sep()?, &PredefinedMenuItem::fullscreen(app, None)?])?;
 
-    let window = Submenu::with_items(app, "Window", true, &[&PredefinedMenuItem::minimize(app, None)?,
-        &PredefinedMenuItem::maximize(app, None)?, &sep()?, &PredefinedMenuItem::bring_all_to_front(app, None)?])?;
+    let window = Submenu::new(app, "Window", true)?;
+    if mac {
+        window.append_items(&[&PredefinedMenuItem::minimize(app, None)?, &PredefinedMenuItem::maximize(app, None)?, &sep()?,
+            &PredefinedMenuItem::bring_all_to_front(app, None)?])?;
+    }
     let help = Submenu::new(app, "Help", true)?;
     add(app, &help, HELP, off)?;
     #[cfg(target_os = "macos")]
@@ -138,7 +150,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, off: &[String]) -> tauri::Result<Me
         window.set_as_windows_menu_for_nsapp()?;   // macOS lists the open windows there
         help.set_as_help_menu_for_nsapp()?;
     }
-    Menu::with_items(app, &[&main, &file, &edit, &view, &window, &help])
+    let menu = Menu::with_items(app, &[&main, &file, &edit, &view])?;
+    if mac {
+        menu.append(&window)?;
+    }
+    menu.append(&help)?;
+    Ok(menu)
 }
 
 fn rebuild<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {

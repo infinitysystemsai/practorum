@@ -20,7 +20,8 @@ pub fn sensitive_in(path: &Path, home: &Path) -> Option<String> {
     let real = fs::canonicalize(path).ok()?;
     let home = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
     let rel = real.strip_prefix(&home).ok()?;
-    let low = rel.to_string_lossy().to_lowercase();   // this Mac's file system does not tell .SSH from .ssh
+    let low = rel.to_string_lossy().to_lowercase();
+    let low = if cfg!(windows) { low.replace('\\', "/") } else { low };   // this Mac's file system does not tell .SSH from .ssh
     let inside = SENSITIVE_DIRS.iter().any(|d| low == *d || low.starts_with(&format!("{}/", d.to_lowercase())));
     let file = SENSITIVE_FILES.contains(&low.as_str());
     (inside || file).then(|| format!("{} is in ~/{}, which holds keys or sign-ins: it is never attached", path.display(),
@@ -35,7 +36,9 @@ pub fn hidden_in(path: &Path, hidden: &[std::path::PathBuf]) -> Option<String> {
 }
 
 pub fn sensitive(path: &Path) -> Option<String> {
-    hidden_in(path, &crate::sandbox_settings::hidden()).or_else(|| sensitive_in(path, Path::new(&std::env::var("HOME").ok()?)))
+    hidden_in(path, &crate::sandbox_settings::hidden())
+        .or_else(|| sensitive_in(path, Path::new(&std::env::var("HOME").ok()?)))
+        .or_else(|| cfg!(windows).then(|| sensitive_in(path, &crate::wsl::home()))?)   // and the one inside WSL
 }
 
 /// The file's text when it looks like text (UTF-16 with its byte order mark, or without one when its zero bytes all

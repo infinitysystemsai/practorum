@@ -12,17 +12,17 @@
     ]
   },
   "bundle": {
-    "targets": ["deb", "rpm", "appimage"],
+    "targets": ["deb", "rpm"],
     "linux": {
       "deb": {
-        "depends": ["bubblewrap", "libsecret-tools"],
+        "depends": ["bubblewrap", "libsecret-tools", "desktop-file-utils"],
         "recommends": ["lsof", "libnotify-bin"],
         "files": { "/etc/apparmor.d/practorum-bwrap": "linux/practorum-bwrap.apparmor" },
         "postInstallScript": "linux/postinst.sh",
         "preRemoveScript": "linux/prerm.sh"
       },
       "rpm": {
-        "depends": ["bubblewrap", "libsecret"],
+        "depends": ["bubblewrap", "libsecret", "desktop-file-utils"],
         "recommends": ["lsof", "libnotify"]
       }
     }

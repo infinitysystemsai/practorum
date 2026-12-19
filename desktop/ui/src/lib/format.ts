@@ -1,11 +1,11 @@
 import type { LogRecord } from "@/lib/tauri"
 import { locale, t } from "@/lib/i18n"
+import { base } from "@/lib/paths"
 
-export const base = (p: string) => (p || "").split("/").filter(Boolean).pop() || p
+export * from "@/lib/paths"
+
 /** A run's name for people: its brief's first line, else its folder (run-YYYYMMDD-HHMMSS). */
 export const runName = (r: { space: string; title?: string }) => r.title || base(r.space)
-/** The repo a run space belongs to: <repo>/.practorum/<run>. */
-export const repoOf = (space: string) => space.split("/.practorum/")[0]
 
 export function age(secs: number, now = Date.now() / 1000) {
   const d = Math.max(0, now - secs)

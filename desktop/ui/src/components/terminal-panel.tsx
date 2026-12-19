@@ -4,6 +4,7 @@ import { FitAddon } from "@xterm/addon-fit"
 import { WebglAddon } from "@xterm/addon-webgl"
 import "@xterm/xterm/css/xterm.css"
 import { t } from "@/lib/i18n"
+import { MAC } from "@/lib/platform"
 import { invoke, onEvent as listen } from "@/lib/tauri"
 import { devUrlOf } from "@/lib/dev-url"
 import { errorText } from "@/lib/errors"
@@ -71,6 +72,10 @@ export default function TerminalPanel({ cwd, visible, onUrl, active = true, slot
     term.onData((data) => { if (id !== null) invoke("pty_write", { id, data }).catch(() => {}) })
     // Shift+Enter: a newline for programs that tell it from Enter (the kitty keyboard code, once they turned it on), not a second Enter
     term.attachCustomKeyEventHandler((e) => {
+      if (!MAC && e.ctrlKey && e.shiftKey && !e.altKey && /^[cv]$/i.test(e.key)) {   // copy here (Ctrl+C is the program's); the system pastes
+        if (e.key.toLowerCase() === "c") { e.preventDefault(); if (e.type === "keydown" && term.hasSelection()) navigator.clipboard.writeText(term.getSelection()).catch(() => {}) }
+        return false
+      }
       if (!kitty || e.key !== "Enter" || !e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return true
       if (e.type === "keydown" && id !== null) invoke("pty_write", { id, data: "\x1b[13;2u" }).catch(() => {})
       return false

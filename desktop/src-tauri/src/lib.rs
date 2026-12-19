@@ -143,6 +143,13 @@ fn bundled_python(engine: &Path) -> Option<PathBuf> {
     Some(engine.with_file_name("python").join("bin").join("python3")).filter(|p| p.is_file())
 }
 
+/// The engine copy of the installed app whose program is `exe`, for a process without a window (Tauri's resource folder
+/// needs its app): Contents/Resources on macOS, /usr/lib/Practorum for a Linux package.
+fn engine_beside(exe: &Path) -> Option<PathBuf> {
+    let top = exe.parent()?.parent()?;
+    ["Resources/engine", "lib/Practorum/engine"].iter().map(|d| top.join(d)).find(|d| d.join("practorum").join("cli.py").exists())
+}
+
 /// Where the Practorum Python package lives when Settings gives no location (callers apply that first).
 fn practorum_home() -> PathBuf {
     pick_home(None, std::env::var_os("PRACTORUM_HOME").map(PathBuf::from), BUNDLED_HOME.get().cloned(), checkout_home)
@@ -217,7 +224,15 @@ fn python_status(out: Option<&str>) -> (Option<String>, bool, String) {
     }
 }
 
-/// An executable named `tool` in a PATH folder (no need to start it).
+/// An executable named `tool` in a PATH folder (no need to start it). On Windows: in WSL, and not a tool of Windows.
+#[cfg(windows)]
+fn on_path(tool: &str) -> bool {
+    let mut c = Command::new("sh");
+    c.args(["-c", "case $(command -v \"$1\") in ''|/mnt/*) exit 1;; esac", "sh", tool]);
+    wsl::inside(c).stdin(std::process::Stdio::null()).output().is_ok_and(|o| o.status.success())
+}
+
+#[cfg(not(windows))]
 fn on_path(tool: &str) -> bool {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
@@ -579,11 +594,28 @@ fn own_run_in(state: &Path, space: &str) -> Result<(), String> {
 /// A line is `<real path>` or `<real path>\t<the run's settings as JSON>` (practorum/space.py remember_run).
 fn own_runs(state: &Path) -> std::collections::HashSet<PathBuf> {
     fs::read_to_string(state.join("own-runs.txt")).unwrap_or_default().lines()
-        .map(|l| PathBuf::from(l.split('\t').next().unwrap_or(l))).collect()
+        .map(|l| PathBuf::from(wsl::from_wsl(l.split('\t').next().unwrap_or(l)))).collect()
 }
 
 fn read_pid(file: &Path) -> Option<i32> {
+    #[cfg(windows)]
+    return windows_pid(file);
+    #[cfg(unix)]
+    number_in(file)
+}
+
+fn number_in(file: &Path) -> Option<i32> {
     fs::read_to_string(file).ok()?.trim().parse().ok()
+}
+
+/// The Linux pid beside `file` as a negative number, once the engine wrote it: its command line tells an engine from a
+/// reused number, and an engine that another one started inside WSL has no wsl.exe. Until then, or when the wsl.exe in
+/// `file` is gone (cheap to see), the number in `file`.
+#[cfg(windows)]
+fn windows_pid(file: &Path) -> Option<i32> {
+    let own = number_in(file);
+    if own.is_some_and(|p| !wsl::alive(p, "wsl.exe")) { return own }
+    number_in(&wsl::linux_pid_file(file)).filter(|&p| p > 1).map(|p| -p).or(own)
 }
 
 /// Which file a path holds (a rename over it gives another): (device, inode).
@@ -627,10 +659,10 @@ pub(crate) fn kill_tree(pid: i32) {
 }
 
 /// True only for a live engine process: a pid file can be stale (reboot) or hold 0, 1 or a negative number.
-/// On Windows the pid is the engine's wsl.exe (wsl.rs).
+/// On Windows the pid is the engine's wsl.exe (wsl.rs), or a negative Linux pid (`read_pid`).
 #[cfg(windows)]
 fn engine_alive(pid: i32) -> bool {
-    pid > 1 && wsl::alive(pid, "wsl.exe")
+    if pid < -1 { wsl::linux_engine(-pid) } else { pid > 1 && wsl::alive(pid, "wsl.exe") }
 }
 
 #[cfg(unix)]
@@ -653,7 +685,7 @@ fn engine_alive(pid: i32) -> bool {
 fn stop_engine(pid_file: &Path, grace_ms: u64) {
     let Some(pid) = read_pid(pid_file).filter(|&pid| engine_alive(pid)) else { return };
     #[cfg(windows)]
-    wsl::stop(pid, read_pid(&wsl::linux_pid_file(pid_file)), grace_ms, || engine_alive(pid));
+    wsl::stop(number_in(pid_file).filter(|&p| engine_alive(p)), (pid < 0).then_some(-pid), grace_ms, || engine_alive(pid));
     #[cfg(unix)]
     for signal in [libc::SIGTERM, libc::SIGKILL] {
         // an engine started outside the app leads no group: signal it alone (once it exited, its pid is not ours)
@@ -675,6 +707,9 @@ fn stop_engine(pid_file: &Path, grace_ms: u64) {
 /// `env` comes from `engine_env`, built before the state lock is taken; `cmd` comes from `engine_py` (no sources of its own).
 fn spawn_engine(mut cmd: Command, dir: &Path, pid_name: &str, input: Option<String>, mut env: EngineEnv) -> Result<(), String> {
     pass_providers(&mut cmd, env.providers.take());
+    if pid_name == "run.pid" {
+        run_secrets::hand_over(&mut cmd);
+    }
     let mcp = env.mcp.take();
     let started = spawn_engine_with(cmd, dir, pid_name, input, mcp.clone());
     if let (Err(_), Some(p)) = (&started, mcp) {
@@ -739,7 +774,12 @@ fn spawn_engine_with(mut cmd: Command, dir: &Path, pid_name: &str, input: Option
     #[cfg(unix)]
     cmd.process_group(0); // own group, so a stop can signal the agent child too
     #[cfg(windows)]
-    cmd.env("PRACTORUM_WSL_PID", wsl::linux_pid_file(&dir.join(pid_name)));   // the group a stop signals inside WSL
+    {
+        let linux = wsl::linux_pid_file(&dir.join(pid_name));   // the group a stop signals inside WSL
+        let _ = fs::remove_file(&linux);   // the last engine's
+        // translated here: wsl.exe's own /p does not take the `\\?\UNC\` form a folder inside WSL has
+        cmd.env("PRACTORUM_WSL_PID", wsl::to_wsl(&linux.to_string_lossy()));
+    }
     let mut child = cmd.spawn().map_err(|e| format!("could not start the engine: {e}"))?;
     if let Err(e) = fs::write(dir.join(pid_name), child.id().to_string()) {
         // without a pid file nothing could stop it later
@@ -806,7 +846,7 @@ fn run_state_unlocked(space: &Path) -> &'static str {
     let alive = read_pid(&space.join("run.pid")).is_some_and(engine_alive);
     match terminal(space).as_deref() {
         Some("run_done") => "done",
-        Some("run_failed") => "failed",
+        Some("run_failed") if !space.join("run.stopped").exists() => "failed",   // a stopped engine records "interrupted"
         // the plan waits for the user; once approved, the builder's own liveness decides (below)
         Some("plan_ready") if !space.join("run.approved").exists() => "awaiting",
         // every feature landed; builders left work undone that the user acknowledges note by note (ack_note)
@@ -907,6 +947,7 @@ pub(crate) fn all_runs(repo: &str) -> Vec<RunSummary> {
             if !space.is_dir() || !e.file_name().to_string_lossy().starts_with("run-") {
                 continue;
             }
+            let status = run_state(&space).to_string();   // first, as in read_run
             let (n, done, _) = feature_counts(&space.join("documents").join("features.json"));
             let modified = e
                 .metadata()
@@ -923,7 +964,7 @@ pub(crate) fn all_runs(repo: &str) -> Vec<RunSummary> {
                 pr,
                 name,
                 title: run_title(&space),
-                status: run_state(&space).into(),
+                status,
                 features: n,
                 done,
                 modified,
@@ -943,12 +984,12 @@ fn read_run(space: String, log_gen: Option<u64>, log_from: Option<usize>) -> Res
     }
     permissions::known(&space)?;
     let sp = Path::new(&space);
+    let status = run_state(sp);   // before the features: a run that ends between the two never shows "done" with old ones
     let features = read_json(&sp.join("documents").join("features.json")).unwrap_or(json!({}));
     let saved = read_json(&sp.join("space.json")).unwrap_or(json!({}));
     let limits: serde_json::Map<String, Value> = ["max_parallel", "max_attempts", "budget_steps", "budget_seconds", "used_steps"].iter()
         .filter_map(|k| saved.get(*k).map(|v| (k.to_string(), v.clone()))).collect();
     let tree = read_json(&sp.join("tree.json")).unwrap_or(json!({}));
-    let status = run_state(sp);
     let notes = files::read_capped(&sp.join("documents").join("notes.md")).unwrap_or_default();
     let budget_usd = read_json(&sp.join("space.json")).and_then(|v| v["budget_usd"].as_f64()).filter(|b| *b > 0.0);
     let (generation, from, log, error) = with_log(sp, |generation, log| {
@@ -1299,9 +1340,12 @@ fn git_cmd(dir: &Path, args: &[&str]) -> Command {
 }
 
 fn git_cmd_in(dir: &Path, args: &[&str], trusted: bool) -> Command {
+    wsl::inside(git_plain(dir, args, trusted))
+}
+
+/// `git_cmd_in` for a caller that adds variables: it calls `wsl::inside` after them.
+fn git_plain(dir: &Path, args: &[&str], trusted: bool) -> Command {
     let mut c = Command::new("git");
-    #[cfg(windows)]
-    c.creation_flags(wsl::NO_WINDOW);
     c.arg("-C").arg(dir).args(["-c", "core.fsmonitor=false"]);
     if !trusted {
         c.envs(guard_env(dir));
@@ -1363,10 +1407,11 @@ fn submodule_names(dir: &Path) -> Vec<String> {
     };
     for src in sources {
         // reading the index or a blob starts no fsmonitor and no fetch of a missing object
-        let out = Command::new("git").arg("-C").arg(dir).env_remove("GIT_CONFIG_COUNT").env("GIT_NO_LAZY_FETCH", "1")
+        let mut c = Command::new("git");
+        c.arg("-C").arg(dir).env_remove("GIT_CONFIG_COUNT").env("GIT_NO_LAZY_FETCH", "1")
             .args(["-c", "core.fsmonitor=false", "config", "-z", "--name-only"]).args(&src)
-            .args(["--get-regexp", r"^submodule\."]).output();
-        let Some(o) = out.ok().filter(|o| o.status.success()) else { continue };
+            .args(["--get-regexp", r"^submodule\."]);
+        let Some(o) = wsl::inside(c).output().ok().filter(|o| o.status.success()) else { continue };
         let mut names: Vec<String> = String::from_utf8_lossy(&o.stdout).split('\0')
             .filter_map(|k| k.strip_prefix("submodule.")?.rsplit_once('.').map(|(n, _)| n.to_string())).collect();
         names.dedup();
@@ -1378,10 +1423,11 @@ fn submodule_names(dir: &Path) -> Vec<String> {
 /// The config lines `guard_env` looks at, with their scope (`git config --show-scope -z`): filter drivers, git-lfs's
 /// own commands and the programs a config can name.
 fn repo_config(dir: &Path) -> String {
-    let out = Command::new("git").arg("-C").arg(dir).env_remove("GIT_CONFIG_COUNT")
+    let mut c = Command::new("git");
+    c.arg("-C").arg(dir).env_remove("GIT_CONFIG_COUNT")
         .args(["-c", "core.fsmonitor=false", "config", "--show-scope", "-z", "--get-regexp",
-               r"^(filter\..+\.(clean|smudge|process)|lfs\.(customtransfer|extension)\..+|lfs\.standalonetransferagent|core\.(sshcommand|askpass|alternaterefscommand)|remote\..+\.(uploadpack|receivepack)|credential\.(.+\.)?helper|gpg\.(.+\.)?(program|defaultkeycommand)|merge\..+\.driver|core\.gitproxy|http\.(.+\.)?(proxy|sslverify)|remote\..+\.(proxy|proxyauthmethod)|http\.(.+\.)?(sslcainfo|sslcapath|sslcert|sslkey|sslbackend|pinnedpubkey|curloptresolve|proxysslcainfo|proxysslcert|proxysslkey|cookiefile|extraheader))$"]).output();
-    out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+               r"^(filter\..+\.(clean|smudge|process)|lfs\.(customtransfer|extension)\..+|lfs\.standalonetransferagent|core\.(sshcommand|askpass|alternaterefscommand)|remote\..+\.(uploadpack|receivepack)|credential\.(.+\.)?helper|gpg\.(.+\.)?(program|defaultkeycommand)|merge\..+\.driver|core\.gitproxy|http\.(.+\.)?(proxy|sslverify)|remote\..+\.(proxy|proxyauthmethod)|http\.(.+\.)?(sslcainfo|sslcapath|sslcert|sslkey|sslbackend|pinnedpubkey|curloptresolve|proxysslcainfo|proxysslcert|proxysslkey|cookiefile|extraheader))$"]);
+    wsl::inside(c).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
 }
 
 /// Filter drivers the folder's own config sets, not the user's global or system config.
@@ -1481,7 +1527,9 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 pub(crate) fn git_ok() -> Result<(), String> {
     static OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !OK.load(std::sync::atomic::Ordering::Relaxed) {
-        let ok = Command::new("git").arg("version").output().is_ok_and(|o| git_new_enough(&String::from_utf8_lossy(&o.stdout)));
+        let mut c = Command::new("git");
+        c.arg("version");
+        let ok = wsl::inside(c).output().is_ok_and(|o| git_new_enough(&String::from_utf8_lossy(&o.stdout)));
         if !ok {
             return Err("the app needs git 2.31 or newer".into());
         }
@@ -1504,7 +1552,7 @@ fn git_in(dir: &Path, args: &[&str], trusted: bool) -> Result<String, String> {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if err.is_empty() { format!("git {} failed", args.first().unwrap_or(&"")) } else { err });
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(wsl::git_output(args, String::from_utf8_lossy(&out.stdout).into_owned()))
 }
 
 /// A folder the app may run git in: an existing directory inside a work tree.
@@ -1686,7 +1734,7 @@ fn gh_pr_command(dir: &Path, draft: bool, base: Option<&str>, title: Option<&str
     if !permissions::trusted(&state_dir(), dir) {
         gh.envs(guard_env(dir));   // gh pushes with git: the repo's pre-push hook stays off
     }
-    Ok((gh, if title.is_some() { body.unwrap_or("").to_string() } else { String::new() }))
+    Ok((wsl::inside(gh), if title.is_some() { body.unwrap_or("").to_string() } else { String::new() }))
 }
 
 /// Open a pull request (or a draft) for the folder's current branch with the user's own `gh`. Returns its URL.
@@ -1860,11 +1908,14 @@ fn state_dir_of(var: Option<String>, home: &str) -> PathBuf {
 /// services, permissions), the names the engine reads.
 fn repo_file(state: &Path, folder: &str, repo: &str) -> PathBuf {
     let real = fs::canonicalize(repo).unwrap_or_else(|_| PathBuf::from(repo));
-    // Windows: named after the path the engine sees inside WSL, so both read the same file
-    let real = if cfg!(windows) { wsl::to_wsl(&real.to_string_lossy()) } else { real.to_string_lossy().into_owned() };
+    state.join(folder).join(format!("{}.json", path_name(&real.to_string_lossy())))
+}
+
+/// A path as one file name. On Windows it is the path the engine sees inside WSL, so both name the same file.
+fn path_name(path: &str) -> String {
+    let path = if cfg!(windows) { wsl::to_wsl(path) } else { path.to_string() };
     // `\` and `:` too: a Windows path that is not translated must not leave the folder
-    let name = real.replace('%', "%25").replace('/', "%2F").replace('\\', "%5C").replace(':', "%3A");
-    state.join(folder).join(format!("{name}.json"))
+    path.replace('%', "%25").replace('/', "%2F").replace('\\', "%5C").replace(':', "%3A")
 }
 
 /// A copy entry must stay inside the repo: relative, with no `..` step.
@@ -1884,6 +1935,9 @@ fn practorum_py(home: &Path) -> Command {
 pub(crate) fn practorum_module(home: &Path, module: &str) -> Command {
     let mut cmd = engine_module(home, module);
     pass_providers(&mut cmd, providers::engine_env());
+    if module == "practorum.qa" {
+        run_secrets::hand_over(&mut cmd);
+    }
     cmd
 }
 
@@ -2014,7 +2068,22 @@ fn list_automations(home_override: Option<String>) -> Result<Vec<Value>, String>
 }
 
 fn json_list(text: String) -> Result<Vec<Value>, String> {
-    json_of(text)?.as_array().cloned().ok_or_else(|| "unexpected answer from the engine: not a list".into())
+    json_of(text)?.as_array().cloned().map(|l| l.into_iter().map(app_paths).collect())
+        .ok_or_else(|| "unexpected answer from the engine: not a list".into())
+}
+
+/// An entry the engine wrote, its folders as the app keeps them.
+fn app_paths(mut v: Value) -> Value {
+    for k in ["repo", "space"] {
+        if let Some(p) = v[k].as_str().map(wsl::from_wsl) { v[k] = p.into() }
+    }
+    v
+}
+
+/// The saved automations by name (the engine's file).
+pub(crate) fn automations(state: &Path) -> serde_json::Map<String, Value> {
+    read_json(&state.join("automations.json")).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+        .into_iter().map(|(k, v)| (k, app_paths(v))).collect()
 }
 
 /// The `automation install` settings `create_automation` passes from `extra` (each as `--<key>=<value>`, empty
@@ -2101,7 +2170,7 @@ fn automation_repo_trusted(state: &Path, repo: &str) -> Result<(), String> {
 /// The repo a saved automation works in. Every automation has one: none (an unknown name, a list that cannot be read)
 /// is an error, never a repo with nothing to trust.
 fn automation_repo(state: &Path, name: &str) -> Result<String, String> {
-    read_json(&state.join("automations.json")).and_then(|v| v[name]["repo"].as_str().map(String::from)).filter(|r| !r.is_empty())
+    automations(state).get(name).and_then(|a| a["repo"].as_str().map(String::from)).filter(|r| !r.is_empty())
         .ok_or_else(|| format!("no automation {name} with a repo in the saved list"))
 }
 
@@ -2229,6 +2298,7 @@ fn run_automation_in(state: &Path, name: String, home_override: Option<String>) 
     automation_repo_trusted(state, &automation_repo(state, &name)?)?;
     let home = engine_home_of(home_override)?;
     let mut cmd = practorum_py(&home);
+    run_secrets::hand_over(&mut cmd);
     cmd.arg("automation").arg("fire").arg(format!("--name={name}"))
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
@@ -2753,8 +2823,7 @@ pub fn run() {
         // the app's lock is let go when the tick has sent what was due; the helper then waits for those engines
         with_closed_engines(|| background::tick_closed(&state_dir(), || {
             use_login_env();
-            if let Some(dir) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Resources/engine")))
-                .filter(|d| !cfg!(debug_assertions) && d.join("practorum").join("cli.py").exists()) {
+            if let Some(dir) = std::env::current_exe().ok().filter(|_| !cfg!(debug_assertions)).and_then(|e| engine_beside(&e)) {
                 let _ = BUNDLED_HOME.set(dir);
             }
         }));
@@ -3106,6 +3175,12 @@ mod tests {
         fs::create_dir_all(root.join("python/bin")).unwrap();
         fs::write(root.join("python/bin/python3"), "").unwrap();
         assert_eq!(bundled_python(&engine), Some(root.join("python/bin/python3")));
+        for (exe, engine) in [("Mac.app/Contents/MacOS/practorum", "Mac.app/Contents/Resources/engine"), ("usr/bin/practorum", "usr/lib/Practorum/engine")] {
+            assert_eq!(engine_beside(&root.join(exe)), None);
+            fs::create_dir_all(root.join(engine).join("practorum")).unwrap();
+            fs::write(root.join(engine).join("practorum/cli.py"), "").unwrap();
+            assert_eq!(engine_beside(&root.join(exe)), Some(root.join(engine)), "a closed-app tick finds it too");
+        }
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -3335,6 +3410,10 @@ mod tests {
         let space = run_folder("terminal-failed", &[r#"{"ts":"1","event":"run_done"}"#,
                                                     r#"{"ts":"2","event":"run_failed"}"#]);
         assert_eq!(run_state(&space), "failed");
+
+        let space = run_folder("stopped-cleanly", &[r#"{"ts":"1","event":"run_failed","reason":"interrupted"}"#]);
+        fs::write(space.join("run.stopped"), "1").unwrap();
+        assert_eq!(run_state(&space), "stopped", "the engine had time to record why it ended");
 
         let space = run_folder("stopped", &[r#"{"ts":"1","event":"step"}"#]);
         fs::write(space.join("run.stopped"), "1").unwrap();

@@ -313,15 +313,12 @@ fn open_links(app: &AppHandle, urls: &[url::Url]) {
 }
 
 /// Linux and Windows: links come through the deep-link plugin (a second launch hands its link over, single-instance),
-/// and one that started the app is in its arguments. An AppImage registers the scheme itself; packages do at install.
+/// and one that started the app is in its arguments. The installer registers the scheme.
 #[cfg(not(target_os = "macos"))]
 pub fn listen_links(app: &tauri::App) {
     use tauri_plugin_deep_link::DeepLinkExt as _;
     let handle = app.handle().clone();
     app.deep_link().on_open_url(move |e| open_links(&handle, &e.urls()));
-    if std::env::var_os("APPIMAGE").is_some() {
-        let _ = app.deep_link().register("practorum");
-    }
     if let Ok(Some(urls)) = app.deep_link().get_current() {
         open_links(app.handle(), &urls);
     }

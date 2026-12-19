@@ -13,7 +13,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { Markdown } from "@/components/markdown"
 import type { Comment } from "@/components/diff-view"
-import { age } from "@/lib/format"
+import { age, base } from "@/lib/format"
 import { cachedDiff, keepDiff, type CachedDiff } from "@/lib/diff-cache"
 import { useKept } from "@/lib/chat-store"
 import { invoke, openUrl } from "@/lib/tauri"
@@ -311,7 +311,7 @@ export function PrTile({ repo, number, reviewer, home, onFix, onAsk, handle, onO
     <section className="pr-tile flex h-full flex-col" data-pr={prTileId(repo, number)} aria-label={t("Pull request #{n}", { n: number })}>
       <div className="flex h-10 shrink-0 items-center gap-1.5 border-b px-2 text-sm">
         {handle}<GitPullRequest className="size-3.5 shrink-0 text-brand" />
-        <span className="truncate text-muted-foreground">{repo.split("/").pop()} <span className="font-mono">#{number}</span></span>
+        <span className="truncate text-muted-foreground">{base(repo)} <span className="font-mono">#{number}</span></span>
         <Button size="icon-sm" variant="ghost" aria-label={t("Close tile")} className="close-tile ml-auto" onClick={onClose}><X /></Button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">

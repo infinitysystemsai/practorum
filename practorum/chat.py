@@ -20,6 +20,7 @@ change only the next turn, and are cleared once it succeeds:
 from __future__ import annotations
 import base64
 import binascii
+import contextlib
 import fcntl
 import json
 import os
@@ -32,6 +33,7 @@ from pathlib import Path
 
 from . import runsecrets
 from .engine.cli_agent import _MSG
+from .wsl import MARK, from_wsl, to_wsl
 
 
 def _now() -> str:
@@ -51,6 +53,41 @@ def _records(p: Path) -> list[dict]:
     return out
 
 
+LOCK_WAIT = 10.0
+
+
+@contextlib.contextmanager
+def _meta_lock(d: Path):
+    """Hold the lock on a chat's folder that the app's update_meta takes too. A file lock here is not seen by a Windows
+    app, so with one the lock is who makes `meta.lock`; one still there after LOCK_WAIT is from a crash."""
+    if not os.environ.get(MARK):
+        fd = os.open(d, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)   # releases the lock
+        return
+    p, until, taken_over = d / "meta.lock", time.monotonic() + LOCK_WAIT, False
+    while True:
+        try:
+            os.close(os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except FileNotFoundError:   # no such chat
+            raise
+        except OSError:   # held, or Windows still deletes the last one
+            if time.monotonic() >= until:
+                if taken_over:
+                    raise
+                p.unlink(missing_ok=True)
+                taken_over, until = True, time.monotonic() + LOCK_WAIT
+            time.sleep(0.005)
+    try:
+        yield
+    finally:
+        p.unlink(missing_ok=True)
+
+
 class ChatStore:
     def __init__(self, root: str | Path):
         self.root = Path(root)
@@ -63,7 +100,7 @@ class ChatStore:
         cid = uuid.uuid4().hex[:12]
         d = self._dir(cid)
         d.mkdir(parents=True, exist_ok=True)
-        meta = {"id": cid, "title": title, "engine": engine, "model": model, "cwd": cwd,
+        meta = {"id": cid, "title": title, "engine": engine, "model": model, "cwd": from_wsl(cwd),
                 "session_id": "", "created": _now(), "updated": _now()}
         (d / "meta.json").write_text(json.dumps(meta, indent=2))
         (d / "messages.jsonl").write_text("")
@@ -83,23 +120,24 @@ class ChatStore:
         return out
 
     def meta(self, cid: str) -> dict:
+        """meta.json, its folder as a path here: the Windows app writes a Windows path (wsl.py)."""
+        m = self._saved(cid)
+        return {**m, "cwd": to_wsl(m["cwd"])} if isinstance(m.get("cwd"), str) else m
+
+    def _saved(self, cid: str) -> dict:
         return json.loads((self._dir(cid) / "meta.json").read_text())
 
     def set_meta(self, cid: str, **kw) -> None:
         """Change meta.json from a fresh read, under a lock on the chat's folder (the app's update_meta takes it too),
         written whole to a temp file and renamed over it: no writer loses another's change, no reader sees half."""
         d = self._dir(cid)
-        fd = os.open(d, os.O_RDONLY)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            m = self.meta(cid)
+        with _meta_lock(d):
+            m = self._saved(cid)
             m.update(kw)
             m["updated"] = _now()
             tmp = d / f"meta.json.{os.getpid()}.{threading.get_ident()}.tmp"
             tmp.write_text(json.dumps(m, indent=2))
             os.replace(tmp, d / "meta.json")
-        finally:
-            os.close(fd)   # releases the lock
 
     def append(self, cid: str, record: dict) -> None:
         if record.get("images"):

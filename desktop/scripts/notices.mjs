@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url"
 
 const DESKTOP = path.join(path.dirname(fileURLToPath(import.meta.url)), ".."), UI = path.join(DESKTOP, "ui"), TAURI = path.join(DESKTOP, "src-tauri")
 const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: "utf8", maxBuffer: 256 << 20, shell: process.platform === "win32" })
-const texts = (dir) => fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^(licen[cs]e|copying|notice|unlicense|copyright)/i.test(f) && fs.statSync(path.join(dir, f)).isFile())
+const texts = (dir) => fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() ? fs.readdirSync(dir).filter((f) => /^(licen[cs]e|copying|notice|unlicense|copyright)/i.test(f) && fs.statSync(path.join(dir, f)).isFile())
   .sort().map((f) => fs.readFileSync(path.join(dir, f), "utf8").replace(/\r\n/g, "\n").trim()).filter(Boolean) : []
 
 // crates linked into this platform's binary: normal dependencies only, from the app's own crate down

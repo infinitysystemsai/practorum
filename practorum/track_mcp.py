@@ -175,6 +175,9 @@ def _json(p: Path) -> dict:
 
 def _alive(pid_file: Path) -> bool:
     """A live engine process (the same test as the app's: the pid runs and is a Practorum engine)."""
+    linux = pid_file.with_name(pid_file.name + ".wsl")   # with a Windows app: its own file holds a Windows pid
+    if linux.exists():
+        pid_file = linux
     try:
         pid = int(pid_file.read_text().strip())
     except (OSError, ValueError):
@@ -208,7 +211,7 @@ def run_state(space: str | Path) -> str:
             break
     if term == "run_done":
         return "done"
-    if term == "run_failed":
+    if term == "run_failed" and not (sp / "run.stopped").exists():   # a stopped engine records "interrupted"
         return "failed"
     if term == "plan_ready" and not (sp / "run.approved").exists():
         return "awaiting"

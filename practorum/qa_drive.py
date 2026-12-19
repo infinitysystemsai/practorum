@@ -36,6 +36,8 @@ from pathlib import Path
 
 FRAME_EVERY = 0.25    # seconds between frames while filming
 FILM_FOR = 1.5        # seconds filmed after each command
+FIND_FOR = 3.0   # seconds a click or type waits for its element: the page may still load
+START_WAIT = 60   # seconds the browser gets to open its page: its first start on a busy machine is slow
 WAIT_MAX = 10_000     # ms one wait may take
 KEYS = {"Enter": 13, "Tab": 9, "Escape": 27, "Backspace": 8, "ArrowDown": 40, "ArrowUp": 38, "ArrowLeft": 37, "ArrowRight": 39, "Space": 32}
 
@@ -154,10 +156,10 @@ def _film(rec: Path, ws: Browser, seconds: float = FILM_FOR) -> None:
 
 def start(rec: Path) -> str:
     """(Re)start the browser the broker holds; filming time counts from now."""
-    b = Browser(rec, timeout=30)
+    b = Browser(rec, timeout=START_WAIT)
     try:
         b.call("Broker.start")   # a second start ends the first browser
-        end = time.monotonic() + 20
+        end = time.monotonic() + START_WAIT
         try:
             while not any(t.get("type") == "page" for t in b.call("Target.getTargets").get("targetInfos") or []):
                 if time.monotonic() > end:
@@ -441,9 +443,11 @@ def act(rec: Path, cmd: str, args: list[str]) -> str:
                       f"const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value'); "
                       f"if (set && set.set) set.set.call(e, {_js(' '.join(args[1:]))}); else e.textContent = {_js(' '.join(args[1:]))}; "
                       f"e.dispatchEvent(new Event('input', {{bubbles: true}})); e.dispatchEvent(new Event('change', {{bubbles: true}})); return true }})()")
-            got = ws.call("Runtime.evaluate", expression=js, returnByValue=True)
-            if (got.get("result") or {}).get("value") is not True:
-                raise RuntimeError(f"{cmd}: nothing matches {args[0]}")
+            end = time.monotonic() + FIND_FOR
+            while (ws.call("Runtime.evaluate", expression=js, returnByValue=True).get("result") or {}).get("value") is not True:
+                if time.monotonic() > end:
+                    raise RuntimeError(f"{cmd}: nothing matches {args[0]}")
+                time.sleep(0.1)
         elif cmd == "key":
             name = args[0] if args else ""
             if len(name) == 1:

@@ -15,7 +15,7 @@ import { toastError } from "@/lib/errors"
 // diagnostics (src-tauri/src/diagnostics.rs): already redacted, the home folder shown as ~
 type Report = { versions: Record<string, string | null>; paths: Record<string, string>; runtime: Runtime
                 logs: { name: string; path: string }[]; errors: { source: string; line: string }[] }
-const VERSIONS: [string, string][] = [["app", "practorum"], ["macos", "macOS"], ["python", "Python"], ["claude", "claude"], ["codex", "codex"], ["gh", "gh"], ["git", "git"]]
+const VERSIONS: [string, string][] = [["app", "practorum"], ["system", "System"], ["python", "Python"], ["claude", "claude"], ["codex", "codex"], ["gh", "gh"], ["git", "git"]]
 const PATHS: [string, string][] = [["state", "App data"], ["chats", "Chats"], ["engine", "Engine"]]
 
 /** The report as plain text, for a bug report or a message. */

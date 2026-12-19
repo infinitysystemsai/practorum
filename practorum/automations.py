@@ -65,6 +65,7 @@ from pathlib import Path
 
 from . import codehost, connectors, runsecrets
 from . import schedule as sched
+from .wsl import MARK
 from .gitutil import AGENT_CONFIG   # what a pull request must not change before an agent starts in its checkout
 
 KINDS = ("cron", "watch", "git-hook", "after", "webhook", "github", "slack")
@@ -112,7 +113,8 @@ def _job_env(practorum_home: str) -> dict[str, str]:
     """A background job's environment. launchd and systemd hand it none of the app's, so a state folder of its own goes
     along: a job that read another one would miss the connector tools turned off in it."""
     state = os.environ.get("PRACTORUM_STATE")
-    return {"PYTHONPATH": practorum_home, "PATH": _trigger_path(), **({"PRACTORUM_STATE": os.path.abspath(state)} if state else {})}
+    return {"PYTHONPATH": practorum_home, "PATH": _trigger_path(), **({"PRACTORUM_STATE": os.path.abspath(state)} if state else {}),
+            **({MARK: "1"} if os.environ.get(MARK) else {})}   # a Windows app reads what the job writes (wsl.py)
 
 
 def _launch_agents(launch_agents) -> Path:
@@ -905,11 +907,16 @@ def _unit_dir() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user"
 
 
-def _unit_quote(v: str, exec_line: bool = False) -> str:
-    """One value in a unit file: quoted, `%` specifiers off; in Exec lines `$` variables off too."""
+def _unit_path(v: str) -> str:
+    """One path in a unit file, where systemd takes no quotes: `%` specifiers off."""
     if "\n" in v or "\r" in v:
         raise ValueError("a line break cannot go in a systemd unit")
-    v = v.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    return v.replace("%", "%%")
+
+
+def _unit_quote(v: str, exec_line: bool = False) -> str:
+    """One value in a unit file: quoted, `%` specifiers off; in Exec lines `$` variables off too."""
+    v = _unit_path(v).replace("\\", "\\\\").replace('"', '\\"')
     return '"' + (v.replace("$", "$$") if exec_line else v) + '"'
 
 
@@ -922,12 +929,12 @@ def _systemd_units(job: dict, label: str) -> dict[str, str]:
            # the run's engines outlive the trigger's process, as launchd leaves them
            "KillMode=process"]
     if job.get("WorkingDirectory"):
-        svc.append("WorkingDirectory=" + _unit_quote(job["WorkingDirectory"]))
+        svc.append("WorkingDirectory=" + _unit_path(job["WorkingDirectory"]))
     svc += ["Environment=" + _unit_quote(f"{k}={v}") for k, v in (job.get("EnvironmentVariables") or {}).items()]
     if job.get("StandardOutPath"):
-        svc.append("StandardOutput=append:" + job["StandardOutPath"].replace("%", "%%"))
+        svc.append("StandardOutput=append:" + _unit_path(job["StandardOutPath"]))
     if job.get("StandardErrorPath"):
-        svc.append("StandardError=append:" + job["StandardErrorPath"].replace("%", "%%"))
+        svc.append("StandardError=append:" + _unit_path(job["StandardErrorPath"]))
     units = {}
     if job.get("KeepAlive"):
         svc += ["Restart=always", "RestartSec=5", "", "[Install]", "WantedBy=default.target"]
@@ -946,7 +953,7 @@ def _systemd_units(job: dict, label: str) -> dict[str, str]:
         units[f"{label}.timer"] = "\n".join(timer + ["", "[Install]", "WantedBy=timers.target", ""])
     elif job.get("WatchPaths"):
         path = ["[Unit]", f"Description=Practorum {label} watch", "", "[Path]"]
-        path += ["PathChanged=" + p.replace("%", "%%") for p in job["WatchPaths"]]
+        path += ["PathChanged=" + _unit_path(p) for p in job["WatchPaths"]]
         units[f"{label}.path"] = "\n".join(path + ["", "[Install]", "WantedBy=paths.target", ""])
     units[f"{label}.service"] = "\n".join(svc + [""])
     return units
@@ -1014,7 +1021,7 @@ def _block(name: str, args: list[str], practorum_home: str) -> str:
         '"$(git rev-parse --git-common-dir 2>/dev/null)" ]; then\n'
         # in the background, so the commit never waits for the run; git's hook env must not leak in
         f"  ( unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE; cd {q(practorum_home)} && "
-        f'PYTHONPATH={q(practorum_home)} PATH="$PATH":{q(_trigger_path())} {cmd} ) >/dev/null 2>&1 &\n'
+        f'{MARK + "=1 " if os.environ.get(MARK) else ""}PYTHONPATH={q(practorum_home)} PATH="$PATH":{q(_trigger_path())} {cmd} ) >/dev/null 2>&1 &\n'
         "fi\n"
         f"{_END} {name}\n")
 
@@ -1916,7 +1923,7 @@ def _qa_in(entry: dict, log: Path, space: str, number: int, repo: Path, wt: Path
     with open(log, "a") as f:
         f.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} QA of #{number} in {wt}\n")
         # its own group: a pass that hangs is ended with the agent it started, so the lock is freed
-        p = subprocess.Popen(args, cwd=fh, env={**os.environ, "PYTHONPATH": fh}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        p = subprocess.Popen(args, cwd=fh, env={**os.environ, "PYTHONPATH": fh, **runsecrets.given()}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, start_new_session=True)
         try:
             out, err = p.communicate(json.dumps({"title": view.get("title", ""), "body": view.get("body", ""), "diff": diff}),
@@ -1959,6 +1966,8 @@ def _run_brief(entry: dict, log: Path, space: str, home) -> str:
            "PRACTORUM_STATE": os.path.abspath(_home(home))}   # the tool lists come from the file the connectors came from
     if outside:
         env.pop("PRACTORUM_AUTOMATION")
+    else:
+        env |= runsecrets.given()
     try:
         with open(log, "a") as f:
             f.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} fire {entry['repo']}\n")

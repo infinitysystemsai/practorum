@@ -3,7 +3,9 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -56,15 +58,15 @@ def own_config(on: bool = True):
         _OWN = was
 
 
-def run(repo: str | Path, *args: str, errors: str = "strict", env: dict | None = None) -> subprocess.CompletedProcess:
+def run(repo: str | Path, *args: str, errors: str = "strict", env: dict | None = None, own_session: bool = False) -> subprocess.CompletedProcess:
     """git in `repo`, the way every git the engine runs outside the sandbox goes: with guard_env, so a folder's git
     config (one that arrived with its own `.git`, a PR checkout, a repo nobody trusted) starts none of its programs,
     unless own_config() said this is a run's own trusted repo. core.fsmonitor stays off either way, here and in any git
     this one starts in a repo a build made inside (status and diff never enter one: --ignore-submodules=all).
-    `env` adds to the environment."""
+    `env` adds to the environment; `own_session`: a signal to the engine's group does not reach this git."""
     base = os.environ if _OWN else guard_env(repo)
     return subprocess.run(["git", "-C", str(repo), "-c", "core.fsmonitor=false", *args], capture_output=True, text=True,
-                          errors=errors, env={**base, **(env or {})})
+                          errors=errors, env={**base, **(env or {})}, start_new_session=own_session)
 
 
 def _git(repo: str | Path, *args: str, errors: str = "strict") -> str:
@@ -308,14 +310,36 @@ def _wait_for_index(git_dir: Path) -> None:
         time.sleep(wait)
 
 
+@contextlib.contextmanager
+def _stop_waits():
+    """Hold a stop (SIGTERM, Ctrl-C) back until the block ends: a merge cut in half stays open in the user's checkout."""
+    if threading.current_thread() is not threading.main_thread():   # a stop unwinds the main thread; this one ends its merge
+        yield
+        return
+    held: list[int] = []
+    old = {s: signal.signal(s, lambda n, _: held.append(n)) for s in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        yield
+    finally:
+        for s, handler in old.items():
+            signal.signal(s, handler or signal.SIG_DFL)
+        if held:
+            signal.raise_signal(held[0])
+
+
 def merge_ff_or_noff(repo: str | Path, branch: str, message: str,
                      author: str = "Practorum <practorum@localhost>", ff: bool = False) -> str:
     """Merge `branch` into the checkout's current branch (a merge commit unless `ff`).
 
     Never touches a merge it did not start: raises MergeInProgress when one is
     already under way, RepoDirty when local changes block it (git starts nothing
-    then), and MergeConflict after aborting its own conflicted merge.
+    then), and MergeConflict after aborting its own conflicted merge. A stop waits until the merge is whole.
     """
+    with _stop_waits():
+        return _merge(repo, branch, message, author, ff)
+
+
+def _merge(repo: str | Path, branch: str, message: str, author: str, ff: bool) -> str:
     op = in_progress(repo)
     if op:
         raise MergeInProgress(op)
@@ -326,7 +350,7 @@ def merge_ff_or_noff(repo: str | Path, branch: str, message: str,
         _wait_for_index(merge_head.parent)
         r = run(repo, *NO_HOOKS, "-c", f"user.name={name}", "-c", f"user.email={email}",
                 "merge", "--no-verify", "--ff" if ff else "--no-ff", "-m", message, branch,
-                env={"LC_ALL": "C"})   # the refusal text is matched below
+                env={"LC_ALL": "C"}, own_session=True)   # the refusal text is matched below
         out = (r.stdout + r.stderr).strip()
         if r.returncode == 0 or attempt == 2 or not ("index.lock" in out or "Unable to write index" in out):
             break

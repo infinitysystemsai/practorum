@@ -21,12 +21,13 @@ import { notifyQuestions, openQuestions, QuestionCard, questionThreads } from "@
 import { ReadyList } from "@/components/readiness"
 import { PanelFeed } from "@/components/side-panels"
 import { Markdown } from "@/components/markdown"
-import { base, clock, duration, logMessage, repoOf, runName, runStats, tokens, usd } from "@/lib/format"
+import { base, clock, duration, inDir, logMessage, repoOf, runName, runStats, tokens, usd } from "@/lib/format"
 import { useStickyScroll } from "@/lib/sticky-scroll"
 import { useRowWindow } from "@/lib/row-window"
 import { invoke, openUrl, type Check, type Feature, type LogRecord, type ReadyCheck, type RunData } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { quoteLines, useSelectionQuote } from "@/lib/selection-quote"
+import { relTo } from "@/components/artifacts-panel"
 import { t, tn } from "@/lib/i18n"
 import { loadSettings } from "@/lib/settings"
 import { RunReview, type Reviewer } from "@/views/pr-panels"
@@ -221,9 +222,9 @@ function EvidenceDialog({ space, ev, onClose }: { space: string; ev: Evidence | 
   useEffect(() => {
     setText(""); setErr("")
     if (!ev || ev.image) return
-    const root = space + "/evidence"
-    if (!ev.path.startsWith(root + "/")) { setErr(t("This output is not in the run's evidence folder.")); return }
-    invoke<string>("read_file", { root, path: ev.path.slice(root.length + 1) }).then(setText, (e) => setErr(errorText(e)))
+    const root = space + "/evidence", path = relTo(ev.path, root)
+    if (path === null || !inDir(ev.path, root)) { setErr(t("This output is not in the run's evidence folder.")); return }
+    invoke<string>("read_file", { root, path }).then(setText, (e) => setErr(errorText(e)))
   }, [space, ev])
   return (
     <Dialog open={!!ev} onOpenChange={(o) => !o && onClose()}>
@@ -343,7 +344,7 @@ function RunChanges({ space, log, onSend }: { space: string; log: LogRecord[]; o
   useEffect(() => {
     if (!from || !to) return
     let live = true
-    invoke<{ diff: string; truncated: boolean; generated?: string[] }>("git_diff", { cwd: space.split("/.practorum/")[0], from, to })
+    invoke<{ diff: string; truncated: boolean; generated?: string[] }>("git_diff", { cwd: repoOf(space), from, to })
       .then((x) => live && setD(x), (e) => live && setErr(errorText(e)))
     return () => { live = false }
   }, [space, from, to])
@@ -352,7 +353,7 @@ function RunChanges({ space, log, onSend }: { space: string; log: LogRecord[]; o
   const loading = <Late><p className="p-6 text-center text-sm text-muted-foreground"><Loader2 className="mr-2 inline size-4 animate-spin" />{t("Loading changes…")}</p></Late>
   if (!d) return loading
   return <Suspense fallback={loading}><DiffView diff={d.diff} truncated={d.truncated} generated={d.generated} empty={t("The merged features changed no files.")} scope={space}
-    lines={(path, start, end) => invoke<string[]>("git_file_lines", { cwd: space.split("/.practorum/")[0], rev: to, path, start, end })}
+    lines={(path, start, end) => invoke<string[]>("git_file_lines", { cwd: repoOf(space), rev: to, path, start, end })}
     onSend={onSend} sendLabel={t("Fix in a new run")} intro="Review of the previous run's changes. Fix these points:" /></Suspense>
 }
 
@@ -534,7 +535,7 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
             </span>}
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            {prUrl && prNumber(prUrl) > 0 && <PrChip repo={data.space.split("/.practorum/")[0]} number={prNumber(prUrl)} />}
+            {prUrl && prNumber(prUrl) > 0 && <PrChip repo={repoOf(data.space)} number={prNumber(prUrl)} />}
             {prUrl && (
               <a id="pr-link" href={prUrl} onClick={(e) => { e.preventDefault(); openUrl(prUrl) }}
                 className="flex max-w-64 items-center gap-1.5 truncate text-xs text-brand hover:underline">
@@ -897,7 +898,7 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
       <FeatureSheet f={features.find((f) => f.id === openId) ?? null} log={log} onClose={() => setOpenId(null)}
         features={features} live={status === "running" || status === "paused"} onSkip={skip} onOpen={setEvidence} />
       <EvidenceDialog space={data.space} ev={evidence} onClose={() => setEvidence(null)} />
-      <DeleteRunDialog space={deleting ? data.space : null} name={data.title || data.space.split("/").pop() || ""} onClose={() => setDeleting(false)} />
+      <DeleteRunDialog space={deleting ? data.space : null} name={data.title || base(data.space)} onClose={() => setDeleting(false)} />
     </div>
   )
 }

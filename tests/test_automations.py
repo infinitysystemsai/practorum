@@ -440,6 +440,7 @@ class LinuxSchedulerTest(unittest.TestCase):
         self.assertIn('Environment="PYTHONPATH=/opt/prac"\n', svc)
         self.assertIn("StandardError=append:/h/n.log\n", svc)
         self.assertIn("KillMode=process", svc)
+        self.assertIn("\nWorkingDirectory=/opt/prac\n", svc)   # systemd takes a quote here as a part of the path and refuses the unit
         self.assertIn("OnCalendar=Mon *-*-* 09:30:00\nOnCalendar=Sun *-*-* 09:30:00\nPersistent=true", timer)
 
     def test_an_interval_a_watch_and_the_listener(self):
@@ -453,6 +454,8 @@ class LinuxSchedulerTest(unittest.TestCase):
         self.assertIn("Restart=always", keep["l.service"])
         with self.assertRaises(ValueError):
             au._systemd_units({"ProgramArguments": ["/p", "a\nExecStartPre=/bin/evil"]}, "l")
+        with self.assertRaises(ValueError):
+            au._systemd_units({**base, "WatchPaths": ["/r\nUnit=evil.service"]}, "l")
 
     def test_loading_writes_the_units_and_enables_the_trigger(self):
         units, calls = tempfile.mkdtemp(), []

@@ -175,9 +175,7 @@ static FILE_SERVERS: LazyLock<Mutex<HashMap<String, (u16, String)>>> = LazyLock:
 
 /// 16 random bytes as hex: a file server's path prefix. Its own page's addresses carry it, another site cannot know it.
 pub(crate) fn prefix() -> Result<String, String> {
-    let mut b = [0u8; 16];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).map_err(|e| format!("no random bytes: {e}"))?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+    Ok(crate::account::random_bytes::<16>()?.iter().map(|x| format!("{x:02x}")).collect())
 }
 /// What the file server serves: web files only, by extension, with their type.
 const WEB_FILES: &[(&str, &str)] = &[("html", "text/html; charset=utf-8"), ("htm", "text/html; charset=utf-8"), ("css", "text/css"),
@@ -195,7 +193,7 @@ fn served(root: &str, rel: &str) -> Result<(PathBuf, &'static str), (&'static st
     const NO: (&str, &str) = ("403 Forbidden", "not served");
     // the name asked for and, once links are followed, the file it is: both must pass (env.html -> .env does not)
     let web = |rel: &str| -> Option<&'static str> {
-        if rel.split('/').any(|c| c.starts_with('.')) { return None }
+        if rel.split(['/', '\\']).any(|c| c.starts_with('.')) { return None }
         let ext = rel.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
         WEB_FILES.iter().find(|(e, _)| *e == ext).map(|(_, c)| *c)
     };

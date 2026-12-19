@@ -119,7 +119,12 @@ pub(crate) fn set_systemd(dir: &Path, systemctl: &Path, exe: &Path, on: bool, ho
         let _ = ctl(&["daemon-reload"]);
         return Ok(false);
     }
-    let env = if home.is_empty() { String::new() } else { format!("Environment={}\n", unit_quote(&format!("PRACTORUM_HOME={home}"), false)?) };
+    // systemd hands the job none of the app's environment either (see `plist`)
+    let state = std::env::var("PRACTORUM_STATE").unwrap_or_default();
+    let mut env = String::new();
+    for (k, v) in [("PRACTORUM_HOME", home), ("PRACTORUM_STATE", state.as_str())] {
+        if !v.is_empty() { env += &format!("Environment={}\n", unit_quote(&format!("{k}={v}"), false)?) }
+    }
     let log = super::state_dir().join("loops-helper.log");
     let unit = format!("[Unit]\nDescription=Practorum loops tick\n\n[Service]\nExecStart={} {FLAG}\n{env}KillMode=process\nStandardError=append:{}\n",
         unit_quote(&exe.to_string_lossy(), true)?, log.to_string_lossy().replace('%', "%%"));

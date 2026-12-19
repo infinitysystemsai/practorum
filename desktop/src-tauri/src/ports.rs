@@ -146,8 +146,12 @@ fn title_of(page: &str) -> String {
 fn list(own_pid: Option<u32>) -> Result<Vec<Port>, String> {
     // lsof lives in /usr/sbin on macOS and /usr/bin on Linux (an absolute path: the login shell's PATH is not trusted)
     let lsof = if cfg!(target_os = "macos") { "/usr/sbin/lsof" } else { "/usr/bin/lsof" };
-    let out = std::process::Command::new(lsof).args(["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"]).output()
-        .map_err(|e| format!("could not list ports: {e}"))?;
+    let mut cmd = std::process::Command::new(lsof);
+    cmd.args(["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"]);
+    let out = crate::wsl::inside(cmd).output().map_err(|e| format!("could not list ports: {e}"))?;
+    if cfg!(windows) && out.status.code() == Some(127) {
+        return Err("lsof is not installed in WSL: run `wsl sudo apt install -y lsof` in PowerShell".into());
+    }
     let ports = web_ports(parse(&String::from_utf8_lossy(&out.stdout)), &crate::preview::own_ports(), own_pid);
     let known = TITLES.lock().map(|t| t.clone()).unwrap_or_default();
     let fresh: Vec<_> = ports.iter().filter(|p| !known.contains_key(&(p.2, p.0)))

@@ -13,6 +13,7 @@ permissions:
 jobs:
   release:
     runs-on: macos-latest
+    environment: release   # its secrets are for main and v* tags only
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

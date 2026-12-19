@@ -1,0 +1,172 @@
+name: app
+
+# Builds the Windows and Linux apps, installs them as a person would, and drives the installed app
+# (desktop/tests/app-e2e.mjs): runs, chats, diffs, the terminal and sign-in, with no model and no account.
+# Run it from the Actions tab before a release.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025   # this image runs WSL 2 distributions
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            desktop/ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri
+          shared-key: app-windows
+          cache-on-failure: true
+
+      - name: Build the installer
+        shell: bash
+        run: npm ci --prefix desktop && npm ci --prefix desktop/ui && cd desktop && npx tauri build --bundles nsis
+
+      - name: Install the app
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          Get-ChildItem "$env:LOCALAPPDATA\Practorum" | ft Name,Length
+          (Get-ItemProperty 'HKCU:\Software\Classes\practorum\shell\open\command').'(default)'
+
+      - name: WSL 2 with Ubuntu and bubblewrap, and two repos
+        shell: pwsh
+        env:
+          WSL_UTF8: 1
+        run: |
+          wsl --install -d Ubuntu-24.04 --no-launch
+          wsl -d Ubuntu-24.04 -u root -- sh -c "useradd -m -s /bin/bash dev && printf '\n[user]\ndefault=dev\n' >> /etc/wsl.conf && apt-get update -qq && apt-get install -y -qq bubblewrap git python3 lsof >/dev/null"
+          wsl --terminate Ubuntu-24.04
+          wsl -- sh -c "git config --global user.name ci; git config --global user.email ci@example.test; git config --global core.autocrlf input; mkdir ~/demo; cd ~/demo; git init -qb main; echo '# demo' > README.md; git add -A; git commit -qm First; whoami; bwrap --version"
+          git config --global user.name ci; git config --global user.email ci@example.test
+          # made by Windows git with its default line endings, as most repos on C: are
+          git init -qb main C:\work\demo; Set-Content C:\work\demo\README.md "# demo"
+          git -C C:\work\demo add -A; git -C C:\work\demo commit -qm First; git -C C:\work\demo config --get core.autocrlf
+
+      - name: Drive the app
+        shell: pwsh
+        env:
+          WSL_UTF8: 1
+          OUT: ${{ runner.temp }}\shots
+          REPOS: C:\work\demo;\\wsl.localhost\Ubuntu-24.04\home\dev\demo
+        run: |
+          # WebView2 reads its debug port from here for an app that runs as administrator, as on this machine
+          $k = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Force $k | Out-Null
+          Set-ItemProperty $k practorum.exe '--remote-debugging-port=9222 --remote-allow-origins=*'
+          $env:APP = "$env:LOCALAPPDATA\Practorum\practorum.exe"
+          node desktop/tests/app-e2e.mjs
+
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            ${{ runner.temp }}/shots
+            desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
+
+  linux:
+    runs-on: ubuntu-22.04   # the oldest glibc the packages should run on; 24.04 below tests them
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            desktop/ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri
+          shared-key: app-linux
+          cache-on-failure: true
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev patchelf xdg-utils
+      - name: Build the packages
+        run: npm ci --prefix desktop && npm ci --prefix desktop/ui && cd desktop && npm run build -- --bundles deb,rpm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            desktop/src-tauri/target/release/bundle/deb/*.deb
+            desktop/src-tauri/target/release/bundle/rpm/*.rpm
+
+  linux-app:
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]   # the oldest one it runs on; the one that limits bubblewrap with AppArmor
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: packages
+      - name: Install the .deb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./packages/deb/*.deb
+          sudo apt-get install -y --no-install-recommends webkit2gtk-driver xvfb gnome-keyring dbus-x11 xdg-utils
+          dpkg -L practorum | head -60; ls -l /usr/lib/practorum; xdg-mime query default x-scheme-handler/practorum
+      - name: A repo, and a default browser that only asks for the page
+        run: |
+          git config --global user.name ci; git config --global user.email ci@example.test
+          mkdir ~/demo; cd ~/demo; git init -qb main; echo '# demo' > README.md; git add -A; git commit -qm First
+          mkdir -p ~/.local/share/applications
+          printf '[Desktop Entry]\nType=Application\nName=curl\nExec=curl -s %%u\nMimeType=x-scheme-handler/http;\n' > ~/.local/share/applications/curl.desktop
+          xdg-mime default curl.desktop x-scheme-handler/http
+      - name: Drive the installed app
+        env:
+          OUT: ${{ runner.temp }}/shots
+          APP: /usr/bin/practorum
+        run: |
+          export REPOS="$HOME/demo"
+          xvfb-run -a dbus-run-session -- bash -c 'printf ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null; node desktop/tests/app-e2e.mjs'
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots-${{ matrix.os }}
+          path: ${{ runner.temp }}/shots*
+
+  fedora:
+    needs: linux
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: packages
+      - name: The .rpm installs and its libraries are there
+        run: |
+          dnf install -y packages/rpm/*.rpm
+          ! ldd /usr/bin/practorum | grep "not found"

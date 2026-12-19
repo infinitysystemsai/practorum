@@ -18,7 +18,8 @@ Each part below turns on by itself once its secrets exist.
 5. Run `openssl base64 -A -in cert.p12 -out cert.txt`.
 6. Run `security find-identity -v -p codesigning`. Copy the name in quotes,
    like `Developer ID Application: Your Name (TEAMID1234)`.
-7. In GitHub → the repo → Settings → Secrets and variables → Actions, add these secrets:
+7. In GitHub → the repo → Settings → Environments → **release**, add these secrets (and those of parts 2 and 3). Only
+   runs on `main` and on `v*` tags can read them there; a repository secret is open to every branch:
    - `APPLE_CERTIFICATE`: the text in `cert.txt`
    - `APPLE_CERTIFICATE_PASSWORD`: the `.p12` password
    - `APPLE_SIGNING_IDENTITY`: the name from step 6
@@ -57,8 +58,11 @@ This is set up already (2026-12-15); the steps are here for a new key or a new r
 ## 4. Make a release
 
 1. Raise `version` in `desktop/src-tauri/tauri.conf.json` (for example `0.2.0`). The updater compares this number.
-2. Commit, then `git tag v0.2.0 && git push origin v0.2.0`.
-3. Wait for the **release** workflow to finish. Its log says whether it signed, notarized and turned on updates.
+2. Run the **app** workflow from the Actions tab: it installs the Windows and Linux apps on clean machines and drives
+   them (`desktop/tests/app-e2e.mjs`): runs, chats, git, the terminal and sign-in, with no model and no account.
+3. Commit, then `git tag v0.2.0 && git push origin v0.2.0`. Wait for **release** (macOS), **release-windows** and
+   **release-linux**. The log of the first says whether it signed, notarized and turned on updates. Check that
+   `latest.json` on the draft names all three systems: the workflows add to it one after another.
 4. Open the draft release on GitHub, check the `.dmg`, and click Publish.
 
 ## Build on your own Mac
@@ -71,6 +75,12 @@ must be in your keychain. Delete `src-tauri/python` to fetch and sign it again.
 To sign and notarize locally, set the same names as above in your shell (`APPLE_SIGNING_IDENTITY`,
 then `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`, or `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_PATH`).
 Do not set `APPLE_ID` without a signing identity: the build would try to notarize an ad-hoc app and fail.
+
+## Linux (beta)
+
+The **release-linux** workflow builds the `.deb` and the `.rpm` on Ubuntu 22.04, the oldest glibc they run on, and uploads
+them to the draft release. There is no AppImage: its libraries and variables reach every program an agent starts, and
+its files are gone when it closes, with the engine that schedules and runs still need.
 
 ## Windows (beta)
 

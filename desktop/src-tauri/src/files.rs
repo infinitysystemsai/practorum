@@ -193,6 +193,7 @@ fn base64(bytes: &[u8]) -> String {
 /// An image of the folder as a data: URL for the preview (PNG, JPEG, GIF or WebP, up to 10 MB).
 #[tauri::command(async)]
 pub fn read_image(root: String, path: String) -> Result<String, String> {
+    let root = crate::wsl::from_wsl(&root);   // the engine names the pictures it keeps
     crate::permissions::known(&root)?;
     let full = inside(&root, &path)?;
     let mut bytes = Vec::new();

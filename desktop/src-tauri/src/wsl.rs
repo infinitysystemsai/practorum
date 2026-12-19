@@ -2,7 +2,10 @@
 // sandbox as on Linux; the app itself runs natively. The engine starts as `wsl.exe python3 -m practorum.wsl <module>`:
 // wsl.exe starts it in the app's working folder as a WSL path, WSLENV hands it the variables below (the /p ones as
 // WSL paths), and practorum/wsl.py turns the Windows paths in its arguments into WSL paths before the module runs.
-// The pure parts (reading the probe) are built everywhere so their tests run on every system.
+// git, gh, glab and the agent CLIs the app runs itself are the ones inside WSL too (`inside`), so the app and the engine
+// see one git, one set of sign-ins and one folder layout. The app keeps Windows paths (`\\?\C:\x`, as canonicalize gives
+// them); `to_wsl` and `from_wsl` turn them at the edge.
+// The pure parts (reading the probe, paths, arguments) are built everywhere so their tests run on every system.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use serde_json::{json, Value};
@@ -10,14 +13,16 @@ use serde_json::{json, Value};
 use std::os::windows::process::CommandExt as _;
 #[cfg(windows)]
 use std::path::Path;
-#[cfg(windows)]
 use std::process::Command;
+#[cfg(windows)]
+use std::sync::Mutex;
+use std::time::Duration;
 
 /// CREATE_NO_WINDOW: a console program the app starts opens no console window.
 pub(crate) const NO_WINDOW: u32 = 0x0800_0000;
 
 /// The variables an engine gets inside WSL (unset ones are skipped); /p: a path, translated.
-const WSLENV: &str = "PYTHONPATH/p:PRACTORUM_STATE/p:PRACTORUM_HOME/p:PRACTORUM_WSL_PID/p:PRACTORUM_PROVIDERS";
+const WSLENV: &str = "PYTHONPATH/p:PRACTORUM_STATE/p:PRACTORUM_HOME/p:PRACTORUM_WSL_PID:PRACTORUM_PROVIDERS:PRACTORUM_RUN_SECRETS";
 
 /// Where the engine writes its pid inside WSL, beside the app's pid file of its wsl.exe (`run.pid` -> `run.pid.wsl`).
 pub(crate) fn linux_pid_file(pid_file: &std::path::Path) -> std::path::PathBuf {
@@ -46,12 +51,154 @@ pub(crate) fn to_wsl(p: &str) -> String {
     p
 }
 
+/// An argument or a variable's value for a program inside WSL: a Windows path, also one after `--name=`, as its WSL path.
+fn value_to_wsl(v: &str) -> String {
+    match v.split_once('=') {
+        Some((k, p)) if k.starts_with("--") && k[2..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') =>
+            format!("{k}={}", to_wsl(p)),
+        _ => to_wsl(v),
+    }
+}
+
+/// `cmd` for inside WSL: the arguments of `env` (the variables it removes, `path` as PATH, the program and its arguments)
+/// and the variables it sets. Those go in the environment, never in the arguments: the process list shows arguments, and
+/// a connector's variables hold its keys. An empty one is an argument: Windows has no empty variables.
+fn env_args(cmd: &Command, path: Option<&str>) -> (Vec<String>, Vec<(String, String)>) {
+    let text = |s: &std::ffi::OsStr| s.to_string_lossy().into_owned();
+    let mut v = Vec::new();
+    for (k, _) in cmd.get_envs().filter(|(_, v)| v.is_none()) {
+        v.extend(["-u".to_string(), text(k)]);
+    }
+    v.extend(path.map(|p| format!("PATH={p}")));
+    let (empty, set): (Vec<_>, Vec<_>) = cmd.get_envs().filter_map(|(k, v)| Some((text(k), value_to_wsl(&text(v?))))).partition(|(_, v)| v.is_empty());
+    v.extend(empty.iter().map(|(k, _)| format!("{k}=")));
+    v.push(value_to_wsl(&text(cmd.get_program())));
+    v.extend(cmd.get_args().map(|a| value_to_wsl(&text(a))));
+    (v, set)
+}
+
+/// WSLENV, the names wsl.exe hands on: `names`, then the user's own.
+#[cfg(windows)]
+fn wslenv(names: &str) -> String {
+    std::env::var("WSLENV").ok().filter(|v| !v.is_empty()).map_or(names.to_string(), |v| format!("{names}:{v}"))
+}
+
+/// `cmd` (git, gh, an agent CLI) as the user has it. On Windows that is the program inside WSL: its folder, variables,
+/// arguments and paths go with it, so set them before this, and stdin, stdout and stderr after it. A program that is
+/// not there ends with exit code 127.
+#[cfg(not(windows))]
+pub(crate) fn inside(cmd: Command) -> Command {
+    cmd
+}
+
+#[cfg(windows)]
+pub(crate) fn inside(cmd: Command) -> Command {
+    let dir = cmd.get_current_dir().map_or("/".into(), |d| to_wsl(&d.to_string_lossy()));
+    let (args, set) = env_args(&cmd, distro().map(|d| d.path).as_deref());
+    let mut c = wsl();
+    c.args(["--cd", &dir, "--exec", "env"]).args(args);
+    if !set.is_empty() {
+        c.env("WSLENV", wslenv(&set.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(":"))).envs(set);
+    }
+    c
+}
+
+/// A program of Windows itself, with no console window.
+pub(crate) fn quiet(cmd: Command) -> Command {
+    #[cfg(windows)]
+    let cmd = { let mut cmd = cmd; cmd.creation_flags(NO_WINDOW); cmd };
+    cmd
+}
+
+/// The Windows form of a path inside the distribution `name`, reached over `share`; a relative one stays as it is.
+fn windows_path(p: &str, name: &str, share: &str) -> String {
+    let b = p.as_bytes();
+    if p.starts_with("/mnt/") && b.len() > 5 && b[5].is_ascii_alphabetic() && matches!(b.get(6), None | Some(b'/')) {
+        return format!(r"{}:\{}", (b[5] as char).to_ascii_uppercase(), p.get(7..).unwrap_or("").replace('/', r"\"));
+    }
+    if !p.starts_with('/') { return p.to_string() }
+    format!(r"\\{share}\{name}{}", p.replace('/', r"\"))
+}
+
+/// The path a program inside WSL printed or wrote, as the app keeps a folder: canonical when it exists.
+#[cfg(not(windows))]
+pub(crate) fn from_wsl(p: &str) -> String {
+    p.to_string()
+}
+
+#[cfg(windows)]
+pub(crate) fn from_wsl(p: &str) -> String {
+    let Some(d) = distro().filter(|_| p.starts_with('/')) else { return p.to_string() };
+    // older Windows 10 knows only the second share name
+    ["wsl.localhost", "wsl$"].iter().find_map(|s| std::fs::canonicalize(windows_path(p, &d.name, s)).ok())
+        .map_or_else(|| windows_path(p, &d.name, "wsl.localhost"), |p| p.to_string_lossy().into_owned())
+}
+
+/// git's output with the absolute paths in it as the app keeps them.
+pub(crate) fn git_output(args: &[&str], out: String) -> String {
+    if !cfg!(windows) { return out }
+    const PATHS: [&str; 6] = ["--show-toplevel", "--absolute-git-dir", "--git-dir", "--git-common-dir", "--git-path", "--path-format=absolute"];
+    let each = |f: &dyn Fn(&str) -> String| out.split('\n').map(f).collect::<Vec<_>>().join("\n");
+    if args.contains(&"rev-parse") && args.iter().any(|a| PATHS.contains(a)) { return each(&from_wsl) }
+    if args.starts_with(&["worktree", "list"]) {
+        return each(&|l| l.strip_prefix("worktree ").map_or(l.to_string(), |p| format!("worktree {}", from_wsl(p))));
+    }
+    out
+}
+
+/// The user's home folder, where the agent CLIs keep their settings.
+pub(crate) fn home() -> std::path::PathBuf {
+    #[cfg(windows)]
+    if let Some(d) = distro() { return from_wsl(&d.home).into() }
+    std::env::var("HOME").unwrap_or_default().into()
+}
+
+/// The default distribution: its name, the user's home in it and their login shell's PATH.
+#[cfg(windows)]
+#[derive(Clone)]
+struct Distro { name: String, home: String, path: String }
+
+/// Kept once WSL has answered; a new `probe` (the start screen's Retry) reads it again.
+#[cfg(windows)]
+static DISTRO: Mutex<Option<Distro>> = Mutex::new(None);
+
+#[cfg(windows)]
+fn distro() -> Option<Distro> {
+    let mut d = DISTRO.lock().unwrap_or_else(|e| e.into_inner());
+    if d.is_none() {
+        let (_, text) = ask(&format!("{LOGIN}printf '%s\\n' \"$WSL_DISTRO_NAME\" \"$HOME\" \"$PATH\"")).filter(|a| a.0)?;
+        let mut l = text.lines().map(String::from);
+        *d = Some(Distro { name: l.next()?, home: l.next()?, path: l.next()? });
+    }
+    d.clone()
+}
+
+/// What `sh -c <script>` printed inside WSL (None: no wsl.exe), and whether it succeeded.
+#[cfg(windows)]
+fn ask(script: &str) -> Option<(bool, String)> {
+    let mut cmd = wsl();
+    cmd.args(["--exec", "sh", "-c", script]);
+    let Some(out) = crate::codehost::output_within(cmd, None, ANSWER_LIMIT).ok()? else { return Some((false, SILENT.into())) };
+    // an older wsl.exe ignores WSL_UTF8 and writes its own messages in UTF-16
+    let text = |b: &[u8]| String::from_utf8_lossy(b).replace('\0', "");
+    Some((out.status.success(), format!("{}{}", text(&out.stdout), text(&out.stderr))))
+}
+
+/// WSL may have to start its machine first.
+const ANSWER_LIMIT: Duration = Duration::from_secs(60);
+const SILENT: &str = "no answer from WSL";
+
+/// PATH as the user's login shell sets it, for the agent CLIs a profile adds. In a session of its own and ended with
+/// SIGKILL: an interactive shell with no terminal waits for one for ever, and SIGTERM does not end it.
+const LOGIN: &str = r#"p=$(setsid -w timeout -s KILL 4 "${SHELL:-/bin/sh}" -ilc 'printf "__FP__%s__FP__" "$PATH"' </dev/null 2>/dev/null | sed -n 's/.*__FP__\(.*\)__FP__.*/\1/p')
+[ -n "$p" ] && PATH=$p
+"#;
+
 /// `python3 -B -m <module>` of the engine in `home`, inside WSL.
 #[cfg(windows)]
 pub(crate) fn engine(home: &Path, module: &str) -> Command {
     let mut cmd = wsl();
-    let env = std::env::var("WSLENV").ok().filter(|v| !v.is_empty()).map_or(WSLENV.to_string(), |v| format!("{WSLENV}:{v}"));
-    cmd.current_dir(home).env("PYTHONPATH", home).env("PRACTORUM_STATE", crate::state_dir()).env("WSLENV", env)
+    cmd.current_dir(home).env("PYTHONPATH", home).env("PRACTORUM_STATE", crate::state_dir()).env("WSLENV", wslenv(WSLENV))
         .args(["--exec", "python3", "-B", "-m", "practorum.wsl", module]);
     cmd
 }
@@ -67,13 +214,14 @@ fn wsl() -> Command {
 /// One `wsl.exe` start that tells what the engine needs inside WSL: the kernel (WSL 2 or 1), the distribution, python3's
 /// version, which tools the login shell's PATH has, and whether bwrap can make its namespace. It ends with `exit 0`, so a
 /// failure is wsl.exe's own (not installed, no distribution).
-const PROBE: &str = r#"echo "kernel=$(uname -r)"; echo "distro=$WSL_DISTRO_NAME"
-p=$(timeout 4 "${SHELL:-/bin/sh}" -ilc 'printf "__FP__%s__FP__" "$PATH"' </dev/null 2>/dev/null | sed -n 's/.*__FP__\(.*\)__FP__.*/\1/p')
-[ -n "$p" ] && PATH=$p
-echo "python=$(python3 --version 2>&1)"
-for t in claude codex git gh bwrap; do command -v "$t" >/dev/null 2>&1 && echo "has=$t"; done
+fn probe_script() -> String {
+    // a tool found on the Windows drive (an npm shim in Windows' own PATH) is Windows' one, which does not run here
+    format!(r#"echo "kernel=$(uname -r)"; echo "distro=$WSL_DISTRO_NAME"
+{LOGIN}echo "python=$(python3 --version 2>&1)"
+for t in claude codex git gh bwrap; do case $(command -v "$t") in ''|/mnt/*) ;; *) echo "has=$t";; esac; done
 bwrap --ro-bind / / -- true >/dev/null 2>&1 && echo "bwrap=ok"
-exit 0"#;
+exit 0"#)
+}
 
 const SLOW: &str = "Keep projects in the Linux file system (such as \\\\wsl.localhost\\Ubuntu\\home\\you\\code): \
                     projects on the Windows drive (C:\\, /mnt/c inside WSL) work but are slow.";
@@ -92,6 +240,10 @@ pub(crate) fn runtime(out: Option<(bool, String)>) -> Value {
         if low.contains("no installed distributions") || low.contains("distro_not_found") {
             return block("Practorum needs a Linux distribution in WSL 2", "WSL 2 has no Linux distribution yet. Run \
                 `wsl --install -d Ubuntu` in PowerShell, create the Linux user it asks for, then click Retry.".into());
+        }
+        if text == SILENT {
+            return block("WSL 2 does not answer", format!("WSL gave no answer within {} seconds. Run `wsl --shutdown` in \
+                PowerShell, then click Retry.", ANSWER_LIMIT.as_secs()));
         }
         let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no answer");
         return block("Practorum needs WSL 2", format!("WSL did not start ({first}). {NO_WSL}"));
@@ -128,13 +280,10 @@ pub(crate) fn runtime(out: Option<(bool, String)>) -> Value {
             "gh": has("gh"), "sandbox": sandbox, "note": SLOW })
 }
 
-/// Run the probe (a few seconds at most: the login shell gets 4).
 #[cfg(windows)]
 pub(crate) fn probe() -> Option<(bool, String)> {
-    let out = wsl().args(["--exec", "sh", "-c", PROBE]).stdin(std::process::Stdio::null()).output().ok()?;
-    // an older wsl.exe ignores WSL_UTF8 and writes its own messages in UTF-16
-    let text = |b: &[u8]| String::from_utf8_lossy(b).replace('\0', "");
-    Some((out.status.success(), format!("{}{}", text(&out.stdout), text(&out.stderr))))
+    *DISTRO.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    ask(&probe_script())
 }
 
 /// Keep WSL running while the app runs: WSL stops its distribution a little after its last program ends, and with it
@@ -169,13 +318,22 @@ pub(crate) fn alive(pid: i32, exe: &str) -> bool {
     }
 }
 
-/// Stop an engine: SIGTERM to its process group inside WSL (`linux`: the pid practorum/wsl.py wrote, which leads it),
-/// up to `grace_ms` for it to clean up, then SIGKILL to the group and the wsl.exe that started it (`pid`).
+/// Linux process `pid` of the default distribution is alive and is an engine.
 #[cfg(windows)]
-pub(crate) fn stop(pid: i32, linux: Option<i32>, grace_ms: u64, alive: impl Fn() -> bool) {
+pub(crate) fn linux_engine(pid: i32) -> bool {
+    distro().is_some_and(|d| ["wsl.localhost", "wsl$"].iter()
+        .find_map(|s| std::fs::read(windows_path(&format!("/proc/{pid}/cmdline"), &d.name, s)).ok())
+        .is_some_and(|c| { let c = String::from_utf8_lossy(&c); c.contains("practorum.cli") || c.contains("practorum.qa") }))
+}
+
+/// Stop an engine: SIGTERM to its process group inside WSL (`linux`: its pid there; one that leads no group is signalled
+/// alone), up to `grace_ms` for it to clean up, then SIGKILL to the same and to the wsl.exe that started it (`pid`).
+#[cfg(windows)]
+pub(crate) fn stop(pid: Option<i32>, linux: Option<i32>, grace_ms: u64, alive: impl Fn() -> bool) {
     let signal = |sig: &str| if let Some(l) = linux.filter(|&l| l > 1) {
-        let _ = wsl().args(["--exec", "kill", sig, "--", &format!("-{l}")]).stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null()).status();
+        let kill = |to: String| wsl().args(["--exec", "kill", sig, "--", &to]).stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+        if !kill(format!("-{l}")) { kill(l.to_string()); }
     };
     signal("-TERM");
     let until = std::time::Instant::now() + std::time::Duration::from_millis(grace_ms);
@@ -184,7 +342,7 @@ pub(crate) fn stop(pid: i32, linux: Option<i32>, grace_ms: u64, alive: impl Fn()
     }
     if alive() {
         signal("-KILL");
-        crate::kill_tree(pid);
+        if let Some(pid) = pid { crate::kill_tree(pid) }
     }
 }
 
@@ -259,6 +417,41 @@ mod tests {
                              ("/home/me", "/home/me"), (r"\\server\share\x", r"\\server\share\x"), ("C:", "C:")] {
             assert_eq!(to_wsl(win), linux, "{win}");
         }
+    }
+
+    #[test]
+    fn paths_from_wsl_become_windows_paths() {
+        for (linux, win) in [("/mnt/c/Users/me/app", r"C:\Users\me\app"), ("/mnt/d", r"D:\"), ("/mnt/data/x", r"\\wsl.localhost\Ubuntu\mnt\data\x"),
+                             ("/home/me/app", r"\\wsl.localhost\Ubuntu\home\me\app"), (".git", ".git"), ("", "")] {
+            assert_eq!(windows_path(linux, "Ubuntu", "wsl.localhost"), win, "{linux}");
+            if win.len() > 4 { assert_eq!(to_wsl(win), linux) }
+        }
+    }
+
+    #[test]
+    fn a_command_goes_into_wsl_with_its_variables_and_paths() {
+        let mut c = Command::new("git");
+        c.arg("-C").arg(r"\\?\C:\work").args(["log", "--file=D:\\m.txt", "-m", "a: b=C:\\x", "", r"^remote\..*\.url$"])
+            .env("GIT_INDEX_FILE", r"C:\t\index").env("EMPTY", "").env_remove("GIT_CONFIG_COUNT");
+        let (args, set) = env_args(&c, Some("/usr/bin:/home/me/.local/bin"));
+        assert_eq!(set, [("GIT_INDEX_FILE".to_string(), "/mnt/c/t/index".to_string())], "a value is never an argument");
+        assert_eq!(args, ["-u", "GIT_CONFIG_COUNT", "PATH=/usr/bin:/home/me/.local/bin", "EMPTY=", "git", "-C", "/mnt/c/work",
+                    "log", "--file=/mnt/d/m.txt", "-m", "a: b=C:\\x", "", r"^remote\..*\.url$"]);
+    }
+
+    // the scripts run on Linux and in WSL; here: they are valid sh and say what the app reads
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_probe_answers_without_a_terminal() {
+        let out = Command::new("sh").args(["-c", &probe_script()]).stdin(std::process::Stdio::null()).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("kernel=") && text.contains("python="), "{text}");
+    }
+
+    #[test]
+    fn a_silent_wsl_is_said_to_be_silent() {
+        let v = runtime(Some((false, SILENT.into())));
+        assert!(!v["ok"].as_bool().unwrap() && v["message"].as_str().unwrap().contains("`wsl --shutdown`"));
     }
 
     #[test]

@@ -2,6 +2,7 @@ name: test
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 jobs:
@@ -91,7 +92,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     # The engine tests are not run here: on Windows the engine runs inside WSL 2, that is on Linux, which the linux job
-    # tests; hosted Windows runners cannot run WSL 2 distributions.
+    # tests; app.yml drives the installed app with WSL 2.
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

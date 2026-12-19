@@ -610,7 +610,7 @@ const TREES = { keep: 20, worktrees: [
     { path: "/demo/.practorum/pr-12", branch: "", kind: "pr", size: 5 * 1024 * 1024, dirty: [], inUse: false, modified: 1797000000, missing: false },
     { path: "/demo/.practorum/chat-x", branch: "practorum/chat-x", kind: "chat", size: 2048 * 1024, dirty: ["a.txt"], inUse: false, modified: 1797000000, missing: false }],
   branches: [{ name: "practorum-work/run-1/f2-a1", merged: false }] };
-const DIAG = { versions: { app: "0.1.0", macos: "26.2", python: "Python 3.12.1", claude: "2.1.345 (Claude Code)", codex: null, gh: "gh version 2.79.0", git: "git version 2.44.0" },
+const DIAG = { versions: { app: "0.1.0", system: "macOS 26.2", python: "Python 3.12.1", claude: "2.1.345 (Claude Code)", codex: null, gh: "gh version 2.79.0", git: "git version 2.44.0" },
   paths: { state: "~/.practorum", chats: "~/.practorum/chats", engine: "~/Projects/practorum" },
   runtime: { python: "3.12.1", ok: true, message: "", claude: true, codex: false, git: true, gh: true },
   logs: [{ name: "chat-c1.log", path: "~/.practorum/chats/c1/engine.log" }], errors: [{ source: "chat-c1.log", line: "Error: bad key [redacted]" }] };
@@ -1278,7 +1278,7 @@ const CHECKS = [
     __set(__q("#chat-input"), "1"); __key(__q("#chat-input"), "1"); await __sleep(100); const typed = __count("answer_question") === 0;
     __q(".question-card .q-option").focus(); __key(document.activeElement, "2"); await __until(() => __count("answer_question") === 1);
     const a1 = __calls.filter((x) => x.cmd === "answer_question")[0].args;
-    await __until(() => __q('.question-card[data-id="q-n2"]')); await __sleep(600);   // a card in the place of one just answered takes clicks after a moment
+    await __until(() => __q('.question-card[data-id="q-n2"] .q-allow:not([disabled])'));   // a card in the place of one just answered takes clicks after a moment
     const noPos = !__q(".question-card .q-pos");
     __q(".question-card .q-allow").focus(); __key(document.activeElement, "2"); await __until(() => __count("answer_question") === 2);
     const a2 = __calls.filter((x) => x.cmd === "answer_question")[1].args;
@@ -2452,6 +2452,25 @@ const CHECKS = [
   { name: "Esc closes the palette after its input lost focus", cfg: {}, body: `
     ${runA} await practorum.openPalette(); await __sleep(250); __q("[cmdk-input]").blur(); __key(document.body, "Escape"); await __sleep(400);
     return { ok: !__q("[cmdk-input]") && __count("stop_run") === 0, detail: "palette open=" + !!__q("[cmdk-input]") + " stop_run=" + __count("stop_run") };` },
+  { name: "on Windows Ctrl is the shortcut key, shown and pressed, the texts name this system, and fields and the terminal keep their Ctrl keys", cfg: { platform: "Win32" }, body: `
+    ${runA} const press = (el, key, mods) => { const e = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...mods }); el.dispatchEvent(e); return e.defaultPrevented; };
+    const hint = __q('#nav-back').title + "|" + [...document.querySelectorAll("kbd")].map((k) => k.textContent).join(" ");
+    const took = press(document.body, "k", { ctrlKey: true }); const palette = !!(await __until(() => __q("[cmdk-input]")));
+    __key(document.activeElement, "Escape"); await __until(() => !__q("[cmdk-input]"));
+    const altGr = press(document.body, "k", { ctrlKey: true, altKey: true }), copy = press(document.body, "c", { ctrlKey: true });
+    const term = document.body.appendChild(document.createElement("div")); term.className = "xterm"; term.tabIndex = 0;
+    const heard = []; const on = (e) => heard.push([e.key, e.ctrlKey, e.metaKey].join()); term.addEventListener("keydown", on);
+    press(term, "w", { ctrlKey: true }); press(term, "C", { ctrlKey: true, shiftKey: true }); press(term, "3", { altKey: true }); term.remove(); await __sleep(100);
+    __q('.mtab[aria-label="Settings"]')?.click(); await __sleep(300);
+    const page = document.body.innerText, quiet = !__q("[cmdk-input]");
+    return { ok: hint.includes("(Ctrl+[)") && hint.includes("Ctrl+K") && took && palette && !altGr && !copy && quiet && heard.join(" ") === "w,true,false C,true,false 3,false,false" && !/[⌘⌥⌃⇧]|this Mac|macOS/.test(page + hint),
+             detail: JSON.stringify({ hint, took, palette, altGr, copy, quiet, heard, mac: page.match(/.{0,30}([⌘⌥⌃⇧]|this Mac|macOS).{0,30}/g) }) };` },
+  { name: "a Windows folder and the WSL path the agents write name the same place", node: async () => {
+    const p = await import(pathToFileURL(path.join(DIST, "..", "src", "lib", "paths.ts")).href), W = String.raw`\\?\C:\work\demo`, L = String.raw`\\wsl.localhost\Ubuntu\home\me\demo`;
+    const got = [p.unixPath(W), p.unixPath(L), p.unixPath("/Users/me/a"), p.base(W), p.shownPath(W), p.repoOf(W + String.raw`\.practorum\run-1`), p.repoOf("/r/.practorum/run-1"),
+      p.inDir("/mnt/c/work/demo/a.ts", W), p.inDir("/mnt/c/work/demo2", W), p.inDir(L, "/home/me"), p.joinPath(W, "a/b.md"), p.joinPath("/r/", "a/b.md"), p.splitPath(W).join("|"), p.splitPath("/r/a.md").join("|")];
+    const want = ["/mnt/c/work/demo", "/home/me/demo", "/Users/me/a", "demo", String.raw`C:\work\demo`, W, "/r", true, false, true, W + String.raw`\a\b.md`, "/r/a/b.md", String.raw`\\?\C:\work` + "|demo", "/r|a.md"];
+    return { ok: JSON.stringify(got) === JSON.stringify(want), detail: JSON.stringify(got) }; } },
   { name: "the app is built from the React UI", node: () => {
     const conf = JSON.parse(fs.readFileSync(path.join(DIST, "..", "..", "src-tauri", "tauri.conf.json"), "utf8"));
     const ok = conf.build.frontendDist === "../ui/dist" && fs.existsSync(path.join(DIST, "index.html")) && !fs.existsSync(path.join(DIST, "..", "..", "src"));
@@ -2884,7 +2903,7 @@ const CHECKS = [
     const saved = JSON.parse(localStorage.getItem("practorum.settings"));
     const motion = getComputedStyle(__q("#preset-picker button")).transitionDuration;
     return { ok: before === "#18191b" && navyDark === "#0f1626" && navyLight === "#f5f8fd" && preview === "rgb(17, 24, 20)"
-               && getComputedStyle(h).fontSize === "17px" && h.dataset.density === "compact" && motion === "1e-05s"
+               && getComputedStyle(h).fontSize === "17px" && h.dataset.density === "compact" && motion === "0s"
                && v("--brand") === "#666600" && v("--ring") === "#666600"
                && saved.preset === "navy" && saved.theme === "light" && saved.accent === "#ffff00" && saved.textSize === "l" && saved.density === "compact" && saved.reduceMotion === "on",
              detail: "bg " + before + " -> " + navyDark + " / " + navyLight + " preview=" + preview + " brand=" + v("--brand") + " size=" + getComputedStyle(h).fontSize
@@ -4679,7 +4698,7 @@ try {
   const JOBS = Math.max(1, Number(process.env.JOBS) || Math.min(12, Math.max(2, os.cpus().length - 2)));
   const runOne = async (c) => {
     if (c.node) {  // a check on the files, not on the page
-      const v = c.node();
+      const v = await c.node();
       return { ok: v.ok, line: `${v.ok ? "PASS" : "FAIL"}  ${c.name}  [${v.detail}]` };
     }
     const { result: { browserContextId } } = await send("Target.createBrowserContext");
@@ -4692,6 +4711,9 @@ try {
       await S("Emulation.setDeviceMetricsOverride", { width: c.cfg.width || 1280, height: c.cfg.height || 860, deviceScaleFactor: 1, mobile: false });
       await S("Emulation.setFocusEmulationEnabled", { enabled: true });   // every window acts as the focused one
       await S("Page.addScriptToEvaluateOnNewDocument", { source: stub({ ...c.cfg, previewBase }) });
+      // Reduce motion as the check wants it, not as this machine has it
+      await S("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: c.cfg.calm ? "reduce" : "no-preference" }] });
+      if (c.cfg.platform) await S("Emulation.setUserAgentOverride", { userAgent: "x", platform: c.cfg.platform });
       if (c.cfg.axe) await S("Page.addScriptToEvaluateOnNewDocument", { source: AXE });
       if (process.env.OVERFLOW !== "0") await S("Page.addScriptToEvaluateOnNewDocument", { source: fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "overflow.js"), "utf8") });
       await S("Page.navigate", { url: `http://127.0.0.1:${port}/index.html` });

@@ -22,7 +22,9 @@ const LONG_FILE = `const orig = __TAURI__.core.invoke; __TAURI__.core.invoke = a
 // the shown preview's scroller: where line n of the text is, against the scroller's visible top and bottom
 const LINE_SEEN = `const seen = (n) => { const mark = __q("#preview-line-mark"), box = mark && mark.closest(".overflow-auto");
   if (!mark || !box) return false; const m = mark.getBoundingClientRect(), b = box.getBoundingClientRect();
-  return mark.dataset.line === String(n) && m.top >= b.top && m.bottom <= b.bottom; };`;
+  return mark.dataset.line === String(n) && m.top >= b.top && m.bottom <= b.bottom; };
+  const where = () => { const marks = [...document.querySelectorAll(".preview-line-mark")].map((mark) => { const box = mark.closest(".overflow-auto"), m = mark.getBoundingClientRect(), b = box.getBoundingClientRect();
+    return { line: mark.dataset.line, mark: [m.top, m.bottom], box: [b.top, b.bottom], scroll: [box.scrollTop, box.scrollHeight, box.clientHeight] }; }); return { marks }; };`;
 
 // a reply with one scripted chart card
 // a scripted chart runs only on a click (script-chart.tsx)
@@ -161,14 +163,14 @@ export default (h) => [
     chip.click(); const row = await __until(() => __q('.ws-task[data-id="t2"][data-highlight]'));
     const tab = __q('[data-tab="ws-tasks"]')?.getAttribute("aria-selected");
     return { ok: !!row && !ghost && tab === "true", detail: JSON.stringify({ row: !!row, ghost, tab }) };` },
-  { name: "a path:line in a reply opens the file at that line, marked, and the same file at another line scrolls there", cfg: { chatCwd: "/demo", chatTail: [{ event: "agent_message",
+  ...[false, true].map((calm) => ({ name: "a path:line in a reply opens the file at that line, marked, and the same file at another line scrolls there" + (calm ? ", with Reduce motion on too" : ""), cfg: { calm, chatCwd: "/demo", chatTail: [{ event: "agent_message",
       text: "See \`src/lib/util.ts:150\` and then \`src/lib/util.ts:20\`." }, { event: "turn_done" }] }, body: `
     ${LONG_FILE} ${LINE_SEEN} ${h.toChat}
     await __until(() => __q('.ref-link[data-path="src/lib/util.ts"]'));
     const refs = document.querySelectorAll('.ref-link[data-path="src/lib/util.ts"]'); refs[0].click();
     const at150 = await __until(() => seen(150));
     refs[1].click(); const at20 = await __until(() => seen(20));
-    return { ok: at150 && at20, detail: JSON.stringify({ at150, at20, mark: __q("#preview-line-mark")?.dataset.line }) };` },
+    return { ok: at150 && at20, detail: JSON.stringify({ at150, at20, mark: __q("#preview-line-mark")?.dataset.line, ...(at20 ? {} : where()) }) };` })),
   { name: "a chat reopens with the reasoning effort it was last sent with", cfg: { settings: { chat: { "claude-code": { model: "", effort: "high" } } } }, body: `
     __chats.c1.effort = "low";   // what send_chat kept in the chat's meta
     ${SEND} ${h.toChat} await __until(() => __q("#chat-model")); const sent = (await send()).effort;

@@ -14,6 +14,7 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
+    environment: release   # its secrets are for main and v* tags only
     timeout-minutes: 60
     defaults:
       run:
@@ -64,6 +65,22 @@ jobs:
           else
             echo "No Azure signing settings: the installer is not signed."
           fi
+
+      # updates, as in release.yml: the public key turns the updater on in the app; the private key signs the update
+      - name: Updater settings
+        if: vars.UPDATER_PUBKEY
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          UPDATER_PUBKEY: ${{ vars.UPDATER_PUBKEY }}
+          REPO: ${{ vars.RELEASES_REPO || github.repository }}
+        run: |
+          { echo "TAURI_SIGNING_PRIVATE_KEY<<__END_OF_VALUE__"; printenv KEY; echo "__END_OF_VALUE__"
+            echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD<<__END_OF_VALUE__"; printenv KEY_PASSWORD; echo "__END_OF_VALUE__"; } >> "$GITHUB_ENV"
+          jq -n --arg key "$UPDATER_PUBKEY" --arg url "https://github.com/$REPO/releases/latest/download/latest.json" \
+            '{bundle: {createUpdaterArtifacts: true}, plugins: {updater: {pubkey: $key, endpoints: [$url], requireSignedVersion: true}}}' \
+            > updater.json
+          echo "TAURI_ARGS=${TAURI_ARGS:-} --config ../updater.json" >> "$GITHUB_ENV"
 
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         env:

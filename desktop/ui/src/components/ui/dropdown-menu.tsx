@@ -1,5 +1,6 @@
 import * as React from "react"
 import { Menu as MenuPrimitive } from "@base-ui/react/menu"
+import { here } from "@/lib/platform"
 import { cn } from "@/lib/utils"
 import { ChevronRightIcon, CheckIcon } from "lucide-react"
 
@@ -234,6 +235,7 @@ function DropdownMenuSeparator({
 
 function DropdownMenuShortcut({
   className,
+  children,
   ...props
 }: React.ComponentProps<"span">) {
   return (
@@ -244,7 +246,9 @@ function DropdownMenuShortcut({
         className
       )}
       {...props}
-    />
+    >
+      {typeof children === "string" ? here(children) : children}
+    </span>
   )
 }
 

@@ -16,13 +16,14 @@ import { BulkBar, offerUndo } from "@/components/bulk-bar"
 import { DeleteRunDialog } from "@/components/delete-run"
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import { locale, t } from "@/lib/i18n"
-import { age, base, runName } from "@/lib/format"
+import { age, base, runName, shownPath } from "@/lib/format"
 import { snoozeTimes, useOrganize } from "@/lib/organize"
 import type { ListLook } from "@/lib/settings"
 import { shortcutOn } from "@/lib/shortcuts"
 import { toast } from "sonner"
 import { invoke, pickFolder, type ChatHit, type ChatSummary, type InboxItem, type Project, type RunSummary, type Target } from "@/lib/tauri"
 import { RowPr } from "@/components/pr-chip"
+import { MAC } from "@/lib/platform"
 import { cn } from "@/lib/utils"
 import { toastError, errorText } from "@/lib/errors"
 import { useConfirm } from "@/components/confirm-dialog"
@@ -70,6 +71,7 @@ const GROUPS: { label?: string; ids: string[] }[] = [
 ]
 const SIDEBAR_WIDTH = { min: 208, max: 400, initial: 256 }
 const RAIL_DRAG = "text/x-practorum-rail"
+const HOLD = MAC ? "Control" : "Alt"   // held, it shows the rows' numbers
 const RECENT = 3   // items a section shows under its row when it is not the open one
 /** The rail's ids in the saved order; ids it does not know are dropped, new ones keep their default place at the end. */
 export const railOrder = (saved?: string[]) => {
@@ -286,7 +288,7 @@ export function ProjectSwitcher({ projects, repo, onPick, onAdd, onRemove, onRea
             <DropdownMenuGroup>
               <DropdownMenuLabel>{t("Projects")}</DropdownMenuLabel>
               {shownList.map((p) => (
-                <DropdownMenuItem key={p.name} className="project" data-name={p.name} onClick={() => onPick(p)} title={p.repo}>
+                <DropdownMenuItem key={p.name} className="project" data-name={p.name} onClick={() => onPick(p)} title={shownPath(p.repo)}>
                   <FolderGit2 />
                   <span className="flex-1 truncate">{p.name}</span>
                   {p === current && <Check className="text-brand" />}
@@ -320,7 +322,7 @@ export function ProjectSwitcher({ projects, repo, onPick, onAdd, onRemove, onRea
         <DialogContent id="project-rename" className="sm:max-w-sm">
           <DialogHeader>
             <DialogTitle>{t("Rename project")}</DialogTitle>
-            <DialogDescription className="truncate font-mono text-xs" title={repo}>{t("The name shown for {repo}; the repo and its runs stay as they are.", { repo })}</DialogDescription>
+            <DialogDescription className="truncate font-mono text-xs" title={shownPath(repo)}>{t("The name shown for {repo}; the repo and its runs stay as they are.", { repo: shownPath(repo) })}</DialogDescription>
           </DialogHeader>
           <Input id="project-rename-input" autoFocus value={newName} maxLength={80} onChange={(e) => setNewName(e.target.value)} aria-label={t("Name")}
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); rename() } }} />
@@ -453,15 +455,15 @@ export function ListPanel({ mode, repo, onPickRepo, runs, chats, currentRun, cur
   }, [isChat, q])
   const shown = chats.filter((c) => !!c.archived === chatArchived)
   const [builtin, setBuiltin] = useState<null | "activity" | "needs" | "prs">(null)
-  // holding ⌃ for half a second shows the numbers ⌃1–9 open
+  // holding ⌃ (Alt off the Mac) for half a second shows the numbers ⌃1–9 open
   const [hints, setHints] = useState(false)
   useEffect(() => {
     let timer = 0
     const down = (e: KeyboardEvent) => {
-      if (e.key === "Control" && !e.metaKey && !e.altKey && !e.shiftKey && shortcutOn("row-n")) { clearTimeout(timer); timer = window.setTimeout(() => setHints(true), 500) }
-      else if (!e.ctrlKey) { clearTimeout(timer); setHints(false) }
+      if (e.key === HOLD && !e.metaKey && !(MAC ? e.altKey : e.ctrlKey) && !e.shiftKey && shortcutOn("row-n")) { clearTimeout(timer); timer = window.setTimeout(() => setHints(true), 500) }
+      else if (!(MAC ? e.ctrlKey : e.altKey)) { clearTimeout(timer); setHints(false) }
     }
-    const up = (e: KeyboardEvent) => { if (e.key === "Control") { clearTimeout(timer); setHints(false) } }
+    const up = (e: KeyboardEvent) => { if (e.key === HOLD) { clearTimeout(timer); setHints(false) } }
     const blur = () => { clearTimeout(timer); setHints(false) }
     addEventListener("keydown", down); addEventListener("keyup", up); addEventListener("blur", blur)
     return () => { clearTimeout(timer); removeEventListener("keydown", down); removeEventListener("keyup", up); removeEventListener("blur", blur) }
@@ -472,7 +474,7 @@ export function ListPanel({ mode, repo, onPickRepo, runs, chats, currentRun, cur
   const chatRows: Row[] = !kinds.includes("chat") ? [] : shown.filter((c) => (c.title || "chat").toLowerCase().includes(ql) || (hits && c.id in hits))
         .map((c) => ({ key: "chat:" + c.id, label: c.title || t("chat"), status: "", meta: "", done: 0, total: 0, sel: isChat && c.id === currentChat, hint: hits?.[c.id] || undefined,
                        items: itemsOf((i) => i.chat === c.id), project: projectName(c.cwd || ""), branch: c.branch, modified: c.mtime,
-                       pick: (e: React.MouseEvent) => (isChat ? onSelectChat(c.id, e.metaKey) : onOpen?.({ chat: c.id })) }))
+                       pick: (e: React.MouseEvent) => (isChat ? onSelectChat(c.id, MAC ? e.metaKey : e.ctrlKey) : onOpen?.({ chat: c.id })) }))
   const runRows: Row[] = !kinds.includes("run") ? [] : runs.filter((r) => (filter === "archived" ? archived.has(r.space) : !archived.has(r.space) && (filter === "all" || r.status === filter)) && (base(r.space) + " " + (r.title || "")).toLowerCase().includes(ql))
         .map((r) => ({ key: "run:" + r.space, space: r.space, label: runName(r), status: r.status, meta: r.modified ? age(r.modified) : `${r.features}f`, done: r.done || 0, total: r.features, sel: !isChat && r.space === currentRun,
                      pick: () => (isChat ? onOpen?.({ space: r.space }) : onSelectRun(r.space)),

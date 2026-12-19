@@ -183,6 +183,8 @@ pub(crate) fn output_within(mut cmd: Command, input: Option<&str>, limit: Durati
         got[which] = b;
     }
     let [stdout, stderr] = got;
+    #[cfg(windows)]
+    if status.code() == Some(127) { return Err(std::io::ErrorKind::NotFound.into()) }   // not inside WSL (wsl.rs inside)
     Ok(Some(Output { status, stdout, stderr }))
 }
 
@@ -221,7 +223,7 @@ fn glab_raw(dir: &Path, args: &[&str], input: Option<&str>) -> Result<(bool, Str
     }
     #[cfg(test)]
     super::reviews::TEST_PATH.with(|p| if let Some(p) = &*p.borrow() { cmd.env("PATH", p); });
-    let out = output_within(cmd, input, GLAB_LIMIT)
+    let out = output_within(super::wsl::inside(cmd), input, GLAB_LIMIT)
         .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { NO_GLAB.to_string() } else { format!("could not run glab: {e}") })?
         .ok_or_else(|| format!("glab did not answer within {} s and was stopped: check the network and try again", GLAB_LIMIT.as_secs()))?;
     Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))

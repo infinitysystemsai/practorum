@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { SegPill } from "@/components/ui/seg-pill"
 import { ChevronRight, ChevronsDownUp, ChevronsUpDown, FileMinus2, FilePlus2, FileText, MessageSquarePlus, Send, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -207,7 +207,7 @@ export function DiffView({ diff, truncated, empty, onSend, sendLabel, intro = "P
   const [moves, setMoves] = useState<Moves>({}), [jumpTo, setJumpTo] = useState<typeof focus>()
   // picked lines (a click; Shift+click picks the changed lines between it and the last one in that file)
   const [picked, setPicked] = useState<Set<string>>(new Set()), last = useRef<{ path: string; key: string } | null>(null)
-  useEffect(() => { setPicked(new Set()); last.current = null }, [diff])
+  useLayoutEffect(() => { setPicked(new Set()); last.current = null }, [diff])   // before a click can pick a line of the new diff
   useEffect(() => { let live = true; setMoves({}); movesOf(parsed).then((m) => { if (live) setMoves(m) }); return () => { live = false } }, [parsed])
   const want = jumpTo && (!focus || jumpTo.n > focus.n) ? jumpTo : focus
   const files = (ws ? parsed.filter((f) => f.binary || f.adds + f.dels > 0 || f.status === "added" || f.status === "deleted" || f.status === "renamed") : parsed)

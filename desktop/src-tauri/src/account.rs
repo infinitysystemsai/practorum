@@ -82,11 +82,16 @@ fn b64url_decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Random bytes from the system's own source, on every system.
+pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
+    let mut b = [0u8; N];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b).map_err(|_| "no random bytes".to_string())?;
+    Ok(b)
+}
+
 /// 32 random bytes, base64url (43 characters): a PKCE verifier or an install id.
 pub(crate) fn random_token() -> Result<String, String> {
-    let mut b = [0u8; 32];
-    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b).map_err(|_| "no random bytes".to_string())?;
-    Ok(b64url(&b))
+    Ok(b64url(&random_bytes::<32>()?))
 }
 
 /// PKCE S256: base64url(SHA-256(verifier)).

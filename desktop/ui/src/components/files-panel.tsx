@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { ChevronRight, Code, Copy, Download, Eye, ExternalLink, MousePointerClick, SquareDashed, File, Folder, FolderOpen, Lock, LockOpen, Pencil, RefreshCw, Save, Search, Timer, X, ZoomIn, ZoomOut } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input"
 import { Markdown } from "@/components/markdown"
 import { SandboxedHtml } from "@/components/rich-card"
 import { copyText } from "@/components/session-tools"
+import { joinPath, shownPath } from "@/lib/format"
 import { t, tn } from "@/lib/i18n"
 import { invoke, onEvent } from "@/lib/tauri"
 import { FindBar, usePaneFind } from "@/components/find-bar"
@@ -380,7 +381,7 @@ export function FilesPanel({ cwd, goto, busy = false, file: only, line, active =
   const mark = line && line.n <= lines.length ? line.n : 0   // a path:line ref: the line marked in the text, scrolled to
   const lineAsked = useRef(0)   // a rendered file (Markdown, CSV) shows its text once per ask, so the line can show
   useEffect(() => { if (line && file?.text !== undefined && lineAsked.current !== line.at) { lineAsked.current = line.at; setSource(true) } }, [line, file?.text])
-  useEffect(() => {   // only the preview scrolls, never the layout around it
+  useLayoutEffect(() => {   // with the text it marks; only the preview scrolls, never the layout around it
     const box = previewRef.current, el = box?.querySelector(".preview-line-mark")
     if (box && el) box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientHeight / 2
   }, [mark, line?.at, source, file?.text])
@@ -453,7 +454,7 @@ export function FilesPanel({ cwd, goto, busy = false, file: only, line, active =
               </>
             )}
             <Button id={I("files-copy-path")} size="icon-xs" variant="ghost" aria-label={t("Copy path")} title={t("Copy path")}
-              onClick={() => copyText(cwd.replace(/\/$/, "") + "/" + sel, t("Path"))}><Copy /></Button>
+              onClick={() => copyText(shownPath(joinPath(cwd, sel)), t("Path"))}><Copy /></Button>
             <Button id={I("files-save-as")} size="icon-xs" variant="ghost" aria-label={t("Save a copy as…")} title={t("Save a copy as…")} onClick={async () => {
               // the core shows the save dialog itself: a page never names where a file goes
               invoke<string | null>("save_file_as", { root: cwd, path: sel }).then((dest) => { if (dest) toast.success(t("Saved a copy at {path}", { path: dest })) }, (e) => toastError(e, t("Could not save it")))

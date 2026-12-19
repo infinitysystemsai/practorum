@@ -44,6 +44,7 @@ fn truthy(v: Option<&Value>) -> bool {
 /// The files the records changed: claude Write / Edit / MultiEdit / NotebookEdit, codex file changes ("add a.py,
 /// update b.py, delete c.txt"). A call that failed changed nothing; a subagent's edits count too.
 pub(crate) fn of(records: &[Value], root: &str) -> Vec<Value> {
+    let root = &crate::wsl::to_wsl(root);   // as the agents name it
     let s = |r: &Value, k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let failed: HashSet<String> = records.iter()
         .filter(|r| r["event"] == "tool_result" && r["ok"] == false && truthy(r.get("id")))

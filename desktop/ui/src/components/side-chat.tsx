@@ -10,12 +10,12 @@ import { CopyButton, Markdown } from "@/components/markdown"
 import { invoke, pickFiles } from "@/lib/tauri"
 import { SecretStopDialog, secretStop } from "@/components/secret-stop"
 import { TrustDialog, trustFolder } from "@/components/trust-dialog"
+import { base } from "@/lib/format"
 import { t } from "@/lib/i18n"
 import { toastError, errorText } from "@/lib/errors"
 
 type Rec = { event: string; text?: string; name?: string; stopped?: boolean; attachments?: string[] }
 const MAX_FILES = 10   // as the chat box: the core refuses more
-const baseName = (p: string) => p.split("/").pop() || p
 
 /** A quick question beside the chat (/btw): the agent answers from a copy of the chat's session and may act at the
  *  chat's level. Questions and answers stay here (the core keeps them in side.jsonl); the chat's thread never sees them. */
@@ -81,7 +81,7 @@ export function SideChat({ id, engine, model, autonomy, home, open, onOpenChange
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4" aria-live="polite">
           {!recs.length && <p className="text-sm text-muted-foreground">{t("No side questions yet.")}</p>}
           {recs.map((r, i) => r.event === "user" ? <div key={i} className="side-q ml-auto max-w-[85%] rounded-lg border bg-muted/60 px-3 py-2 text-sm whitespace-pre-wrap">{r.text}
-              {!!r.attachments?.length && <span className="mt-1 flex flex-wrap gap-1">{r.attachments.map((f) => <span key={f} className="side-q-file flex items-center gap-1 rounded border bg-background/60 px-1.5 text-xs" title={f}>{baseName(f)}</span>)}</span>}</div>
+              {!!r.attachments?.length && <span className="mt-1 flex flex-wrap gap-1">{r.attachments.map((f) => <span key={f} className="side-q-file flex items-center gap-1 rounded border bg-background/60 px-1.5 text-xs" title={f}>{base(f)}</span>)}</span>}</div>
             : r.event === "agent_message" ? (
               <div key={i} className="side-a group/a flex gap-2 text-sm"><div className="min-w-0 flex-1"><Markdown text={r.text || ""} cards /></div>
                 {onToMain && <Button size="icon-xs" variant="ghost" aria-label={t("Send to main chat")} title={t("Send to main chat")}
@@ -95,8 +95,8 @@ export function SideChat({ id, engine, model, autonomy, home, open, onOpenChange
         </div>
         {files.length > 0 && <div className="flex flex-wrap gap-1 border-t px-3 pt-2" aria-label={t("Attachments")}>
           {files.map((f) => <span key={f} className="side-file flex max-w-48 items-center gap-1 rounded-md border bg-muted/50 py-0.5 pr-0.5 pl-2 text-xs" title={f}>
-            <Paperclip className="size-3 shrink-0 text-muted-foreground" /><span className="truncate">{baseName(f)}</span>
-            <Button size="icon-xs" variant="ghost" aria-label={t("Remove {name}", { name: baseName(f) })} onClick={() => setFiles(files.filter((x) => x !== f))}><X /></Button></span>)}
+            <Paperclip className="size-3 shrink-0 text-muted-foreground" /><span className="truncate">{base(f)}</span>
+            <Button size="icon-xs" variant="ghost" aria-label={t("Remove {name}", { name: base(f) })} onClick={() => setFiles(files.filter((x) => x !== f))}><X /></Button></span>)}
         </div>}
         <div className="flex flex-wrap items-center gap-2 border-t p-3">
           <Textarea id="side-input" aria-label={t("Side question")} placeholder={t("e.g. Why did it change the parser?")} value={q} onChange={(e) => setQ(e.target.value)} className="max-h-40 min-h-16 basis-full resize-none text-sm"

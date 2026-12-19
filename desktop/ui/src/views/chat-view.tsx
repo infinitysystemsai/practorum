@@ -47,6 +47,7 @@ import { forgetChat, openedThisSession, storedKept, useKept } from "@/lib/chat-s
 import { hits as keyHits, inField, shortcutOn, SHORTCUTS } from "@/lib/shortcuts"
 import { smartKey, vimKey, type Edit } from "@/lib/composer-keys"
 import { didAct, didRecords, takeLessonPreset } from "@/lib/academy"
+import { base, repoOf, shownPath } from "@/lib/format"
 import { locale, t, tn } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 import { quoteLines, useSelectionQuote } from "@/lib/selection-quote"
@@ -75,7 +76,6 @@ const TAKES_TEXT = ["rename", "btw", "loop", "goal", "cwd", "log", "deliver"]  /
 const TOOLS: Record<string, Tool> = { compact: "compact", context: "context", cost: "cost", fork: "fork", rewind: "rewind", handoff: "handoff" }
 const ORCH_READ_ONLY = "A track's lead agent only reads; the runs and chats it starts do the work"
 const MAX_FILES = 10  // the core refuses more, and files over 20 MB
-const name = (p: string) => p.split("/").pop() || p
 /** The `data-row` of the first thread item on screen, or -1 (the thread is the rows' offsetParent). */
 function firstInView(th: HTMLElement): number {
   for (const el of th.querySelectorAll<HTMLElement>(":scope > [data-row]")) if (el.offsetTop + el.offsetHeight > th.scrollTop) return Number(el.dataset.row)
@@ -873,7 +873,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
         </header>
         {cwd && (
           <div id={I("chat-env")} role="group" aria-label={t("Session")} className="flex h-9 shrink-0 items-center gap-2 border-b text-xs text-muted-foreground">
-            <span className="flex min-w-0 items-center gap-1 truncate" title={cwd}><FolderOpen className="size-3.5 shrink-0" />{cwd.split("/").filter(Boolean).pop() || cwd}</span>
+            <span className="flex min-w-0 items-center gap-1 truncate" title={shownPath(cwd)}><FolderOpen className="size-3.5 shrink-0" />{base(cwd)}</span>
             {data?.meta?.branch && (
               <span id={I("chat-branch")} className="flex min-w-0 items-center gap-1 truncate" title={data.meta.worktree}>
                 <GitBranch className="size-3.5 shrink-0" />{data.meta.worktree ? t("Own worktree on branch") : t("On branch")} <code className="truncate font-mono">{data.meta.branch}</code>
@@ -885,7 +885,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
                 {changed > 0 && <><span aria-hidden className="rounded-full bg-muted px-1.5 text-meta tabular-nums">{changed}</span>
                   <span className="sr-only">{tn(changed, "{n} changed file", "{n} changed files")}</span></>}
               </Button>
-              {pr && folder && <PrChip repo={folder.split("/.practorum/")[0]} number={pr.number} />}
+              {pr && folder && <PrChip repo={repoOf(folder)} number={pr.number} />}
               {pr && <Button id={I("chat-pr")} size="xs" variant="ghost" aria-label={t("Pull request #{n}", { n: pr.number })} onClick={() => openInPanel({ prUrl: pr.url }) || openUrl(pr.url)}><GitPullRequest />#{pr.number}</Button>}
               {subs.total > 0 && <Button id={I("chat-agents")} size="xs" variant="ghost" onClick={() => dispatchEvent(new CustomEvent("practorum:open-panel", { detail: "subagents" }))}>
                 <Ring done={subs.done} total={subs.total} />{running && subs.running > 0 ? tn(subs.running, "{n} agent working", "{n} agents working") : t("{done} of {total} done", subs)}</Button>}
@@ -1073,8 +1073,8 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
               })}
               {files.map((f) => (
                 <span key={f} className="attachment flex max-w-60 items-center gap-1 rounded-md border bg-muted/50 py-0.5 pr-0.5 pl-2 text-xs" title={f}>
-                  <Paperclip className="size-3 shrink-0 text-muted-foreground" /><span className="truncate">{name(f)}</span>
-                  <Button size="icon-xs" variant="ghost" aria-label={t("Remove {name}", { name: name(f) })} onClick={() => setFiles(files.filter((x) => x !== f))}><X /></Button>
+                  <Paperclip className="size-3 shrink-0 text-muted-foreground" /><span className="truncate">{base(f)}</span>
+                  <Button size="icon-xs" variant="ghost" aria-label={t("Remove {name}", { name: base(f) })} onClick={() => setFiles(files.filter((x) => x !== f))}><X /></Button>
                 </span>
               ))}
             </div>

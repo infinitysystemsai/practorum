@@ -83,8 +83,9 @@ fn temp_index(dir: &Path, what: &str) -> Result<std::path::PathBuf, String> {
 
 /// git in `dir` with `index` in place of the real index; `stdin` goes to it.
 fn git_with_index(dir: &Path, index: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
-    let mut c = super::git_cmd(dir, args);
+    let mut c = super::git_plain(dir, args, super::permissions::trusted(&super::state_dir(), dir));
     c.env("GIT_INDEX_FILE", index);
+    let mut c = super::wsl::inside(c);
     let o = match stdin { Some(s) => super::run_with_stdin(c, s), None => c.output() }.map_err(|e| e.to_string())?;
     if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&o.stderr).trim().to_string()) }
 }
@@ -200,8 +201,9 @@ fn merge_blobs(dir: &Path, base: &str, ours: &str, theirs: &str) -> Option<Strin
     }).collect::<Option<_>>()?;
     // in place into `ours`; exit code: the number of conflicts. Blobs in and out as they are: no line-end or filter
     // conversion (the temporary file's name is not the path's)
-    let clean = super::git_cmd(dir, &["merge-file", "-q", "--"]).args(&files).status().is_ok_and(|st| st.code() == Some(0));
-    let sha = clean.then(|| super::git_cmd(dir, &["hash-object", "-w", "--no-filters", "--"]).arg(&files[0]).output().ok()).flatten()
+    let f: Vec<&str> = files.iter().filter_map(|p| p.to_str()).collect();
+    let clean = super::git_cmd(dir, &[&["merge-file", "-q", "--"], &f[..]].concat()).status().is_ok_and(|st| st.code() == Some(0));
+    let sha = clean.then(|| super::git_cmd(dir, &["hash-object", "-w", "--no-filters", "--", f[0]]).output().ok()).flatten()
         .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     let _ = std::fs::remove_dir_all(&tmp);
     sha

@@ -280,9 +280,10 @@ html[data-density="compact"] .e-tool_call + .e-tool_call { margin-top: -0.5rem; 
 /* a spinner is drawn but stays invisible for its first 300 ms, so a quick load never flashes one; spin-now marks a lasting state, and Late (skeleton.tsx) already waited */
 .animate-spin:not(.spin-now, .late *) { animation: spin 1s linear infinite, late-in 0s 300ms both; }
 @keyframes late-in { from { opacity: 0; } to { opacity: 1; } }
+/* no transition at all: a very short one still starts at the old place, and code that measures right after a change scrolls wrong */
 html[data-motion="on"] *, html[data-motion="on"] *::before, html[data-motion="on"] *::after {
     animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+    transition: none !important; scroll-behavior: auto !important;
 }
 /* the new-chat logo: a soft pulse runs along its dot wave, bottom left to top right, then rests */
 .mark-live circle { transform-box: fill-box; transform-origin: center; animation: mark-wave 4.2s ease-in-out infinite; }
@@ -291,7 +292,7 @@ html[data-motion="on"] *, html[data-motion="on"] *::before, html[data-motion="on
 @media (prefers-reduced-motion: reduce) {
     html[data-motion="system"] *, html[data-motion="system"] *::before, html[data-motion="system"] *::after {
         animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
-        transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+        transition: none !important; scroll-behavior: auto !important;
     }
 }
 

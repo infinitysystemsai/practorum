@@ -336,8 +336,9 @@ fn pr_merged(repo: &str, url: &str, end: Instant) -> Option<bool> {
     if let Some(&m) = PR_FINAL.lock().unwrap().get(url) {
         return Some(m);
     }
-    let out = std::process::Command::new("git").args(["-C", repo, "config", "--get-regexp", r"^remote\..*\.url$"])
-        .stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+    let mut git = std::process::Command::new("git");
+    git.args(["-C", repo, "config", "--get-regexp", r"^remote\..*\.url$"]);
+    let out = crate::wsl::inside(git).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
     let remotes: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.split_once(' ').map(|(_, u)| u.to_string())).collect();
     if !own_pr(url, &remotes) {
         return None;
@@ -624,8 +625,7 @@ fn claude_limits(state: &Path, now: i64) -> Vec<Value> {
 /// How much of each plan window the engines have used (Stats → Plan limits).
 #[tauri::command(async)]
 pub fn plan_limits() -> Vec<Value> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let codex = std::env::var("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|_| Path::new(&home).join(".codex"));
+    let codex = std::env::var("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|_| crate::wsl::home().join(".codex"));
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let mut all = claude_limits(&state_dir(), now);
     all.extend(codex_limits(&codex, now));

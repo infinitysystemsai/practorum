@@ -98,7 +98,7 @@ fn all_items(state: &Path, chats: &Path) -> Vec<Value> {
                                "time": e["pending_at"].as_u64().unwrap_or(0), "repo": repo, "number": n, "count": pending.len() }));
         }
     }
-    for (name, a) in read_json(&state.join("automations.json")).and_then(|v| v.as_object().cloned()).unwrap_or_default() {
+    for (name, a) in crate::automations(state) {
         let h = &a["health"];
         let (Some(st), Some(since)) = (h["state"].as_str(), h["since"].as_str()) else { continue };
         let fails = h["fails"].as_u64().unwrap_or(0);
@@ -111,7 +111,7 @@ fn all_items(state: &Path, chats: &Path) -> Vec<Value> {
                            "time": dir_mtime(&state.join("automations").join(format!("{name}.history.jsonl"))) }));
     }
     // changes an agent proposed after an automation's last runs (practorum/automations.py `_evolve`), until a Save takes them
-    for (name, a) in read_json(&state.join("automations.json")).and_then(|v| v.as_object().cloned()).unwrap_or_default() {
+    for (name, a) in crate::automations(state) {
         let Some(p) = read_json(&state.join("automations").join(&name).join("proposal.json")) else { continue };
         let repo = a["repo"].as_str().unwrap_or("");
         let project = projects.iter().find(|p| p["repo"].as_str() == Some(repo)).and_then(|p| p["name"].as_str()).unwrap_or("");

@@ -8,6 +8,7 @@ import { copyText } from "@/components/session-tools"
 import type { AgentRecord } from "@/components/transcript"
 import { invoke, openUrl } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
+import { joinPath, unixPath } from "@/lib/format"
 import { t } from "@/lib/i18n"
 import { toastError, errorText } from "@/lib/errors"
 
@@ -18,8 +19,9 @@ const WORKTREE = /\/\.practorum\/[^/]+\/worktrees\/[^/]+\/(.+)$/  // a run's fea
 
 /** Where `path` is inside `root`: relative paths as they are, absolute ones under it, a run worktree's by its repo path. */
 export function relTo(path: string, root: string): string | null {
+  path = unixPath(path)
   if (!path.startsWith("/")) return path.replace(/^\.\//, "") || null
-  const r = root.replace(/\/+$/, "")
+  const r = unixPath(root).replace(/\/+$/, "")
   if (r && path.startsWith(r + "/") && !WORKTREE.test(path.slice(r.length))) return path.slice(r.length + 1)
   return path.match(WORKTREE)?.[1] || null
 }
@@ -90,7 +92,7 @@ export function FilePreview({ root, rel, onComments }: { root: string; rel: stri
   if (!shown) return <p className="p-2 text-muted-foreground">{t("Loading…")}</p>
   if (shown.error) return <p className="artifact-error p-2 text-muted-foreground">{shown.error.replace(/^./, (c) => c.toUpperCase())}</p>
   if (shown.image) return <img src={shown.image} alt={rel} className="m-auto max-h-full max-w-full object-contain p-2" />
-  if (MD.test(rel) && onComments) return <div className="artifact-md p-3"><DocReview doc={root.replace(/\/+$/, "") + "/" + rel} text={shown.text || ""} onSend={onComments} /></div>
+  if (MD.test(rel) && onComments) return <div className="artifact-md p-3"><DocReview doc={joinPath(root, rel)} text={shown.text || ""} onSend={onComments} /></div>
   if (MD.test(rel)) return <div className="artifact-md p-3 text-sm leading-relaxed"><Markdown text={shown.text || ""} /></div>
   const lines = (shown.text || "").replace(/\n$/, "").split("\n")
   return (

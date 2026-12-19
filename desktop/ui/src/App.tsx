@@ -25,7 +25,7 @@ import { PANEL_IDS, PanelArea, PanelButtons, panelReady, usePanels } from "@/com
 import { ListPanel, ProjectSwitcher, Sidebar, type Mode, type Recent, type Track } from "@/components/sidebar"
 import { TileGrid, type Split } from "@/components/tile-grid"
 import { applyAppearance } from "@/lib/appearance"
-import { base, repoOf, runName } from "@/lib/format"
+import { base, inDir, repoOf, runName } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { asTableKey } from "@/lib/shortcuts"
 import { inboxKinds, isDark, loadSettings, migrateChatDefault, normalizeTheme, readCache, saveSettings, writeCache, type NotifyKind, type Settings, type Theme } from "@/lib/settings"
@@ -764,7 +764,7 @@ export default function App() {
   const panelCwd = panelFeed ? ownCwd : panelOn ? repo : ""
   const panels = usePanels(mode === "chat" ? "chat" : "runs", panelOn ? PANEL_IDS.filter((id) => panelReady(id, panelCwd, !!panelFeed)).join(" ") : "")
   // the project a pull request tab of the pane belongs to: the one the folder is in (a worktree sits inside it)
-  const panelRepo = projects.find((p) => panelCwd === p.repo || panelCwd.startsWith(p.repo.replace(/\/$/, "") + "/"))?.repo || repo
+  const panelRepo = projects.find((p) => inDir(panelCwd, p.repo))?.repo || repo
 
   const switcher = <ProjectSwitcher projects={projects} repo={repo} onPick={(p) => setRepo(p.repo)} onAdd={addProject} onRemove={removeProject} onReadiness={() => setMode("readiness")} onSave={saveProject} />
   const chatTitle = chats.find((c) => c.id === chat)?.title || ""
@@ -814,10 +814,10 @@ export default function App() {
   // back, forward and the sidebar button, right of the traffic lights: in the sidebar's top row, or in the header while it is folded
   const hs = hist.current, titleControls = (
     <div className="flex items-center gap-0.5">
-      <Button id="nav-back" size="icon-sm" variant="ghost" aria-label={t("Back")} title={t("Back") + " (⌘[)"} disabled={hs.at <= 0} onClick={() => travel(-1)}><ChevronLeft /></Button>
-      <Button id="nav-forward" size="icon-sm" variant="ghost" aria-label={t("Forward")} title={t("Forward") + " (⌘])"} disabled={hs.at >= hs.list.length - 1} onClick={() => travel(1)}><ChevronRight /></Button>
+      <Button id="nav-back" size="icon-sm" variant="ghost" aria-label={t("Back")} title={t("Back") + t(" (⌘[)")} disabled={hs.at <= 0} onClick={() => travel(-1)}><ChevronLeft /></Button>
+      <Button id="nav-forward" size="icon-sm" variant="ghost" aria-label={t("Forward")} title={t("Forward") + t(" (⌘])")} disabled={hs.at >= hs.list.length - 1} onClick={() => travel(1)}><ChevronRight /></Button>
       <Button id="sidebar-fold" size="icon-sm" variant="ghost" onClick={toggleSidebar} aria-expanded={!settings.sidebarHidden}
-        aria-label={settings.sidebarHidden ? t("Show Sidebar") : t("Hide Sidebar")} title={(settings.sidebarHidden ? t("Show Sidebar") : t("Hide Sidebar")) + " (⌘\\)"}><PanelLeft /></Button>
+        aria-label={settings.sidebarHidden ? t("Show Sidebar") : t("Hide Sidebar")} title={(settings.sidebarHidden ? t("Show Sidebar") : t("Hide Sidebar")) + t(" (⌘\\)")}><PanelLeft /></Button>
     </div>
   )
   useEffect(() => { invoke("set_window_title", { title: winTitle }).catch(() => {}) }, [winTitle])

@@ -2,6 +2,7 @@
 // off or gives them another key, and a guard in front of every other key listener makes a turned-off shortcut do
 // nothing. A rebound one: the guard hands the app's listeners the table's key when the new one is pressed, and
 // stops the old one. The ids of the menu-bar entries are the same in the app menu (menu.rs), which follows both.
+import { here, MAC } from "@/lib/platform"
 import { loadSettings } from "@/lib/settings"
 
 export type Shortcut = {
@@ -130,7 +131,7 @@ export const rebindable = (s: Shortcut) => !!s.match && !s.letter && !s.fixed
 /** The key test an entry answers to now: the one set in Settings, else the table's. */
 export const keyOf = (s: Shortcut, keys = loadSettings().shortcutKeys) => (rebindable(s) && keys?.[s.id]) || s.match || ""
 
-const MOD_SIGN: Record<string, string> = { meta: "⌘", ctrl: "⌃", alt: "⌥", shift: "⇧" }
+const MOD_SIGN: Record<string, string> = { meta: "⌘", ctrl: MAC ? "⌃" : "Ctrl", alt: "⌥", shift: "⇧" }
 const KEY_SIGN: Record<string, string> = { ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", Enter: "↵", Escape: "Esc", Backspace: "⌫", "=": "+" }
 /** A key test as the keys to show: "meta+shift+k" → ⌘ ⇧ K. */
 export const keySigns = (test: string) => {
@@ -138,7 +139,7 @@ export const keySigns = (test: string) => {
   return [...parts.map((m) => MOD_SIGN[m] || m), KEY_SIGN[key] || (key.length === 1 ? key.toUpperCase() : key)]
 }
 /** The keys an entry shows: its new key once rebound, else the table's. */
-export const signsOf = (s: Shortcut, keys = loadSettings().shortcutKeys) => (rebindable(s) && keys?.[s.id] ? keySigns(keys[s.id]) : s.keys)
+export const signsOf = (s: Shortcut, keys = loadSettings().shortcutKeys) => (rebindable(s) && keys?.[s.id] ? keySigns(keys[s.id]) : s.keys).map(here)
 
 /** The test a key press would be ("meta+shift+k"); null for a modifier on its own. Shift goes only with letters and
  *  named keys, as in keyIs: "+" is a shifted key already. */
@@ -152,7 +153,7 @@ export function testOf(e: KeyboardEvent): string | null {
 // keys macOS or the app keep for themselves: Quit, Hide, Minimize, Full Screen, the edit keys, the window switcher, ⌘.
 // (stops computer use), and the chat box's Enter
 const SYSTEM = new Set(["meta+q", "meta+h", "meta+alt+h", "meta+m", "meta+ctrl+f", "meta+c", "meta+v", "meta+x", "meta+a", "meta+z", "meta+shift+z",
-  "meta+Tab", "meta+`", "meta+.", "meta+Space", "ctrl+Space", "Enter", "shift+Enter"])
+  "meta+Tab", "meta+`", "meta+.", "meta+Space", "ctrl+Space", ...(MAC ? [] : ["alt+F4", "meta+y"]), "Enter", "shift+Enter"])
 /** Why `test` cannot be `s`'s key: "system", the label of the shortcut that has it where both apply, or "" when it
  *  is free. Without ⌘, ⌃ or ⌥ a key types, presses a button or scrolls: only a page's own shortcut (never in a text
  *  field) may have one, and one that works anywhere only Esc or F1–F24. Keys text fields edit with are refused too. Its own table key is
@@ -178,6 +179,19 @@ const REBOUND = Symbol("rebound")
 /** A key event as its shortcut's table key (the app menu's items send these): the guard lets it through as it is. */
 export const asTableKey = (e: KeyboardEvent) => { Object.defineProperty(e, REBOUND, { value: true }); return e }
 
+/** Off the Mac, Ctrl is ⌘, and Alt + a digit is ⌃ + it: the press goes on as the Mac's, so the table and every listener
+ *  know one set of keys. The terminal keeps its Ctrl and Alt keys (Ctrl+Shift, but for copy and paste, is the app's there too),
+ *  Ctrl+Alt types characters on many layouts, and Ctrl+Tab is the same on every system. */
+function asMacKey(e: KeyboardEvent) {
+  const cmd = e.ctrlKey && !e.altKey && !/^(Control|Shift|Tab)$/.test(e.key)
+  const row = e.altKey && !e.ctrlKey && !e.shiftKey && /^[1-9]$/.test(e.key)
+  if (e.metaKey || !(cmd || row)) return
+  if ((row || !e.shiftKey || /^[cv]$/i.test(e.key)) && (e.target as HTMLElement | null)?.closest?.(".xterm")) return
+  e.stopImmediatePropagation()
+  const again = new KeyboardEvent("keydown", { key: e.key, code: e.code, repeat: e.repeat, shiftKey: e.shiftKey, metaKey: cmd, ctrlKey: row, bubbles: true, cancelable: true })
+  if (!(e.target || document.body).dispatchEvent(again)) e.preventDefault()
+}
+
 /** Registered before the app's own listeners (capture, on the window): a turned-off shortcut never reaches them,
  *  nor the app menu (its key is kept from the page's default); a rebound one reaches them as its table key.
  *  Open popups and keyboard navigation keep their keys, and so does Settings → Shortcuts. */
@@ -185,6 +199,7 @@ export function installShortcutGuard() {
   // a key an input method is composing with (Enter picks a candidate) is the input method's: no composer sends on it
   // (WebKit ends the composition before that keydown, so only keyCode 229 tells)
   addEventListener("keydown", (e) => { if (e.isComposing || e.keyCode === 229) e.stopImmediatePropagation() }, true)
+  if (!MAC) addEventListener("keydown", asMacKey, true)
   addEventListener("keydown", (e) => {
     const { shortcutsOff: off = [], shortcutKeys: keys = {} } = loadSettings()
     if ((e as KeyboardEvent & { [REBOUND]?: true })[REBOUND] || (!off.length && !Object.keys(keys).length)) return

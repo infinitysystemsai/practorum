@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::{practorum_py, permissions, projects, read_json, state_dir};
 
 fn file(state: &Path, repo: &str) -> PathBuf {
-    state.join("readiness").join(format!("{}.json", repo.replace('%', "%25").replace('/', "%2F").replace('\\', "%5C").replace(':', "%3A")))
+    state.join("readiness").join(format!("{}.json", crate::path_name(repo)))
 }
 
 fn criteria_file(state: &Path, repo: &str) -> PathBuf {

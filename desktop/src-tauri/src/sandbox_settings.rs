@@ -35,16 +35,18 @@ const KEEP: [&str; 3] = ["Library", "bin", "Applications"];
 
 /// A folder from the form, resolved; Err for one that would weaken the sandbox (the rule of practorum/sandbox.py _user_folder).
 fn user_folder(p: &str, writable: bool, home: &Path, state: &Path) -> Result<String, String> {
-    let p = p.trim();
+    let p = &crate::wsl::to_wsl(p.trim());   // the engine reads the list inside WSL on Windows
     if !p.starts_with('/') || p.chars().any(char::is_control) || p.split('/').any(|c| c == "..") {
         return Err(format!("{p:?}: write a full path, like /Users/me/cache"));
     }
     if p.contains(['"', '\\']) {
         return Err(format!("{p}: a folder name with a quote or backslash is not taken"));
     }
-    let real = std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    let here = crate::wsl::from_wsl(p);
+    let real = std::fs::canonicalize(&here).unwrap_or_else(|_| PathBuf::from(&here));
+    let saved = crate::wsl::to_wsl(&real.to_string_lossy());
     // the resolved path is the one saved: a link to a folder whose name has a quote would make the engine refuse the file
-    if real.to_string_lossy().contains(['"', '\\']) || real.to_string_lossy().chars().any(char::is_control) {
+    if saved.contains(['"', '\\']) || saved.chars().any(char::is_control) {
         return Err(format!("{p}: it leads to a folder whose name has a quote or backslash, which is not taken"));
     }
     let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
@@ -65,12 +67,13 @@ fn user_folder(p: &str, writable: bool, home: &Path, state: &Path) -> Result<Str
             return Err(format!("{p}: not a folder on this Mac"));
         }
     }
-    Ok(real.to_string_lossy().into_owned())
+    Ok(saved)
 }
 
 /// The read-protected folders saved in Settings (resolved), for the attachment check.
 pub fn hidden() -> Vec<PathBuf> {
-    read_in(&crate::state_dir())["hidden"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect()
+    read_in(&crate::state_dir())["hidden"].as_array().into_iter().flatten().filter_map(Value::as_str)
+        .map(|p| crate::wsl::from_wsl(p).into()).collect()
 }
 
 fn read_in(state: &Path) -> Value {
@@ -126,8 +129,8 @@ pub fn sandbox_settings() -> Value {
 
 #[tauri::command]
 pub fn save_sandbox_settings(network: String, hosts: Vec<String>, writable: Vec<String>, hidden: Vec<String>) -> Result<Value, String> {
-    let home = std::env::var("HOME").map_err(|_| "no home folder".to_string())?;
-    save_in(&crate::state_dir(), Path::new(&home), &network, &hosts, &writable, &hidden)
+    let home = crate::wsl::home();
+    save_in(&crate::state_dir(), &home, &network, &hosts, &writable, &hidden)
 }
 
 #[cfg(test)]

@@ -42,9 +42,7 @@ fn start() -> std::io::Result<&'static Pages> {
 }
 
 fn new_id() -> Result<String, String> {
-    let mut b = [0u8; 16];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).map_err(|e| e.to_string())?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+    Ok(crate::account::random_bytes::<16>()?.iter().map(|x| format!("{x:02x}")).collect())
 }
 
 impl Pages {

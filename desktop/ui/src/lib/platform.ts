@@ -1,0 +1,16 @@
+// What the app shows and answers to on this system. The UI is written for the Mac: its key signs, and its words for the
+// computer, the file manager and where secrets are kept. `here` turns a text into this system's; on a Mac it stays.
+const name = globalThis.navigator?.platform || "Mac"
+export const MAC = /Mac|iP/.test(name)
+
+const WORDS: [RegExp, string][] = [
+  [/⌘-(?=[a-z])/g, "Ctrl-"], [/⌘(?=[^\s,])/g, "Ctrl+"], [/⌘/g, "Ctrl"],
+  [/⌃(?=[^\s,])/g, "Alt+"], [/⌃/g, "Alt"],   // ⌃ + a digit opens a row: Ctrl has the pages there (shortcuts.ts)
+  [/\bOption (?=Shift)/g, "Alt "], [/⌥(?=[^\s,])/g, "Alt+"], [/⌥/g, "Alt"], [/⇧(?=[^\s,])/g, "Shift+"], [/⇧/g, "Shift"],
+  [/\b([Tt]his|[Yy]our|[Tt]he) Mac\b/g, "$1 computer"], [/\bin Finder\b/g, "in the file manager"],
+  [/\b(the )?(macOS )?Keychain\b/g, "$1system keychain"],
+  ...(/^Win/.test(name) ? [[/\bthe Trash\b/g, "the Recycle Bin"] as [RegExp, string]] : []),
+  [/\bwith macOS\b/g, "with the system"], [/^macOS\b/g, "System"], [/\bmacOS\b/g, "system"],
+]
+export const here = (s: string) =>
+  MAC || !/[⌘⌃⌥⇧]|Option Shift|Mac\b|macOS|Finder|Keychain|Trash/.test(s) ? s : WORDS.reduce((out, [from, to]) => out.replace(from, to), s)

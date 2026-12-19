@@ -1,6 +1,7 @@
 import * as React from "react"
 import { Command as CommandPrimitive } from "cmdk"
 import { t } from "@/lib/i18n"
+import { here } from "@/lib/platform"
 import { cn } from "@/lib/utils"
 
 import {
@@ -168,6 +169,7 @@ function CommandItem({
 
 function CommandShortcut({
   className,
+  children,
   ...props
 }: React.ComponentProps<"span">) {
   return (
@@ -178,7 +180,9 @@ function CommandShortcut({
         className
       )}
       {...props}
-    />
+    >
+      {typeof children === "string" ? here(children) : children}
+    </span>
   )
 }
 

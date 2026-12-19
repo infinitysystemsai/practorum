@@ -33,6 +33,7 @@ from .engine import UsageLimit
 from .engine.cli_agent import handoff_text
 from .space import ContextSpace
 from .tree import SessionTree
+from .wsl import MARK
 from .worker import run_worker, work_names, work_prefix, setup_worktree
 from .validator import (validate_feature, write_state, run_judge, run_check, run_user_tests, shell_syntax,
                         run_issue_review, keep_screenshots)
@@ -263,7 +264,8 @@ class Practorum:
         reason = feature = waiting = None
         acking = False
         try:
-            (space.root / "run.pid").write_text(str(os.getpid()))
+            # run.pid is the Windows app's own there (its wsl.exe, wsl.py): the Linux pid goes beside it
+            (space.root / ("run.pid.wsl" if os.environ.get(MARK) else "run.pid")).write_text(str(os.getpid()))
             for marker in ("run.stopped", "run.pause"):   # a resumed run is neither stopped nor paused
                 (space.root / marker).unlink(missing_ok=True)
             space.stamp_engine()   # the engine that works on it now, also for a run an older engine started

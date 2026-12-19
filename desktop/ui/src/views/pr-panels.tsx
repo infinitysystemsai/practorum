@@ -17,7 +17,7 @@ import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { Markdown, RefTarget } from "@/components/markdown"
-import { age, tokens, usd } from "@/lib/format"
+import { age, repoOf, tokens, usd } from "@/lib/format"
 import { invoke, notify, openUrl } from "@/lib/tauri"
 import { t, tn } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
@@ -722,7 +722,7 @@ export function RunReview({ open, onOpenChange, space, log, title, reviewer, hom
   useEffect(() => {
     if (!open || !from || !to) return
     let live = true
-    invoke<{ diff: string; truncated: boolean; generated?: string[] }>("git_diff", { cwd: space.split("/.practorum/")[0], from, to }).then((x) => live && setD(x), (e) => live && setErr(errorText(e)))
+    invoke<{ diff: string; truncated: boolean; generated?: string[] }>("git_diff", { cwd: repoOf(space), from, to }).then((x) => live && setD(x), (e) => live && setErr(errorText(e)))
     return () => { live = false }
   }, [open, space, from, to])
   return (
@@ -740,7 +740,7 @@ export function RunReview({ open, onOpenChange, space, log, title, reviewer, hom
           <TabsContent value="files">
             {!from || !to ? <p className="p-6 text-center text-sm text-muted-foreground">{t("Nothing is merged yet.")}</p> : err ? failed(err) : !d ? loading
               : <Suspense fallback={loading}><DiffView diff={d.diff} truncated={d.truncated} generated={d.generated} empty={t("The run changed no files.")} scope={space}
-                lines={(path, start, end) => invoke<string[]>("git_file_lines", { cwd: space.split("/.practorum/")[0], rev: to, path, start, end })} /></Suspense>}
+                lines={(path, start, end) => invoke<string[]>("git_file_lines", { cwd: repoOf(space), rev: to, path, start, end })} /></Suspense>}
           </TabsContent>
           <TabsContent value="walk">
             {from && to && <Walkthrough id="run-summary" reviewer={reviewer}

@@ -617,10 +617,12 @@ fn test_stdio(server: &Value, timeout: Duration) -> Value {
     let command = server.get("command").and_then(Value::as_str).unwrap_or("");
     let args: Vec<&str> = server.get("args").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
     let mut cmd = Command::new(command);
-    cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(&args);
     for (k, v) in server.get("env").and_then(Value::as_object).into_iter().flatten() {
         cmd.env(k, v.as_str().unwrap_or(""));
     }
+    let mut cmd = crate::wsl::inside(cmd);   // agents start it there
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     cmd.process_group(0); // npx and friends start children: kill the whole group
     let mut child = match cmd.spawn() {
@@ -718,7 +720,7 @@ pub(crate) fn curl(method: &str, url: &str, headers: &[(&str, &str)], body: Opti
     if let Some(body) = body {
         conf.push_str(&format!("data-binary = {}\n", curl_quote(body)));
     }
-    let mut child = Command::new("curl").args(["-q", "--config", "-"])   // -q first: the user's ~/.curlrc is not read
+    let mut child = crate::wsl::quiet(Command::new("curl")).args(["-q", "--config", "-"])   // -q first: the user's ~/.curlrc is not read
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|e| format!("could not run curl: {e}"))?;
     let _ = child.stdin.take().unwrap().write_all(conf.as_bytes());
@@ -787,7 +789,7 @@ fn test_sse(server: &Value, timeout: Duration) -> Value {
     for (k, v) in &headers {
         conf.push_str(&format!("header = {}\n", curl_quote(&format!("{k}: {v}"))));
     }
-    let mut child = match Command::new("curl").args(["-q", "--config", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+    let mut child = match crate::wsl::quiet(Command::new("curl")).args(["-q", "--config", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
         Ok(c) => c,
         Err(e) => return outcome(Err(format!("could not run curl: {e}")), String::new()),
     };
@@ -845,7 +847,7 @@ const REGISTRY_MAX: u64 = 2 << 20;
 
 /// One page of the registry's latest server versions matching `query`, as raw JSON text.
 fn registry_fetch(query: &str, cursor: Option<&str>) -> Result<String, String> {
-    let mut cmd = Command::new("curl");
+    let mut cmd = crate::wsl::quiet(Command::new("curl"));
     cmd.args(["-q", "--silent", "--show-error", "--fail", "--proto", "=https", "--max-time", "15", "--max-filesize", &REGISTRY_MAX.to_string(),
               "--get", "--data", "limit=30", "--data", "version=latest", "--data-urlencode"]).arg(format!("search={query}"));
     if let Some(c) = cursor {
@@ -1012,19 +1014,15 @@ pub fn test_connector(name: String) -> Result<Value, String> {
     Ok(r)
 }
 
-fn home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_default())
-}
-
 #[tauri::command(async)]
 pub fn scan_mcp_imports() -> Vec<Value> {
-    scan_imports(&home())
+    scan_imports(&crate::wsl::home())
 }
 
 #[tauri::command(async)]
 pub fn import_connectors(list: Vec<Value>) -> Result<Vec<String>, String> {
     let (path, kc) = store();
-    import(&path, kc, &home(), &list)
+    import(&path, kc, &crate::wsl::home(), &list)
 }
 
 #[cfg(all(test, unix))]

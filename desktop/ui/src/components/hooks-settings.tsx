@@ -4,6 +4,7 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { shownPath, splitPath } from "@/lib/format"
 import { t } from "@/lib/i18n"
 import { invoke } from "@/lib/tauri"
 import { toastError, errorText } from "@/lib/errors"
@@ -17,14 +18,14 @@ const EVENT_TOOL = "Bash"   // a tool name, not text to translate
 const same = (a: Hook[], b: Hook[]) => JSON.stringify(a.map((h) => [h.event, h.matcher.trim(), h.command.trim()])) === JSON.stringify(b.map((h) => [h.event, h.matcher, h.command]))
 
 function CliHooks({ id, title, f }: { id: string; title: string; f: CliFile }) {
-  const slash = f.file.lastIndexOf("/")
+  const [dir, name] = splitPath(f.file)
   return (
     <div id={id} className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
         <h3 className="text-title font-medium">{t(title)}</h3>
-        <code className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={f.file}>{f.file}</code>
+        <code className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={shownPath(f.file)}>{shownPath(f.file)}</code>
         <Button size="xs" variant="ghost" aria-label={t("Show {file} in Finder", { file: f.file })}
-          onClick={() => invoke("reveal_file", { root: f.file.slice(0, slash), path: f.file.slice(slash + 1) }).catch((e) => toastError(e, t("Could not open it")))}><FolderOpen /></Button>
+          onClick={() => invoke("reveal_file", { root: dir, path: name }).catch((e) => toastError(e, t("Could not open it")))}><FolderOpen /></Button>
       </div>
       {f.hooks.length === 0 ? <p className="text-xs text-muted-foreground">{t("No hooks in this file.")}</p> : (
         <ul className="flex flex-col rounded-lg border" aria-label={t(title)}>

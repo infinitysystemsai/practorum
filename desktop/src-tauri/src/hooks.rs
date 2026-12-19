@@ -79,9 +79,8 @@ fn save_in(state: &Path, hooks: &[Value], ask: impl FnOnce(&[String]) -> bool) -
 
 #[tauri::command]
 pub fn list_hooks(repo: Option<String>) -> Value {
-    let home = std::env::var("HOME").unwrap_or_default();
     let repo = repo.filter(|r| crate::permissions::known(r).is_ok());   // an unknown folder: the user's own hooks only
-    list_in(&crate::state_dir(), Path::new(&home), repo.as_deref().unwrap_or(""))
+    list_in(&crate::state_dir(), &crate::wsl::home(), repo.as_deref().unwrap_or(""))
 }
 
 /// A new or changed command shows in a native dialog first (save_in), so no page can add one without the user.

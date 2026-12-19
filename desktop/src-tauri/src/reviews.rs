@@ -103,7 +103,7 @@ fn gh_raw(dir: &Path, args: &[&str], input: Option<&str>) -> Result<(bool, Strin
     #[cfg(test)]
     TEST_PATH.with(|p| if let Some(p) = &*p.borrow() { cmd.env("PATH", p); });
     let limit = if matches!(args, ["pr", "checkout" | "create", ..]) { GH_NET_LIMIT } else { GH_LIMIT };
-    let out = codehost::output_within(cmd, input, limit)
+    let out = codehost::output_within(super::wsl::inside(cmd), input, limit)
         .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { NO_GH.to_string() } else { format!("could not run gh: {e}") })?
         .ok_or_else(|| format!("gh did not answer within {} s and was stopped: check the network and try again", limit.as_secs()))?;
     Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
@@ -1496,7 +1496,8 @@ fn agent_config_changes(dir: &Path, wt: &Path) -> Result<Vec<String>, String> {
     let root = wt.canonicalize().map_err(|e| e.to_string())?;
     for link in git(wt, &ls)?.lines().filter(|l| l.starts_with("120000 ")).filter_map(|l| l.split_once('\t')).map(|(_, p)| p) {
         let Ok(to) = wt.join(link).canonicalize() else { continue };   // it leads nowhere: nothing is loaded through it
-        let counts = match to.strip_prefix(&root).map(|r| r.to_string_lossy().into_owned()) {
+        let path = |r: &Path| { let r = r.to_string_lossy(); if cfg!(windows) { r.replace('\\', "/") } else { r.into_owned() } };
+        let counts = match to.strip_prefix(&root).map(path) {
             Ok(rel) => !changed(&[&format!(":(literal){}", if rel.is_empty() { "." } else { &rel })])?.is_empty(),
             Err(_) => true,
         };
@@ -1784,14 +1785,11 @@ const ASK_DIFF_MAX: usize = 60_000;   // characters of the diff the Ask chat's f
 
 /// 16 hex digits nobody can guess ahead: the end line of a fence around text by others.
 fn fence_id() -> String {
-    use std::io::Read;
-    let mut b = [0u8; 8];
-    let random = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_ok();
-    if !random {   // no urandom: the time and the process, hashed
+    let b = crate::account::random_bytes::<8>().unwrap_or_else(|_| {   // no random source: the time and the process, hashed
         use sha2::Digest;
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        b.copy_from_slice(&sha2::Sha256::digest(format!("{t}:{}", std::process::id()).as_bytes())[..8]);
-    }
+        sha2::Sha256::digest(format!("{t}:{}", std::process::id()).as_bytes())[..8].try_into().unwrap()
+    });
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
@@ -2003,9 +2001,9 @@ pub fn run_summary(space: String, from: String, to: String, title: String, engin
     if !super::valid_space(&space) {
         return Err("bad run space".into());
     }
-    let repo = space.split("/.practorum/").next().unwrap_or("");
+    let repo = Path::new(&space).parent().and_then(Path::parent).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let home = crate::engine_home_of(home_override)?;
-    run_walkthrough(&state_dir(), &home, &repo_of(repo)?, &from, &to, &title, &engine, &model.unwrap_or_default(),
+    run_walkthrough(&state_dir(), &home, &repo_of(&repo)?, &from, &to, &title, &engine, &model.unwrap_or_default(),
                     &effort.unwrap_or_default(), refresh.unwrap_or(false))
 }
 

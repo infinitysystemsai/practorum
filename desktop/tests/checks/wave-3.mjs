@@ -378,6 +378,7 @@ export default (h) => [
   { name: "a design-mode screenshot is captured where the frame is when it is asked for: the pick's row does not move the frame first", cfg: { proxy: true, chatCwd: "/demo" }, body: `
     ${toPickPage(h)} const core = __TAURI__.core, real = core.invoke, moved = [];
     const top = () => __q("#browser-frame").getBoundingClientRect().top;
+    for (let y; y !== top(); ) { y = top(); await __sleep(300); }   // the panel has finished opening (late on a slow machine)
     // WebKit captures a moment after it is asked: the frame must still be where the box was measured
     core.invoke = async (cmd, args) => { if (cmd !== "preview_snapshot") return real(cmd, args);
       const at = top(); await __sleep(100); moved.push(top() - at); return "/tmp/practorum-preview/m" + moved.length + ".png"; };

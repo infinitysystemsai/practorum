@@ -22,14 +22,53 @@ const COMMAND_BYTES: u64 = 64 * 1024;
 /// the write hold a lock on the chat's folder, the one the engine's `set_meta` takes, so no writer loses another's change.
 pub(crate) fn update_meta(dir: &Path, change: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Result<(), String> {
     let p = dir.join("meta.json");
+    #[cfg(unix)]
     let lock = fs::File::open(dir).map_err(|_| "no such chat")?;
+    #[cfg(unix)]
     lock.lock().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let _lock = LockFile::take(dir, LOCK_WAIT)?;
     let mut meta = read_json(&p).filter(Value::is_object).ok_or("no such chat")?;
     change(meta.as_object_mut().unwrap());
     let tmp = dir.join(format!("meta.json.{}.tmp", std::process::id()));
     fs::write(&tmp, serde_json::to_string_pretty(&meta).unwrap())
         .and_then(|_| fs::rename(&tmp, &p))
         .map_err(|e| e.to_string())
+}
+
+/// The same lock where the app and the engine share no file lock (Windows and WSL): the one who makes `meta.lock` holds
+/// it. A change takes milliseconds, so a file still there after `LOCK_WAIT` is from a crash and is taken over.
+#[cfg(any(windows, test))]
+struct LockFile(PathBuf);
+#[cfg(any(windows, test))]
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+
+#[cfg(any(windows, test))]
+impl LockFile {
+    fn take(dir: &Path, wait: Duration) -> Result<LockFile, String> {
+        if !dir.is_dir() { return Err("no such chat".into()) }
+        let p = dir.join("meta.lock");
+        let mut until = Instant::now() + wait;
+        let mut taken_over = false;
+        loop {
+            match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+                Ok(_) => return Ok(LockFile(p)),
+                Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),   // Windows also says "access denied" while it deletes one
+                Err(e) if taken_over => return Err(e.to_string()),
+                Err(_) => {
+                    let _ = fs::remove_file(&p);
+                    (taken_over, until) = (true, Instant::now() + wait);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl Drop for LockFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 fn write_messages(dir: &Path, msgs: &[Value]) -> Result<(), String> {
@@ -269,7 +308,8 @@ fn copy_chat(root: &Path, dir: &Path, title_suffix: &str, archived: bool, files:
     m.remove("imported_from");
     fs::create_dir_all(&to).map_err(|e| e.to_string())?;
     // the copy has its own pictures and files, and its thread names them: deleting the first chat loses nothing
-    let (from, into) = (format!("{}/", dir.display()), format!("{}/", to.display()));
+    let named = |d: &Path| format!("{}/", crate::wsl::to_wsl(&d.to_string_lossy()));   // as the engine writes them
+    let (from, into) = (named(dir), named(&to));
     let mut msgs = read_messages(dir);
     meta["parent_at"] = json!(at.unwrap_or(msgs.len()).min(msgs.len()));
     for m in &mut msgs {
@@ -1004,6 +1044,25 @@ mod tests {
         drop(held);
         w.join().unwrap();
         assert_eq!(read_json(&dir.join("meta.json")).unwrap()["late"], 1);
+    }
+
+    #[test]
+    fn the_windows_lock_file_lets_one_in_and_outlives_no_crash() {
+        let root = tmp("meta-lock-file");
+        let dir = chat(&root, "0a", json!({"id": "0a"}), &[]);
+        let n = dir.join("n");
+        fs::write(&n, "0").unwrap();
+        let add = |dir: &Path, n: &Path| {
+            let _l = LockFile::take(dir, LOCK_WAIT).unwrap();
+            let v: u32 = fs::read_to_string(n).unwrap().parse().unwrap();
+            fs::write(n, (v + 1).to_string()).unwrap();
+        };
+        std::thread::scope(|s| for _ in 0..6 { s.spawn(|| for _ in 0..20 { add(&dir, &n) }); });
+        assert_eq!(fs::read_to_string(&n).unwrap(), "120");
+        assert!(!dir.join("meta.lock").exists());
+        fs::write(dir.join("meta.lock"), "").unwrap();   // its holder crashed
+        assert!(LockFile::take(&dir, Duration::from_millis(50)).is_ok());
+        assert!(LockFile::take(&root.join("none"), Duration::from_millis(50)).is_err());
     }
 
     #[test]

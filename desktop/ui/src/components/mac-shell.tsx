@@ -3,6 +3,7 @@
 // delivered notifications on focus, the background update check and the update dialog.
 import { useEffect, useRef } from "react"
 import { toast } from "sonner"
+import { shownPath, splitPath } from "@/lib/format"
 import { t } from "@/lib/i18n"
 import type { Settings } from "@/lib/settings"
 import { invoke, onEvent, type Target } from "@/lib/tauri"
@@ -12,9 +13,9 @@ import { toastError } from "@/lib/errors"
 /** Help → Save a Bug Report: the redacted report as a zip in Downloads, shown in Finder. */
 async function reportBug(home: string) {
   try {
-    const path = await invoke<string>("save_bug_report", { homeOverride: home || null }), at = path.lastIndexOf("/")
-    toast.success(t("Saved {path}", { path }))
-    await invoke("reveal_file", { root: path.slice(0, at), path: path.slice(at + 1) })
+    const path = await invoke<string>("save_bug_report", { homeOverride: home || null }), [root, name] = splitPath(path)
+    toast.success(t("Saved {path}", { path: shownPath(path) }))
+    await invoke("reveal_file", { root, path: name })
   } catch (e) { toastError(e, t("Could not save the bug report")) }
 }
 

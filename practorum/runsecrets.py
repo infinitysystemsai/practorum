@@ -14,8 +14,12 @@ import os
 import re
 from pathlib import Path
 
+from .wsl import to_wsl
+
 SERVICE = "practorum.run-secrets"
 KINDS = ("build", "qa", "automation")
+# a Windows app hands the values over: they are in the system keychain there, which nothing inside WSL can read
+_GIVEN = json.loads(os.environ.pop("PRACTORUM_RUN_SECRETS", "") or "{}")
 VALUES: set[str] = set()   # every value set in this process, masked in records
 _NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 # also what sends the agent CLIs, gh or a package manager elsewhere (a proxy, a model URL or its headers, a config
@@ -27,6 +31,11 @@ _RESERVED = re.compile(r"^(PATH|HOME|SHELL|USER|LOGNAME|TMPDIR|PWD|IFS|ENV|BASH_
                        r"NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|"
                        r"CURL_CA_BUNDLE|"
                        r"(LD_|DYLD|PYTHON|GIT_|PRACTORUM|SSH_|GPG_|CLAUDE_|CODEX_|XDG_|NPM_CONFIG_|PIP_|UV_|YARN_).*)$")   # GIT_ but not GITHUB_TOKEN
+
+
+def given() -> dict[str, str]:
+    """What an engine this one starts needs to have the values the Windows app handed over."""
+    return {"PRACTORUM_RUN_SECRETS": json.dumps(_GIVEN)} if _GIVEN else {}
 
 
 def valid_name(name: str) -> bool:
@@ -54,13 +63,13 @@ def env_for(kind: str, repo, get=None) -> dict[str, str]:
         return {}
     if get is None:
         from .connectors import keychain_get
-        get = lambda name: keychain_get(name, SERVICE)   # noqa: E731
+        get = lambda name: _GIVEN.get(name) or keychain_get(name, SERVICE)   # noqa: E731
     out = {}
     for e in _entries():
         name, kinds, repos = str(e.get("name") or ""), e.get("kinds") or [], e.get("repos") or []
         if not valid_name(name) or kind not in kinds or not isinstance(repos, list):
             continue
-        if "*" not in repos and _real(repo) not in {_real(r) for r in repos if isinstance(r, str) and os.path.isabs(r)}:
+        if "*" not in repos and _real(repo) not in {_real(p) for p in (to_wsl(r) for r in repos if isinstance(r, str)) if os.path.isabs(p)}:
             continue
         value = get(name)
         if value:

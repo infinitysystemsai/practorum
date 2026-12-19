@@ -78,9 +78,8 @@ fn test_rule_in(home: &Path, state: &Path, repo: &str, command: &str) -> Result<
     if command.trim().is_empty() || command.len() > 2000 {
         return Err("type a command of at most 2000 characters".into());
     }
-    let mut cmd = std::process::Command::new(crate::python());
-    cmd.current_dir(home).env("PYTHONPATH", home).env("PRACTORUM_STATE", state).args(["-B", "-m", "practorum.permissions"])
-        .arg(format!("--repo={repo}"));
+    let mut cmd = crate::engine_module(home, "practorum.permissions");
+    cmd.env("PRACTORUM_STATE", state).arg(format!("--repo={repo}"));
     let out = crate::run_with_stdin(cmd, command).map_err(|e| format!("could not run the engine: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());

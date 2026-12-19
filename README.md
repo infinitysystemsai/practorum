@@ -85,7 +85,7 @@ Brief  →  Plan  →  Build  →  Check  →  Merge
 |---|---|---|
 | macOS, Apple Silicon | First release | `.dmg` from [Releases](https://github.com/infinitysystemsai/practorum/releases) |
 | Windows 10 and 11 | Beta, needs WSL 2 | `.exe` from [Releases](https://github.com/infinitysystemsai/practorum/releases) |
-| Linux | Command line works, app is next | [Run it from source](#quick-start) |
+| Linux, x86-64 | Beta | `.deb` or `.rpm` from [Releases](https://github.com/infinitysystemsai/practorum/releases) |
 
 You also need:
 

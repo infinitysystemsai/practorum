@@ -201,10 +201,28 @@ pub fn redact(text: &str, home: &str) -> String {
 
 // ---------- versions, logs, errors ----------
 
+/// `bin` where the agents run (wsl.rs).
+fn inside(bin: &str, args: &[&str]) -> Command {
+    let mut c = Command::new(bin);
+    c.args(args);
+    crate::wsl::inside(c)
+}
+
 fn first_line(bin: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(bin).args(args).stdin(Stdio::null()).output().ok()?;
+    let out = inside(bin, args).stdin(Stdio::null()).output().ok()?;
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     out.status.success().then(|| text.lines().next().unwrap_or("").trim().to_string()).filter(|l| !l.is_empty())
+}
+
+/// The system's name and version, as it calls itself.
+fn system() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return first_line("sw_vers", &["-productVersion"]).map(|v| format!("macOS {v}"));
+    #[cfg(windows)]
+    return crate::wsl::quiet({ let mut c = Command::new("cmd"); c.args(["/C", "ver"]); c }).output().ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::trim).find(|l| !l.is_empty()).map(String::from));
+    #[cfg(not(any(target_os = "macos", windows)))]
+    fs::read_to_string("/etc/os-release").ok()?.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|v| v.trim_matches('"').to_string())
 }
 
 fn mtime(p: &Path) -> u64 {
@@ -285,8 +303,8 @@ fn report(home_override: Option<String>, logs: &[(String, PathBuf)]) -> Value {
     json!({
         "versions": {
             "app": env!("CARGO_PKG_VERSION"),
-            "macos": first_line("sw_vers", &["-productVersion"]),
-            "python": first_line(&crate::python().to_string_lossy(), &["--version"]),
+            "system": system(),
+            "python": first_line(&if cfg!(windows) { "python3".into() } else { crate::python().to_string_lossy().into_owned() }, &["--version"]),
             "claude": first_line("claude", &["--version"]),
             "codex": first_line("codex", &["--version"]),
             "gh": first_line("gh", &["--version"]),
@@ -313,7 +331,7 @@ fn bundle(dir: &Path, name: &str, report: &Value, logs: &[(String, PathBuf)], ho
     fs::write(folder.join("report.json"), body).map_err(|e| e.to_string())?;
     let logs_line = if logs.is_empty() { "No engine logs: you did not pick them.".to_string() }
         else { format!("logs/: the last part of {} engine logs you picked to include. They may hold parts of chats.", logs.len()) };
-    fs::write(folder.join("README.txt"), format!("Practorum bug report\n\nIn it:\n- report.json: the app, macOS and tool versions, \
+    fs::write(folder.join("README.txt"), format!("Practorum bug report\n\nIn it:\n- report.json: the app, system and tool versions, \
         the app's folders, the runtime check and the last error lines of the logs.\n- {logs_line}\n\nSecrets, tokens, \
         e-mail addresses and your home folder are taken out of everything.\n\nNot in it: chat messages, files from your \
         projects, settings values, keys.\n")).map_err(|e| e.to_string())?;
@@ -352,7 +370,7 @@ pub fn save_bug_report(home_override: Option<String>, with_logs: Option<bool>) -
 // ---------- finish-setup checklist ----------
 
 fn exit_ok(bin: &str, args: &[&str]) -> bool {
-    Command::new(bin).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    inside(bin, args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 /// The engine's version, from its package (`__version__ = "…"` in practorum/__init__.py).
@@ -425,7 +443,8 @@ fn update_argv(cli: &str, resolved: &Path) -> Option<Vec<String>> {
 /// Runs a program and hands each line of its stdout and stderr to `on_line` as it comes; (exit ok, the whole text).
 fn run_lines(argv: &[String], mut on_line: impl FnMut(&str)) -> Result<(bool, String), String> {
     use std::io::BufRead as _;
-    let mut child = Command::new(&argv[0]).args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+    let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
+    let mut child = inside(&argv[0], &args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|e| format!("could not run {}: {e}", argv[0]))?;
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     let pipes: [Box<dyn std::io::Read + Send>; 2] = [Box::new(child.stdout.take().unwrap()), Box::new(child.stderr.take().unwrap())];
@@ -464,9 +483,9 @@ pub fn update_cli(app: tauri::AppHandle, cli: String) -> Result<String, String> 
     if runs + chats > 0 {
         return Err(format!("{runs} runs and {chats} chat turns are working: update when they are done"));
     }
-    let found = Command::new("/usr/bin/which").arg(&cli).stdin(Stdio::null()).output().ok().filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).ok_or(format!("{cli} is not installed"))?;
-    let real = fs::canonicalize(&found).unwrap_or_else(|_| PathBuf::from(&found));
+    // where its program really is, behind any links
+    let real = inside("sh", &["-c", "p=$(command -v \"$1\") && { readlink -f \"$p\" || echo \"$p\"; }", "sh", &cli]).stdin(Stdio::null()).output().ok()
+        .filter(|o| o.status.success()).map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())).ok_or(format!("{cli} is not installed"))?;
     let argv = update_argv(&cli, &real).ok_or(format!("{cli} was installed in a way the app does not know: update it the way you installed it"))?;
     let h = home();
     let _ = app.emit("cli-update-line", json!({ "cli": cli, "line": format!("$ {}", argv.join(" ")) }));
@@ -502,8 +521,8 @@ pub fn setup_status() -> Value {
 
 /// Whether `claude auth status` says signed in (Claude Code's own sign-in; the app keeps none).
 fn claude_signed_in(bin: &str) -> bool {
-    let mut cmd = Command::new(bin);
-    cmd.args(["auth", "status", "--json"]).stdin(Stdio::null()).stderr(Stdio::null());
+    let mut cmd = inside(bin, &["auth", "status", "--json"]);
+    cmd.stdin(Stdio::null()).stderr(Stdio::null());
     cmd.output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v["loggedIn"].as_bool()).unwrap_or(false)
 }
 
@@ -555,7 +574,7 @@ fn probe_all(hosts: &[(&str, &str, &str)]) -> Vec<Value> {
     let home = &home();
     std::thread::scope(|s| {
         let jobs: Vec<_> = hosts.iter().map(|&(group, host, url)| s.spawn(move || {
-            let out = Command::new("/usr/bin/curl").args(["-sS", "-o", "/dev/null", "-w", "%{http_code} %{time_total}", "--max-time", "8", url])
+            let out = inside("/usr/bin/curl", &["-sS", "-o", "/dev/null", "-w", "%{http_code} %{time_total}", "--max-time", "8", url])
                 .stdin(Stdio::null()).output();
             let (status, detail) = match &out {
                 Ok(o) => classify(o.status.code(), &String::from_utf8_lossy(&o.stdout), &String::from_utf8_lossy(&o.stderr)),
