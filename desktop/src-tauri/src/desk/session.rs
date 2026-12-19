@@ -718,7 +718,7 @@ impl Desk {
             return String::new();
         }
         let title = mine.into_iter().find_map(|c| c.1).map(|t| clean(&t, 100)).filter(|t| !t.is_empty());
-        let this = title.map_or("The window of this one has no title.".into(), |t| format!("This is the one with the window “{t}”."));
+        let this = title.map_or("The title of its window is not known.".into(), |t| format!("This is the one with the window “{t}”."));
         format!(" Another copy of it runs too. {this}")
     }
 

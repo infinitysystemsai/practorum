@@ -176,9 +176,10 @@ impl Facts {
     pub fn is_text(&self) -> bool {
         is_text(&self.control(String::new(), [0.0; 4]))
     }
-    /// A group without a name shows nothing itself; it comes and goes with the focus and the pointer.
+    /// A group without a name shows nothing itself; it comes and goes with the focus and the pointer. An area that says its
+    /// description only sometimes would look changed.
     fn says(&self) -> bool {
-        !self.odd && !(matches!(self.role.as_str(), "AXGroup" | "AXUnknown") && self.name.is_empty())
+        !self.odd && !self.unsaid && !(matches!(self.role.as_str(), "AXGroup" | "AXUnknown") && self.name.is_empty())
     }
     /// One line that changes when what the element shows changes.
     fn line(&self, origin: Frame) -> String {
@@ -563,4 +564,16 @@ pub fn default_button(o: &Open, chain: &[Up], clock: &Clock) -> Result<Option<(A
     let Some(b) = found.pop() else { return Ok(None) };
     let f = sure_facts(&b, clock)?;
     Ok(Some((b, f)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_area_that_did_not_say_its_description_is_no_evidence() {
+        let f = |unsaid| Facts { role: "AXTextArea".into(), sub: String::new(), name: "Note".into(), secure: false, press: false, frame: [0.0; 4],
+                                 value: "a".into(), state: [None; 2], kids: vec![], odd: false, unsaid };
+        assert!(f(false).says() && !f(true).says(), "its name may be another one only because of that");
+    }
 }

@@ -313,7 +313,7 @@ fn with_two_copies_of_an_app_the_question_names_the_one_and_it_stays_that_one() 
     for (title_old, title_new, says) in [
         (None, "Work", ""),   // the other one shows no window: nobody can take it for this one
         (Some("Plan"), "W “x”\u{202e}", " Another copy of it runs too. This is the one with the window “W \"x\"”."),
-        (Some("Plan"), " ", " Another copy of it runs too. The window of this one has no title."),
+        (Some("Plan"), " ", " Another copy of it runs too. The title of its window is not known."),
     ] {
         let r = rig();
         title_old.into_iter().for_each(|t| r.d.set_window(&old, t));
