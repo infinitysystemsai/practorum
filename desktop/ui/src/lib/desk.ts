@@ -2,8 +2,8 @@
 // `desk-changed` and when the window gets the focus; every window reads it for itself, so an answer in one shows in all.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react"
 import { invoke, onEvent, type Computer, type DeskKnown, type DeskPicture, type DeskRow, type StopKeys } from "@/lib/tauri"
-import { MAC } from "@/lib/platform"
-import { keySigns } from "@/lib/shortcuts"
+import { here, MAC } from "@/lib/platform"
+import { keyOf, keySigns, signsOf, type Shortcut } from "@/lib/shortcuts"
 
 let rows: DeskRow[] = [], failed = false, change = 0, reading: Promise<void> | null = null, again = false
 const subs = new Set<() => void>()
@@ -51,10 +51,17 @@ function subscribeStopKeys(f: () => void) {
   if (!asked && MAC) { onEvent("stop-keys-changed", readStopKeys); addEventListener("focus", readStopKeys); readStopKeys() }
   return () => { stopSubs.delete(f) }
 }
-/** The keys that stop every agent from any app, as the core has them. `signs`: what to show, only while they work. */
+let calls = 0
+/** A call that may overtake another one: the core ignores one with a lower number. The clock makes it go up in all windows. */
+export const tellStopKeys = (cmd: "set_stop_keys" | "pause_stop_keys", args: Record<string, unknown>) =>
+  invoke(cmd, { ...args, n: calls = Math.max(calls + 1, Date.now()) })
+
+/** The keys that stop every agent from any app, as the core has them. `signs`: what to show, only while they work.
+ *  `signsOf`: the keys of any entry; these as they are pressed on this keyboard, where "." may need ⇧. */
 export function useStopKeys() {
-  const { now, keys } = useSyncExternalStore(subscribeStopKeys, () => stop)
-  return { now, signs: now === "works" ? keySigns(keys).join("") : "" }
+  const { now, keys, choice } = useSyncExternalStore(subscribeStopKeys, () => stop)
+  return { now, signs: now === "works" ? keySigns(keys).join("") : "",
+    signsOf: (s: Shortcut, all?: Record<string, string>) => s.everywhere && choice === keyOf(s, all) ? keySigns(keys).map(here) : signsOf(s, all) }
 }
 
 /** The newest picture of a chat's agent, in memory only; null: there is none, undefined: not read yet. `row`: its picture

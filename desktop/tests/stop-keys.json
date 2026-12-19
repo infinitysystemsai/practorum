@@ -1,0 +1,7 @@
+[
+  ["ctrl+alt+.", ""], ["ctrl+alt+k", ""], ["ctrl+alt+shift+k", ""], ["ctrl+alt+1", ""], ["ctrl+alt+ArrowUp", ""], ["ctrl+alt+Backspace", ""],
+  ["meta+alt+k", ""], ["meta+alt+.", ""], ["meta+ctrl+u", ""], ["meta+shift+u", ""], ["ctrl+F6", ""], ["alt+F5", ""], ["meta+ctrl+alt+shift+k", ""],
+  ["k", "modifier"], [".", "modifier"], ["F5", "modifier"], ["shift+k", "modifier"], ["shift+F5", "modifier"],
+  ["alt+k", "types"], ["alt+.", "types"], ["alt+shift+k", "types"], ["ctrl+ü", "types"], ["ctrl+alt+ü", "types"], ["ctrl+F21", "types"],
+  ["ctrl+k", "system"], ["ctrl+shift+e", "system"], ["meta+ArrowLeft", "system"], ["alt+shift+ArrowUp", "system"], ["meta+Backspace", "system"], ["alt+Delete", "system"]
+]

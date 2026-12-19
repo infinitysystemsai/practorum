@@ -205,7 +205,9 @@ each request, asks you, acts and answers. macOS only for now.
 - **The Stop keys for any app** are yours to change or turn off in Settings → Shortcuts. Practorum takes them from the other
   apps only while a chat has computer use on or an agent has an app. They work only while the computer use dialog of a chat
   names them: another app can have the same keys for itself, and then Settings says so. An app that takes them after
-  Practorum did is not noticed; the other ways to stop always work.
+  Practorum did is not noticed; the other ways to stop always work. On a keyboard where "." needs Shift (French) you press
+  Shift too: the dialog and Settings show the keys for your keyboard. When no key types the sign, Settings says that the
+  keys do not work on this keyboard.
 - **macOS permissions**: Practorum needs Accessibility (to read and use controls) and Screen Recording (for pictures). It
   does not need Automation any more. The agent's programs do not get these permissions.
 

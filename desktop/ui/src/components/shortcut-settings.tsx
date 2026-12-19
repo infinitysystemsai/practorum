@@ -4,17 +4,16 @@ import { Kbd, KbdGroup } from "@/components/ui/kbd"
 import { Switch } from "@/components/ui/switch"
 import type { Settings } from "@/lib/settings"
 import { t } from "@/lib/i18n"
-import { invoke } from "@/lib/tauri"
-import { useStopKeys } from "@/lib/desk"
+import { tellStopKeys, useStopKeys } from "@/lib/desk"
 import { MAC } from "@/lib/platform"
-import { clashOf, rebindable, SHORTCUTS, signsOf, testOf, type Shortcut } from "@/lib/shortcuts"
+import { clashOf, rebindable, SHORTCUTS, testOf, type Shortcut } from "@/lib/shortcuts"
 
 const WHY: Record<string, string> = {
   system: "The system or the app keeps this key. Press another one.",
   modifier: "It works in every app, so it needs Control, Option or Command. Press another one.",
   types: "These keys cannot stop the agents from any app. Press another one.",
 }
-const NOTE: Record<string, string> = { taken: "Another app uses these keys. Choose others, or quit that app.", failed: "These keys do not work here. Choose others." }
+const NOTE: Record<string, string> = { taken: "Another app uses these keys. Choose others, or quit that app.", failed: "These keys do not work on this keyboard. Choose other keys." }
 
 /** Settings → Shortcuts: every shortcut of the shared table, each with a switch where it can be turned off, and a
  *  Change button where it can get another key (a key another shortcut or the system uses is refused). */
@@ -36,15 +35,14 @@ export function ShortcutSettings({ s, set }: { s: Settings; set: (p: Partial<Set
       if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) { setRec(null); return }
       const test = testOf(e)
       if (!test) return
-      // ⇧ with a sign is not part of a test, but it would be part of the keys in every app
-      const why = clashOf(rec, test, keys) || (rec.everywhere && e.shiftKey && !test.includes("shift") ? "types" : "")
+      const why = clashOf(rec, test, keys)
       if (why) { setClash(WHY[why] ? t(WHY[why]) : t("{name} already uses this key. Press another one.", { name: t(why) })); return }
       set({ shortcutKeys: { ...keys, [rec.id]: test } }); setRec(null)
     }
     const leave = () => setRec(null)
     addEventListener("keydown", down, true); addEventListener("blur", leave)
     // the keys that stop every agent do nothing meanwhile: the core forgets that by itself when it is not said again
-    const pause = (on: boolean) => { if (MAC) invoke("pause_stop_keys", { on }).catch(() => {}) }
+    const pause = (on: boolean) => { if (MAC) tellStopKeys("pause_stop_keys", { on }).catch(() => {}) }
     pause(true)
     const id = setInterval(() => pause(true), 5000)
     return () => { clearInterval(id); pause(false); removeEventListener("blur", leave); removeEventListener("keydown", down, true); root.removeAttribute("data-recording-key"); setClash("") }
@@ -73,7 +71,7 @@ export function ShortcutSettings({ s, set }: { s: Settings; set: (p: Partial<Set
                   <label htmlFor={k.match ? `shortcut-${k.id}` : undefined} className="text-sm">{t(k.label)}</label>
                   <div className="flex shrink-0 items-center gap-2">
                     {rec?.id === k.id ? <span className="text-xs text-brand">{t("Press the new key…")}</span>
-                      : <KbdGroup>{signsOf(k, keys).map((x, i) => <Kbd key={i}>{x}</Kbd>)}</KbdGroup>}
+                      : <KbdGroup>{stop.signsOf(k, keys).map((x, i) => <Kbd key={i}>{x}</Kbd>)}</KbdGroup>}
                     {rebindable(k) && <>
                       {keys[k.id] && <Button id={`shortcut-reset-${k.id}`} size="xs" variant="ghost" onClick={() => reset(k.id)}>{t("Reset")}</Button>}
                       <Button id={`shortcut-change-${k.id}`} size="xs" variant="outline" aria-pressed={rec?.id === k.id}

@@ -156,7 +156,7 @@ export function testOf(e: KeyboardEvent): string | null {
 // (stops computer use), and the chat box's Enter
 const SYSTEM = new Set(["meta+q", "meta+h", "meta+alt+h", "meta+m", "meta+ctrl+f", "meta+c", "meta+v", "meta+x", "meta+a", "meta+z", "meta+shift+z",
   "meta+Tab", "meta+`", "meta+.", "meta+Space", "ctrl+Space", ...(MAC ? [] : ["alt+F4", "meta+y"]), "Enter", "shift+Enter"])
-// what macOS can register for every app (desk/hotkey.rs checks the same)
+// what macOS can register for every app (desk/hotkey.rs has the same rule; tests/stop-keys.json holds cases for both)
 const NAMED = /^([a-z0-9,.;'`[\]\\/=-]|Space|Enter|Escape|Tab|Backspace|Delete|Home|End|Page(Up|Down)|Arrow(Up|Down|Left|Right)|F([1-9]|1\d|20))$/
 /** Why `test` cannot be `s`'s key: "system", the label of the shortcut that has it where both apply, for one that works
  *  in every app also "modifier" (it has none) or "types" (macOS cannot register it, or it types a character), or "" when it
@@ -169,11 +169,13 @@ export function clashOf(s: Shortcut, test: string, keys = loadSettings().shortcu
   const mods = test.split("+"), key = mods.pop() || "", has = (m: string) => mods.includes(m)
   if (!s.match?.split("|").includes(test)) {
     if (s.everywhere && !has("meta") && !has("ctrl") && !has("alt")) return "modifier"
-    if (s.everywhere && (!NAMED.test(key) || (has("alt") && !has("ctrl") && key.length === 1))) return "types"
+    if (s.everywhere && (!NAMED.test(key) || (has("alt") && !has("ctrl") && !has("meta") && key.length === 1))) return "types"
     if (!s.on && !has("meta") && !has("ctrl") && !has("alt") && (s.in || !/^(Escape|F([1-9]|1\d|2[0-4]))$/.test(key))) return "system"
     // text fields edit with ⌃ + a letter (line start, the terminal's ⌃C) and ⌘ or ⌥ + an arrow, ⌫ or ⌦ (caret moves)
-    if (has("ctrl") && !has("meta") && /^[a-z]$/i.test(key)) return "system"
-    if ((has("meta") || has("alt")) && /^(Arrow(Up|Down|Left|Right)|Backspace|Delete)$/.test(key)) return "system"
+    // (no app edits with ⌃⌥ and a key, so they may stop the agents)
+    const free = s.everywhere && has("ctrl") && has("alt")
+    if (!free && has("ctrl") && !has("meta") && /^[a-z]$/i.test(key)) return "system"
+    if (!free && (has("meta") || has("alt")) && /^(Arrow(Up|Down|Left|Right)|Backspace|Delete)$/.test(key)) return "system"
     // in a text box ⌥ + a key types a character on many layouts (é, č, ®)
     if (s.in && has("alt") && !has("meta") && !has("ctrl") && key.length === 1) return "system"
   }

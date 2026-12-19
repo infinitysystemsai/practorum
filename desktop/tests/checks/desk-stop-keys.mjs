@@ -1,16 +1,20 @@
 // the keys that stop every agent from any app: the entry in Settings → Shortcuts, and the texts that name the keys.
+import fs from "node:fs"
+
 // window.__stopKeys is what the core says: the keys, and whether they work now.
 
 export const stub = `
     case "stop_keys": return window.__stopKeys || { keys: "ctrl+alt+.", now: "idle" };
     case "set_stop_keys": if (window.__stopKeysFail) throw window.__stopKeysFail; return null;`;
 
+// which keys can be chosen, and why not; the core's test has the same table (src-tauri/src/desk/hotkey.rs)
+const CASES = JSON.parse(fs.readFileSync(new URL("../stop-keys.json", import.meta.url), "utf8"))
 const LABEL = "Stop every agent in your apps, from any app";
 const KEYS = `
   const press = (test) => { const p = test.split("+"), key = p.pop();
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, metaKey: p.includes("meta"), shiftKey: p.includes("shift"), ctrlKey: p.includes("ctrl"), altKey: p.includes("alt") })); };
-  const says = (keys, now) => { window.__stopKeys = { keys, now }; __on["stop-keys-changed"]?.({ payload: null }); };
-  const told = () => __calls.filter((x) => x.cmd === "set_stop_keys").map((x) => JSON.stringify(x.args)), last = () => told().pop();
+  const says = (keys, now, choice = keys) => { window.__stopKeys = { keys, now, choice }; __on["stop-keys-changed"]?.({ payload: null }); };
+  const told = () => __calls.filter((x) => x.cmd === "set_stop_keys").map(({ args: { n, ...x } }) => JSON.stringify(x)), last = () => told().pop();
   const entry = () => __q('#shortcut-settings [data-shortcut="stop-everywhere"]'), text = () => entry().textContent, clash = () => __q("#shortcut-clash")?.textContent || "";
   const recording = () => document.documentElement.hasAttribute("data-recording-key"), pauses = () => __calls.filter((x) => x.cmd === "pause_stop_keys").map((x) => x.args.on).join();
   const toKeys = async () => { __q('.mtab[data-mode="settings"]').click(); await __until(() => __q('[data-tab="shortcuts"]')); __q('[data-tab="shortcuts"]').click(); await __until(entry); };
@@ -35,11 +39,36 @@ export default (h) => [
     ${KEYS} await toKeys(); await record(); const r = {}, first = told().length;
     const says2 = async (test, want) => { press(test); r[test] = await __until(() => clash().includes(want), 1500) || clash(); press("meta+q"); await __until(() => clash().startsWith("The system")); };
     await says2("meta+k", "Search runs, chats and commands"); await says2("shift+K", "Control, Option or Command"); await says2("F5", "Control, Option or Command"); await says2("shift+F5", "Control, Option or Command");
-    await says2("alt+®", "cannot stop"); await says2("alt+k", "cannot stop"); await says2("ctrl+shift+>", "cannot stop"); await says2("ctrl+ü", "cannot stop"); await says2("meta+.", "The system");
+    await says2("alt+®", "cannot stop"); await says2("alt+k", "cannot stop"); await says2("ctrl+shift+>", "cannot stop"); await says2("meta+.", "The system");
     r.still = recording() && told().length === first; press("Escape"); await __until(() => !recording());
     // and the other way round: another entry cannot get these keys
     __q("#shortcut-change-inbox").click(); await __until(recording); press("ctrl+alt+."); r.other = await __until(() => clash().includes(${JSON.stringify(LABEL)}));
     return { ok: Object.values(r).every((x) => x === true), detail: JSON.stringify(r) };` },
+  { name: "stop keys: each case of the shared table is kept or refused, with the right reason", cfg: {}, body: `
+    ${KEYS} await toKeys(); const cases = ${JSON.stringify(CASES)}, wrong = [];
+    const WHY = { system: "The system or the app keeps this key", modifier: "it needs Control, Option or Command", types: "cannot stop the agents from any app" };
+    const saved = () => (JSON.parse(localStorage.getItem("practorum.settings") || "{}").shortcutKeys || {})["stop-everywhere"];
+    for (const [keys, why] of cases) {
+      const none = __q("#shortcut-reset-stop-everywhere"); if (none) { none.click(); await __until(() => !saved()); }
+      await record(); press(keys); await __until(() => clash() || saved() || !recording(), 1500);
+      const ok = why ? clash().includes(WHY[why]) && !saved() : !clash() && (saved() === keys || (keys === "ctrl+alt+." && !recording()));
+      if (!ok) wrong.push(keys + ": " + (clash() || saved()));
+      if (recording()) { press("Escape"); await __until(() => !recording()); }
+    }
+    return { ok: cases.length > 20 && !wrong.length, detail: wrong.join(" ; ") || cases.length + " cases" };` },
+  { name: "stop keys: each call of the window has a higher number than the one before, so the core can ignore one that was overtaken", cfg: {}, body: `
+    ${KEYS} await toKeys(); await record(); press("meta+shift+u"); await __until(() => told().length > 1); __q("#shortcut-stop-everywhere").click(); await __until(() => told().length > 2);
+    const n = __calls.filter((x) => /^(set|pause)_stop_keys$/.test(x.cmd)).map((x) => x.args.n);
+    return { ok: n.length > 4 && n.every((x, i) => Number.isInteger(x) && (!i || x > n[i - 1])), detail: n.join() };` },
+  { name: "stop keys: where the keys need Shift on this keyboard, the bar, the dialog, the entry and the sheet say so", cfg: {}, body: `
+    ${h.desk} ${KEYS} const r = {}; rows(row()); await __until(() => __q("#chat-computer-bar")); says("ctrl+alt+shift+.", "works", "ctrl+alt+.");
+    r.bar = await __until(() => __q("#chat-computer-bar").textContent.includes("⌃⌥⇧. stops every agent"));
+    __key(document.body, "/", true); r.sheet = await __until(() => __q('#shortcuts [data-shortcut="stop-everywhere"]')?.textContent.includes("⌃⌥⇧."));
+    __key(document.activeElement, "Escape"); await __until(() => !__q("#shortcuts"));
+    await toKeys(); r.entry = await __until(() => text().includes("⌃⌥⇧."));
+    // another choice shows at once, before the core has an answer for it
+    await record(); press("ctrl+F6"); r.next = await __until(() => text().includes("⌃F6"));
+    return { ok: Object.values(r).every(Boolean), detail: JSON.stringify({ ...r, entry2: text() }) };` },
   { name: "stop keys: they do nothing while a shortcut is recorded, for any entry, and come back after it, also when the window is left", cfg: {}, body: `
     ${KEYS} await toKeys(); const r = {};
     __q("#shortcut-change-inbox").click(); r.off = await __until(() => pauses() === "true"); press("Escape"); r.on = await __until(() => pauses() === "true,false");
@@ -49,7 +78,7 @@ export default (h) => [
   { name: "stop keys: the entry says when another app has the keys, only while it is on", cfg: { axe: true }, body: `
     ${h.axeScan} ${KEYS} await toKeys(); const r = {}, says1 = (w) => __until(() => text().includes(w)), silent = () => __until(() => !__q("#stop-keys-note"));
     r.idle = await silent(); says("ctrl+alt+.", "taken"); r.taken = await says1("Another app uses these keys"); await scan("taken");
-    says("ctrl+alt+.", "works"); r.works = await silent(); says("ctrl+alt+.", "failed"); r.failed = await says1("These keys do not work here");
+    says("ctrl+alt+.", "works"); r.works = await silent(); says("ctrl+alt+.", "failed"); r.failed = await says1("These keys do not work on this keyboard. Choose other keys.");
     __q("#shortcut-stop-everywhere").click(); r.turnedOff = await silent();
     return { ok: Object.values(r).every(Boolean) && !found.length, detail: JSON.stringify({ ...r, found }) };` },
   { name: "stop keys: the bar and the dialog name the real keys, and only while they work", cfg: {}, body: `
@@ -59,7 +88,7 @@ export default (h) => [
     says("ctrl+F6", "works"); r.real = await __until(() => bar().includes("⌃F6 stops every agent"));
     ${DIALOG} r.dialog = await __until(() => dialog() === "Click Stop in the chat, press ⌘. in Practorum, or ⌃F6 in any app.");
     says("ctrl+F6", "taken"); r.taken = await __until(() => !bar().includes("⌃") && dialog() === "Click Stop in the chat, or press ⌘. in Practorum.");
-    return { ok: Object.values(r).every(Boolean), detail: JSON.stringify({ ...r, bar: bar(), dialog: dialog() }) };` },
+    return { ok: Object.values(r).every(Boolean), detail: JSON.stringify({ ...r, barSays: bar(), dialogSays: dialog() }) };` },
   { name: "a stop from the menu bar or the keys that went wrong is said in the window", cfg: {}, body: `
     await __until(() => __on["stop-failed"]); __on["stop-failed"]({ payload: "the chat's file cannot be written" });
     const ok = await __until(() => document.body.textContent.includes("Stopped, but something went wrong: the chat's file cannot be written"));
@@ -67,6 +96,7 @@ export default (h) => [
   // pictures for the review: SHOTS=dir FILE=desk-stop-keys node tests/ui-check.mjs
   ...["light", "dark"].flatMap((theme) => [
     ["default", "", ""], ["taken", "", `says("ctrl+alt+.", "taken"); await __until(() => __q("#stop-keys-note"));`],
+    ["keyboard", "", `says("ctrl+alt+.", "failed"); await __until(() => __q("#stop-keys-note"));`], ["shift", "", `says("ctrl+alt+shift+.", "works", "ctrl+alt+."); await __until(() => text().includes("⇧"));`],
     ["changed", "meta+shift+u", ""], ["off", "off", ""],
     ["recording", "", "await record();"], ["refused", "", `await record(); press("shift+K"); await __until(clash);`], ["clash", "", `await record(); press("meta+k"); await __until(clash);`],
   ].map(([shot, set, go]) => ({ name: `screen: stop keys ${shot} (${theme})`, shot: `stop-keys-${shot}-${theme}`,

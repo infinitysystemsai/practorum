@@ -176,25 +176,25 @@ fn agent_lines(rows: &[Value], title: impl Fn(&str) -> String) -> Vec<Line> {
 }
 
 /// What the menu shows next. While it is open each item keeps its place, so a click aimed at one Stop never lands on
-/// another: an item that is gone can do nothing, and a new chat comes in when the menu is closed.
+/// another, and a new chat comes in when the menu is closed. Of what is gone only a Stop can still be clicked: a turn may
+/// just have ended, and the chat's switch goes off.
 fn keep_place(shown: &[Line], now: Vec<Line>, open: bool) -> Vec<Line> {
     if !open { return now }
-    let works = !now.is_empty();
     shown.iter().map(|old| now.iter().find(|l| l.id == old.id).cloned()
-        .unwrap_or_else(|| Line { on: works && old.id == STOP_ALL, ..old.clone() })).collect()
+        .unwrap_or_else(|| Line { on: old.id.starts_with("agent-stop"), ..old.clone() })).collect()
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Click { Open(Value), Stop(Option<String>), Nothing }
 
-/// What a click on an item of the agents' part does; None: it is not of that part. `works`: whether the chat has a turn
-/// that can be stopped.
-pub(crate) fn agent_click(id: &str, works: impl Fn(&str) -> bool) -> Option<Click> {
+/// What a click on an item of the agents' part does; None: it is not of that part. A Stop stops the chat it names, also when
+/// its turn just ended. `there`: whether the chat still exists.
+pub(crate) fn agent_click(id: &str, there: impl Fn(&str) -> bool) -> Option<Click> {
     let what = id.strip_prefix("agent-")?;
     if id == STOP_ALL { return Some(Click::Stop(None)) }
     Some(match what.split_once(':') {
         Some(("open", c)) => shell::notification_target(&HashMap::from([("chat".to_string(), json!(c))])).map_or(Click::Nothing, Click::Open),
-        Some(("stop", c)) if works(c) => Click::Stop(Some(c.into())),
+        Some(("stop", c)) if there(c) => Click::Stop(Some(c.into())),
         _ => Click::Nothing,
     })
 }
@@ -398,8 +398,9 @@ mod tests {
         assert_eq!(keep_place(&both, of(std::slice::from_ref(&b)), false), of(std::slice::from_ref(&b)));
         let open = keep_place(&both, of(std::slice::from_ref(&b)), true);
         assert_eq!(open.iter().map(|l| (l.id.as_str(), l.on)).collect::<Vec<_>>(),
-            [("agent-open:a1", false), ("agent-stop:a1", false), ("agent-open:b2", true), ("agent-stop:b2", true), ("agent-stop-all", true)]);
-        assert!(keep_place(&both, vec![], true).iter().all(|l| !l.on), "nobody works any more");
+            [("agent-open:a1", false), ("agent-stop:a1", true), ("agent-open:b2", true), ("agent-stop:b2", true), ("agent-stop-all", true)]);
+        // a Stop can be clicked also when the turn just ended: the chat's switch goes off
+        assert!(keep_place(&both, vec![], true).iter().all(|l| l.on == l.id.starts_with("agent-stop")));
         // what a line says goes on changing, and a chat that starts now waits until the menu is closed
         let asks = of(&[row("a1", "Notes", "background", true, true), b.clone(), row("c3", "Maps", "background", false, false)]);
         let open = keep_place(&both, asks.clone(), true);
@@ -416,7 +417,7 @@ mod tests {
         assert_eq!(click("agent-open:c0de"), Some(Click::Open(json!({ "chat": "c0de" }))), "to read what it did");
         assert_eq!(click("agent-stop:a1"), Some(Click::Stop(Some("a1".into()))));
         assert_eq!(click("agent-stop-all"), Some(Click::Stop(None)));
-        // its turn is over, so there is nothing to stop; and never a Stop for all by mistake
+        // the chat is gone, so there is nothing to stop; and never a Stop for all by mistake
         for old in ["agent-stop:b2", "agent-stop:", "agent-stop:../a1", "agent-more"] {
             assert_eq!(click(old), Some(Click::Nothing), "{old}");
         }

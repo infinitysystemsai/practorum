@@ -35,18 +35,36 @@ enum Now {
     Failed,
 }
 
+/// What the window is told.
+#[derive(Clone, PartialEq)]
+struct Said {
+    now: Now,
+    /// The keys as the user presses them on this keyboard, and the choice they stand for.
+    shown: String,
+    choice: String,
+}
+
 static CHOICE: Mutex<Option<Choice>> = Mutex::new(None);
 static PAUSED: Mutex<Option<Instant>> = Mutex::new(None);
-static NOW: Mutex<Now> = Mutex::new(Now::Idle);
+/// When macOS last said that the keyboard layout changed.
+static LAYOUT: Mutex<Option<Instant>> = Mutex::new(None);
+static SAID: Mutex<Said> = Mutex::new(Said { now: Now::Idle, shown: String::new(), choice: String::new() });
 static WAKE: OnceLock<Sender<()>> = OnceLock::new();
 
-/// Keys that can be registered for every app: with Control, Option or Command, and a key the system can name.
+/// Keys that can be registered for every app: with Control, Option or Command, and a key the system can name. The same rule
+/// as `clashOf` in shortcuts.ts; tests/stop-keys.json holds cases for both.
 fn fit(keys: &str) -> bool {
     let Some((mods, key)) = keys.rsplit_once('+') else { return false };
     let has = |m: &str| mods.split('+').any(|x| x == m);
+    let (ctrl, alt, meta) = (has("ctrl"), has("alt"), has("meta"));
     // Option with a letter or sign types a character, another one on each keyboard
-    let types = key.chars().count() == 1 && has("alt") && !has("ctrl");
-    (has("ctrl") || has("alt") || has("meta")) && !types && accelerator(keys).is_some()
+    let types = key.chars().count() == 1 && alt && !ctrl && !meta;
+    // Control and a letter, and Command or Option and an arrow or Backspace, edit text in every app
+    let letter = key.len() == 1 && key.as_bytes()[0].is_ascii_alphabetic();
+    let moves = key.starts_with("Arrow") || matches!(key, "Backspace" | "Delete");
+    let edits = !(ctrl && alt) && ((ctrl && !meta && letter) || ((meta || alt) && moves));
+    let no_number = matches!(key, "F21" | "F22" | "F23" | "F24");
+    (ctrl || alt || meta) && !types && !edits && !no_number && accelerator(keys).is_some()
 }
 
 /// The characters of a US keyboard, each at the number of its key; "\0": a key with no character there.
@@ -68,15 +86,35 @@ fn code(key: &str) -> Option<u32> {
     super::mac::named_key(&name).map(u32::from).or_else(f)
 }
 
-/// The system takes a key by its place. `typed`: the number of the key that types this character on the user's keyboard.
-fn by_place(keys: &str, typed: impl Fn(&str) -> Option<u16>) -> String {
-    let Some((mods, key)) = keys.rsplit_once('+').filter(|k| k.1.chars().count() == 1) else { return keys.into() };
-    let place = typed(key).and_then(|n| US.chars().nth(n.into())).filter(|c| *c != '\0');
-    format!("{mods}+{}", place.map_or(key.into(), String::from))
+/// Keys on the user's keyboard.
+#[derive(Clone, Debug, PartialEq)]
+struct Place {
+    /// What is registered: the system takes a key by its place, named by the character a US keyboard has there.
+    keys: String,
+    /// What the user presses.
+    shown: String,
 }
 
-fn wanted(c: &Choice, used: bool, paused: bool) -> Option<String> {
-    (c.on && used && !paused).then(|| c.keys.clone())
+/// `types`: the character the key with this number types, plain or with Shift; "" for none. A sign that only Shift types is
+/// pressed with Shift. None: this keyboard does not type it.
+fn place(keys: &str, types: impl Fn(u16, bool) -> String) -> Option<Place> {
+    let Some((mods, key)) = keys.rsplit_once('+').filter(|k| k.1.chars().count() == 1) else {
+        return Some(Place { keys: keys.into(), shown: keys.into() });
+    };
+    let us = |n: u16| US.chars().nth(n.into()).filter(|c| *c != '\0');
+    let typed = |shift: bool| (0..US.len() as u16).filter(|n| types(*n, shift) == key).find_map(us);
+    let at = |mods: &str, us: char| Place { keys: format!("{mods}+{us}"), shown: format!("{mods}+{key}") };
+    if let Some(c) = typed(false) {
+        return Some(at(mods, c));
+    }
+    if let Some(c) = typed(true) {
+        let shift = if mods.split('+').any(|m| m == "shift") { "" } else { "+shift" };
+        return Some(at(&format!("{mods}{shift}"), c));
+    }
+    // a keyboard without Latin letters (Cyrillic, Greek): macOS itself goes by the place on a US keyboard there
+    let plain: Vec<String> = (0..US.len() as u16).map(|n| types(n, false)).collect();
+    let other = plain.iter().any(|t| !t.is_empty()) && !plain.iter().any(|t| t.len() == 1 && t.as_bytes()[0].is_ascii_alphabetic());
+    other.then(|| Place { keys: keys.into(), shown: keys.into() })
 }
 
 /// The keys in the system; a fake in the tests.
@@ -97,6 +135,17 @@ fn settle(system: &mut impl System, has: &mut Option<String>, want: Option<Strin
     let now = system.add(&keys);
     *has = Some(keys).filter(|_| now == Now::Works);
     now
+}
+
+/// One look at what is wanted now. `place`: the choice on this keyboard.
+fn look(system: &mut impl System, has: &mut Option<String>, c: &Choice, place: Option<&Place>, used: bool, paused: bool) -> Now {
+    let now = settle(system, has, place.filter(|_| c.on && used && !paused).map(|p| p.keys.clone()));
+    if c.on && place.is_none() { Now::Failed } else { now }
+}
+
+/// What the texts may say. `fresh`: the keyboard layout has just changed, and the app may still read the old one.
+fn promised(now: Now, fresh: bool) -> Now {
+    if fresh && now == Now::Works { Now::Idle } else { now }
 }
 
 fn file() -> PathBuf {
@@ -129,39 +178,56 @@ fn choose(file: &Path, on: bool, keys: Option<String>) -> Result<(), String> {
     if !fit(&next.keys) {
         return Err("These keys cannot stop the agents from any app. Use Control, Option or Command with a key".into());
     }
-    if lock(&CHOICE).replace(next.clone()).as_ref() == Some(&next) {
+    if lock(&CHOICE).replace(next.clone()).as_ref() != Some(&next) {
+        wake();
+    }
+    // not "the choice is the same": the last time it may not have been saved
+    if load(file) == next {
         return Ok(());
     }
-    wake();
     crate::permissions::write_json(file, &json!({ "on": next.on, "keys": next.keys }))
+}
+
+/// Does `f`, unless a call with a higher number was first: calls of the window can overtake each other. A number that is much
+/// lower is no late call: the clock the numbers come from was put back.
+fn in_order<T>(last: &Mutex<u64>, n: u64, f: impl FnOnce() -> T) -> Option<T> {
+    let mut last = lock(last);
+    if n <= *last && *last - n < 60_000 {
+        return None;
+    }
+    *last = n;
+    Some(f())
 }
 
 // ---------- commands ----------
 
-/// Settings → Shortcuts changed. `keys`: None for the default.
+/// Settings → Shortcuts changed. `keys`: None for the default. `n`: goes up with each call, in all windows.
 #[tauri::command(async)]
-pub fn set_stop_keys(on: bool, keys: Option<String>) -> Result<(), String> {
-    choice();   // what is in the file, so an unchanged choice is not written again
-    choose(&file(), on, keys)
+pub fn set_stop_keys(on: bool, keys: Option<String>, n: u64) -> Result<(), String> {
+    static LAST: Mutex<u64> = Mutex::new(0);
+    in_order(&LAST, n, || choose(&file(), on, keys)).unwrap_or(Ok(()))
 }
 
 /// A shortcut is being recorded in Settings, or no longer.
 #[tauri::command(async)]
-pub fn pause_stop_keys(on: bool) {
-    *lock(&PAUSED) = on.then(Instant::now);
+pub fn pause_stop_keys(on: bool, n: u64) {
+    static LAST: Mutex<u64> = Mutex::new(0);
+    in_order(&LAST, n, || *lock(&PAUSED) = on.then(Instant::now));
     wake();
 }
 
-/// The keys, and whether they stop the agents from any app now: `{keys, now}`, with now "works", "taken", "failed" or "idle".
+/// `{keys, now, choice}`: the keys as they are pressed on this keyboard, the choice they stand for, and whether they stop the
+/// agents from any app now: "works", "taken", "failed" or "idle".
 #[tauri::command(async)]
 pub fn stop_keys() -> Value {
-    let now = match *lock(&NOW) {
+    let said = lock(&SAID).clone();
+    let now = match said.now {
         Now::Idle => "idle",
         Now::Works => "works",
         Now::Taken => "taken",
         Now::Failed => "failed",
     };
-    json!({ "keys": choice().keys, "now": now })
+    json!({ "keys": said.shown, "now": now, "choice": said.choice })
 }
 
 // ---------- the system ----------
@@ -178,7 +244,9 @@ mod system {
     use tauri_plugin_global_shortcut::{Builder, GlobalShortcut, ShortcutState};
 
     use super::*;
-    use crate::desk::mac::ax::key_code;
+    use objc2::runtime::AnyObject;
+
+    use crate::desk::mac::ax::{read_layout, typed};
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -192,11 +260,35 @@ mod system {
         fn GetApplicationEventTarget() -> *mut c_void;
         fn RegisterEventHotKey(code: u32, mods: u32, id: KeyId, target: *mut c_void, options: u32, out: *mut *mut c_void) -> i32;
         fn UnregisterEventHotKey(key: *mut c_void) -> i32;
+        static kTISNotifySelectedKeyboardInputSourceChanged: *const AnyObject;
+    }
+
+    type Told = extern "C" fn(*const c_void, *const c_void, *const AnyObject, *const c_void, *const c_void);
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFNotificationCenterGetDistributedCenter() -> *const c_void;
+        fn CFNotificationCenterAddObserver(center: *const c_void, observer: *const c_void, told: Told, name: *const AnyObject, object: *const c_void, behavior: isize);
+    }
+
+    extern "C" fn layout_changed(_: *const c_void, _: *const c_void, _: *const AnyObject, _: *const c_void, _: *const c_void) {
+        *lock(&LAYOUT) = Some(Instant::now());
+        wake();
+    }
+
+    /// Not through NSNotificationCenter: it holds these back while another app is in front, which is when the keys are needed.
+    fn watch_layout() {
+        const AT_ONCE: isize = 4;
+        unsafe {
+            CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), std::ptr::null(), layout_changed,
+                kTISNotifySelectedKeyboardInputSourceChanged, std::ptr::null(), AT_ONCE);
+        }
     }
 
     /// Whether no other app has these keys for itself alone. The system registers them for us also then, and never tells us
     /// of a press; only asking for the same right shows it. On the main thread.
-    /// shortcut: an app that takes them for itself after us is not seen until the keys are registered again.
+    /// shortcut: an app that takes them for itself after us is not seen until the keys are registered again: beside our own
+    /// registration the question always says "taken", also when nobody else has them.
     pub(super) fn free(code: u32, mods: u32) -> bool {
         const EXISTS: i32 = -9878;
         hold(code, mods).map(let_go) != Err(EXISTS)
@@ -233,9 +325,8 @@ mod system {
 
     impl System for Mac {
         fn add(&mut self, keys: &str) -> Now {
-            let keys = by_place(keys, key_code);
-            let Some((code, name)) = keys.rsplit_once('+').and_then(|k| code(k.1)).zip(accelerator(&keys)) else { return Now::Failed };
-            let mods = bits(&keys);
+            let Some((code, name)) = keys.rsplit_once('+').and_then(|k| code(k.1)).zip(accelerator(keys)) else { return Now::Failed };
+            let mods = bits(keys);
             self.on_main(move |g| match free(code, mods) {
                 false => Now::Taken,
                 true if g.register(name.as_str()).is_ok() => Now::Works,
@@ -243,7 +334,6 @@ mod system {
             }).unwrap_or(Now::Failed)
         }
         fn remove(&mut self, _: &str) {
-            // all: the keyboard may have changed since, and with it the place
             self.on_main(|g| _ = g.unregister_all());
         }
     }
@@ -260,16 +350,22 @@ mod system {
         let (send, woken) = channel();
         let _ = WAKE.set(send.clone());
         app.listen_any("desk-changed", move |_| _ = send.send(()));
+        watch_layout();
         let app = app.clone();
         std::thread::spawn(move || {
             let (mut mac, mut has) = (Mac(app.clone()), None);
             loop {
-                let now = settle(&mut mac, &mut has, wanted(&choice(), crate::desk::in_use(), paused()));
-                if std::mem::replace(&mut *lock(&NOW), now) != now {
+                let fresh = lock(&LAYOUT).is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+                let c = choice();
+                mac.on_main(|_| read_layout());   // also for the driver, whose key presses go by it
+                let place = place(&c.keys, typed);
+                let now = look(&mut mac, &mut has, &c, place.as_ref(), crate::desk::in_use(), paused());
+                let said = Said { now: promised(now, fresh), shown: place.map_or(c.keys.clone(), |p| p.shown), choice: c.keys };
+                if std::mem::replace(&mut *lock(&SAID), said.clone()) != said {
                     let _ = app.emit("stop-keys-changed", ());
                 }
-                // the end of a pause that nobody ended, and keys another app had
-                let again = if paused() { 1 } else if now == Now::Taken { 5 } else { 3600 };
+                // the end of a pause that nobody ended, keys another app had, and a layout that was read too early
+                let again = if fresh || paused() { 1 } else if now == Now::Taken { 5 } else { 30 };
                 let _ = woken.recv_timeout(Duration::from_secs(again));
                 woken.try_iter().for_each(drop);
             }
@@ -287,13 +383,15 @@ mod tests {
         dir.join("stop-keys.json")
     }
 
+    /// The same cases as in the window's check (tests/checks/desk-stop-keys.mjs): "" for keys that can be chosen.
     #[test]
-    fn the_keys_need_control_option_or_command_and_a_key_with_a_name() {
-        for ok in [DEFAULT, "meta+shift+k", "ctrl+Space", "alt+F5", "alt+shift+ArrowUp", "ctrl+alt+shift+meta+k", "meta+,"] {
-            assert!(fit(ok), "{ok}");
+    fn keys_are_refused_by_the_rule_the_window_has() {
+        let cases: Vec<(String, String)> = serde_json::from_str(include_str!("../../../tests/stop-keys.json")).unwrap();
+        for (keys, why) in &cases {
+            assert_eq!(fit(keys), why.is_empty(), "{keys}");
         }
-        // Shift alone, nothing, what types a character, and what is no key
-        for bad in ["", ".", "k", "F5", "shift+k", "shift+F5", "alt+k", "meta+alt+k", "alt+.", "ctrl+", "ctrl+alt++", "ctrl+ü", "ctrl+Dead", "hyper+k", "ctrl+k+j", "ctrl+alt"] {
+        assert!(cases.len() > 20 && fit(DEFAULT));
+        for bad in ["", "ctrl+", "ctrl+alt++", "ctrl+Dead", "hyper+k", "ctrl+k+j", "ctrl+alt"] {
             assert!(!fit(bad), "{bad}");
         }
     }
@@ -318,7 +416,7 @@ mod tests {
     fn the_keys_are_registered_only_while_there_is_something_to_stop() {
         let (mut f, mut has) = (Fake::default(), None);
         let c = Choice { on: true, keys: DEFAULT.into() };
-        let mut step = |c: &Choice, used, paused| (settle(&mut f, &mut has, wanted(c, used, paused)), std::mem::take(&mut f.log));
+        let mut step = |c: &Choice, used, paused| (look(&mut f, &mut has, c, place(&c.keys, types(ENGLISH)).as_ref(), used, paused), std::mem::take(&mut f.log));
         let no: Vec<String> = vec![];
         assert_eq!(step(&c, false, false), (Now::Idle, no.clone()));
         assert_eq!(step(&c, true, false), (Now::Works, vec!["+ctrl+alt+.".into()]));
@@ -359,14 +457,91 @@ mod tests {
         std::fs::remove_dir_all(f.parent().unwrap()).unwrap();
     }
 
+    /// What each key types plain and with Shift, as macOS has it for these keyboards; "~": nothing, or an accent that waits.
+    type Keyboard = [&'static str; 2];
+    const ENGLISH: Keyboard = ["asdfhgzxcv§bqweryt123465=97-80]ou[ip~lj'k;\\,/nm.~~`", "ASDFHGZXCV±BQWERYT!@#$^%+(&_*)}OU{IP~LJ\"K:|<?NM>~~~"];
+    const FRENCH: Keyboard = ["qsdfhgwxcv@bazeryt&é\"'§(-çè)!à$ou~ip~ljùkm~;=n,:~~<", "QSDFHGWXCV#BAZERYT123465_97°80*OU~IP~LJ%KM£.+N?/~~>"];   // also ABC-AZERTY and Belgian
+    const FRENCH_PC: Keyboard = ["qsdfhgwxcv²bazeryt&é\"'-(=çè)_à$ou~ip~ljùkm*;!n,:~~<", "QSDFHGWXCV>BAZERYT123465+97°80£OU~IP~LJ%KMμ.§N?/~~>"];
+    const GERMAN: Keyboard = ["asdfhgyxcv~bqwerzt123465~97ß80+ouüip~ljäkö#,-nm.~~<", "ASDFHGYXCV°BQWERZT!\"§$&%~)/?(=*OUÜIP~LJÄKÖ';_NM:~~>"];
+    const SERBIAN: Keyboard = ["асдфхгѕџцв§бљњерзт123465+97’80ђоушип~лјћкчж,-нм.~~<", "АСДФХГЅЏЦВ±БЉЊЕРЗТ!”#$&%*)/?(=ЂОУШИП~ЛЈЋКЧЖ;_НМ:~~>"];
+    const SERBIAN_LATIN: Keyboard = ["asdfhgzxcv“bqweryt123465+97/80đoušip~ljćkčž,-nm.~~<", "ASDFHGZXCV”BQWERYT!\"#$&%*)'?(=ĐOUŠIP~LJĆKČŽ;_NM:~~>"];
+    const RUSSIAN: Keyboard = ["фыварпячсм>ийцукне123465=97-80ъщгхшз~доэлжёб/тью~~]", "ФЫВАРПЯЧСМ<ИЙЦУКНЕ!\"№%,:+(._;)ЪЩГХШЗ~ДОЭЛЖЁБ?ТЬЮ~~["];
+
+    fn types(k: Keyboard) -> impl Fn(u16, bool) -> String {
+        move |code, shift| k[usize::from(shift)].chars().nth(code.into()).filter(|c| *c != '~').map(String::from).unwrap_or_default()
+    }
+
     #[test]
-    fn the_key_is_the_one_that_types_the_character_on_this_keyboard() {
-        // on a German or Serbian keyboard z and y change places
-        assert_eq!(by_place("ctrl+z", |_| Some(16)), "ctrl+y");
-        assert_eq!(by_place("ctrl+alt+.", |_| Some(47)), "ctrl+alt+.");
-        assert_eq!(by_place("ctrl+alt+.", |_| None), "ctrl+alt+.", "no key types it there");
-        assert_eq!(by_place("ctrl+`", |_| Some(10)), "ctrl+`", "a key a US keyboard does not have");
-        assert_eq!(by_place("ctrl+ArrowUp", |_| Some(0)), "ctrl+ArrowUp");
+    fn the_keys_are_the_ones_the_user_presses_for_them_on_this_keyboard() {
+        // what is registered, by the place on a US keyboard, and what is shown
+        let on = |k: Keyboard, keys: &str| place(keys, types(k)).map(|p| (p.keys, p.shown));
+        let same = |keys: &str| Some((keys.to_string(), keys.to_string()));
+        let is = |keys: &str, shown: &str| Some((keys.to_string(), shown.to_string()));
+        for k in [ENGLISH, GERMAN, SERBIAN, SERBIAN_LATIN] {
+            assert_eq!(on(k, DEFAULT), same(DEFAULT));
+        }
+        // "." is Shift and the key where a US keyboard has ","; the key of a US "." types ":" there
+        for k in [FRENCH, FRENCH_PC] {
+            assert_eq!(on(k, DEFAULT), is("ctrl+alt+shift+,", "ctrl+alt+shift+."));
+            assert_eq!(on(k, "ctrl+alt+1"), is("ctrl+alt+shift+1", "ctrl+alt+shift+1"), "digits too");
+            assert_eq!(on(k, "meta+shift+a"), is("meta+shift+q", "meta+shift+a"));
+            assert_eq!(on(k, "ctrl+alt+["), None, "no key types it: not another one in its place");
+        }
+        assert_eq!(on(GERMAN, "ctrl+alt+z"), is("ctrl+alt+y", "ctrl+alt+z"));
+        assert_eq!(on(GERMAN, "ctrl+alt+`"), None, "an accent that waits for a letter");
+        assert_eq!(on(SERBIAN_LATIN, "ctrl+alt+/"), is("ctrl+alt+-", "ctrl+alt+/"));
+        // no Latin letters: they count by their place on a US keyboard, as macOS itself does it; a sign that is there by its own
+        assert_eq!(on(SERBIAN, "ctrl+alt+k"), same("ctrl+alt+k"));
+        assert_eq!(on(RUSSIAN, "ctrl+alt+k"), same("ctrl+alt+k"));
+        assert_eq!(on(RUSSIAN, DEFAULT), is("ctrl+alt+shift+7", "ctrl+alt+shift+."));
+        // a key with a name is at one place everywhere; a key that a US keyboard does not have cannot be registered
+        assert_eq!(on(FRENCH, "ctrl+ArrowUp"), same("ctrl+ArrowUp"));
+        assert_eq!(on(FRENCH, "ctrl+alt+@"), None);
+        assert_eq!(place(DEFAULT, |_, _| String::new()), None, "a keyboard that says nothing");
+    }
+
+    #[test]
+    fn another_keyboard_layout_moves_the_keys() {
+        let (mut f, mut has) = (Fake::default(), None);
+        let c = Choice { on: true, keys: DEFAULT.into() };
+        let mut to = |k: Keyboard, c: &Choice, used| (look(&mut f, &mut has, c, place(&c.keys, types(k)).as_ref(), used, false), std::mem::take(&mut f.log));
+        let no: Vec<String> = vec![];
+        assert_eq!(to(ENGLISH, &c, true), (Now::Works, vec!["+ctrl+alt+.".into()]));
+        assert_eq!(to(GERMAN, &c, true), (Now::Works, no.clone()), "the same place");
+        assert_eq!(to(FRENCH, &c, true), (Now::Works, vec!["-ctrl+alt+.".into(), "+ctrl+alt+shift+,".into()]));
+        let sign = Choice { keys: "ctrl+alt+[".into(), ..c.clone() };
+        assert_eq!(to(FRENCH, &sign, true), (Now::Failed, vec!["-ctrl+alt+shift+,".into()]), "and none is left behind");
+        assert_eq!(to(FRENCH, &sign, false), (Now::Failed, no.clone()), "known before an agent works");
+        assert_eq!(to(FRENCH, &Choice { on: false, ..sign.clone() }, true), (Now::Idle, no.clone()), "turned off");
+        assert_eq!(to(ENGLISH, &sign, true), (Now::Works, vec!["+ctrl+alt+[".into()]));
+        // just after a change it is not sure yet what the keyboard types
+        assert_eq!((promised(Now::Works, true), promised(Now::Works, false), promised(Now::Taken, true)), (Now::Idle, Now::Works, Now::Taken));
+    }
+
+    #[test]
+    fn a_call_that_was_overtaken_changes_nothing() {
+        let (last, mut got) = (Mutex::new(0), vec![]);
+        for n in [5_000, 5_002, 5_001, 5_002, 5_003] {
+            in_order(&last, n, || got.push(n));
+        }
+        assert_eq!(got, [5_000, 5_002, 5_003]);
+        in_order(&last, 10_000_000, || got.push(1));
+        in_order(&last, 9_000_000, || got.push(2));
+        assert_eq!(got[3..], [1, 2], "the clock was put back: no call comes that late");
+    }
+
+    #[test]
+    fn a_choice_that_could_not_be_saved_is_saved_the_next_time() {
+        let f = tmp("again");
+        let dir = f.parent().unwrap().to_path_buf();
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, "in the way").unwrap();
+        assert!(choose(&f, false, Some("ctrl+F6".into())).is_err());
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        choose(&f, false, Some("ctrl+F6".into())).unwrap();
+        assert_eq!(load(&f), Choice { on: false, keys: "ctrl+F6".into() });
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -387,13 +562,37 @@ mod tests {
         let signs = US.chars().filter(|c| *c != '\0').map(String::from);
         let names = ["Enter", "Escape", "Space", "Tab", "Backspace", "Delete", "Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
         for key in signs.chain(names.map(String::from)).chain((1..=20).map(|n| format!("F{n}"))) {
-            let keys = format!("ctrl+{key}");
+            let keys = format!("ctrl+alt+{key}");
             assert!(fit(&keys) && code(&key).is_some(), "{keys}");
             accelerator(&keys).unwrap().parse::<Shortcut>().unwrap_or_else(|e| panic!("{keys}: {e}"));
         }
         assert_eq!((code("F21"), code("ü")), (None, None));
         assert_eq!((code("1"), code("."), code("`"), code("Delete"), code("F20")), (Some(18), Some(47), Some(50), Some(117), Some(90)));
         assert_eq!(system::bits(DEFAULT), 4096 + 2048);
+    }
+
+    /// Reads the layout of this Mac, changes nothing. In a process of its own: only there is a test on the main thread.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_layout_of_this_mac_is_read_also_with_shift() {
+        use crate::desk::mac::ax::{key_code, read_layout, typed};
+        const OWN: &str = "PRACTORUM_TEST_LAYOUT";
+        if std::env::var_os(OWN).is_none() {
+            let name = std::thread::current().name().unwrap().to_string();
+            let out = std::process::Command::new(std::env::current_exe().unwrap()).args([&name, "--exact", "--test-threads=1"]).env(OWN, "1").output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            return assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+        }
+        read_layout();
+        let (plain, shift, codes) = std::thread::spawn(|| {   // as the driver and the worker ask
+            let (p, s): (Vec<_>, Vec<_>) = (0..51).map(|n| (typed(n, false), typed(n, true))).unzip();
+            let codes: Vec<_> = p.iter().filter(|t| !t.is_empty()).map(|t| key_code(t).map(|n| p[usize::from(n)] == *t)).collect();
+            (p, s, codes)
+        }).join().unwrap();
+        assert!(codes.len() > 40 && codes.iter().all(|c| *c == Some(true)), "{plain:?}");
+        // each letter key types its capital with Shift, on every keyboard
+        assert!(plain.iter().zip(&shift).filter(|(p, s)| *p != *s && p.to_uppercase() == **s).count() > 20, "{plain:?} {shift:?}");
+        assert!(place("ctrl+alt+1", typed).is_some());
     }
 
     /// With F20 and all four modifiers, which no keyboard here can press; nothing else is registered.

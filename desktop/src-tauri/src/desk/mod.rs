@@ -487,11 +487,6 @@ fn in_use() -> bool {
     APP.confirmed().values().any(is_on) || !desk_status().is_empty()
 }
 
-/// Whether a chat has a turn that Stop can end, or an app.
-pub(crate) fn at_work(chat: &str) -> bool {
-    lock(&APP.turns).contains_key(chat) || desk_status().iter().any(|r| r["chat"] == chat)
-}
-
 // ---------- commands ----------
 
 /// The user's answer to a question of `desk_status`.

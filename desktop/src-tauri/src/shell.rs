@@ -337,20 +337,26 @@ pub fn quit_app<R: Runtime>(app: AppHandle<R>) {
     app.exit(0);
 }
 
+/// The notification about a stop: title and text. `say`: also when it went well.
+fn stop_note(r: &Result<usize, String>, say: bool) -> Option<(&'static str, &str)> {
+    match r {
+        Ok(_) => say.then_some(("Stopped: no agent works in your apps", "")),
+        Err(e) => Some(("Stopped, but something went wrong", e)),
+    }
+}
+
 /// The user's Stop from outside the windows, for one chat's agent or all (None). On its own thread: it waits for the chats'
 /// files. `say`: tell also when it went well.
 pub(crate) fn stop_agents<R: Runtime>(app: &AppHandle<R>, chat: Option<String>, say: bool) {
     use tauri_plugin_notification::NotificationExt as _;
     let app = app.clone();
     std::thread::spawn(move || {
-        let note = |title: &str, body: &str| app.notification().builder().title(title).body(body).show();
-        match super::computer::stop_computer(chat) {
-            Ok(_) if say => _ = note("Stopped: no agent works in your apps", ""),
-            Ok(_) => {}
-            Err(e) => {
-                let _ = note("Stopped, but something went wrong", &e);
-                let _ = app.emit("stop-failed", e);   // notifications may be off
-            }
+        let r = super::computer::stop_computer(chat);
+        if let Some((title, body)) = stop_note(&r, say) {
+            let _ = app.notification().builder().title(title).body(body).show();
+        }
+        if let Err(e) = r {
+            let _ = app.emit("stop-failed", e);   // notifications may be off
         }
     });
 }
@@ -366,7 +372,7 @@ pub fn on_menu<R: Runtime>(app: &AppHandle<R>, e: tauri::menu::MenuEvent) {
         id if id.starts_with("recent:") => if let Some(t) = super::tray::recent_target(id) && let Some(label) = front(app) {
             let _ = app.emit_to(label.as_str(), "notification-open", t);
         },
-        id if id.starts_with("agent-") => match super::tray::agent_click(id, super::desk::at_work) {
+        id if id.starts_with("agent-") => match super::tray::agent_click(id, |c| super::chat_dir(&chats_root(), c).is_ok_and(|d| d.is_dir())) {
             Some(Click::Open(t)) => if let Some(label) = front(app) { let _ = app.emit_to(label.as_str(), "notification-open", t); },
             Some(Click::Stop(chat)) => stop_agents(app, chat, false),
             _ => {}
@@ -442,6 +448,17 @@ mod tests {
     use std::os::unix::process::CommandExt as _;
     use std::path::PathBuf;
     use std::process::Command;
+
+    #[test]
+    fn a_stop_says_what_it_did() {
+        let note = |r: Result<usize, &str>, say| stop_note(&r.map_err(String::from), say).map(|(t, b)| (t, b.to_string()));
+        assert_eq!(note(Ok(1), true), Some(("Stopped: no agent works in your apps", String::new())), "by the keys");
+        assert_eq!(note(Ok(0), true), note(Ok(1), true));
+        assert_eq!(note(Ok(1), false), None, "the menu shows it itself");
+        for say in [true, false] {
+            assert_eq!(note(Err("no space left"), say), Some(("Stopped, but something went wrong", "no space left".into())));
+        }
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();

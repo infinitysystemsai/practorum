@@ -35,7 +35,7 @@ import { invoke, notify, onEvent, watch, type Automation, type AutomationEvent, 
 import { AutomationsView, type AutomationRequest } from "@/views/automations-view"
 import { ChatView } from "@/views/chat-view"
 import { notifyDesk } from "@/components/desk-view"
-import { useDesk } from "@/lib/desk"
+import { tellStopKeys, useDesk } from "@/lib/desk"
 import { InboxView } from "@/views/inbox-view"
 import { ReadinessView } from "@/views/readiness-view"
 import { PrTile, prOfTile, prTileId, ReviewsView, type PrRow } from "@/views/reviews-view"
@@ -672,7 +672,7 @@ export default function App() {
   }, [offKey])
   // and the core registers the keys that stop every agent from any app
   const { "stop-everywhere": stopKeys = null } = settings.shortcutKeys || {}, stopKeysOn = !settings.shortcutsOff?.includes("stop-everywhere")
-  useEffect(() => { if (MAC) invoke("set_stop_keys", { on: stopKeysOn, keys: stopKeys }).catch((e) => toastError(e, t("Could not change the keys that stop every agent"))) }, [stopKeysOn, stopKeys])
+  useEffect(() => { if (MAC) tellStopKeys("set_stop_keys", { on: stopKeysOn, keys: stopKeys }).catch((e) => toastError(e, t("Could not change the keys that stop every agent"))) }, [stopKeysOn, stopKeys])
 
   // ---------- keyboard ----------
   useStopKey()

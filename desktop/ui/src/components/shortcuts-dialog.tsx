@@ -4,12 +4,13 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Input } from "@/components/ui/input"
 import { Kbd, KbdGroup } from "@/components/ui/kbd"
 import { t } from "@/lib/i18n"
-import { SHORTCUTS, signsOf } from "@/lib/shortcuts"
+import { useStopKeys } from "@/lib/desk"
+import { SHORTCUTS } from "@/lib/shortcuts"
 import { cn } from "@/lib/utils"
 
 /** Every shortcut, a card per place it works in, with a filter by name or key. */
 export function ShortcutsDialog({ open, onOpenChange, off = [] }: { open: boolean; onOpenChange: (o: boolean) => void; off?: string[] }) {
-  const [q, setQ] = useState("")
+  const [q, setQ] = useState(""), { signsOf } = useStopKeys()
   const needle = q.trim().toLowerCase()
   const groups = SHORTCUTS.map(([title, keys]) => [title, needle ? keys.filter((s) => [t(s.label), signsOf(s).join(""), signsOf(s).join(" ")].join("\n").toLowerCase().includes(needle)) : keys] as const)
     .filter(([, keys]) => keys.length)

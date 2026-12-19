@@ -84,7 +84,6 @@ unsafe extern "C" {
     fn CGEventCreate(src: Obj) -> *mut AnyObject;
     fn CGEventGetLocation(e: Obj) -> Pair;
     fn CGEventCreateKeyboardEvent(src: Obj, code: u16, down: bool) -> *mut AnyObject;
-    fn CGEventKeyboardGetUnicodeString(e: Obj, max: usize, len: *mut usize, out: *mut u16);
     fn CGEventKeyboardSetUnicodeString(e: Obj, len: usize, text: *const u16);
     fn CGEventCreateMouseEvent(src: Obj, kind: u32, at: Pair, button: u32) -> *mut AnyObject;
     fn CGEventCreateScrollWheelEvent2(src: Obj, units: u32, wheels: u32, a: i32, b: i32, c: i32) -> *mut AnyObject;
@@ -492,16 +491,47 @@ pub fn key(to: To, code: u16, flags: u64, text: Option<&[u16]>) {
     }
 }
 
+/// What each key types on the user's keyboard layout, plain and with Shift, as `read_layout` found it last.
+static LAYOUT: Mutex<Vec<[String; 2]>> = Mutex::new(Vec::new());
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    static kTISPropertyUnicodeKeyLayoutData: *const AnyObject;
+    fn TISCopyCurrentKeyboardLayoutInputSource() -> *mut AnyObject;
+    fn TISGetInputSourceProperty(source: *const AnyObject, key: *const AnyObject) -> *const c_void;
+    fn CFDataGetBytePtr(data: *const c_void) -> *const c_void;
+    fn LMGetKbdType() -> u8;
+    fn UCKeyTranslate(layout: *const c_void, code: u16, action: u16, mods: u32, keyboard: u32, options: u32, dead: *mut u32, max: usize, n: *mut usize, out: *mut u16) -> i32;
+}
+
+/// Reads the user's keyboard layout for `typed` and `key_code`. Only on the main thread: macOS ends the app otherwise, and an
+/// event says what its key types only there too.
+pub fn read_layout() {
+    let Some(source) = (unsafe { own(TISCopyCurrentKeyboardLayoutInputSource()) }) else { return };
+    let data = unsafe { TISGetInputSourceProperty(&*source, kTISPropertyUnicodeKeyLayoutData) };
+    if data.is_null() {
+        return;
+    }
+    let types = |code: u16, mods: u32| {
+        let (mut out, mut n, mut dead) = ([0u16; 4], 0, 0);
+        let r = unsafe { UCKeyTranslate(CFDataGetBytePtr(data), code, 0, mods, LMGetKbdType().into(), 0, &mut dead, 4, &mut n, out.as_mut_ptr()) };
+        // an accent that waits for its letter is no character yet
+        if r != 0 || dead != 0 { String::new() } else { String::from_utf16_lossy(&out[..n.min(4)]).replace(char::is_control, "") }
+    };
+    const SHIFT: u32 = 2;
+    let all = (0..51).map(|code| [types(code, 0), types(code, SHIFT)]).collect();
+    *LAYOUT.lock().unwrap_or_else(|e| e.into_inner()) = all;
+}
+
 /// The key that types this character without modifiers on the user's keyboard layout (on AZERTY, "a" is not key 0).
 pub fn key_code(c: &str) -> Option<u16> {
-    let src = source()?;
-    (0..51).find(|code| {
-        let (mut out, mut n) = ([0u16; 4], 0);
-        if let Some(e) = unsafe { own(CGEventCreateKeyboardEvent(&*src, *code, true)) } {
-            unsafe { CGEventKeyboardGetUnicodeString(&*e, 4, &mut n, out.as_mut_ptr()) };
-        }
-        String::from_utf16_lossy(&out[..n.min(4)]) == c
-    })
+    (0..51).find(|code| typed(*code, false) == c)
+}
+
+/// What a key types on the user's keyboard layout, plain or with Shift; "" when nothing.
+pub fn typed(code: u16, shift: bool) -> String {
+    let all = LAYOUT.lock().unwrap_or_else(|e| e.into_inner());
+    all.get(usize::from(code)).map(|k| k[usize::from(shift)].clone()).unwrap_or_default()
 }
 
 /// Where the user's pointer is.
