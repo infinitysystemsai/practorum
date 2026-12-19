@@ -230,6 +230,12 @@ impl App {
         found.into_iter().map(|f| f.1).collect()
     }
 
+    /// For the window: the apps that count, and those only the chat's file names (an older version or an agent wrote them).
+    fn list(&self, chat: &str) -> Value {
+        let k = self.known(chat);
+        json!({ "on": k.on, "apps": k.apps.into_iter().map(|a| a.0).collect::<Vec<_>>(), "open": k.claims })
+    }
+
     fn forget(&self, chat: &str, id: &str) {
         lock(&self.open).remove(&(chat.to_string(), id.to_string()));
     }
@@ -461,6 +467,12 @@ pub fn desk_answer(id: String, answer: String) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn desk_status() -> Vec<Value> {
     DESK.as_ref().map(|d| d.status()).unwrap_or_default()
+}
+
+/// What of a chat's switch and app list the user confirmed in the app: `{on, apps, open}`; `open` waits for a confirmation.
+#[tauri::command(async)]
+pub fn desk_confirmed(chat: String) -> Value {
+    APP.list(&chat)
 }
 
 /// The newest picture a chat's agent took, with the point it acts on. Kept in memory only.

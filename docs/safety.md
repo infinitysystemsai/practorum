@@ -162,8 +162,8 @@ each request, asks you, acts and answers. macOS only for now.
 - **Per chat, off by default.** The monitor button in the chat header → **Let the agent use this Mac**. Only a turn of this
   chat that the app started can use it: no run, automation or side chat, no chat in a folder you do not trust, and no
   read-only turn (Plan first, Auto: Off). Nothing happens while the screen is locked. The app keeps its own copy of the
-  switch and the app list, and the chat's file can only take away from it. A chat that had it on in an older version must be
-  switched off and on once.
+  switch and the app list, and the chat's file can only take away from it. A chat that had it on in an older version, or
+  an app that is only in the chat's file, must be confirmed once: the bar under the chat header says so.
 - **An app list per chat.** Apps are told apart by **bundle identifier**, not by the name they show. A list entry is an
   app's name, resolved to its identifier when you save the list, or an identifier such as `com.apple.Safari`. The agent
   sees only a window of a listed app, never the whole screen.

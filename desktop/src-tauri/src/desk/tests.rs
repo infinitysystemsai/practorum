@@ -165,6 +165,17 @@ fn the_chats_file_takes_away_and_never_gives() {
 }
 
 #[test]
+fn the_window_learns_which_apps_the_user_confirmed() {
+    let p = place();
+    let file = |apps: Value| fs::write(p.dir.join("meta.json"), json!({"computer": {"on": true, "apps": apps}}).to_string()).unwrap();
+    file(json!(["Notes", "Safari"]));
+    assert_eq!(p.app.list("ab12"), json!({"on": true, "apps": ["Notes"], "open": ["Safari"]}));
+    p.app.forbid(None).unwrap();
+    assert_eq!(p.app.list("ab12"), json!({"on": false, "apps": [], "open": ["Notes", "Safari"]}));
+    assert_eq!(p.app.list("../x"), json!({"on": false, "apps": [], "open": []}));
+}
+
+#[test]
 fn what_the_user_confirmed_outlives_the_app_but_not_an_edit_while_it_runs() {
     let p = place();
     let file = p.app.state.join("desk-confirmed.json");

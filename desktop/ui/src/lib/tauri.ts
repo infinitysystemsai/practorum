@@ -180,6 +180,11 @@ export type ChatData = { id: string; meta?: { title?: string; engine?: string; c
   msgGen?: number; msgFrom?: number   // messages from msgFrom on; 0: the whole chat (read_chat in lib.rs)
   tail?: string }   // the reply being written while a turn is open (tail.json)
 export type Computer = { on?: boolean; apps?: string[] }   // computer use: off unless the user turned it on (computer.rs)
+// desk_status: a chat that has one of the user's apps now; `question` waits for a yes or no (desktop/src-tauri/src/desk)
+export type DeskQuestion = { id: string; text: string; why: string; answers: string[]; mouse: boolean }
+export type DeskRow = { chat: string; app: string; mode: "background" | "front"; waiting: boolean; question: DeskQuestion | null }
+export type DeskPicture = { jpeg_base64: string; arrow: [number, number] | null }   // arrow: a pixel of the picture
+export type DeskKnown = { on: boolean; apps: string[]; open: string[] }   // open: apps in the chat's list that the user did not confirm
 export type ChatLoop = { prompt: string; every: number; max: number; until?: string; runs: number; next: number; pending?: boolean
                          paused?: boolean; left?: number }   // loops.rs (left: seconds still to wait when it was paused)
 export type ChatHit = { id: string; title: string; snippet: string; archived?: boolean }   // search_chats
@@ -221,7 +226,7 @@ export type InboxItem = { id: string; kind: "plan" | "paused" | "failed" | "done
                           time: number; seen: boolean; done?: boolean; space?: string; chat?: string; automation?: string
                           track?: string; text?: string   // track_message: what its orchestrator told the user
                           repo?: string; number?: number; count?: number   // review: new comments on a PR waiting for a fix
-                          question?: { id: string; text: string; options: string[]; permission: boolean } }
+                          question?: { id: string; text: string; options: string[]; permission: boolean; in_chat?: boolean } }   // in_chat: answered only in its chat
 // list_sessions: one row of the All runs and chats page (updated in unix ms; costUsd null when nothing was priced)
 export type SessionRow = { kind: "run" | "chat"; id: string; title: string; status: string; project: string; engine: string
                            updated: number; costUsd: number | null; features?: number; done?: number }   // a run's features, and those merged

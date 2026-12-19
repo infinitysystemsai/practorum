@@ -498,6 +498,42 @@ const shiftKey = (key) => `document.body.dispatchEvent(new KeyboardEvent("keydow
 const panelIs = (id) => `__until(() => __q("#side-panel") && !__q("#side-panel").hidden && __q("#side-panel").dataset.panel === "${id}")`;
 const PNG1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const card = (o) => "```practorum-card\n" + (typeof o === "string" ? o : JSON.stringify(o)) + "\n```";
+// background mode: the core's answers for chat c1 come from window.__desk (rows: desk_status, pic: desk_picture, known:
+// desk_confirmed); __ask puts a question there, __tell says it changed, as the core does in every window
+const DESK_Q = { app: { text: "Let the agent look at and work in “Notes”?", why: "Pictures of its windows go to the AI provider of this chat.", answers: ["allow_app", "deny"], mouse: false },
+  once: { text: "Let the agent press “Send” in “Notes”?", why: "It asks because this may send something.", answers: ["allow_once", "deny"], mouse: false },
+  unsure: { text: "Let the agent click at (120, 80) in “Notes”? There: “Share”, “More”.", why: "It asks because the control has no name.", answers: ["allow_once", "allow_unnamed", "deny"], mouse: false },
+  mouse: { text: "Let the agent use your mouse and bring “Notes” to the front? It starts when you have not used mouse and keyboard for 3 seconds, and stops when you move the mouse.",
+    why: "The agent says: “This app ignores clicks in the background.”", answers: ["allow_once", "deny"], mouse: true } };
+const desk = `
+  const DESK_Q = ${JSON.stringify(DESK_Q)}, deskOrig = __TAURI__.core.invoke;
+  window.__comp = { c1: { on: true, apps: ["Notes", "Safari"] } };
+  window.__desk = { rows: [], pic: null, known: null, slow: 0 };
+  __TAURI__.core.invoke = async (cmd, args) => {
+    if (cmd.startsWith("desk_") || cmd === "set_chat_computer" || cmd === "stop_computer") __calls.push({ cmd, args });
+    if (cmd === "read_chat") { const r = await deskOrig(cmd, args); if (__comp[args.id]) r.meta.computer = { ...__comp[args.id] }; return r; }
+    if (cmd === "desk_status") return structuredClone(__desk.rows);
+    if (cmd === "desk_picture") return args.chat === "c1" ? __desk.pic : null;
+    if (cmd === "desk_confirmed") return __desk.known;
+    if (cmd === "desk_answer") { await __sleep(__desk.slow); const r = __desk.rows.find((r) => r.question && r.question.id === args.id);
+      if (!r) throw "this question is not open any more"; r.question = null; r.waiting = false; __tell(); return null; }
+    if (cmd === "set_chat_computer") { __comp[args.id] = { on: args.on, apps: args.apps }; __desk.known = { on: args.on, apps: args.apps, open: [] }; __tell(); return __comp[args.id]; }
+    if (cmd === "stop_computer") { __desk.rows = []; for (const k in __comp) __comp[k].on = false; __tell(); return 1; }
+    return deskOrig(cmd, args);
+  };
+  const __tell = () => __on["desk-changed"] && __on["desk-changed"]({ payload: null });
+  const row = (extra) => ({ chat: "c1", app: "Notes", mode: "background", waiting: false, question: null, ...extra });
+  const rows = (...l) => { __desk.rows = l; __tell(); };
+  const ask = (id, q, extra) => rows(row({ waiting: true, question: { id, ...(typeof q === "string" ? DESK_Q[q] : q) }, ...extra }));
+  const picture = (w, h, arrow) => { const c = document.createElement("canvas"); c.width = w; c.height = h; const g = c.getContext("2d");
+    g.fillStyle = "#fff"; g.fillRect(0, 0, w, h); g.fillStyle = "#ddd"; g.fillRect(0, 0, w, 40); g.fillStyle = "#333"; g.font = "20px sans-serif"; g.fillText("Shopping list", 30, 90);
+    __desk.pic = { jpeg_base64: c.toDataURL("image/jpeg").split(",")[1], arrow: arrow || null }; };
+  const card = () => __q(".desk-card"), btn = (a) => __q('.desk-card [data-answer="' + a + '"]');
+  const labels = () => [...document.querySelectorAll(".desk-card [data-answer]")].map((b) => b.textContent).join("|");
+  const ready = (a = "deny") => __until(() => btn(a) && !btn(a).disabled);
+  const answers = () => __calls.filter((x) => x.cmd === "desk_answer").map((x) => x.args.id + ":" + x.args.answer).join();
+  ${toChat}
+`;
 const CARDS = [{ event: "agent_message", text: ["Here is what I found.",
   card({ type: "table", title: "Users", columns: ["name", "age"], rows: [["Ann", 31], ["Bob", 42]] }),
   card({ type: "json", data: [{ id: 1, ok: true }, { id: 2, ok: false }] }),
@@ -4308,6 +4344,8 @@ const CHECKS = [
     __q('[data-tool="computer"]').click(); await __until(() => __q("#computer-dialog"));
     const switchOff = __sw("#computer-on") === "false";
     await scan("computer use dialog");
+    const words = __q("#computer-dialog").textContent, told = ["in the background", "you keep your mouse and keyboard", "first time", "sends, deletes or pays", "before it uses your mouse", "⌘.", "AI provider", "does not keep"].filter((w) => !words.toLowerCase().includes(w.toLowerCase()));
+    const old = /Each action|Automation|preview|Move the mouse \\(/i.test(words);
     __set(__q("#computer-app"), "Safari"); __q("#computer-app").form.requestSubmit();
     const listed = await __until(() => [...document.querySelectorAll(".computer-app")].some((c) => c.textContent === "Safari"));
     __set(__q("#computer-app"), "Terminal"); __q("#computer-app").form.requestSubmit();
@@ -4325,8 +4363,136 @@ const CHECKS = [
     __comp.c1.on = true; __on["chat-changed"]({ payload: "c1" });   // the core says the chat changed
     await __until(() => __q("#chat-computer-bar .computer-stop")); __q("#chat-computer-bar .computer-stop").click();
     const stopped = await __until(() => __calls.some((x) => x.cmd === "stop_computer" && x.args.id === "c1") && !__q("#chat-computer-bar"));
-    const r = { offAtFirst, switchOff, listed, refused, on, bar: !!bar, escStop, stopped, axe: found };
-    return { ok: offAtFirst && switchOff && listed && refused && on && !!bar && escStop && stopped && !found.length, detail: JSON.stringify(r) };` },
+    const r = { offAtFirst, switchOff, missing: told, old, listed, refused, on, bar: !!bar, escStop, stopped, axe: found };
+    return { ok: offAtFirst && switchOff && !told.length && !old && listed && refused && on && !!bar && escStop && stopped && !found.length, detail: JSON.stringify(r) };` },
+  ...["light", "dark"].map((theme) => ({ name: "background mode: the card of each kind of question shows its text, why, and exactly the answers it offers (axe clean), " + theme, cfg: { axe: true, settings: { theme } }, body: `
+    ${axeScan} ${desk}
+    const want = { app: "Allow in this app|Deny", once: "Allow once|Deny", unsure: "Allow once|Allow unnamed clicks|Deny", mouse: "Let it use the mouse|Deny" }, bad = [];
+    picture(800, 600, [120, 80]);
+    for (const [k, l] of Object.entries(want)) {
+      __desk.pic = k === "app" ? null : __desk.pic || (picture(800, 600, [120, 80]), __desk.pic);
+      ask("q-" + k, k); await __until(() => card() && card().dataset.id === "q-" + k && !btn("deny").disabled);
+      const c = card(), head = document.getElementById(c.getAttribute("aria-labelledby"));
+      if (labels() !== l) bad.push(k + " answers: " + labels());
+      if (__q(".desk-text").textContent !== DESK_Q[k].text || __q(".desk-why").textContent !== DESK_Q[k].why) bad.push(k + " text");
+      if (c.getAttribute("role") !== "group" || !head.textContent.includes("Notes") || __q('.desk-card [role="status"]').textContent !== head.textContent) bad.push(k + " name");
+      if ((k === "app") !== !!__q(".desk-no-picture") || (k === "app") === !!__q(".desk-card .desk-picture img")) bad.push(k + " picture");
+      if (/\\d{5}|Preview/.test(c.textContent)) bad.push(k + " label");
+      await scan(k);
+    }
+    btn("allow_once").click(); const sent = await __until(() => answers() === "q-mouse:allow_once"), gone = await __until(() => !card());
+    return { ok: !bad.length && sent && gone && !found.length, detail: JSON.stringify({ bad, sent, gone, axe: found }) };` })),
+  { name: "background mode: a card takes no click in its first 500 ms or after its question changed, no key answers, nothing is focused, a double click counts once", cfg: { chatRunning: true }, body: `
+    ${desk}
+    const box = __q("#chat-input"); box.focus(); __set(box, "hel"); __desk.slow = 60;
+    ask("q-1", "once"); await __until(card); const t0 = performance.now();
+    btn("allow_once").click(); btn("deny").click(); const early = answers() === "" && btn("allow_once").disabled;
+    for (const k of ["1", "2", "y", "a", "Enter", " ", "Escape"]) for (const el of [box, document.body, card()]) if (!(k === "Enter" && el === box) && k !== "Escape") __key(el, k);
+    await ready(); const waited = performance.now() - t0;
+    for (const k of ["1", "2", "3", "y", "n", "Enter", " "]) for (const el of [document.body, card()]) __key(el, k);
+    await __sleep(50); const keys = answers() === "", kept = document.activeElement === box && box.value === "hel";
+    const none = !document.querySelector(".desk-card :focus") && !__q(".desk-card [aria-keyshortcuts]") && !__q(".desk-card [autofocus]");
+    ask("q-2", "unsure"); await __until(() => card().dataset.id === "q-2"); btn("allow_once").click(); const again = answers() === "" && btn("deny").disabled;
+    btn("allow_once").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); await ready(); btn("allow_once").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })); await __sleep(20); const held = answers() === ""; const b = btn("allow_once"); b.click(); b.click(); await __sleep(10); const off = btn("deny").disabled; b.click();
+    const gone = await __until(() => !card()); await __sleep(100);
+    const r = { early, waited, keys, kept, none, again, held, off, gone, answers: answers() };
+    return { ok: early && waited > 400 && keys && kept && none && again && held && off && gone && r.answers === "q-2:allow_once", detail: JSON.stringify(r) };` },
+  { name: "background mode: a question that is not open any more says so and goes; an answer in another window closes the card; the next card waits for its own moment", cfg: { chatRunning: true, chatTail: [
+      { event: "question", id: "q-own", text: "Which port?", options: ["3000", "8080"] }] }, body: `
+    ${desk}
+    ask("q-1", "once"); await ready(); __desk.rows = [];   // the core is further than the window knows
+    btn("allow_once").click(); const said = await __until(() => ${toast("not open any more")}), went = await __until(() => !card());
+    ask("q-2", "once"); await ready(); const both = !!__q('.question-card[data-id="q-own"]');
+    rows(row());   // answered in another window
+    const closed = await __until(() => !card()), n = answers();
+    const opt = __q(".question-card .q-option"), held = opt.disabled; opt.click(); await __sleep(50); const own = __count("answer_question") === 0;
+    return { ok: said && went && both && closed && n === "q-1:allow_once" && held && own, detail: JSON.stringify({ said, went, both, closed, n, held, own }) };` },
+  { name: "background mode: all of a long text is there and scrolls in the card, HTML and Markdown stay text, and a question without a picture says so", cfg: { width: 720, height: 520 }, body: `
+    ${desk}
+    const evil = 'Let the agent type “<img src=x onerror=__pwn=1> **bold** [link](https://evil.test) https://evil.test ⏎ ' + "line ⏎ ".repeat(300) + "W".repeat(400) + " THE END” in “Body” in “Notes”?";
+    ask("q-1", { ...DESK_Q.once, text: evil, why: "It asks because <b>this</b> may send something." }); await ready();
+    const x = __q(".desk-scroll"), c = card();
+    const all = __q(".desk-text").textContent === evil && __q(".desk-why").textContent.includes("<b>this</b>"), plain = !c.querySelector(".desk-text *, .desk-why *, a") && !window.__pwn;
+    const scrolls = x.scrollHeight > x.clientHeight && x.scrollWidth <= x.clientWidth && x.tabIndex === 0 && getComputedStyle(x).overflowY === "auto" && getComputedStyle(__q(".desk-text")).whiteSpace === "break-spaces";
+    x.scrollTop = 1e6; const end = x.scrollTop + x.clientHeight >= x.scrollHeight - 2, hint = !!__q(".desk-more");
+    const cb = c.getBoundingClientRect(), d = btn("deny").getBoundingClientRect(), box = __q("#chat-input").getBoundingClientRect();
+    const fits = d.top >= cb.top && d.bottom <= cb.bottom && cb.bottom <= innerHeight && cb.bottom <= box.top && cb.right <= innerWidth && x.clientHeight >= 40;
+    const none = __q(".desk-no-picture").textContent;
+    return { ok: all && plain && scrolls && end && hint && fits && none.startsWith("No picture") && !__csp, detail: JSON.stringify({ all, plain, scrolls, end, hint, fits, none, h: x.clientHeight, card: [cb.top, cb.bottom], box: box.top }) };` },
+  { name: "background mode: in the smallest window and in a quarter tile the card spills nothing and every answer can be reached, with nothing on top of it", cfg: { width: 720, height: 520, chatCwd: "/demo", chatRunning: true }, body: `
+    ${desk}
+    const bad = [], see = async (where) => { for (const k of ["unsure", "mouse", "once"]) {
+      picture(900, 600, [835, 27]); ask("q-" + where + k, { ...DESK_Q[k], text: DESK_Q[k].text + (k === "once" ? " a long text".repeat(150) : "") }); await __until(() => card()?.dataset.id === "q-" + where + k); await ready();
+      const col = card().closest(".chat-tile").getBoundingClientRect(), cb = card().getBoundingClientRect();
+      if (cb.left < col.left || cb.right > col.right) bad.push(where + k + " wide");
+      for (const b of document.querySelectorAll(".desk-card [data-answer]")) { b.scrollIntoView({ block: "nearest" }); const r = b.getBoundingClientRect();
+        if (!b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))) bad.push(where + k + " " + b.textContent + " hidden"); }
+      if (__q(".desk-scroll").clientHeight < 80) bad.push(where + k + " text too low");
+    } };
+    await see("window "); __q("#chat-layout").click(); await __until(() => __q('[role="menuitemradio"][data-layout="4"]')); __q('[role="menuitemradio"][data-layout="4"]').click();
+    await __until(() => __q('#chat-tiles[data-layout="4"] .desk-card')); await __sleep(200); await see("tile ");
+    return { ok: !bad.length, detail: bad.join("; ") };` },
+  { name: "background mode: the arrow stands at its point of a scaled picture, also in the large one; the picture is read again on each change and kept nowhere", cfg: {}, body: `
+    ${desk}
+    const at = (root) => { const i = __q(root + " .desk-picture img").getBoundingClientRect(), a = __q(root + " .desk-arrow").getBoundingClientRect(); return [(a.left - i.left) / i.width, (a.top - i.top) / i.height, i.width]; };
+    const near = (p, x, y) => Math.abs(p[0] - x) < 0.01 && Math.abs(p[1] - y) < 0.01;
+    picture(1600, 1000, [1200, 250]); ask("q-1", "once"); await __until(() => __q(".desk-card .desk-arrow"));
+    const small = at(".desk-card"), alt = __q(".desk-card img").alt;
+    __q(".desk-card .desk-picture button").click(); await __until(() => __q("#lightbox .desk-arrow")); await __sleep(400);
+    const large = at("#lightbox"); __key(document.activeElement, "Escape"); await __until(() => !__q("#lightbox"));
+    picture(400, 800, [100, 600]); __tell(); await __until(() => __q(".desk-card img").naturalWidth === 400 && __q(".desk-card .desk-arrow")); const next = at(".desk-card");
+    picture(400, 800); ask("q-2", "app"); await __until(() => card()?.dataset.id === "q-2" && __q(".desk-card img")); const noArrow = !__q(".desk-arrow");
+    const stored = JSON.stringify({ ...localStorage, ...sessionStorage }).includes(__desk.pic.jpeg_base64.slice(0, 60));
+    return { ok: near(small, 0.75, 0.25) && small[2] < 800 && near(large, 0.75, 0.25) && large[2] > small[2] && near(next, 0.25, 0.75) && noArrow && alt.includes("Notes") && !stored && answers() === "",
+             detail: JSON.stringify({ small, large, next, noArrow, alt, stored }) };` },
+  { name: "background mode: the bar says what the agent does and is red only for the mouse; the live picture can be hidden, shown and enlarged; Stop stays (axe clean)", cfg: { axe: true, width: 720, height: 520 }, body: `
+    ${axeScan} ${desk}
+    const bar = () => __q("#chat-computer-bar"), text = () => __q("#chat-computer-bar .computer-state").textContent, red = () => bar().className.includes("destructive"), seen = [];
+    const state = async (want) => { const ok = await __until(() => bar() && text() === want); seen.push([want, ok || text(), red(), !!__q("#chat-computer-bar .computer-stop")]); };
+    await state("The agent may use: Notes, Safari · in the background"); const idle = !__q(".desk-live");
+    picture(800, 600, [400, 300]); rows(row()); await state("Working in Notes, in the background"); await __until(() => __q(".desk-live .desk-arrow")); await scan("works");
+    const live = __q(".desk-live img").getBoundingClientRect().height < 160;
+    __q(".desk-live-toggle").click(); const hidden = await __until(() => !__q(".desk-live")); __q(".desk-live-toggle").click(); const back = await __until(() => __q(".desk-live img"));
+    rows(row(), row({ app: "Safari" })); await state("Working in Notes, Safari, in the background");
+    rows(row({ waiting: true })); await state("Waits: you are using Notes");
+    ask("q-1", "once"); await state("Asks for your OK"); const one = !__q(".desk-live");
+    rows(row({ mode: "front" })); await state("Uses your mouse in Notes"); await scan("mouse");
+    const reds = seen.map((x) => x[2]).join() === "false,false,false,false,false,true", all = seen.every((x) => x[1] === true && x[3]);
+    __comp.c1.on = false; __on["chat-changed"]({ payload: "c1" }); await __sleep(150); const still = !!bar();   // the chat's file says off, but the agent holds an app
+    __q("#chat-computer-bar .computer-stop").click(); const stopped = await __until(() => __calls.some((x) => x.cmd === "stop_computer" && x.args.id === "c1") && !bar());
+    return { ok: idle && live && hidden && back && one && reds && all && still && stopped && !found.length, detail: JSON.stringify({ idle, live, hidden, back: !!back, one, seen, still, stopped, axe: found }) };` },
+  { name: "background mode: the bar lists only apps you confirmed; a list that is not confirmed is named and confirmed with one button in the dialog", cfg: { axe: true }, body: `
+    ${axeScan} ${desk}
+    __desk.known = { on: true, apps: ["Notes"], open: ["Safari"] }; __tell();
+    const part = await __until(() => __q("#chat-computer-bar .computer-state").textContent === "Not confirmed by you: Safari");
+    __desk.known = { on: false, apps: [], open: ["Notes", "Safari"] }; __tell();
+    const old = await __until(() => __q("#chat-computer-bar .computer-state").textContent === "Confirm computer use again for this chat");
+    __q("#chat-computer-bar .computer-check").click(); await __until(() => __q("#computer-unconfirmed")); await scan("not confirmed");
+    const said = __q("#computer-unconfirmed").textContent, nothing = !__calls.some((x) => x.cmd === "set_chat_computer");
+    __q("#computer-confirm").click(); const c = await __until(() => __calls.find((x) => x.cmd === "set_chat_computer"));
+    const gone = await __until(() => !__q("#computer-unconfirmed")), bar = await __until(() => __q("#chat-computer-bar .computer-state").textContent.startsWith("The agent may use: Notes, Safari"));
+    const r = { part, old, said, nothing, args: c.args, gone, bar, axe: found };
+    return { ok: part && old && said.includes("Notes, Safari") && nothing && c.args.id === "c1" && c.args.on === true && c.args.apps.join() === "Notes,Safari" && gone && bar && !found.length, detail: JSON.stringify(r) };` },
+  { name: "background mode: a question in a chat that is not open gives one notification that names app and chat, not the text, and an Inbox item that cannot be answered there", cfg: {}, body: `
+    ${desk}
+    document.querySelectorAll("#chatlist .run")[1].click(); await __until(() => __q('#chat[data-chat="c2"]'));
+    const secret = { ...DESK_Q.once, text: "Let the agent type “my secret plan” in “Body” in “Notes”?" };
+    __cfg.inbox = [{ id: "question:c1:abcd", kind: "question", project: "", title: "chat one", time: 1, seen: false, chat: "c1", question: { id: "", text: "Asks for your OK in Notes", options: [], permission: true, in_chat: true } }];
+    const reads = __count("list_inbox"); ask("q-1", secret); const fresh = await __until(() => __count("list_inbox") > reads, 1500);
+    const note = await __until(() => __notes.find((n) => n.startsWith("The agent asks for your OK")), 4000), extra = __noteExtras[__notes.indexOf(note)];
+    __tell(); await __sleep(1300); const once = __notes.filter((n) => n.startsWith("The agent asks for your OK")).length === 1;
+    __q('.mtab[data-mode="inbox"]').click(); const it = await __until(() => ${item("question:c1:abcd")});
+    const shown = it.textContent, bare = !it.querySelector("input, .answer-option, .answer-send"); it.querySelector(".inbox-open").click();
+    const there = await __until(() => card() && card().dataset.id === "q-1" && card().checkVisibility());
+    const r = { fresh, note, extra, once, shown, bare, there };
+    return { ok: fresh && note.includes("Notes") && note.includes("chat one") && !note.includes("secret") && extra && extra.chat === "c1" && once && shown.includes("Asks for your OK in Notes") && bare && there && answers() === "", detail: JSON.stringify(r) };` },
+  { name: "background mode: what the agent did in an app reads as a line of its own in the chat, whole and as plain text", cfg: { width: 720, chatTail: [
+      { event: "notice", kind: "computer", text: "Pressed “New Note” in “Notes”: done" }, { event: "notice", kind: "computer", text: "Wrote “" + "<b>a long text</b> ".repeat(40) + "” in “Body” in “Notes”: done" },
+      { event: "notice", kind: "computer", text: "Let the agent press “Share” in “Notes”? You said no." }] }, body: `
+    ${toChat} await __until(() => document.querySelectorAll(".e-computer").length === 3);
+    const l = [...document.querySelectorAll(".e-computer")], text = l.map((e) => e.textContent), plain = !__q(".e-computer b"), left = new Set(l.map((e) => e.querySelector("span").getBoundingClientRect().left)).size === 1;
+    const fits = l.every((e) => e.scrollWidth <= e.clientWidth);
+    return { ok: text[0] === "Pressed “New Note” in “Notes”: done" && text[1].endsWith("in “Notes”: done") && text[2].endsWith("You said no.") && plain && left && fits, detail: JSON.stringify({ text: [text[0], text[2]], plain, left, fits }) };` },
   { name: "/loop every 10m max 3 until DONE starts a loop with the chat's settings; the bar shows it, Stop ends it, a bad one is refused, the dialog starts one (axe clean)", cfg: { axe: true }, body: `
     ${axeScan}
     const orig = __TAURI__.core.invoke; window.__loop = null;

@@ -57,6 +57,17 @@ fn question_item(q: &Value, project: &str, title: &str, time: u64, target: (&str
     })
 }
 
+/// A question about another app (desk): answered only in its chat, where the user sees all of it. The id gives an answer its
+/// right, so only a part of it goes into inbox.json.
+fn desk_item(s: &Value, project: &str, title: &str, time: u64) -> Option<Value> {
+    let qid: String = s["question"]["id"].as_str()?.chars().take(8).collect();
+    let mut i = question_item(&json!({ "id": qid, "text": format!("Asks for your OK in {}", s["app"].as_str().unwrap_or("")), "kind": "permission" }),
+                              project, title, time, ("chat", s["chat"].as_str()?));
+    i["question"]["id"] = json!("");
+    i["question"]["in_chat"] = json!(true);
+    Some(i)
+}
+
 /// Every item, done or not.
 fn all_items(state: &Path, chats: &Path) -> Vec<Value> {
     let projects = projects::load_or_empty(state);
@@ -135,6 +146,7 @@ fn all_items(state: &Path, chats: &Path) -> Vec<Value> {
                                "time": at as u64, "track": ws }));
         }
     }
+    let desk = super::desk::desk_status();
     for e in fs::read_dir(chats).into_iter().flatten().flatten() {
         let dir = e.path();
         let Some(meta) = read_json(&dir.join("meta.json")) else { continue };
@@ -161,6 +173,7 @@ fn all_items(state: &Path, chats: &Path) -> Vec<Value> {
         for q in scan["questions"].as_array().into_iter().flatten() {
             items.push(question_item(q, project, title, time, ("chat", &id)));
         }
+        items.extend(desk.iter().filter(|s| s["chat"] == id.as_str()).filter_map(|s| desk_item(s, project, title, time)));
     }
     items
 }
@@ -331,6 +344,17 @@ mod tests {
         assert!(list_in(&state, &chats, Some(&["failed".to_string()]), false).is_empty());
         fs::write(state.join("automations.json"), reg(Value::Null)).unwrap();
         assert!(list_in(&state, &chats, None, false).is_empty());
+    }
+
+    #[test]
+    fn a_question_about_another_app_is_an_item_without_its_text_or_its_id() {
+        let mut s = json!({"chat": "c1", "app": "Notes", "question": {"id": "0123456789abcdef0123", "text": "type “my secret plan”", "answers": ["allow_once", "deny"]}});
+        let i = desk_item(&s, "web", "talk", 7).unwrap();
+        assert_eq!((&i["id"], &i["kind"], &i["chat"], &i["title"], &i["project"], &i["time"]),
+                   (&json!("question:c1:01234567"), &json!("question"), &json!("c1"), &json!("talk"), &json!("web"), &json!(7)));
+        assert_eq!(i["question"], json!({"id": "", "text": "Asks for your OK in Notes", "options": [], "permission": true, "in_chat": true}));
+        s["question"] = Value::Null;
+        assert!(desk_item(&s, "web", "talk", 7).is_none());
     }
 
     #[test]

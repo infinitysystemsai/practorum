@@ -27,7 +27,7 @@ export function CopyButton({ text, label, className }: { text: () => string; lab
 
 /** A picture or diagram shown large, in a dialog (Esc or a click outside closes it). With `zoom`, the wheel, a
  *  trackpad pinch and the buttons zoom it, and a drag pans it. */
-function Lightbox({ open, onOpenChange, title, actions, zoom = true, children }: {
+export function Lightbox({ open, onOpenChange, title, actions, zoom = true, children }: {
   open: boolean; onOpenChange: (o: boolean) => void; title: string; actions?: React.ReactNode; zoom?: boolean; children: React.ReactNode
 }) {
   const [v, setV] = useState({ s: 1, x: 0, y: 0 }), drag = useRef<{ x: number; y: number } | null>(null), pinch = useRef(1)

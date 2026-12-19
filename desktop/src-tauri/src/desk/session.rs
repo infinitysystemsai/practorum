@@ -288,6 +288,22 @@ fn describe(act: &Act, t: &Target, effect: Effect, app: &AppId, kept: bool) -> S
     }
 }
 
+/// What `describe` says, as a thing that was done.
+fn did(what: &str) -> String {
+    let (verb, rest) = what.split_once(' ').unwrap_or((what, ""));
+    let past = match verb {
+        "press" => "Pressed",
+        "click" => "Clicked",
+        "empty" => "Emptied",
+        "write" => "Wrote",
+        "type" => "Typed",
+        "scroll" => "Scrolled",
+        "open" => "Opened",
+        v => v,
+    };
+    format!("{past} {rest}")
+}
+
 /// What else the act may hit, so the user sees all that a yes counts for.
 fn besides(act: &Act, t: &Target) -> String {
     let mut out = String::new();
@@ -704,9 +720,9 @@ impl Desk {
         };
         job.question = None;
         let said = match q.answer {
-            Some("deny") => "The user said no",
-            Some(_) => "The user said yes",
-            None => "The user did not answer in time",
+            Some("deny") => "You said no",
+            Some(_) => "You said yes",
+            None => "You did not answer in time",
         };
         self.world.note(&job.chat, &format!("{} {said}.", q.kept));
         self.world.changed();
@@ -741,7 +757,7 @@ impl Desk {
         for (chat, s) in &st.sessions {
             for (app, _) in &s.holds {
                 let q = s.question.as_ref().filter(|q| q.answer.is_none() && now < q.until && same(&q.app, app));
-                let question = q.map(|q| json!({ "id": q.id, "text": q.text, "why": q.why, "answers": q.answers }));
+                let question = q.map(|q| json!({ "id": q.id, "text": q.text, "why": q.why, "answers": q.answers, "mouse": q.target.is_none() && q.answers == ONCE }));
                 let waits = question.is_some() || s.waits.as_ref().is_some_and(|w| same(w, app));
                 let mode = if s.gate.in_front_mode(app) { "front" } else { "background" };
                 out.push(json!({ "chat": chat, "app": clean(&app.name, 100), "mode": mode, "waiting": waits, "question": question }));
@@ -932,7 +948,10 @@ impl Desk {
             (_, Some(c)) => Some([c.frame[0] + c.frame[2] / 2.0, c.frame[1] + c.frame[3] / 2.0]),
             _ => None,
         };
-        self.lock().mine(job)?.arrow = arrow.map(|at| (app.clone(), at));
+        let arrow = arrow.map(|at| (app.clone(), at));
+        if std::mem::replace(&mut self.lock().mine(job)?.arrow, arrow.clone()) != arrow {
+            self.world.changed();
+        }
         let risk = risk(act, &target, effect, &app.id);
         let approved = job.approved.as_ref().is_some_and(|(a, t)| same(a, &app) && t.holds(&target));
         // read again: the target took time, and the user may have come, stopped or switched off since
@@ -993,7 +1012,7 @@ impl Desk {
         }
         self.lock().halted.insert(job.chat.clone(), (job.turn, MOVED));
         self.end(Some(&job.chat)).iter().for_each(|a| self.driver.release(a));
-        self.world.note(&job.chat, "The user moved the mouse: the agent stopped");
+        self.world.note(&job.chat, "You moved the mouse: the agent stopped");
         self.world.changed();
         Err(Reply { stop: true, ..no(MOVED) })
     }
@@ -1005,14 +1024,19 @@ impl Desk {
         let app = if app.pid == 0 { self.opened(job, app) } else { app };
         let pushed = if front_mode { None } else { self.put_back(job, &app, old, began) };
         let what = describe(act, target, effect, &app, true);
+        let line = match &result {
+            Ok(Outcome::Done) => format!("{}: done", did(&what)),
+            Ok(Outcome::NoVisibleChange) => format!("{}: nothing visible changed", did(&what)),
+            Ok(Outcome::NotKnown) => format!("{}: not known if it worked", did(&what)),
+            Err(_) => format!("Tried to {what}: it did not work"),
+        };
         let mut reply = match result {
             Ok(Outcome::Done) => yes("Done."),
             Ok(Outcome::NoVisibleChange) => yes("Nothing visible changed. Look with see before you try again."),
             Ok(Outcome::NotKnown) => yes("It is not known if this worked. Look with see before you send or press again."),
             Err(f) => failed(&app, f),
         };
-        let end = if reply.text == "Done." { "done".into() } else { reply.text.clone() };
-        self.world.note(&job.chat, &format!("The agent: {what}: {end}"));
+        self.world.note(&job.chat, &line);
         reply.text += &pushed.unwrap_or_default();
         // the act is over: what ended the session meanwhile must not hide what it did
         let ended = self.live(job).and_then(|()| self.lock().mine(job).map(|_| ()));

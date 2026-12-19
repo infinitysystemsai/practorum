@@ -33,6 +33,8 @@ import { invoke, notify, onEvent, watch, type Automation, type AutomationEvent, 
   type Target } from "@/lib/tauri"
 import { AutomationsView, type AutomationRequest } from "@/views/automations-view"
 import { ChatView } from "@/views/chat-view"
+import { notifyDesk } from "@/components/desk-view"
+import { useDesk } from "@/lib/desk"
 import { InboxView } from "@/views/inbox-view"
 import { ReadinessView } from "@/views/readiness-view"
 import { PrTile, prOfTile, prTileId, ReviewsView, type PrRow } from "@/views/reviews-view"
@@ -494,6 +496,12 @@ export default function App() {
     if (told.ready) for (const i of fresh) notify("chat", i.title, i.text, { track: i.track })
     fresh.forEach((i) => told.ids.add(i.id)); told.ready = true
   }, [])
+  // an agent asks for a yes in another app: one notification, and its Inbox item at once
+  const desk = useDesk(), deskAsks = desk.map((r) => r.question?.id || "").join(), titles = useRef<(chat: string) => string>(() => "")
+  titles.current = (c) => chats.find((x) => x.id === c)?.title || t("chat")
+  useEffect(() => { notifyDesk(desk, titles.current) }, [desk])
+  const asksBefore = useRef(deskAsks)
+  useEffect(() => { if (asksBefore.current !== deskAsks) { asksBefore.current = deskAsks; loadInbox() } }, [deskAsks, loadInbox])
   const setInboxAll = useCallback((a: boolean) => { inboxAllRef.current = a; setInboxAllState(a); loadInbox() }, [loadInbox])
   const kindsKey = inboxKinds(settings).join()
   useEffect(() => { loadInbox(); const t = setInterval(loadInbox, 5000); return () => clearInterval(t) }, [loadInbox, kindsKey])

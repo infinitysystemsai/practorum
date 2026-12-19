@@ -3002,7 +3002,7 @@ pub fn run() {
             readiness::print_page, readiness::readiness_criteria, readiness::set_readiness_criteria,
             worktrees::disk_space, diagnostics::network_check,
             computer::computer_permissions, computer::open_privacy_pane,
-            desk::desk_answer, desk::desk_status, desk::desk_picture,
+            desk::desk_answer, desk::desk_status, desk::desk_picture, desk::desk_confirmed,
             stats::plan_limits, diagnostics::update_cli,
             // end of wave 7
             // wave 8-sessions: its own commands

@@ -14,6 +14,7 @@ struct Place {
     granted: Mutex<(bool, bool)>,
     notes: Mutex<Vec<(String, String)>>,
     over: Mutex<Vec<String>>,
+    changes: Mutex<usize>,
     /// What happens during the next sleep.
     asleep: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -40,7 +41,9 @@ impl World for Place {
     fn note(&self, chat: &str, text: &str) {
         self.notes.lock().unwrap().push((chat.into(), text.into()));
     }
-    fn changed(&self) {}
+    fn changed(&self) {
+        *self.changes.lock().unwrap() += 1;
+    }
     fn over(&self, chat: &str) {
         self.over.lock().unwrap().push(chat.into());
     }
@@ -852,6 +855,50 @@ fn the_picture_is_of_the_app_in_the_question() {
     r.look("a", "Notes");
     assert_eq!(r.step("a", "see", json!({"app": "Photos"})), Step::Ask);
     assert_eq!(shown(&r), None);
+}
+
+#[test]
+fn only_the_question_about_the_mouse_says_so() {
+    let r = rig();
+    r.step("a", "see", json!({"app": "Notes"}));
+    assert_eq!(r.question("a")["mouse"], false);
+    r.say("a", "allow_app").unwrap();
+    r.look("a", "Notes");
+    r.step("a", "press", press("1-2"));
+    assert_eq!(r.question("a")["mouse"], false);
+    r.say("a", "deny").unwrap();
+    r.step("a", "ask_for_mouse", json!({"reason": "it ignores clicks"}));
+    assert_eq!((&r.question("a")["mouse"], &r.question("a")["answers"]), (&json!(true), &json!(["allow_once", "deny"])));
+}
+
+#[test]
+fn the_window_hears_of_a_new_place_of_the_arrow_once() {
+    let r = rig();
+    r.look("a", "Notes");
+    let heard = |r: &Rig| std::mem::take(&mut *r.w.changes.lock().unwrap());
+    heard(&r);
+    assert!(r.done("a", "press", press("1-1")).ok && r.desk.picture("a").unwrap().1.is_some());
+    assert_eq!(heard(&r), 1);
+    assert!(r.done("a", "press", press("1-1")).ok);
+    assert_eq!(heard(&r), 0, "the same place");
+}
+
+#[test]
+fn the_lines_in_the_chat_say_what_was_done_and_what_you_answered() {
+    let r = rig();
+    r.look("a", "Notes");
+    assert!(r.done("a", "press", press("1-1")).ok);
+    r.d.push_result(Ok(Outcome::NotKnown));
+    assert!(r.done("a", "press", press("1-1")).ok);
+    r.d.push_result(Err(Fail::Other("gone".into())));
+    assert!(!r.done("a", "press", press("1-1")).ok);
+    let mut j = r.job("a", "press", press("1-2"));
+    r.desk.step(&mut j);
+    r.say("a", "deny").unwrap();
+    r.reply(&mut j);
+    let lines: Vec<String> = r.w.notes.lock().unwrap().iter().map(|n| n.1.clone()).collect();
+    assert_eq!(lines, ["Let the agent look at and work in “Notes”? You said yes.", "Pressed “Bold” in “Notes”: done", "Pressed “Bold” in “Notes”: not known if it worked",
+                       "Tried to press “Bold” in “Notes”: it did not work", "Let the agent press “Send” in “Notes”? You said no."]);
 }
 
 #[test]

@@ -31,6 +31,8 @@ import { contextFreed, SpecPane, type Note } from "@/components/spec-pane"
 import { TrustDialog, trustFolder } from "@/components/trust-dialog"
 import { WorkspacePick } from "@/components/workspace-pick"
 import { ComputerBar, ComputerDialog } from "@/components/computer-use"
+import { DeskCard } from "@/components/desk-view"
+import { useDesk } from "@/lib/desk"
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import { Contained } from "@/components/error-boundary"
 import { SessionTree } from "@/components/session-tree"
@@ -309,6 +311,10 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
   const lates = lateQuestions(msgs as { event?: string; id?: unknown }[]).filter((q) => !answered.includes(q.id))   // the agent stopped waiting
   const stack = [...questions.map((q) => ({ q, late: false })), ...lates.map((q) => ({ q, late: true }))]
   useEffect(() => { notifyQuestions(questions, { chat: id }) })
+  const allDesk = useDesk(), desk = useMemo(() => allDesk.filter((r) => r.chat === id), [allDesk, id]), ask = desk.find((r) => r.question), askId = ask?.question?.id
+  // how often a card about an app came or went: the question card that moves up then waits before it takes a click
+  const deskMoves = useRef({ id: askId, n: 0 })
+  if (deskMoves.current.id !== askId) deskMoves.current = { id: askId, n: deskMoves.current.n + 1 }
   // "for this chat" or "always": the rule is saved first, so the allow that follows is never without it
   const saveRule = (tool: string, bind?: string) => async (scope: "chat" | "always", pattern: string) => {
     try { await invoke("add_permission_rule", { tool, pattern, chat: scope === "chat" ? id : null, bind: bind ?? null }) }
@@ -839,9 +845,9 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
   useEffect(() => { if (named && named !== title) onListChanged() }, [named])   // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <TrackTasks ws={data?.meta?.track || data?.meta?.shared_from}>
-    <div id={I("chat")} hidden={!visible} className="chat-tile h-full" data-chat={id} data-active={active || undefined}
+    <div id={I("chat")} hidden={!visible} className={cn("chat-tile h-full", ask && "[container-type:size]")} data-chat={id} data-active={active || undefined}
       onPointerDownCapture={tiled && !active ? onActivate : undefined} onFocusCapture={tiled && !active ? onActivate : undefined}>
-      <div className={cn("flex h-full flex-col", tiled ? "px-4" : "mx-auto max-w-read px-6")}>
+      <div className={cn("flex h-full flex-col", ask && "overflow-x-hidden overflow-y-auto", tiled ? "px-4" : "mx-auto max-w-read px-6")}>
         <header className="flex h-14 shrink-0 items-center gap-2 border-b">
           {editing ? (
             <input autoFocus defaultValue={shownTitle} className="title-edit h-8 flex-1 rounded-md border bg-transparent px-2 text-base font-semibold outline-none focus:ring-2 focus:ring-ring/50"
@@ -902,7 +908,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
         <LoopBar id={I("chat-loop-bar")} loop={data?.meta?.loop} onStop={stopLoop} onPause={pauseLoop} />
         {data?.olderEngine && data.running && <p id={I("chat-older-engine")} role="status" className="mt-2 text-xs text-warning">
           {t("This turn runs on an older engine than the app's. The next turn uses the new one.")}</p>}
-        <ComputerBar id={I("chat-computer-bar")} chat={id} computer={data?.meta?.computer} active={visible && active} onChanged={startPoll} />
+        <ComputerBar id={I("chat-computer-bar")} chat={id} computer={data?.meta?.computer} rows={desk} visible={visible} active={visible && active} onChanged={startPoll} onCheck={() => setComputerOpen(true)} />
         {data?.meta?.archived && (
           <div id={I("chat-archived")} className="mt-3 flex shrink-0 items-center gap-2 rounded-md border px-3 py-1.5 text-xs text-muted-foreground">
             <Archive className="size-3.5" />{t("This chat is archived: it is hidden from the list.")}
@@ -910,12 +916,13 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
           </div>
         )}
 
-        {stack.length > 0 && <div className="flex shrink-0 flex-col gap-2 pt-4">
-          {stack.slice(0, 1).map(({ q, late }) => <QuestionCard key={q.id} q={q} pos={[1, stack.length]} late={late} guard={answered.length}
+        {(ask || stack.length > 0) && <div className="flex shrink-0 flex-col gap-2 pt-4">
+          {ask?.question && <DeskCard key={ask.question.id} row={ask} q={ask.question} visible={visible} />}
+          {stack.slice(0, 1).map(({ q, late }) => <QuestionCard key={q.id} q={q} pos={[1, stack.length]} late={late} guard={answered.length + deskMoves.current.n}
             onAnswer={(t) => (late ? answerLate(q, t) : answer(q.id, t))} onRule={late ? undefined : saveRule(q.tool || "", q.bind)} />)}
         </div>}
         {finding && <FindBar root={thread} rows={{ texts, first: wa, last: wb, reveal }} onClose={() => { setFinding(false); input.current?.focus() }} />}
-        <div className={cn("relative flex min-h-0 flex-col", empty ? "mt-auto" : "flex-1")}>
+        <div className={cn("relative flex flex-col", ask ? "min-h-24" : "min-h-0", empty ? "mt-auto" : "flex-1")}>
         {pin >= 0 && (
           <button id={I("chat-pinned")} title={t("Back to this message")} onClick={() => goRow(pin, true)}
             className="absolute inset-x-0 top-0 z-10 flex items-center gap-2 border-b bg-background/95 px-3 py-1.5 text-left text-xs">

@@ -43,6 +43,7 @@ function Answer({ item, onAnswer }: { item: InboxItem; onAnswer: (text: string) 
   return (
     <div className="mt-2 flex flex-col gap-2">
       <p className="text-sm whitespace-pre-wrap">{q.text}</p>
+      {q.in_chat ? <p className="text-xs text-muted-foreground">{t("Open the chat to see all of it and answer.")}</p> : <>
       <div className="flex flex-wrap gap-1.5">
         {q.options.map((o) => <Button key={o} size="xs" variant="outline" className="answer-option" onClick={() => onAnswer(o)}>{o}</Button>)}
       </div>
@@ -50,7 +51,7 @@ function Answer({ item, onAnswer }: { item: InboxItem; onAnswer: (text: string) 
         <Input className="answer-text h-7 text-xs" value={text} onChange={(e) => setText(e.target.value)} placeholder={t("Write an answer")}
           onKeyDown={(e) => { if (e.key === "Enter" && text.trim()) { e.preventDefault(); onAnswer(text.trim()) } }} />
         <Button size="sm" className="answer-send" disabled={!text.trim()} onClick={() => onAnswer(text.trim())}>{t("Answer")}</Button>
-      </div>
+      </div></>}
     </div>
   )
 }

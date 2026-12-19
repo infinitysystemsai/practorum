@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react"
-import { Check, ExternalLink, FolderOpen, Paperclip, ChevronRight, CircleAlert, CircleHelp, CornerDownRight, FileCode2, History, ListChecks, Loader2, Search, Sparkles, SquareTerminal, Timer, Wrench, X } from "lucide-react"
+import { Check, ExternalLink, FolderOpen, Paperclip, ChevronRight, CircleAlert, CircleHelp, CornerDownRight, FileCode2, History, ListChecks, Loader2, Monitor, Search, Sparkles, SquareTerminal, Timer, Wrench, X } from "lucide-react"
 import { CopyButton, EditDiff, Img, Markdown, openInPanel } from "@/components/markdown"
 import { artifactsOf, type Artifact } from "@/components/artifacts-panel"
 import { DataTable, tableOf } from "@/components/rich-card"
@@ -509,6 +509,11 @@ export const TranscriptRow = memo(function TranscriptRow({ r }: { r: Row }) {
         </div>
       )
     case "notice":
+      if (m.kind === "computer") return (   // what the agent did or asked in another app (desktop/src-tauri/src/desk)
+        <div className="sline e-computer ml-9 flex items-start gap-2 text-sm text-muted-foreground">
+          <Monitor className="mt-0.5 size-3.5 shrink-0" /><span className="min-w-0 wrap-anywhere whitespace-pre-wrap">{m.text}</span>
+        </div>
+      )
       return (
         <div className="sline e-notice flex flex-col gap-1.5 text-body text-muted-foreground">
           <div className="flex items-center gap-2"><span className="h-px flex-1 bg-border" /><span>{m.kind === "model" && m.model ? t("Model changed to {model}", { model: m.model }) : m.text}</span>
