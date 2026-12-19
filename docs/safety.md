@@ -103,7 +103,7 @@ not read the traffic to any other host. The rules above hold here too, and these
 | Tool | With a hidden key |
 |---|---|
 | `curl`, `git` over https, npm, pip, uv, cargo, Python (`urllib`, `requests`, `httpx`), Node 24 | works |
-| Go programs such as `gh` | on Linux yes; on macOS they refuse the certificate |
+| Go programs such as `gh` | on Linux yes; on macOS those built with Go 1.27 (`gh` 2.108 is one); older ones refuse the certificate |
 | The Python 3.9 of macOS with `urllib`; Node 18 | does not work |
 | HTTP/2 only (gRPC), web sockets, signed requests (AWS), a key in an address or a body | does not work |
 

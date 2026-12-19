@@ -645,7 +645,7 @@ class ToolsTest(World):
              "npm": f"npm view x --registry https://{HOST}/t/ --//{HOST}/t/:_authToken=$PAY_KEY --fetch-retries=0",
              "uv": f"uv pip install --target t --index-url https://user:$PAY_KEY@{HOST}/t/ xx",
              "gh": f"GH_HOST={HOST} GH_ENTERPRISE_TOKEN=$PAY_KEY GH_CONFIG_DIR=$PWD gh api t"}
-    REFUSE = {"gh"} if sys.platform == "darwin" else set()   # a Go program asks macOS, not a file
+    MAY_REFUSE = {"gh"} if sys.platform == "darwin" else set()   # a Go program built before Go 1.27 asks macOS, not a file
 
     def test_each_tool_on_this_computer(self):
         self.hide()
@@ -661,9 +661,9 @@ class ToolsTest(World):
             keys = [a["headers"]["Authorization"] or "" for a in self.real.asked]
             done[tool] = any(KEY in k or k.startswith("Basic ") and KEY in base64.b64decode(k[6:]).decode() for k in keys)
             self.assertNotIn(KEY, p.stdout + p.stderr)
-            self.assertEqual(done[tool], tool not in self.REFUSE, (tool, keys, p.stdout[-300:], p.stderr[-600:]))
+            self.assertTrue(done[tool] or tool in self.MAY_REFUSE, (tool, keys, p.stdout[-300:], p.stderr[-600:]))
         self.assertGreaterEqual(len(done), 2, done)
-        self.assertEqual({r["host"] for r in self.opening.refused}, {HOST} if self.REFUSE & set(done) else set())
+        self.assertEqual({r["host"] for r in self.opening.refused}, set() if all(done.values()) else {HOST}, "the run says it when one did")
 
     @staticmethod
     def node_takes_a_proxy() -> bool:
