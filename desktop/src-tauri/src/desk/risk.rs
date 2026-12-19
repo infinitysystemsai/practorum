@@ -92,6 +92,8 @@ static BACKS_OUT: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 static MARKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Mn}").unwrap());
+// Enclosing marks (a combining circle or keycap) are drawn around the letter before them: "S⃝end" reads as Send.
+static ENCLOSING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Me}").unwrap());
 // Accented words that say something safe but read as a risk word once the marks are stripped: "pagó" (paid), not "pago".
 static MARKED_SAFE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bpagó\b").unwrap());
 
@@ -133,10 +135,11 @@ fn invisible(c: char) -> bool {
 }
 
 // The text as a reader sees it: compatibility forms folded (fullwidth Ｓｅｎｄ, math 𝐒𝐞𝐧𝐝, ligatures), case folded
-// (ß becomes ss) and invisible characters dropped. A sign that folds to a letter or digit but is not a letter itself
+// (ß becomes ss) and invisible characters and enclosing marks dropped. A sign that folds to a letter or digit but is not a letter itself
 // (™ ² ① ℠) becomes a space first, or "Send™" would fold to "sendtm" and lose its word boundary.
 fn normalize(text: &str) -> String {
     let nfkc = ComposingNormalizer::new_nfkc();
+    let text = ENCLOSING.replace_all(text, "");
     let n: String = text
         .chars()
         .filter(|c| !invisible(*c))
@@ -239,11 +242,6 @@ fn control(c: &Control, dialog_text: &str) -> Risk {
     if risky_text(name) { Risk::Risky("this may send, delete or pay for something") } else { dialog }
 }
 
-// The act has no known target. In a risky dialog that is Risky, not only Unsure: the user can switch Unsure off for a session.
-fn no_target(why: &'static str, dialog_text: &str) -> Risk {
-    top(Risk::Unsure(why), dialog_risky(dialog_text))
-}
-
 const PASSWORD: Risk = Risk::Risky("this types into a password field");
 
 // Return: sends in a messenger or mail app, presses the default button of a dialog, signs in from a password field,
@@ -254,7 +252,7 @@ fn enter(target: Option<&Control>, dialog_text: &str, app_id: &str) -> Risk {
         r = top(r, Risk::Risky("this may send something"));
     }
     match target {
-        None => top(r, no_target("the focus is not known", dialog_text)),
+        None => top(r, Risk::Unsure("the focus is not known")),
         Some(c) if c.secure => top(r, Risk::Risky("this may sign in")),
         Some(c) if is_text(c) => {
             if sends(app_id) || listed(LOCAL_EDITORS, app_id) { r } else { top(r, Risk::Unsure("Return may send or run something here")) }
@@ -280,7 +278,7 @@ fn typed(text: &str, target: Option<&Control>, dialog_text: &str, app_id: &str) 
     let mut r = match target {
         Some(c) if is_text(c) => Risk::Plain,
         Some(_) => Risk::Unsure("typed letters may act as shortcuts here"),
-        None => no_target("typed letters may act as shortcuts here", dialog_text),
+        None => Risk::Unsure("typed letters may act as shortcuts here"),
     };
     if text.chars().any(line_break) {
         r = top(r, enter(target, dialog_text, app_id));
@@ -308,7 +306,7 @@ fn key(c: &Combo, target: Option<&Control>, dialog_text: &str, app_id: &str) -> 
         "space" if no_mods => match target {
             Some(t) if !text => control(t, dialog_text),
             Some(_) => Risk::Plain,
-            None => no_target("the focus is not known", dialog_text),
+            None => Risk::Unsure("the focus is not known"),
         },
         "delete" | "forwarddelete" if text && !c.cmd && !c.ctrl => Risk::Plain,
         "delete" | "forwarddelete" => Risk::Risky("this may delete something"),
@@ -328,10 +326,10 @@ pub fn risk(act: &Act, target: Option<&Control>, dialog_text: &str, effect: Effe
     let by_act = match act {
         Act::Press(_) | Act::Click(..) => match target {
             Some(c) => control(c, dialog_text),
-            None => no_target("no known control is there", dialog_text),
+            None => Risk::Unsure("no known control is there"),
         },
         Act::SetText(..) => match target {
-            None => no_target("no known control is there", dialog_text),
+            None => Risk::Unsure("no known control is there"),
             Some(c) if c.secure => PASSWORD,
             Some(c) if is_text(c) => Risk::Plain,
             Some(c) => top(Risk::Unsure("this is not a text field"), control(c, dialog_text)),
@@ -351,7 +349,12 @@ pub fn risk(act: &Act, target: Option<&Control>, dialog_text: &str, effect: Effe
         Effect::Pay => Risk::Risky("the agent says this pays for something"),
         Effect::Secret => Risk::Risky("the agent says this uses a secret"),
     };
-    top(by_act, by_effect)
+    let r = top(by_act, by_effect);
+    // the user may switch Unsure off for a session; in a risky dialog it must not be skipped
+    match r {
+        Risk::Unsure(_) => top(r, dialog_risky(dialog_text)),
+        r => r,
+    }
 }
 
 #[cfg(test)]
@@ -704,6 +707,23 @@ mod tests {
         }
         for n in ["Don’t", "Donʼt send", "Do not delete"] {
             assert_eq!(press(n, DELETE_DIALOG, Effect::None), Risk::Plain, "{n}");
+        }
+    }
+
+    #[test]
+    fn unsure_in_a_risky_dialog_is_risky() {
+        let nameless = ctl("");
+        assert!(is_risky(key("cmd+d", None, DELETE_DIALOG, NOTES)));
+        assert!(is_risky(risk(&Act::Type("a".into()), Some(&ctl("Ok")), DELETE_DIALOG, Effect::None, NOTES)));
+        assert!(is_risky(key("banana", None, DELETE_DIALOG, NOTES)));
+        assert!(is_risky(risk(&Act::Press("c1".into()), Some(&nameless), DELETE_DIALOG, Effect::None, NOTES)));
+        assert!(is_unsure(key("cmd+d", None, "", NOTES)));
+    }
+
+    #[test]
+    fn enclosing_marks_are_dropped_like_invisible_characters() {
+        for n in ["S\u{20dd}end", "send\u{20e3}", "Se\u{20e2}nd"] {
+            assert!(is_risky(press(n, "", Effect::None)), "{n}");
         }
     }
 }
