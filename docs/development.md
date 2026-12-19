@@ -18,10 +18,13 @@ Tests and the code layout.
       worker.py       build one feature in a worktree, commit, hand off
       validator.py    deterministic checks + the judge seam
       runner.py       the run loop (plan -> build -> check -> gate -> merge)
+      evidence.py     the signed record of a run's merges, and its check
+      risk.py         ask before merge: the fixed rule for a risky change, and what waits
       budget.py       step / time ceiling
       gitutil.py      worktrees, commits, guarded merge
       chat.py         chat threads (one agent, saved as files)
       sandbox.py      confine a command's file writes (sandbox-exec, bwrap)
+      gateway.py      keys the agent never holds: placeholders, the local address and the opened TLS that add the real key
       ask_mcp.py      MCP server: the agent asks the user, the app answers
       track_mcp.py  MCP server: a track lead agent's tools (start work through the app, tasks, logbook)
       desk_mcp.py     MCP server: computer use for a chat that turned it on (files requests; the app, desktop/src-tauri/src/desk, decides and acts)
@@ -38,4 +41,4 @@ Tests and the code layout.
       permissions.py  allow / ask / block rules for builder commands
       skills.py       the skills a builder's CLI can load, for the planner
       engine/         pluggable brain: fake.py, cli_agent.py
-      cli.py          run, approve, resume, status, chat, pr, automation, intake
+      cli.py          run, approve, merge, resume, status, verify, chat, pr, automation, intake

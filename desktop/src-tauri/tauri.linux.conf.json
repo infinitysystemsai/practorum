@@ -15,14 +15,14 @@
     "targets": ["deb", "rpm"],
     "linux": {
       "deb": {
-        "depends": ["bubblewrap", "libsecret-tools", "desktop-file-utils"],
+        "depends": ["bubblewrap", "libsecret-tools", "desktop-file-utils", "openssl"],
         "recommends": ["lsof", "libnotify-bin"],
         "files": { "/etc/apparmor.d/practorum-bwrap": "linux/practorum-bwrap.apparmor" },
         "postInstallScript": "linux/postinst.sh",
         "preRemoveScript": "linux/prerm.sh"
       },
       "rpm": {
-        "depends": ["bubblewrap", "libsecret", "desktop-file-utils"],
+        "depends": ["bubblewrap", "libsecret", "desktop-file-utils", "openssl"],
         "recommends": ["lsof", "libnotify"]
       }
     }

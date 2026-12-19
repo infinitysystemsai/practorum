@@ -19,24 +19,27 @@ import shutil
 import sys
 import threading
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import gitutil
+from . import gateway, gitutil, runsecrets
 from . import readiness as ready
+from . import risk
 from . import sandbox as sandboxing
 from . import services
 from .budget import Budget, BudgetExceeded
 from .contract import Contract, Feature, Check, safe_id
 from .engine import UsageLimit
 from .engine.cli_agent import handoff_text
+from .evidence import record_merge, replanned
 from .space import ContextSpace
 from .tree import SessionTree
 from .wsl import MARK
 from .worker import run_worker, work_names, work_prefix, setup_worktree
 from .validator import (validate_feature, write_state, run_judge, run_check, run_user_tests, shell_syntax,
-                        run_issue_review, keep_screenshots)
+                        run_issue_review, keep_screenshots, fails_before, evidence_file)
 
 
 @dataclass
@@ -120,15 +123,17 @@ def _int(v) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
 
 
-def _spent(space) -> float:
-    """The cost in USD the usage records of a run folder add up to (Codex reports none)."""
-    total = 0.0
+def _spent(space) -> tuple[float, bool]:
+    """The cost in USD the usage records of a run folder add up to, and whether a part of it is an estimate."""
+    total, estimated = 0.0, False
     for d in (space.sessions.iterdir() if space.sessions.is_dir() else []):
         try:
-            total += sum(float(r.get("cost_usd") or 0) for r in space.read_records(d.name) if r.get("event") == "usage")
+            used = [r for r in space.read_records(d.name) if r.get("event") == "usage"]
+            total += sum(float(r.get("cost_usd") or 0) for r in used)
+            estimated |= any(r.get("cost_estimated") is True for r in used)
         except (OSError, ValueError, TypeError):
             continue
-    return total
+    return total, estimated
 
 
 def _evidence(space, name: str) -> Path:
@@ -170,6 +175,67 @@ def _waiting(records: list[dict]) -> bool:
     return next((r.get("event") for r in reversed(records) if r.get("event") in ends), None) == "plan_ready"
 
 
+def _answer(repo: Path, file: Path, commit: str) -> tuple[dict | None, str]:
+    """(the user's answer to a merge, or None when there is none that counts; why the one there does not count)."""
+    try:
+        got = json.loads(file.read_text())
+    except FileNotFoundError:
+        return None, ""
+    except (OSError, ValueError):
+        got = None
+    if file.is_symlink() or file.parent.is_symlink() or _behind_link(repo, file):   # it may lead to where a sandboxed command can write
+        return None, "it is behind a link"
+    if _tracked(repo, file):   # a merge or a pull brought it: anybody who can commit could have written it
+        return None, "git tracks the file, so a commit brought it and not you (take .practorum out of git)"
+    if not (isinstance(got, dict) and isinstance(got.get("ok"), bool) and isinstance(got.get("note", ""), str)
+            and isinstance(got.get("commit"), str)):
+        return None, "the answer file is damaged"
+    if got["commit"] != commit:
+        return None, f"it is for another version of the change ({_line(got['commit'])[:12]}, not {commit[:12]})"
+    return got, ""
+
+
+def _folded(path) -> str:
+    """One spelling for all names that are the same file on a disk which ignores letter case and how an accent is written."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", str(path)).casefold())
+
+
+def _tracked(repo: Path, file: Path) -> bool:
+    """Does `repo`, or the one the run folder is in, track `file` or a folder around it (a submodule)? Yes when git cannot
+    say. Never asked from inside the run folder: a commit can bring another repo there, which would answer."""
+    real = _folded(os.path.realpath(file))
+    for at in (repo, file.parent.parent.parent):
+        git = lambda *args: gitutil.run(at, "-c", "safe.bareRepository=explicit", *args, errors="replace", env={"LC_ALL": "C"})
+        top, listed = git("rev-parse", "--show-toplevel"), git("ls-files", "-z", "--full-name", "--", ":/")
+        if at != repo and "not a git repository" in top.stderr:
+            continue   # a run folder outside every repo
+        if top.returncode != 0 or listed.returncode != 0:
+            return True
+        root = _folded(os.path.realpath(top.stdout.rstrip("\n"))) + "/"
+        rel = Path(real.removeprefix(root)) if real.startswith(root) else None
+        if rel and {str(rel), *map(str, rel.parents)} & set(map(_folded, listed.stdout.split("\0"))):
+            return True
+    return False
+
+
+def _behind_link(repo: Path, root: Path) -> bool:
+    """Does a run folder inside `repo` go through a link there (a `.practorum` the repo made a link)?"""
+    top, here = os.path.realpath(repo), Path(os.path.abspath(root))
+    inside = next((p for p in (here, *here.parents) if os.path.realpath(p) == top), None)
+    return inside is not None and os.path.realpath(here) != os.path.join(top, here.relative_to(inside))
+
+
+def _own_files(files: list[risk.Change], repo: Path, space) -> list[str]:
+    """The changed paths that are in a run folder (this run's, or any `.practorum`): a merge would write there, outside
+    the sandbox, what the engine reads as the user's answers and settings. `.practorum/qa.md` is the repo's own."""
+    try:
+        here = _folded(space.root.resolve().relative_to(repo.resolve())) + "/"
+    except ValueError:
+        here = ".practorum/"
+    return [p for c in files for p in (c.path, c.old) if p and p != ".practorum/qa.md"
+            and (".practorum" in _folded(p).split("/") or f"{_folded(p)}/".startswith(here))]
+
+
 def _persist(space, contract) -> None:
     """Refresh both state files so `status` reflects commits and check results."""
     contract.save(space)
@@ -200,9 +266,11 @@ class Practorum:
                  limit_wait: float = 900.0, limit_margin: float = 60.0, max_pauses: int = 8,
                  sandbox: bool = True, questions: bool = False, readiness: str = "off", require_e2e: bool = False,
                  worktree_profile: str = "", block_tests: bool = False, block_notes: bool = False,
-                 proceed: bool = False, workdir: str = "", skip_user_tests: bool = False, approve_plan: bool = False):
+                 proceed: bool = False, workdir: str = "", skip_user_tests: bool = False, approve_plan: bool = False,
+                 merge_approval: str = "off"):
         self.config = config or {}               # saved with the run, so `approve` can continue it
         self.approve_plan = approve_plan         # the run was started to stop at its plan: nothing builds unapproved
+        self.merge_approval = merge_approval     # wait for the user's yes before a merge: off | high (risk) | always
         self.skip_user_tests = skip_user_tests   # the plan's user tests are not tried (a notice says so)
         self.worktree_profile = worktree_profile  # the worktree setup profile ("" the repo's default)
         self.require_e2e = require_e2e           # a plan needs a user test or a whole-repo check
@@ -235,10 +303,15 @@ class Practorum:
         self._contract: Contract | None = None
         self._replanned: set[str] = set()   # features re-planned, or made by a re-plan, in this run
         self._approved: set[str] | None = None   # with approval on, the commands the user approved
+        self._asks: dict[str, dict] = {}   # features whose merge waits for the user: the (base, commit) shown
         self._branch = ""   # the branch the run merges into: the one checked out when it started
 
     def run(self, brief: str, approve: bool = False) -> Report:
         """Plan and build. With `approve`, stop after the plan and wait for the user's go-ahead."""
+        if self.merge_approval != "off" and _behind_link(self.repo, self.space_root):
+            return Report("failed", str(self.space_root), reason=_line(
+                f"the run folder {self.space_root} is behind a link in the repo, where another program could write your "
+                "yes to a merge: remove the link, or turn off ask before merge"))
         try:
             space = ContextSpace.create(self.space_root, {"engine": self.engine.name, **self.config})
         except OSError as e:   # no folder, so nowhere to leave a record
@@ -260,6 +333,7 @@ class Practorum:
         self._contract = None
         self._replanned = set()
         self._approved = None
+        self._asks = {}
         orch = "orchestrator"   # used only when the session tree itself cannot be written
         reason = feature = waiting = None
         acking = False
@@ -273,11 +347,13 @@ class Practorum:
             orch = tree.add(role="orchestrator", title=title)
             self.budget.start()
             self._space = space
-            self.budget.used_usd = _spent(space)   # what this run folder already cost (planning, earlier builds)
+            self._no_price_said = False
+            self.budget.used_usd, self.budget.estimated = _spent(space)   # what this run folder already cost (planning, earlier builds)
             # and the steps it used: a resume goes on counting (only the time budget starts again)
             self.budget.used_steps = _int((space.meta() or {}).get("used_steps"))
             self.budget.on_steps = lambda n: space.update_meta(used_steps=n)
-            space.on_record = self._count
+            space.on_record = lambda rec: self._count(rec, space, orch)
+            runsecrets.tell(lambda rec: space.append_record(orch, rec), bool(self.sandbox and sandboxing.kind()))
             why = gitutil.blocker(self.repo)
             if why:
                 raise RunFailed(f"{why}, then start again")
@@ -313,7 +389,7 @@ class Practorum:
         reason = _line(reason) if reason is not None else None
         contract = self._contract
         space.on_record = None   # the records below are written whatever the budget says
-        gitutil.discard_run(self.repo, space.root / "worktrees", work_prefix(space))
+        self._discard(space, contract)
         try:
             if contract is not None:
                 for f in contract.features:
@@ -323,6 +399,8 @@ class Practorum:
         except OSError:
             pass   # the terminal record below matters more than the state files
         try:
+            for rec in gateway.opening.used() if gateway.opening else []:
+                space.append_record(orch, rec)
             if waiting is not None:   # a plan waits again (a re-plan brought new commands): the app shows it again
                 (space.root / "run.approved").unlink(missing_ok=True)
             space.append_record(orch, {"event": "plan_ready", **waiting} if waiting is not None else
@@ -338,11 +416,29 @@ class Practorum:
                       failed_feature=feature, reason=reason,
                       budget_remaining=self.budget.remaining())
 
-    def _count(self, rec: dict) -> None:
+    def _discard(self, space, contract: Contract | None) -> None:
+        """Remove the run's work checkouts and branches, but those of a merge that waits for the user: a resume asks again."""
+        try:   # no contract: the run ended before it read its plan
+            features = (contract or Contract.from_json(space.get_document("features.json"))).features
+        except (OSError, ValueError, KeyError, TypeError):
+            features = []
+        keep = {work_names(space, f.id, f.attempts)[1].name for f in features if f.status == "merge_waiting"}
+        wts = space.root / "worktrees"
+        if not keep:
+            return gitutil.discard_run(self.repo, wts, work_prefix(space))
+        for wt in sorted(wts.iterdir()) if wts.is_dir() else []:
+            if wt.name not in keep:
+                gitutil.discard_work(self.repo, wt, work_prefix(space) + wt.name)
+
+    def _count(self, rec: dict, space, orch: str) -> None:
         """Each record of the run: its cost counts at once, and once the cost cap is passed the next record of any
         agent stops it (its sink raises, and the CLI is stopped), not only the next stage."""
         if rec.get("event") == "usage":
-            self.budget.add_cost(rec.get("cost_usd"))
+            self.budget.add_cost(rec.get("cost_usd"), rec.get("cost_estimated") is True)
+            if rec.get("no_price") and self.budget.max_usd and not self._no_price_said:
+                self._no_price_said = True
+                space.append_record(orch, {"event": "warning", "text":
+                                           f"no price for {rec['no_price']}: the dollar limit cannot stop this run"})
         self.budget.check_cost()
 
     def _on_branch(self, feature: str | None = None) -> None:
@@ -426,12 +522,64 @@ class Practorum:
                 raise AwaitingApproval(_commands(contract.features, contract.final_checks), contract.user_tests)
         done_ids = {f.id for f in contract.features if f.status == "validated"}
         skipped = {f.id for f in contract.features if f.status == "skipped"}   # the user's choice stands
+        asks = {r["feature"]: r for r in records if r.get("event") == "merge_waiting"}   # the newest of each
+        again = {f.id: self._work_gone(space, f, asks.get(f.id)) for f in contract.features if f.status == "merge_waiting"}
         for f in contract.features:
-            if f.id not in done_ids | skipped:   # give unfinished features a clean slate
+            if f.id not in done_ids | skipped and again.get(f.id) != "":   # give unfinished features a clean slate
                 f.status, f.attempts = "pending", 0
                 f.checks = [c for c in f.checks if c.kind != "judge"]
         space.append_record(orch, {"event": "resume_start", "done": sorted(done_ids)})
+        for fid, why in again.items():
+            if why:
+                space.append_record(orch, {"event": "warning", "feature": fid, "text":
+                                           f"{fid} waited for your yes to merge and is built again: {why}"})
+            else:
+                self._ask(space, orch, asks[fid])
         self._schedule(space, tree, orch, contract, done_ids | skipped)
+
+    def _ask(self, space, orch, rec: dict) -> None:
+        """Wait for the user's yes to a merge; `rec` is its `merge_waiting` record, with the change the user is shown."""
+        self._asks[rec["feature"]] = {"base": rec["base"], "commit": rec["commit"]}
+        space.append_record(orch, {k: v for k, v in rec.items() if k != "ts"})
+
+    def _work_gone(self, space, f: Feature, rec: dict | None) -> str:
+        """Why the finished work of a feature that waited for the user cannot wait on ("" when it can)."""
+        branch, wt = work_names(space, f.id, f.attempts)
+        if not rec or not (wt / ".git").is_file():
+            return "its finished work is no longer there"
+        try:   # back to what the user was shown: a run that ended after a yes may have moved it up already
+            gitutil._git(wt, *gitutil.NO_HOOKS, "reset", "--hard", rec["commit"])
+            on = gitutil._git(self.repo, "rev-parse", f"refs/heads/{branch}")
+        except gitutil.GitError as e:
+            return _line(e)
+        return "" if on == rec["commit"] else "its work branch is gone"
+
+    def _answered(self, space, orch, remaining) -> list[tuple[Feature, bool, str]]:
+        """The merges the user answered, as `_build_validate` gives its results. The answer file stays until the
+        answer was carried out, so a run that ends in between still has it after a resume."""
+        out = []
+        for fid, ask in self._asks.items():
+            file = space.root / "merge" / f"{fid}.json"
+            got, why = _answer(self.repo, file, ask["commit"])
+            if why:
+                space.append_record(orch, {"event": "warning", "feature": fid,
+                                           "text": f"an answer to the merge of {fid} is ignored: {why}"})
+                (file.parent if file.parent.is_symlink() else file).unlink(missing_ok=True)   # never in a link's folder
+            elif got:
+                note = got.get("note", "").strip()
+                space.append_record(orch, {"event": "merge_answer", "feature": fid, "ok": got["ok"], "note": note})
+                out.append((remaining[fid], got["ok"], "" if got["ok"] else
+                            "the user looked at the change and sent it back" + (f": {note}" if note else "")))
+        return out
+
+    def _await_answer(self, space, remaining) -> None:
+        """Nothing is left to build: wait until the user answers, skips a feature or pauses. Not budget time."""
+        files = [space.root / "run.pause", *(space.root / "merge" / f"{i}.json" for i in self._asks),
+                 *(space.root / "skip" / i for i in remaining)]
+        since = time.monotonic()
+        while not any(f.exists() for f in files):
+            time.sleep(0.2)
+        self.budget.started += time.monotonic() - since
 
     def _schedule(self, space, tree, orch, contract, done_ids) -> None:
         """Build, gate and merge until every feature landed; raises RunFailed otherwise."""
@@ -473,11 +621,16 @@ class Practorum:
             self._skip(space, orch, contract, remaining, done_ids)
             if not remaining:
                 break
+            results = self._answered(space, orch, remaining)   # first what the user answered, then new builds
             ready = [f for f in remaining.values()
-                     if f.status in ("pending", "failed")
+                     if not results
+                     and f.status in ("pending", "failed")
                      and f.attempts < limit(f)
                      and all(d in done_ids for d in f.deps) and started(f)]
-            if not ready:
+            if not ready and not results and self._asks:
+                self._await_answer(space, remaining)
+                continue
+            if not ready and not results:
                 # deadlock: everything left waits on a dependency that will never land
                 stuck = next((i for i in sorted(remaining) if any(d not in done_ids for d in remaining[i].deps)),
                              sorted(remaining)[0])
@@ -486,23 +639,24 @@ class Practorum:
                                 "in the plan or never landed; fix the plan's deps and start again",
                                 stuck)
 
-            # no more than the steps left, charged together: a batch-mate the cap leaves out is not charged, and
-            # when none fits the cap stops the run having charged nothing
-            batch = ready[:max(1, min(self.max_parallel, self.budget.max_steps - self.budget.used_steps))]
-            self._on_branch()
             base = gitutil.head(self.repo)   # all workers in this batch branch off here
-            self.budget.spend(len(batch))    # one step per attempt, charged up front
-            for f in batch:
-                f.status = "building"
-                space.append_record(orch, {"event": "spawn", "feature": f.id,
-                                           "attempt": f.attempts + 1})
+            if ready:
+                # no more than the steps left, charged together: a batch-mate the cap leaves out is not charged, and
+                # when none fits the cap stops the run having charged nothing
+                batch = ready[:max(1, min(self.max_parallel, self.budget.max_steps - self.budget.used_steps))]
+                self._on_branch()
+                self.budget.spend(len(batch))    # one step per attempt, charged up front
+                for f in batch:
+                    f.status = "building"
+                    space.append_record(orch, {"event": "spawn", "feature": f.id,
+                                               "attempt": f.attempts + 1})
 
-            # build + validate the batch in parallel (isolated worktrees)
-            with ThreadPoolExecutor(max_workers=len(batch)) as ex:
-                results = list(ex.map(
-                    lambda f: self._build_validate(f, base, space, tree, orch, repo_lock),
-                    batch))
-            self.budget.check()   # the builds may have used up the time
+                # build + validate the batch in parallel (isolated worktrees)
+                with ThreadPoolExecutor(max_workers=len(batch)) as ex:
+                    results = list(ex.map(
+                        lambda f: self._build_validate(f, base, space, tree, orch, repo_lock),
+                        batch))
+                self.budget.check()   # the builds may have used up the time
 
             # merge passed features one at a time; retry or fail the rest
             failed: RunFailed | None = None   # raised only after the whole batch is handled
@@ -510,6 +664,7 @@ class Practorum:
             for f, ok, reason in results:
                 branch, worktree = work_names(space, f.id, f.attempts)
                 conflict = False
+                answered = f.id in self._asks   # the user said yes (ok) or no to this merge
                 if (space.root / "skip" / f.id).exists():   # skipped while it built: its work is dropped, never merged
                     self._limited.pop(f.id, None)
                     gitutil.discard_work(self.repo, worktree, branch)
@@ -519,15 +674,29 @@ class Practorum:
                     continue
                 if ok:
                     self.budget.check()
-                    conflict, reason = self._land(f, base, branch, worktree, contract)
+                    before = gitutil.head(self.repo)
+                    conflict, reason = self._land(f, base, branch, worktree, contract, orch)
+                    if f.id in self._asks:   # it waits for the user, the first time or again
+                        _persist(space, contract)
+                        continue
+                    if answered:
+                        (space.root / "merge" / f"{f.id}.json").unlink(missing_ok=True)
                     if not reason:
+                        landed = [g for g in contract.features if g.status == "validated"]
                         f.status = "validated"
                         done_ids.add(f.id)
                         remaining.pop(f.id, None)
-                        gitutil.discard_work(self.repo, worktree, branch)
-                        space.append_record(orch, {"event": "merged", "feature": f.id,
-                                                   "commitId": f.commit_id,
-                                                   "head": gitutil.head(self.repo)})   # what the run's diff ends at
+                        try:   # first: a stop while the record is signed ends the run right after it
+                            space.append_record(orch, {"event": "merged", "feature": f.id,
+                                                       "commitId": f.commit_id,
+                                                       "head": gitutil.head(self.repo)})   # what the run's diff ends at
+                        finally:
+                            record_merge(
+                                space, self.repo, f, before=before, branch=branch, landed=landed,
+                                commands_approved=self._approved is not None and set(_commands([f])) <= self._approved,
+                                builder=self.engine, reviewer=self.validator_engine,
+                                approved_by_user=True if answered else None)
+                            gitutil.discard_work(self.repo, worktree, branch)
                         failed = failed or self._milestone_check(space, orch, contract, f.milestone,
                                                                  done_ids, remaining)
                         _persist(space, contract)
@@ -538,8 +707,10 @@ class Practorum:
                     lim_branch, lim_tree = work_names(space, f.id, f.attempts + 1)   # the attempt that was cut off
                     gitutil.discard_work(self.repo, lim_tree, lim_branch)
                     continue
-                # failure path: build error, failed checks, failed gate or conflict → discard, retry/fail
+                # failure path: build error, failed checks, failed gate, conflict or a no → discard, retry/fail
                 f.status = "failed"
+                if self._asks.pop(f.id, None):
+                    (space.root / "merge" / f"{f.id}.json").unlink(missing_ok=True)
                 gitutil.discard_work(self.repo, worktree, branch)
                 if conflict:
                     conflicts[f.id] = conflicts.get(f.id, 0) + 1
@@ -597,7 +768,12 @@ class Practorum:
             why.update(more)
             grew = bool(more)
         for i, because in why.items():
-            remaining.pop(i).status = "skipped"
+            f = remaining.pop(i)
+            if self._asks.pop(i, None):   # it waited for the user: its finished work goes
+                branch, worktree = work_names(space, i, f.attempts)
+                gitutil.discard_work(self.repo, worktree, branch)
+                (space.root / "merge" / f"{i}.json").unlink(missing_ok=True)
+            f.status = "skipped"
             done_ids.add(i)
             space.append_record(orch, {"event": "feature_skipped", "feature": i,
                                        **({"because": because} if because else {})})
@@ -876,6 +1052,19 @@ class Practorum:
                 with services.running(self.repo, res.worktree, evidence, note, self.sandbox) as env:
                     passed = validate_feature(feature, self._at(res.worktree), self.sandbox, env, evidence,
                                               root=res.worktree)
+                # only now, with the services stopped: the old code starts its own. The merge gate does not do this again
+                for c in feature.checks if passed else []:
+                    if c.kind != "tests_pass" or "fails_before" not in c.params:
+                        continue
+                    passed, c.detail = fails_before(
+                        self.repo, base, res.commit_id or base, c, branch=f"{res.branch}-before",
+                        worktree=res.worktree.with_name(f"{res.worktree.name}-before"), lock=repo_lock, record=note,
+                        evidence=evidence, sandbox=self.sandbox, profile=self.worktree_profile, at=self._at)
+                    log = evidence_file(evidence, c, "-before")
+                    note({"event": "fails_before", "check": c.id, "ok": passed, "detail": c.detail, "log": str(log)})
+                    if not passed:
+                        c.status, c.log = "fail", str(log) if log.exists() else c.log
+                        break
                 if not passed:
                     return feature, False, _line("checks failed: " + "; ".join(
                         f"{c.id} ({c.detail})" for c in feature.checks if c.status == "fail"))
@@ -909,29 +1098,57 @@ class Practorum:
             return feature, False, _line(f"{stage} error: {e}")
 
     def _land(self, f: Feature, base: str, branch: str, worktree: Path,
-              contract: Contract) -> tuple[bool, str]:
-        """Gate a validated feature on the merged result, then merge it into the repo.
+              contract: Contract, orch: str) -> tuple[bool, str]:
+        """Gate a validated feature on the merged result, then merge it into the repo, or ask the user first.
 
-        Returns (conflict, reason); the reason is empty when the feature landed.
+        Returns (conflict, reason); the reason is empty when the feature landed, or waits for the user (then it is in
+        `_asks`). One that is in `_asks` already has the user's yes, for the change it was shown.
         """
+        space, shown = self._space, self._asks.pop(f.id, None)
         self._on_branch(f.id)
-        now = gitutil.head(self.repo)
-        if now != base:   # others landed since this build began: test what main will really hold
-            try:
-                gitutil.merge_ff_or_noff(worktree, now, f"Update {f.id} to the current base",
-                                         author=self.author, ff=True)   # a no-op build just moves up
-            except gitutil.GitError as e:
-                return True, _line(e)
-        bad: list[str] = []
-        if now != base or any(g.status == "validated" for g in contract.features):   # some check to run again
-            space = self._space
-            evidence = _evidence(space, f"{f.id}-a{f.attempts}-gate")
-            note = lambda ev: space.append_record(f.worker_session or "gate", {**ev, "feature": f.id})
-            with services.running(self.repo, worktree, evidence, note, self.sandbox) as env:
-                bad = self._gate(f, self._at(worktree), contract, rerun_own=now != base, sandbox=self.sandbox,
-                                 env=env, evidence=evidence, root=worktree)
-        if bad:
-            return False, _line("merge gate: checks failed on the merged result: " + "; ".join(bad))
+        base = shown["base"] if shown else base
+        tested = bool(shown)   # the gate ran before the user was asked
+        while True:
+            now = gitutil.head(self.repo)
+            if now != base:   # others landed since this build began: test what main will really hold
+                try:
+                    gitutil.merge_ff_or_noff(worktree, now, f"Update {f.id} to the current base",
+                                             author=self.author, ff=True)   # a no-op build just moves up
+                except gitutil.GitError as e:
+                    return True, _line(e)
+            bad: list[str] = []
+            if now != base or not tested and any(g.status == "validated" for g in contract.features):   # some check to run again
+                evidence = _evidence(space, f"{f.id}-a{f.attempts}-gate")
+                note = lambda ev: space.append_record(f.worker_session or "gate", {**ev, "feature": f.id})
+                with services.running(self.repo, worktree, evidence, note, self.sandbox) as env:
+                    bad = self._gate(f, self._at(worktree), contract, rerun_own=now != base, sandbox=self.sandbox,
+                                     env=env, evidence=evidence, root=worktree)
+            if bad:
+                return False, _line("merge gate: checks failed on the merged result: " + "; ".join(bad))
+            if self.merge_approval == "off" or gitutil.head(self.repo) == now:
+                break
+            base, tested = now, True   # the branch moved while the gate ran: the user is asked about what will merge
+        if self.merge_approval != "off":
+            branch = gitutil._git(self.repo, "rev-parse", f"refs/heads/{branch}")   # this very commit is judged and merged
+        files = risk.changes(self.repo, now, branch)
+        own = _own_files(files, self.repo, space)   # also with "off": another run of this repo may be waiting
+        if own:
+            return False, _line(f"it changes files in the app's run folder, which no feature may: {', '.join(own)}")
+        if self.merge_approval != "off":
+            same = shown and risk.same_change(self.repo, (shown["base"], shown["commit"]), (now, branch))
+            if files and not same:
+                level, reasons = risk.assess(self.repo, now, branch, f, replanned(space, f))
+                if shown:   # its answer goes before the new question is there, never an answer to that one
+                    (space.root / "merge" / f"{f.id}.json").unlink(missing_ok=True)
+                    space.append_record(orch, {"event": "warning", "feature": f.id, "text":
+                                               f"{self._branch} moved and the code to merge for {f.id} is no longer what you "
+                                               "said yes to: it asks again"})
+                if shown or self.merge_approval != "high" or level == "high":
+                    f.status = "merge_waiting"   # first: a stop right after the record keeps the work
+                    self._ask(space, orch, {"event": "merge_waiting", "feature": f.id, "risk": level, "reasons": reasons,
+                                            "files": len(files), "lines": sum(c.lines for c in files),
+                                            "base": now, "commit": branch})
+                    return False, ""
         try:
             gitutil.merge_ff_or_noff(self.repo, branch,
                                      f"Merge {f.id}: {f.description}", author=self.author)

@@ -4,7 +4,7 @@ export const stub = `
     case "allow_secret_once": return null;
     case "redact_text": return args.text;
     case "list_run_secrets": return cfg.runSecrets || [];
-    case "save_run_secret": return (cfg.runSecrets = [...(cfg.runSecrets || []).filter((x) => x.name !== args.name), { name: args.name, kinds: args.kinds, repos: args.repos }]);
+    case "save_run_secret": return (cfg.runSecrets = [...(cfg.runSecrets || []).filter((x) => x.name !== args.name), { name: args.name, kinds: args.kinds, repos: args.repos, ...(args.hidden ? { hidden: args.hidden } : {}) }]);
     case "permission_defaults": return cfg.permDefaults || (cfg.permDefaults = { default_ask: { on: true, patterns: ["rm -rf", "git push --force", "sudo"] } });
     case "set_permission_default": cfg.permDefaults[args.key].on = args.on; return cfg.permDefaults;
     case "test_permission_rule": return args.command.includes("$(") ? { result: "ask", rule: "", tokens: [], parts: [], why: "cannot be read for sure" }
@@ -309,6 +309,12 @@ export default (h) => [
     const a = __calls.find((x) => x.cmd === "allow_secret_once").args;
     return { ok: says && a.space === "/demo/.practorum/run-a" && a.reason === "not a real key" && a.feature === "f1" && a.hits[0].file === "conf.py" && a.hits[0].rule === "aws-access-key",
              detail: JSON.stringify({ says, a }) };` },
+  { name: "run: a tool that refused the certificate of a hidden secret's host is said once, with what to do", cfg: { runStatus: "done",
+      logTail: [...[1, 2].map(() => ({ event: "hidden_secret", name: "PAY_KEY", host: "api.stripe.com", status: "refused" })),
+                { event: "hidden_secret", name: "PAY_KEY", host: "api.stripe.com", status: "used", times: 3 }] }, body: `
+    ${h.runA}
+    const bar = await __until(() => __q("#hidden-refused")), want = "A tool did not accept Practorum's certificate for api.stripe.com, so it got no key. Turn off “Hide from the agent” for PAY_KEY, or use another tool.";
+    return { ok: bar.textContent === want, detail: bar.textContent };` },
   { name: "redaction: Copy as Markdown copies the chat only after the core took its secrets out", cfg: { chatCwd: "/demo" }, body: `
     const orig = __TAURI__.core.invoke;
     __TAURI__.core.invoke = async (c, args) => c === "redact_text" ? (__calls.push({ cmd: c, args }), args.text.replace("hi", "[redacted]")) : orig(c, args);
@@ -344,6 +350,23 @@ export default (h) => [
     [...document.querySelectorAll("button")].find((b) => b.textContent === "Delete").click(); await __until(() => !__q('.run-secret-row[data-name="QA_TOKEN"]'));
     return { ok: a.name === "QA_TOKEN" && a.value === "s3cr3t-value" && JSON.stringify(a.kinds) === '["qa"]' && JSON.stringify(a.repos) === '["/demo"]' && shown
                && __count("delete_run_secret") === 1 && found.length === 0, detail: JSON.stringify({ a, shown, axe: found }) };` },
+  { name: "run secrets: one is hidden from the agent with its hosts and header, and the switch turns that off again", cfg: { axe: true, projects: [] }, body: `
+    ${h.axeScan}
+    __click('.mtab[data-mode="settings"]'); await __sleep(100); __click('[data-tab="secrets"]'); await __until(() => __q("#run-secrets"));
+    __q("#run-secret-add").click(); await __until(() => __q("#run-secret-name"));
+    __set(__q("#run-secret-name"), "PAY_KEY"); __set(__q("#run-secret-value"), "sk_test_made_up_0123456789abcdef");
+    __q('#run-secret-form [data-kind="build"]').click(); __q('#run-secret-form [data-repo="*"]').click();
+    const off = !__q("#run-secret-hosts"); __q("#run-secret-hide").click(); await __until(() => __q("#run-secret-hosts"));
+    const needs = __q("#run-secret-save").disabled; __set(__q("#run-secret-hosts"), "api.stripe.com, files.stripe.com");
+    await __until(() => !__q("#run-secret-save").disabled); await scan("hidden run secret form");
+    __q("#run-secret-save").click(); await __until(() => __q('.run-secret-row[data-name="PAY_KEY"]'));
+    const row = __q('.run-secret-row[data-name="PAY_KEY"]'), shown = row.textContent.includes("Hidden from the agent") && row.textContent.includes("api.stripe.com");
+    [...row.querySelectorAll("button")].find((b) => b.textContent === "Edit").click(); await __until(() => __q("#run-secret-hosts"));
+    const kept = __q("#run-secret-hosts").value === "api.stripe.com, files.stripe.com" && __q("#run-secret-header").value === "Authorization";
+    __q("#run-secret-hide").click(); await __until(() => !__q("#run-secret-hosts")); __q("#run-secret-save").click(); await __until(() => __count("save_run_secret") === 2);
+    const [a, b] = __calls.filter((x) => x.cmd === "save_run_secret").map((x) => x.args);
+    return { ok: off && needs && shown && kept && JSON.stringify(a.hidden) === '{"hosts":["api.stripe.com","files.stripe.com"],"header":"Authorization"}' && b.hidden === null && b.value === null && found.length === 0,
+             detail: JSON.stringify({ off, needs, shown, kept, a, b, axe: found }) };` },
   { name: "permissions: the built-in ask list shows greyed under the rules, and its switch turns it off", cfg: {}, body: `
     practorum.setRepo("/demo"); __q('.mtab[data-mode="settings"]').click(); await __until(() => __q('[data-tab="permissions"]')); __q('[data-tab="permissions"]').click();
     const box = await __until(() => __q('#perm-defaults [data-default="default_ask"]'));

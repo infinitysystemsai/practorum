@@ -1810,7 +1810,7 @@ mod tests {
         // a check-in after checkin_hours without news
         update(&state, &id, json!({"checkin_hours": 24, "wake_per_day": 12}).as_object().unwrap()).unwrap();
         wake_tick(&state, &chats, t0 + DAY + 3600.0, &mut |_, _| panic!("not 24 hours yet"));
-        wake_tick(&state, &chats, t0 + 2.0 * DAY + 2.0, &mut |_, t| { sent.push((String::new(), t.into())); Ok(()) });
+        wake_tick(&state, &chats, t0 + 2.0 * DAY + 3.0, &mut |_, t| { sent.push((String::new(), t.into())); Ok(()) });
         assert!(sent.len() == 3 && sent[2].1.contains("check-in"), "{sent:?}");
     }
 

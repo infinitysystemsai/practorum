@@ -12,7 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from . import providers  # noqa: F401  first: takes the model sources' keys out of this process's environment
-from . import runsecrets
+from . import risk, runsecrets
 from .budget import Budget
 from .engine import get_engine
 from .engine.cli_agent import ANY_EFFORT
@@ -96,6 +96,7 @@ def _cmd_run(a: argparse.Namespace) -> int:
               "automation": {"name": a.automation, "outside": a.outside_input} if a.automation else None,
               "block_tests": a.readiness_block_tests, "block_notes": not a.allow_notes, "workdir": a.workdir or "",
               "skip_user_tests": a.no_user_tests, "track": a.track, "approve_plan": a.approve_plan,
+              "merge_approval": a.merge_approval,
               **({"cohort": {"id": a.cohort, "side": a.side}} if a.cohort else {})}
     # approve and resume take these from the note, never from space.json, which a chat in the repo can rewrite;
     # the readiness report uses plans only from run folders the app made
@@ -111,7 +112,8 @@ def _cmd_run(a: argparse.Namespace) -> int:
                       max_parallel=a.max_parallel, config=config, sandbox=config["sandbox"],
                       questions=a.questions, readiness=a.readiness, require_e2e=not a.allow_no_e2e,
                       worktree_profile=a.worktree_profile, block_tests=a.readiness_block_tests,
-                      block_notes=not a.allow_notes, workdir=a.workdir or "", skip_user_tests=a.no_user_tests)
+                      block_notes=not a.allow_notes, workdir=a.workdir or "", skip_user_tests=a.no_user_tests,
+                      merge_approval=a.merge_approval)
     report = practorum.run(brief, approve=a.approve_plan)
     print(runsecrets.mask(json.dumps(asdict(report), indent=2)))
     return 0 if report.status in ("done", "awaiting_approval", "awaiting_ack") else 1
@@ -253,7 +255,7 @@ def _stop_groups(kids: list) -> None:
                 pass
 
 
-_NOTED = ("repo", "sandbox", "automation")   # what decides how safely a run goes on: kept in the app's own note too
+_NOTED = ("repo", "sandbox", "automation", "merge_approval")   # what decides how safely a run goes on: kept in the app's own note too
 
 
 def _saved(space: Path) -> tuple[dict, dict | None]:
@@ -309,7 +311,7 @@ def _saved_practorum(space: Path, verb: str, mcp_config: str | None = None, proc
                    require_e2e=cfg.get("allow_no_e2e") is False, worktree_profile=str(cfg.get("worktree_profile") or ""),
                    block_tests=cfg.get("block_tests") is True, block_notes=cfg.get("block_notes") is True,
                    proceed=proceed, workdir=str(cfg.get("workdir") or ""), skip_user_tests=cfg.get("skip_user_tests") is True,
-                   approve_plan=cfg.get("approve_plan") is True)
+                   approve_plan=cfg.get("approve_plan") is True, merge_approval=cfg.get("merge_approval") or "off")
 
 
 def _ships_run_folders(repo: Path) -> bool:
@@ -360,6 +362,44 @@ def _cmd_approve(a: argparse.Namespace) -> int:
     return 0 if report.status in ("done", "awaiting_ack") else 1
 
 
+def _cmd_merge(a: argparse.Namespace) -> int:
+    """Show the merges that wait for the user's yes, or answer one. The run itself merges it, or builds it again."""
+    from .space import write_atomic
+    from .track_mcp import _alive
+    space = Path(a.space)
+    if not is_own_run(space):
+        print(f"cannot answer for {space}: this app did not start that run (a repo can ship its own run folders)", file=sys.stderr)
+        return 2
+    waits = risk.waiting(ContextSpace(space).all_records())
+    if not a.feature:
+        if a.reject or a.note:
+            print("name the feature to answer for with --feature", file=sys.stderr)
+            return 2
+        for fid, r in waits.items():
+            s = lambda n, word: f"{n} {word}{'' if n == 1 else 's'}"
+            print(f"{fid}: {r['risk']} risk, {s(r['files'], 'file')}, {s(r['lines'], 'line')}")
+            for why in r["reasons"]:
+                print(f"  it {why}")
+            print(f"  see it: git diff {r['base'][:12]} {r['commit'][:12]}")
+        if not waits:
+            print("nothing waits for your yes to merge")
+        return 0
+    rec = waits.get(a.feature)
+    if rec is None:
+        print(f"{a.feature} does not wait for your yes to merge", file=sys.stderr)
+        return 2
+    file = space / "merge" / f"{a.feature}.json"
+    with contextlib.suppress(OSError, ValueError, AttributeError):   # one for an older commit, or damaged, is replaced
+        if json.loads(file.read_text()).get("commit") == rec["commit"]:
+            print(f"{a.feature} already has an answer", file=sys.stderr)
+            return 2
+    file.parent.mkdir(exist_ok=True)
+    write_atomic(file, json.dumps({"ok": not a.reject, "note": a.note, "commit": rec["commit"]}))
+    print(f"{'no' if a.reject else 'yes'} to {a.feature} at {rec['commit'][:12]}"
+          + ("" if _alive(space / "run.pid") else "; the run is not working now: resume it to go on"))
+    return 0
+
+
 def _cmd_revise(a: argparse.Namespace) -> int:
     """Plan again with the user's requested changes; the new plan waits for approval."""
     space = Path(a.space)
@@ -381,10 +421,14 @@ def _cmd_resume(a: argparse.Namespace) -> int:
     except ValueError as e:
         print(e, file=sys.stderr)
         return 2
+    try:   # the run goes on asking before a merge, as it was started
+        kept = _saved(Path(a.space))[0]
+    except (OSError, ValueError):
+        kept = own_run(a.space) or {}
     budget = Budget(max_steps=a.budget_steps, max_seconds=a.budget_seconds, max_usd=a.budget_usd)
     practorum = Practorum(a.repo, engine, space_root=a.space, validator_engine=validator, planner_engine=planner,
                       budget=budget, max_attempts=a.max_attempts, max_parallel=a.max_parallel,
-                      sandbox=not a.no_sandbox, readiness=a.readiness)
+                      sandbox=not a.no_sandbox, readiness=a.readiness, merge_approval=kept.get("merge_approval") or "off")
     report = practorum.resume(a.space)
     print(runsecrets.mask(json.dumps(asdict(report), indent=2)))
     return 0 if report.status == "done" else 1
@@ -445,7 +489,8 @@ def _cmd_automation(a: argparse.Namespace) -> int:
                        "branch": a.branch, "filter_path": a.filter_path, "filter_op": a.filter_op,
                        "filter_value": a.filter_value, "per_hour": a.per_hour, "action": a.pr_action, "channels": a.channels, "emoji": a.emoji}
             options = {"model": a.model, "effort": a.effort, "cwd": a.cwd, "description": a.description,
-                       "visualization": a.visualization, "memory": a.memory, "evolve": a.evolve, "track": a.track}
+                       "visualization": a.visualization, "memory": a.memory, "evolve": a.evolve, "track": a.track,
+                       "merge_approval": a.merge_approval}
             ask = None if a.ask is None else a.ask == "on"
             print(au.install_automation(a.kind, a.repo, brief, a.engine, a.name, schedule=schedule,
                                         trigger=trigger, ask=ask, options=options, home=home))
@@ -608,8 +653,43 @@ def _cmd_status(a: argparse.Namespace) -> int:
     state = json.loads(state_p.read_text()) if state_p.exists() else {}
     for f in feats["features"]:
         st = state.get(f["id"], {}).get("status", "?")
-        print(f"{f['id']:20s} {st:10s} {f.get('commit_id') or '-'}")
+        print(f"{f['id']:20s} {st:13s} {f.get('commit_id') or '-'}")
+    for fid, r in risk.waiting(ContextSpace(space).all_records()).items():
+        print(f"{fid} waits for your yes to merge ({r['risk']} risk): prac merge --space {space}")
     return 0
+
+
+def _cmd_verify(a: argparse.Namespace) -> int:
+    from . import evidence, sandbox
+    path = Path(a.path).resolve()
+    folder = path if path.is_dir() else path.parent
+    repo = a.repo or (folder.parent.parent if folder.parent.name == ".practorum" else None)
+    try:
+        key = Path(a.key).read_text() if a.key else None
+    except (OSError, ValueError) as e:
+        print(f"cannot read the key {a.key}: {e}", file=sys.stderr)
+        return 1
+    try:
+        got = evidence.verify(path, repo=repo, key=key)
+    except FileNotFoundError:
+        got = {"merges": 0, "problems": []}
+    except OSError as e:
+        print(f"cannot read the merge record: {e}", file=sys.stderr)
+        return 1
+    merges, problems = got["merges"], got["problems"]
+    if not merges and not problems:
+        print(f"no merge record in {path}", file=sys.stderr)
+        return 2
+    print(f"{merges} merge{'' if merges == 1 else 's'}, "
+          f"{len(problems) or 'no'} problem{'' if len(problems) == 1 else 's'}" + (f" ({got['run']})" if got["run"] else ""))
+    for line in problems:
+        print(line)
+    for line in got["notes"] + ([] if repo else ["not compared with a repo: name it with --repo"]):
+        print(f"note: {line}")
+    if got["key"]:
+        own = got["key"] == evidence.fingerprint(evidence.own_key())
+        print(f"key: {got['key']}" + (f" ({sandbox.merge_key_dir() / 'key.pub'})" if own else ""))
+    return 1 if problems else 0
 
 
 def _sandbox_flag(p: argparse.ArgumentParser) -> None:
@@ -626,7 +706,7 @@ def _readiness_flag(p: argparse.ArgumentParser) -> None:
 
 def _limit_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--budget-usd", type=float, default=0.0,
-                   help="stop when the run's agent calls cost more than this many USD (0: no cap; Codex reports no cost)")
+                   help="stop when the run's agent calls cost more than this many USD (0: no cap; Codex costs are estimated at API prices)")
     p.add_argument("--idle-minutes", type=float, default=10.0,
                    help="stop a build that streams no output for this many minutes; it counts as a failed attempt (0: never)")
 
@@ -654,6 +734,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--mcp-config", default="", help="MCP connectors JSON file (passed to the agent CLI)")
     r.add_argument("--approve-plan", action="store_true",
                    help="stop after planning; build only after `approve --space <run dir>`")
+    r.add_argument("--merge-approval", default="off", choices=["off", "high", "always"],
+                   help="wait for your yes (`merge`) before a feature is merged: always, or only when its change is risky")
     r.add_argument("--max-attempts", type=int, default=3)
     r.add_argument("--max-parallel", type=int, default=4)
     r.add_argument("--budget-steps", type=int, default=50)
@@ -708,6 +790,13 @@ def main(argv: list[str] | None = None) -> int:
                     help="a new step cap for the run, saved in it (the steps it used so far still count)")
     ap.add_argument("--mcp-config", default=None, help="MCP connectors JSON file (default: the one the run started with)")
     ap.set_defaults(fn=_cmd_approve)
+
+    mg = sub.add_parser("merge", help="show the merges that wait for your yes, or answer one")
+    mg.add_argument("--space", required=True, help="the run dir")
+    mg.add_argument("--feature", default="", help="the feature to merge (without it: show what waits and why)")
+    mg.add_argument("--reject", action="store_true", help="do not merge it: it is built again")
+    mg.add_argument("--note", default="", help="what to change, for the next build")
+    mg.set_defaults(fn=_cmd_merge)
 
     rv = sub.add_parser("revise", help="plan again for a waiting plan, with the changes you ask for")
     rv.add_argument("--space", required=True, help="the run dir that waits for approval")
@@ -792,6 +881,8 @@ def main(argv: list[str] | None = None) -> int:
     at.add_argument("--every-minutes", default=None, help="cron: run every N minutes instead (at least 5); github: poll interval")
     at.add_argument("--ask", choices=["on", "off"], default=None,
                     help="stop at the plan and wait for approval (default: on for a new automation, kept on edit)")
+    at.add_argument("--merge-approval", choices=["off", "high", "always"], default=None,
+                    help="its runs wait for your yes before a merge: always, or only for a risky change (default: off, kept on edit)")
     at.add_argument("--after", default=None, help="after: the automation to follow")
     at.add_argument("--on", choices=list(_AU_ON), default="any", help="after: which finished runs to follow")
     at.add_argument("--body", choices=["on", "off"], default="off", help="webhook: append the request body to the brief")
@@ -850,6 +941,12 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("status", help="show a run's features and validation state")
     s.add_argument("--space", required=True)
     s.set_defaults(fn=_cmd_status)
+
+    vf = sub.add_parser("verify", help="check a run's signed merge record (exit 0: no problems, 1: problems, 2: no record)")
+    vf.add_argument("path", help="the run folder, <repo>/.practorum/run-…, or a merges.jsonl somebody sent")
+    vf.add_argument("--repo", default=None, help="compare with this repo's history (found from a run folder inside it)")
+    vf.add_argument("--key", default=None, help="the public key file (key.pub) the lines must be signed with")
+    vf.set_defaults(fn=_cmd_verify)
 
     a = p.parse_args(argv)
     kind, repo = _secret_scope(a)

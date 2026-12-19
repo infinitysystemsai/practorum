@@ -83,6 +83,22 @@ first chat, a week and a month in a row, a million tokens). Usage records carry 
 run's are split by role: planning (plan model), building (model), and a feature's records after its handoff, which are
 the reviewer's. Each run is read again only when its session files grow, each chat when its messages do.
 
+**Results** shows four numbers for the runs that ended in the last 30 days, each beside the same number for the 30 days
+before. A run counts once and whole, resumed or not, in the period its last record is in; a run still going or waiting for
+you does not count. Nothing to count shows a dash. The question mark on each number says how it is counted.
+
+- **Cost per merged change**: the cost of the ended runs, failed ones too, divided by the changes they merged. Runs without
+  any cost are left out with their changes (the tooltip says how many), and a cost with estimated parts says "estimated".
+  (**Cost per merged feature** is another number: all time, without the runs that merged nothing.)
+- **Passed first time**: merged changes that needed no redo, of all merged changes.
+- **Needed a redo**: changes with another attempt after a failed one, a new plan or a merge conflict, of all changes that
+  builders started. A build that a usage limit cut off is not a redo. What a new plan makes of a change is that change's
+  redo, not new work; it did not pass first time either.
+- **Finished without you**: runs that finished with no question to you, no **Build anyway** and no secret let through, of
+  all ended runs. Approving the plan or resuming a run does not count as help.
+
+A deleted run stays in these numbers, unless it was deleted before the app counted them.
+
 ## Wiki
 
 The **Wiki** page (book icon) writes docs for the current project with one read-only agent call (Read only,

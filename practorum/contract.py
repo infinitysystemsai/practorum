@@ -13,6 +13,21 @@ from pathlib import Path
 from . import runsecrets
 
 
+TEST_FILES_MAX = 20
+
+
+def test_files_error(files) -> str:
+    """Why `files` cannot be a check's `fails_before` (the test files that must fail on the old code); "" when it can."""
+    if not isinstance(files, list) or not 1 <= len(files) <= TEST_FILES_MAX or not all(isinstance(f, str) for f in files):
+        return f"it must be a list of 1 to {TEST_FILES_MAX} file paths"
+    for f in files:
+        parts = Path(f).parts
+        # .git in any case (a Mac's disk does not tell them apart): it says which checkout git works on
+        if not parts or Path(f).is_absolute() or ".." in parts or ".git" in [x.lower() for x in parts]:
+            return f"{f!r} is not a file inside the checkout"
+    return ""
+
+
 @dataclass
 class Check:
     """One assertion the validator must confirm. `kind` selects how to check."""
@@ -33,7 +48,7 @@ class Feature:
     spec: dict = field(default_factory=dict)   # what the worker must do
     checks: list[Check] = field(default_factory=list)
     deps: list[str] = field(default_factory=list)  # feature ids that must land first
-    status: str = "pending"   # pending | building | built | validated | failed | skipped
+    status: str = "pending"   # pending | building | built | merge_waiting | validated | failed | skipped
     worker_session: str | None = None
     commit_id: str | None = None
     attempts: int = 0

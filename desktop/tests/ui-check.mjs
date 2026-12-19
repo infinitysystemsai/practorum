@@ -471,6 +471,8 @@ const STATS = { runs: 7, done: 5, failed: 2, chats: 3, turns: 9, activeMs: 37230
   models: [{ engine: "claude-code", model: "", tokens: 1000000, costUsd: 7.5 }, { engine: "codex", model: "gpt-x", tokens: 200000, costUsd: null }],
   longest: { name: "run-a", project: "demo", space: "/demo/.practorum/run-a", ms: 600000 },
   projects: [{ name: "demo", runs: 7, activeMs: 3000000, tokens: 1200000, costUsd: 7.5 }],
+  results: { now: { perMerged: { count: 6, costUsd: 1.25 }, estimated: true, unpriced: 2, merged: 8, firstTime: 6, started: 9, redone: 3, ended: 7, alone: 5 },
+    before: { perMerged: { count: 3, costUsd: 2.1 }, estimated: false, unpriced: 0, merged: 4, firstTime: 2, started: 4, redone: 2, ended: 5, alone: 2 } },
   days: Array.from({ length: 30 }, (_, i) => ({ day: "2026-11-" + String(i + 1).padStart(2, "0"), runs: i === 29 ? 3 : i % 7 === 0 ? 1 : 0, turns: i === 28 ? 2 : 0 })) };
 const BLOCKED = { open: true, draft: false, mergeable: "CONFLICTING", state: "DIRTY", review: "CHANGES_REQUESTED", conflicts: true, ready: false,
   failing: [{ name: "test", link: "https://ci.test/1", required: true }], pending: ["lint"], required: ["test"],

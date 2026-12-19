@@ -45,6 +45,7 @@ from pathlib import Path
 
 if not __package__:   # run by path with -I (as the engine starts it): the Practorum package is beside this file's folder
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from practorum.risk import waiting  # noqa: E402
 from practorum.wsl import to_wsl  # noqa: E402
 
 TASK_STATES = ("todo", "in_progress", "waiting", "done", "canceled")
@@ -197,7 +198,8 @@ _TERMINAL = {"run_done", "run_failed", "plan_ready", "run_paused", "run_resumed"
 
 
 def run_state(space: str | Path) -> str:
-    """A run's status as the app shows it: done, failed, awaiting (its plan waits), stopped, paused or running."""
+    """A run's status as the app shows it: done, failed, awaiting (its plan waits), stopped, paused,
+    merge_waiting (a merge waits for the user's yes; other features may still build) or running."""
     sp = Path(to_wsl(str(space)))   # a Windows app keeps its own path of it
     alive = _alive(sp / "run.pid")
     recs = [r for f in sorted((sp / "sessions").glob("*/records.jsonl")) for r in _lines(f)]
@@ -220,7 +222,9 @@ def run_state(space: str | Path) -> str:
         return "stopped"
     if alive and (term == "run_paused" or (sp / "run.pause").exists()):
         return "paused"
-    return "running" if alive else "failed"
+    if not alive:
+        return "failed"
+    return "merge_waiting" if waiting(recs) else "running"
 
 
 def chat_state(chat_dir: str | Path) -> str:
@@ -233,7 +237,7 @@ def chat_state(chat_dir: str | Path) -> str:
     return "idle" if msgs else "starting"
 
 
-ACTIVE = {"running", "paused", "awaiting", "starting"}
+ACTIVE = {"running", "paused", "awaiting", "merge_waiting", "starting"}
 
 
 class Track:

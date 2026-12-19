@@ -71,8 +71,7 @@ class ProfileTest(unittest.TestCase):
         with mock.patch.object(sandbox, "kind", return_value="bwrap"), mock.patch.object(sandbox, "_hidden", return_value=["/h/.ssh"]), \
                 mock.patch("os.path.isdir", return_value=True):
             argv = sandbox.wrap(["make"], ["/w/tree"])
-        i = argv.index("--tmpfs")
-        self.assertEqual(argv[i + 1], "/h/.ssh")
+        self.assertEqual(argv[argv.index("/h/.ssh") - 1], "--tmpfs")
         self.assertIn("--unshare-pid", argv, "/proc/<pid>/root of a process outside would show the hidden folder")
         self.assertEqual(argv[argv.index("--proc") + 1], "/proc")
         # the QA recordings: hidden from every command, a pass's own folder in them bound back
@@ -156,6 +155,28 @@ class RealSandboxTest(unittest.TestCase):
             state.mkdir()
             (state / "permissions.json").write_text('{"deny_secret_reads": false}')
             self.assertEqual(self.sh(f"cat '{home}/.ssh/id_ed25519'").stdout, "key\n", "the switch turns it off")
+
+    def test_a_sandboxed_command_cannot_read_the_merge_key(self):
+        with mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(self.outside / "state")}):
+            d = sandbox.merge_key_dir()
+            d.mkdir(parents=True)
+            (d / "key").write_text("private")
+            for signin in (False, True):   # nor the agent CLI
+                r = subprocess.run(sandbox.wrap(["/bin/cat", str(d / "key")], [self.tree], signin=signin), capture_output=True, text=True)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertNotIn("private", r.stdout)
+
+    def test_a_sandboxed_command_cannot_replace_the_merge_key(self):
+        state = Path(tempfile.mkdtemp())   # a state folder in a temp folder, which a sandbox may write
+        self.addCleanup(shutil.rmtree, state, True)
+        with mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(state)}):
+            d = sandbox.merge_key_dir()
+            d.mkdir(parents=True)
+            self.sh(f"echo mine > '{d}/key'")
+            self.assertFalse((d / "key").exists())
+            (d / "key").write_text("private")
+            moved = self.sh(f"mv '{state}' '{state}-x'; cat '{state}-x/merge-key/key' '{d}/key'")
+            self.assertNotIn("private", moved.stdout, "nor move a folder above it, out from under the rule")
 
     def test_apps_cannot_be_started_through_launchservices(self):
         r = self.sh("/usr/bin/open -g -j -a TextEdit")   # refused before it starts anything
@@ -409,7 +430,7 @@ class TokenModeTest(unittest.TestCase):
     def build(self, token: str | None, backend=CLAUDE_CODE, model=None) -> tuple[list, dict]:
         """A sandboxed build's (argv, environment) as _stream starts it."""
         eng, seen = CliAgentEngine(backend, model=model, sandbox=True), {}
-        eng._stream = lambda argv, cwd, stdin, sink, **kw: (seen.update(argv=argv, env=eng._env(kw.get("provider"))) or ("ok", ""))
+        eng._stream = lambda argv, cwd, stdin, sink, **kw: (seen.update(argv=argv, env=eng._env()) or ("ok", ""))
         with mock.patch.object(providers, "CLAUDE_TOKEN", token), mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             eng.execute(Feature(id="f", description="d"), str(self.root / "tree"))
         return seen["argv"], seen["env"] or {}
@@ -447,15 +468,38 @@ class TokenModeTest(unittest.TestCase):
                 start("")
             self.assertIn("sign in to Claude Code with `claude`", str(e.exception))
         with mock.patch.object(providers, "CLAUDE_TOKEN", ""):
-            self.assertFalse(cli_agent._signin(), "still token mode: the sandbox hides the Keychain")
+            self.assertFalse(CliAgentEngine(CLAUDE_CODE)._signin(), "still token mode: the sandbox hides the Keychain")
 
     def test_codex_and_a_model_source_never_get_the_token(self):
         _, env = self.build(self.TOKEN, backend=CODEX)
         self.assertNotIn(cli_agent.TOKEN_VAR, env)
         with mock.patch.dict(providers.PROVIDERS, {"gw": {"kind": "anthropic", "base_url": "https://gw.example", "key": "k"}}, clear=True):
             argv, env = self.build(self.TOKEN, model="@gw/m")
+            closed, _ = self.build(None, model="@gw/m")
         self.assertNotIn(cli_agent.TOKEN_VAR, env, "a source's own endpoint never gets the user's sign-in")
-        self.assertIn('(deny process-exec (literal "/usr/bin/security"))', argv[2])
+        for prof in (argv[2], closed[2]):   # it needs no sign-in: the Keychain, where the app's own keys are, stays closed
+            self.assertIn('(deny process-exec (literal "/usr/bin/security"))', prof)
+            self.assertIn(f'(deny file-read* (subpath "{self.kc}"))', prof)
+
+    def test_on_linux_a_model_source_closes_the_keyring_and_the_sign_in_and_keeps_the_clis_settings(self):
+        claude = self.home / ".claude"
+        claude.mkdir(exist_ok=True)
+        for f in ("settings.json", ".credentials.json"):
+            (claude / f).write_text("{}")
+        for d in ("private", "skills"):
+            (claude / d).mkdir()
+        (claude / "keys").symlink_to(claude / "private")
+        hidden = {"network": "open", "hosts": [], "writable": [], "hidden": [str(claude / "private")]}
+        with mock.patch.object(sandbox, "kind", return_value="bwrap"), mock.patch.object(sandbox, "settings", return_value=hidden):
+            argv = sandbox.wrap(["claude"], [self.root / "tree"], source=True)
+            check = sandbox.wrap(["x"], [self.root / "tree"])
+        self.assertIn("DBUS_SESSION_BUS_ADDRESS", argv)
+        for a in (argv, check):
+            self.assertEqual(a[a.index(str(claude)) - 1], "--tmpfs")
+            self.assertNotIn(str(claude / ".credentials.json"), a)
+        self.assertEqual((argv.count(str(claude / "settings.json")), str(claude / "settings.json") in check), (2, False))
+        self.assertEqual(argv[argv.index(str(claude / "keys")) - 2:][:2], ["--symlink", str(claude / "private")], "a link stays one")
+        self.assertEqual([argv[i - 1] for i, a in enumerate(argv) if a == str(claude / "private")][-1], "--tmpfs", "hidden after its folder came back")
 
     @unittest.skipUnless(sandbox.kind() == "sandbox-exec", "needs macOS sandbox-exec")
     def test_a_real_command_under_the_token_mode_profile_cannot_run_security_nor_remove_the_keychain(self):
@@ -496,7 +540,7 @@ class UserPathsTest(unittest.TestCase):
         with mock.patch.object(sandbox, "kind", return_value="bwrap"):
             argv = sandbox.wrap(["true"], ["/w/tree"])
         self.assertIn(str(self.home / "work/cache"), argv[argv.index("--bind-try", 8):])
-        self.assertEqual(argv[argv.index("--tmpfs") + 1], str(self.home / "private"))
+        self.assertEqual(argv[argv.index(str(self.home / "private")) - 1], "--tmpfs")
 
     def test_folders_that_would_weaken_the_sandbox_are_refused(self):
         for d in (".gradle", "bin", "Applications", "Library/Preferences"):
@@ -771,6 +815,16 @@ class UserPathsTest(unittest.TestCase):
 
 
 class LinuxBwrapTest(unittest.TestCase):
+    def test_the_merge_key_is_hidden_also_before_there_is_one(self):
+        state = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, state, True)
+        with mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(state)}), mock.patch.object(sandbox, "kind", return_value="bwrap"):
+            for signin in (False, True):
+                argv = sandbox.wrap(["make"], ["/w"], signin=signin)
+                d = os.path.realpath(sandbox.merge_key_dir())
+                self.assertEqual(argv[argv.index(d) - 1], "--tmpfs")
+            self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o700)
+
     def test_the_debs_own_bwrap_is_used_when_installed(self):
         with mock.patch.object(sandbox.os, "access", return_value=True):
             self.assertEqual(sandbox.bwrap(), "/usr/lib/practorum/bwrap")

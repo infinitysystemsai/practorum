@@ -6,8 +6,13 @@ Automations run without the app, so they resolve the file here. The rules are th
 with service "practorum.connectors" and account "<server>/<KEY>"; disabled servers are left out;
 `"oauth": true` adds `Authorization: Bearer <access token>` from the sign-in items (keychain.rs),
 renewing the token first when it expires within 2 minutes (connectors/oauth.rs).
+
+That file is for one engine and goes into a folder that no sandboxed command may read. The engine makes the agent CLI's file
+from it, without the keys of the remote servers, and deletes it (`hide_keys`): the agent CLI gets an address on this computer and placeholders (practorum/gateway.py). A local server's
+keys stay: the CLI starts that program with them in its environment.
 """
 from __future__ import annotations
+import atexit
 import contextlib
 import fcntl
 import json
@@ -17,6 +22,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -24,8 +30,12 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
+from . import gateway
+
 SERVICE = "practorum.connectors"
+HIDDEN_SERVICE = "practorum.hidden-secrets"   # its own, so that an app from before it finds no value to give away
 EARLY = 120   # renew a token that expires within this many seconds
+LOOK = 60.0   # how often an engine looks whether a sign-in it uses needs that
 RENEWAL_LOCK = "oauth.lock"   # beside connectors.json, as the app's (connectors/oauth.rs)
 
 
@@ -36,13 +46,14 @@ def _secret_tool(args: list[str], stdin: str = "") -> subprocess.CompletedProces
         return None
 
 
-def keychain_get(account: str, service: str = SERVICE) -> str | None:
-    """A Keychain secret, or None. `-g` prints `"text"`, or `0x<HEX>  "..."` for other bytes."""
+def keychain_get(account: str, service: str = SERVICE, file: str = "") -> str | None:
+    """A Keychain secret, or None. `-g` prints `"text"`, or `0x<HEX>  "..."` for other bytes. `file`: a keychain file of
+    our own in place of the user's keychains (macOS)."""
     if sys.platform.startswith("linux"):
         r = _secret_tool(["lookup", "service", service, "account", account])
         return r.stdout if r is not None and r.returncode == 0 else None
     try:
-        r = subprocess.run(["security", "find-generic-password", "-s", service, "-a", account, "-g"],
+        r = subprocess.run(["security", "find-generic-password", "-s", service, "-a", account, "-g", *([file] if file else [])],
                            capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -55,10 +66,36 @@ def keychain_get(account: str, service: str = SERVICE) -> str | None:
     return None
 
 
+def _quoted(v: str) -> str:   # for a line of `security -i`
+    return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def hidden_dir() -> Path:
+    """What no sandboxed command may read, of this run or another: the keychain file of the hidden run secrets (macOS), and a
+    connectors file between the app and the engine it is for."""
+    return _state() / "hidden"
+
+
+def hidden_get(name: str, password: Callable[[str, str], str | None] = keychain_get) -> str | None:
+    """The value of a run secret that is hidden from the agent, or None (desktop/src-tauri/src/keychain.rs saves it). On
+    macOS it is in a keychain file of its own, whose random password is in the login keychain: an agent that uses its own
+    sign-in may read the password, but not the file."""
+    if sys.platform != "darwin":
+        return keychain_get(name, HIDDEN_SERVICE)
+    file = os.path.join(os.path.realpath(hidden_dir()), "keys.keychain-db")
+    pw = password(file, HIDDEN_SERVICE) if os.path.isfile(file) else None
+    if not pw or len(pw) + len(file) > 2000 or re.search(r"[\r\n]", pw + file):
+        return None
+    try:   # a read of a keychain that is still locked would open a password window, so only after this one went well
+        r = subprocess.run(["security", "-i"], input=f"unlock-keychain -p {_quoted(pw)} {_quoted(file)}\n",
+                           capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return keychain_get(name, HIDDEN_SERVICE, file) if r.returncode == 0 and not r.stderr.strip() else None
+
+
 def keychain_put(account: str, secret: str | None) -> None:
     """Save a Keychain secret (None deletes it). Like the app, the secret goes to `security -i` on stdin."""
-    def q(v: str) -> str:
-        return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
     if sys.platform.startswith("linux"):   # the secret goes on stdin here too, never on the command line
         _secret_tool(["clear", "service", SERVICE, "account", account] if secret is None else
                      ["store", f"--label={SERVICE}", "service", SERVICE, "account", account], secret or "")
@@ -66,7 +103,7 @@ def keychain_put(account: str, secret: str | None) -> None:
     if secret is None:
         args, line = ["security", "delete-generic-password", "-s", SERVICE, "-a", account], None
     else:
-        line = f"add-generic-password -U -s {q(SERVICE)} -a {q(account)} -w {q(secret)}\n"
+        line = f"add-generic-password -U -s {_quoted(SERVICE)} -a {_quoted(account)} -w {_quoted(secret)}\n"
         if "\n" in secret or "\r" in secret or len(line.encode()) > 4096:   # one command per line, at most 4096 bytes
             return
         args = ["security", "-i"]
@@ -154,7 +191,7 @@ _TOOL = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 
 
 def _tool_list(key: str, path: Path | None) -> dict[str, list[str]]:
-    p = Path(path) if path else Path(os.environ.get("PRACTORUM_STATE") or Path.home() / ".practorum") / "connectors.json"
+    p = Path(path) if path else _state() / "connectors.json"
     try:
         servers = json.loads(p.read_text()).get("mcpServers") or {}
     except (OSError, ValueError, AttributeError):
@@ -240,8 +277,8 @@ def private_dir(d: Path) -> Path:
 
 
 def private_file(cfg: dict, d: Path) -> Path:
-    """`cfg`, which may hold secrets, in a new 0600 file of the private folder `d`. The caller deletes it; the app removes one
-    that was left after 3 days (connectors.rs write_temp)."""
+    """`cfg`, which may hold secrets, in a new 0600 file of the private folder `d`. The caller deletes it; one that
+    was left goes after 3 days (connectors.rs write_temp, hide_keys)."""
     fd, name = tempfile.mkstemp(prefix="mcp-", suffix=".json", dir=private_dir(d))   # 0600
     with os.fdopen(fd, "w") as f:
         json.dump(cfg, f)
@@ -250,8 +287,7 @@ def private_file(cfg: dict, d: Path) -> Path:
 
 def resolved_file(path: Path, get: Callable[[str], str | None] = keychain_get) -> Path | None:
     """Write the resolved config to a new 0600 file (the caller deletes it), or None if nothing is enabled. It goes in
-    `mcp` beside the connectors file, in the app's state, as the app's own does (connectors.rs): never the temp folder,
-    which a sandboxed build may write, while the judge reads it outside the sandbox."""
+    `hidden` beside the connectors file, as the app's own does (connectors.rs)."""
     try:
         cfg = json.loads(Path(path).read_text())
     except (OSError, ValueError):
@@ -260,7 +296,80 @@ def resolved_file(path: Path, get: Callable[[str], str | None] = keychain_get) -
     if not resolved["mcpServers"]:
         return None
     try:
-        return private_file(resolved, Path(path).parent / "mcp")
+        return private_file(resolved, Path(path).parent / "hidden")
     except OSError as e:
         print(f"connectors not passed on: {e}", file=sys.stderr)
         return None
+
+
+def _state() -> Path:
+    return Path(os.environ.get("PRACTORUM_STATE") or Path.home() / ".practorum")
+
+
+def _is_setting(name: str, header: str, value: str) -> bool:
+    """Whether the app keeps this header value as plain text (a mode, a region), not as a key in the Keychain."""
+    try:
+        return json.loads((_state() / "connectors.json").read_text())["mcpServers"][name]["headers"][header] == value
+    except (OSError, ValueError, KeyError, TypeError):
+        return False   # nothing says so: it is a key
+
+
+def _signed_in(name: str, url: str, given: str) -> str:
+    """The access token of the server the user signed in to, renewed when needed; `given` when this is not it any more."""
+    try:
+        s = json.loads((_state() / "connectors.json").read_text())["mcpServers"][name]
+        same = s.get("oauth") is True and s.get("url") == url and _for_url(keychain_get(f"{name}/oauth"), url)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        same = False
+    return (access_token(name, lock=_state() / RENEWAL_LOCK) if same else None) or given
+
+
+_made: dict[str, str] = {}   # a file this process was given -> the one it made from it
+_taking = threading.Lock()
+
+
+def hide_keys(path) -> str:
+    """The connectors file for the agent CLI in place of the resolved one at `path`, which is deleted: in it each remote server
+    has a local address and placeholders for its header values. Only for the app's own files, which are for one engine; a
+    file the user names stays as it is. Once per file: this process's engines share it. The new one is in `<state>/mcp`: not
+    the temp folder, which a sandboxed build may write, while the judge reads it outside the sandbox."""
+    p, ours = os.path.realpath(path), _state() / "mcp"
+    if os.path.dirname(p) not in (os.path.realpath(hidden_dir()), os.path.realpath(ours)):
+        return str(path)
+    with _taking:
+        if p in _made:
+            return _made[p]
+        try:
+            cfg = json.loads(Path(p).read_text())
+            servers = [(n, s) for n, s in cfg["mcpServers"].items() if isinstance(s, dict) and s.get("url") and s.get("headers")]
+        except (OSError, ValueError, KeyError, AttributeError):
+            return str(path)   # no file, no connectors
+        for name, s in servers:
+            url, keys = str(s["url"]), {}
+            for h, v in s["headers"].items():
+                start, _, word = v.rpartition(" ")   # "Bearer <token>"
+                auth = h.lower() == "authorization" and start.lower() in ("bearer", "basic", "token") and bool(word)
+                if h.lower() != "authorization" and not gateway.shaped(v) and _is_setting(name, h, v):
+                    continue
+                renew = (lambda n=name, u=url, w=word: _signed_in(n, u, w)) if auth and start == "Bearer" else None
+                keys[h] = gateway.Key(word if auth else v, renew, LOOK)
+                s["headers"][h] = f"{start} {keys[h].placeholder}" if auth else keys[h].placeholder
+            if keys:
+                s["url"] = gateway.local(url, keys)
+        for old in private_dir(ours).glob("cli-*.json"):   # of an engine that was killed
+            with contextlib.suppress(OSError, ValueError):
+                try:
+                    os.kill(int(old.name.split("-")[1]), 0)
+                except ProcessLookupError:
+                    old.unlink()
+        for old in ours.glob("mcp-*.json"):   # of an app from before these went into `hidden`
+            with contextlib.suppress(OSError):
+                if time.time() - old.stat().st_mtime > 3 * 86400:
+                    old.unlink()
+        fd, new = tempfile.mkstemp(prefix=f"cli-{os.getpid()}-", suffix=".json", dir=ours)   # 0600
+        atexit.register(Path(new).unlink, missing_ok=True)
+        with os.fdopen(fd, "w") as f:
+            json.dump(cfg, f)
+        Path(p).unlink()
+        _made[p] = new
+        return new

@@ -27,7 +27,7 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import gitutil, permissions, qa_drive, runsecrets, sandbox
+from . import gateway, gitutil, permissions, qa_drive, runsecrets, sandbox
 from .engine import get_engine
 from .engine.cli_agent import extract_json
 from .review import DIFF_MAX, _files
@@ -323,6 +323,9 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(engine, "permissions"):   # the tester runs commands: the project's rules, as for a build
             engine.permissions = permissions.rules(_main_repo(a.cwd))
         out = check(engine, str(pr.get("title") or ""), str(pr.get("body") or ""), str(pr.get("diff") or ""), a.cwd)
+        notes = runsecrets.LEFT_OUT + [f"A tool did not accept Practorum's certificate for {r['host']}, so it did not get {r['name']}."
+                                       for r in (gateway.opening.refused if gateway.opening else [])]
+        out["summary"] = " ".join([str(out.get("summary") or ""), *notes])
     except Exception as e:   # one clear line for the app, not a traceback
         print(runsecrets.mask(" ".join(str(e).split())[:400]) or type(e).__name__, file=sys.stderr)
         return 1

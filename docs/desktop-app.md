@@ -10,7 +10,7 @@ Install on any Mac (Apple Silicon):
 Install on Windows 10 or 11 (beta). The engine, git and the agents run inside WSL 2:
 
 1. In PowerShell as administrator run `wsl --install`, restart, and create the Linux user it asks for.
-2. In WSL (the Ubuntu app) run `sudo apt install -y git python3 bubblewrap lsof`, and install the agent CLI you use there
+2. In WSL (the Ubuntu app) run `sudo apt install -y git python3 bubblewrap lsof openssl`, and install the agent CLI you use there
    (`claude` or `codex`) and `gh`. The ones installed on Windows itself are not used. The app needs Python 3.11 or newer:
    Ubuntu 24.04 has it.
 3. Run the `.exe` from a release. Keep projects in the Linux file system (`\\wsl.localhost\Ubuntu\home\you\code`):
@@ -93,8 +93,8 @@ Python (engines and their helpers) is stopped and waited for, so none reads a ha
   for its next turn (unless loops keep running when the app is closed), asks first. Runs and chat turns
   go on after the app quits: each engine is a process in its own process group, and the app never signals it on
   exit. The terminal panels close with the app; an agent's question waits for an answer until it times out. The
-  connectors file an engine got (`$TMPDIR/practorum-mcp/…`, with its secrets) is deleted by the app when the engine
-  exits, so an engine that outlives the app leaves it behind.
+  connectors file an engine got (`~/.practorum/hidden/mcp-…`, with its secrets) is deleted by the
+  engine when it has read it; the one it makes for the agent CLI (`~/.practorum/mcp/cli-…`) goes when the engine ends.
 - **Errors**: a screen that fails to render shows an error page (the error, Reload, Copy details) instead of a
   blank window.
 - **Chat**: a Changes panel to review uncommitted work, the last commit, the whole branch (since it left

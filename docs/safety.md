@@ -22,6 +22,8 @@ What protects you is the **approval step** and, after it, a **sandbox** for file
   automation has **Ask before building** on: its run stops at the plan, you get a
   notification, and the plan waits in the Inbox. Automations saved before the switch, and
   ones you turn it off for, build at once. Use those on repos and briefs you trust.
+- **A merge can wait for you too.** With `--merge-approval high` or `always` a run asks before it merges a feature
+  (off by default). See [Ask before merge](#ask-before-merge).
 - **Chat levels are enforced by the agent CLI.** Each engine has its own levels, from read-only to Full
   access, and the menu says what each one allows. They map to the CLI's own permission and sandbox
   options. Codex gets Full access (no sandbox) only after you confirm a warning.
@@ -42,7 +44,8 @@ Checks, setup commands and services (everything but the agent CLI) may not write
 `~/Library/Keychains` or run `/usr/bin/security`: an item that tool saved (the app's own secrets too) is read by it with
 no prompt. The agent CLI keeps all three, as `claude` reads and saves its sign-in through `security`, so a command the
 agent runs can still reach them (read every Keychain item, delete the login keychain); `security` is on the default ask
-list for that.
+list for that. A `claude` build on a model source with a key needs no sign-in, so it loses all three as the checks do
+(on Linux: the keyring).
 
 **Claude sign-in.** The app never asks for or keeps a Claude account sign-in (Anthropic's terms do not let apps
 store Claude.ai credentials or tokens). Claude builds use Claude Code's own sign-in: run `claude` once and sign in
@@ -51,6 +54,68 @@ there with your Claude plan. To use an Anthropic API key, Amazon Bedrock or Goog
 `CLAUDE_CODE_OAUTH_TOKEN` you set for Claude Code in your own shell is taken out of the engine's environment and
 given only to each `claude` CLI it starts, whose sandbox is then the checks' one: no write to the login keychain, no
 `~/Library/Keychains`, no `security`. It and the model-source keys are masked in run records and chat transcripts.
+
+**Keys the agent does not hold.** The key of a model source and the keys and sign-ins of remote connectors stay in the
+engine's memory (`practorum/gateway.py`). The agent CLI gets an address on this computer (`http://127.0.0.1:<port>`) and a
+random placeholder that looks like the key; the engine puts the real key into each request on its way out. A command of
+the agent finds the key neither in its environment, nor in the one any program of the run started with, nor in a file or a
+record. The rules:
+
+- The key goes only to the service it belongs to, and only in its one header. The service's certificate is checked.
+- The address answers only to a request that holds the placeholder. Once the engine ends, the placeholder is worth nothing.
+- When the service repeats the key in an answer, the agent sees the placeholder: in plain text, in base64 and with the usual
+  escapes. Another way to write it (reversed, in capitals, with spaces in it) is not seen. So give a key only to a service you
+  trust with it.
+- When an answer has only a part of the key, 10 or more of its secret characters (13 for a key of `0-9` and `a-f`), the answer
+  ends there, the run's records say so, and the key is not used again in this run. A service that repeats what a tool sends could else tell it, guess by guess, what the key is. Fewer
+  characters, such as the last 4 that many services show, come through.
+- The placeholder must stand alone in its header: after one word such as `Bearer`, or as the user or the password of `Basic`.
+  Any other text beside it is refused.
+
+**The agent can use the key but not read it.** A command may call the service with the placeholder, so give the key few
+rights. Not covered: the agent CLI's own sign-in and the cloud sign-in of Bedrock and Vertex; a connector that is a program on this
+computer (it starts with its keys in its environment); a key in a connector's address; a connectors file of your own given with
+`--mcp-config`; a key read from an environment variable, which every program you start has; and a service that hands out new
+keys. A build on the CLI's own sign-in, a chat and a run with no sandbox can still read the Keychain, where the app
+keeps these keys (above).
+
+**Run secrets hidden from the agent.** With **Hide from the agent** on (Settings → Secrets → For runs), a run's commands get
+a placeholder in place of the key: the agent, its checks, the setup command and the services. They go out through a small
+proxy in the engine. It opens the TLS of exactly the hosts you name and puts the key into the one header you name. It does
+not read the traffic to any other host. The rules above hold here too, and these:
+
+- A certificate is made for the run, for those hosts only. The key that signs it is never written to a file and is dropped
+  after one use. No certificate goes into the Keychain: the run's commands learn of it from variables such as `SSL_CERT_FILE`
+  and `NODE_EXTRA_CA_CERTS`, with a file in `~/.practorum/ca` that also has the certificates this computer trusts.
+- A tool that does not accept the certificate gets no answer and no key. The run says so. The real key is never given instead.
+- When the key cannot be hidden, the run goes without it and says why: no sandbox, no `openssl`, a value with fewer than 20
+  letters and digits, the same value in a variable of your own shell (every program you start can read that), or, on Linux, a
+  session bus that the sandbox cannot close.
+- On macOS the value is in a keychain file of its own, in `~/.practorum/hidden`, which no sandboxed command may open. On
+  Linux it is in the Secret Service. Once a secret is hidden, no sandboxed command reaches that, the agent CLI included, unless the bus
+  is one that cannot be closed.
+- In such a run a command cannot use Docker, as a container could open what the sandbox closes, nor an open `tmux` or `screen`.
+  On macOS it reaches no socket and no named pipe outside its worktree and a temp folder of its own (`TMPDIR`), and it cannot
+  remove or move a folder in `/tmp`. On Linux `/tmp` is that folder: the command does not see what else is in yours.
+- **Codex**: the commands Codex runs get no placeholder, and in such a run they get no network and cannot ask for more rights. With a
+  network they could ask the Keychain themselves. The run's checks, setup and services do get the placeholder.
+
+| Tool | With a hidden key |
+|---|---|
+| `curl`, `git` over https, npm, pip, uv, cargo, Python (`urllib`, `requests`, `httpx`), Node 24 | works |
+| Go programs such as `gh` | on Linux yes; on macOS those built with Go 1.27 (`gh` 2.108 is one); older ones refuse the certificate |
+| The Python 3.9 of macOS with `urllib`; Node 18 | does not work |
+| HTTP/2 only (gRPC), web sockets, signed requests (AWS), a key in an address or a body | does not work |
+
+While a host has a hidden key, a tool that refuses the certificate cannot reach that host at all in this run. A company certificate that is
+only in the Keychain is not known to the run's tools: name its file in `SSL_CERT_FILE` before you start the app. A company proxy
+in `HTTPS_PROXY` stays in use when it is an `http://` one, so while a run goes on, a program on this computer can use that
+proxy, with its sign-in, through the engine.
+
+Not covered: a run with no sandbox; a chat; a program of yours that takes commands on a network port (Docker, a browser's
+debugging port) or, on Linux, through X11; a run with no hidden secret of its own that uses Docker, or Codex with the network on:
+it can ask for the store. On macOS a command of another run can see the placeholder and use the key while this run goes on, but
+not read it.
 
 `~/.claude` and `~/.claude.json` are not writable on purpose: a real sandboxed `claude -p` build runs without
 them, and the settings and hooks there would run unsandboxed later. Things this list leaves out (a pnpm
@@ -228,6 +293,15 @@ What stays open:
   result as a whole: a user test or a whole-repo check (`final_checks`). A plan without one fails right after
   planning with that reason. `run --allow-no-e2e` (Settings → General → Run limits, or New run → Advanced) allows it; the choice is saved
   with the run.
+- **A test must fail before the fix.** For a bug fix the planner can name the test files of a `tests_pass` check
+  (`"params": {"command": "…", "fails_before": ["tests/test_login.py"]}`, 1 to 20 files). Once the feature's checks passed, the
+  same command runs on the code from before the change, with only those files copied in from the build's commit. It must fail
+  there; a test that passes on both proves nothing, and the attempt fails with "the test also passes without the change". The
+  old code gets a checkout of its own, with the worktree setup, the sandbox, the environment and services of its own as the
+  normal check has, and it is removed afterwards. A timeout, a program that cannot start (exit 126 or 127), one killed from
+  outside, or a setup or service that fails is not a proof either. The merge gate does not run it again. The output is kept
+  beside the check's as `<check>-before.log`. The limit: a test can also fail on the old code for a simple reason, for
+  example because it imports a function the fix added, or needs a package only the build installed. The log shows why.
 - **The builder's issues need an answer.** When a builder hands off `issues_found`, the feature merges only after the
   reviewer (else the builder's engine) reads the tree and confirms each issue is handled or harmless
   (`issue_review` in the log). An open one fails the attempt with the issue's text as the reason.
@@ -241,11 +315,93 @@ What stays open:
   does not count.
 - **USD budget.** `--budget-usd` (Settings → General) caps a run's cost, summed from the usage records (resume counts
   what the run folder already cost). Over it, the run stops like the step budget. The run header shows "of $cap".
-  Codex reports no cost, so the cap cannot stop a Codex run.
+  Codex reports its tokens but no cost, so the engine estimates it: the tokens times the API prices in
+  `practorum/prices.json`, which names the page and the day they were read. The usage record then has
+  `"cost_estimated": true`, and the stop says "estimated at API prices". On a ChatGPT plan you pay no price per token:
+  there the figure says how much a run used, not what it cost you. What the estimate cannot do:
+  - A build reports its tokens when its turn ends, so a run can pass the cap before it stops. A build that fails or is
+    stopped reports none, and neither do the subagents and the approval reviewer Codex starts itself.
+  - It uses the standard rates: a faster service tier of your own Codex settings costs more, and so does a request over
+    272,000 input tokens, which needs a raised context window.
+  - A model that is not in the table, a model source of your own and a model provider of your own Codex settings get no
+    estimate, never a guess. A run with a cap then warns once: "no price for …: the dollar limit cannot stop this run".
 - **Evidence.** Each command check keeps its full output (the last 256 KB) in `<run>/evidence/<feature>-a<attempt>/`,
   the merge gate's in `…-gate/`, the whole-repo checks' in `check-<stage>/`; the run view opens it with Output.
   A tester that has a headless browser in the repo (for example Playwright) may save screenshots; they are kept there
   too and shown as thumbnails under the user test.
+
+### Ask before merge
+
+`run --merge-approval` says when a feature that passed its checks waits for your yes before it is merged: `off` (the
+default), `always`, or `high`, only when the change is risky. The run shows what waits with `prac merge --space <run>`
+(see [Command line](command-line.md#ask-before-merge)). A **yes** merges it. A **no** builds it again: the builder is told
+your note, and it counts as a failed attempt.
+
+**What is risky is a fixed rule, not a model's opinion.** The risk is high when any of these is true, else low:
+
+- A changed path is about sign-in, secrets, payments, database migrations, or CI and deploy. Whole words count:
+  `auth/user.py` and `SignIn.tsx` do, `author.py` does not. A renamed file counts under both names.
+- A dependency file or a lock file changed.
+- More than 400 changed lines, or more than 20 changed files.
+- A test file was deleted, or moved to where it is no test.
+- The feature was not in the first plan: a re-plan made it, or it repairs a whole-repo check.
+
+The rule reads names and numbers only. A risky change in a file with a plain name is low, and so is a test that was
+emptied but not deleted. Use `always` when that is not enough. The words are in `practorum/risk.py`.
+
+**How it waits:**
+
+- Other features go on building. Features that depend on it, and later stages, wait too. An answer takes effect once the
+  builds in progress have ended. Waiting uses no steps and no time budget.
+- Your answer counts only for the commit you were shown. One for another commit, or a damaged file, is ignored, and the run
+  log says so.
+- When the branch moved before your yes, the merge gate runs again. When the code to merge is then no longer the same (the
+  same files, from the same to the same content), the run asks again.
+- After a stop, a crash or another end, the finished work stays. A resume waits again without a new build. When the work is
+  gone, the feature is built again and the log says why.
+- An automation asks too, when you set it (`automation install --merge-approval`). Nobody there means that it keeps waiting:
+  it never merges by itself. While it waits, its next runs are skipped.
+- A feature that changes nothing is not asked about.
+
+**Who can say yes.** The answer is a file in the run folder (`<run>/merge/<feature>.json`). Commands in the
+[sandbox](#sandbox) cannot write it: not the build agent, a check, the worktree setup or a service. The setting is fixed
+when the run starts. It is also kept in `~/.practorum/own-runs.txt`, so a changed `space.json` does not turn it off.
+A commit cannot bring an answer either. A feature that changes files in a run folder (any `.practorum` but its `qa.md`)
+counts as failed and is not merged, whatever the setting says. An answer file that git tracks, or that is behind a link, is ignored.
+A run that asks does not start when its run folder goes through a link in the repo.
+Practorum cannot promise this:
+
+- With the sandbox off, or on a system without one: every command of the run can write the answer, or merge by itself.
+- For builds by Codex, which brings its own sandbox. That one does not open the run folder, but its automatic review can let
+  a command run outside it, and your own Codex settings can open more folders.
+- For a repo or a run folder (`--out`) in a temp folder (`/tmp`, `$TMPDIR`), also when a link in another repo leads there:
+  every sandboxed command may write in it.
+- Against an agent outside the run that can run commands as you: a chat with full access, or a command you allow in a chat.
+
+### Merge record
+
+With the Team plan, a run adds one signed line to `<run>/merges.jsonl` for each feature it merges: the feature as planned,
+whether you approved its check commands, whether you said yes to the merge (`approved_by_user`: `true`, or `null` when
+nobody was asked), each check with its result and the hash of its output, the checks of earlier
+features that ran again, the builder, the reviewer and its answer, and the commits and the code (git trees) before and
+after. Run secrets are masked before the line is signed. `prac verify` checks the file (see
+[Command line](command-line.md#check-a-merge-record)); checking needs no plan.
+
+The key is made on first use with the system's `ssh-keygen` and kept in `~/.practorum/merge-key/`. Each line also holds
+the hash of the line before it. When a line cannot be signed or written, the merge still lands and the run log gets a
+`warning`.
+
+What it proves, and what it does not:
+
+- It shows any later change by somebody without the key: a changed, removed or moved line, a changed check output, a merge
+  without a line, a line of another run, a commit that is not in the repo. Each line names the merges before it, so a line
+  taken out shows once a later one is there. Lines cut from the end show only in the run folder, whose log names each merge;
+  that log is not signed, and a `merges.jsonl` on its own cannot show it.
+- Without `--key`, a run folder of this computer must be signed with this computer's key. In any other file a stranger's own
+  key passes, with a note: give the sender's `key.pub`.
+- It does not prove anything against the owner of the computer, who holds the key.
+- Commands in the [sandbox](#sandbox) cannot read the key. An agent that runs outside it can: a chat with full access, a
+  run with the sandbox off, and a build by an engine that brings its own sandbox, which leaves reads open.
 
 ### Services
 

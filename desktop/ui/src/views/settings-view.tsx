@@ -212,7 +212,7 @@ function General({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void 
                 onBlur={(e) => { const v = Math.round(Number(e.target.value)); set({ [k]: e.target.value.trim() && v >= lo && v <= hi ? v : undefined }) }} /></Source>
             </Row>
           ))}
-          <Row label="Cost cap per run (USD)" hint="The run stops when its agent calls cost more. Empty: no cap. Codex reports no cost." htmlFor="set-budget-usd">
+          <Row label="Cost cap per run (USD)" hint="The run stops when its agent calls cost more. Empty: no cap. Codex costs are estimated at API prices." htmlFor="set-budget-usd">
             <Source k="budgetUsd"><Input id="set-budget-usd" type="number" min={0} step={0.5} defaultValue={s.budgetUsd || ""} placeholder={t("No cap")} className="h-8 w-28 text-right font-mono text-xs"
               onBlur={(e) => { const v = Number(e.target.value); set({ budgetUsd: v > 0 ? v : undefined }) }} /></Source>
           </Row>
@@ -609,7 +609,7 @@ function Chats({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void })
           <Row label="Keep loops and goals running when the app is closed" hint="A small helper checks every minute and sends the turns that are due. Off: they wait until the app opens again." htmlFor="set-background-loops">
             <BackgroundLoopsSwitch home={s.practorumHome || ""} />
           </Row>
-          <Row label="Spend limit of a goal (USD)" hint="A /goal stops once its turns have cost this much. Codex reports no cost, so its goals stop only at the marker or after 50 turns." htmlFor="set-goal-usd">
+          <Row label="Spend limit of a goal (USD)" hint="A /goal stops once its turns have cost this much. Codex costs are estimated at API prices; a model without a known price stops only at the marker or after 50 turns." htmlFor="set-goal-usd">
             <Input id="set-goal-usd" type="number" min={0.5} max={1000} step={0.5} defaultValue={s.goalUsd ?? ""} placeholder="20" className="h-8 w-28 text-right font-mono text-xs"
               onBlur={(e) => {
                 const text = e.target.value.trim(), v = Number(text)

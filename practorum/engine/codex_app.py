@@ -104,6 +104,7 @@ def exec_item(it: dict) -> dict | None:
 def _usage(u: dict | None) -> dict:
     u = u or {}
     return {"input_tokens": u.get("inputTokens", 0), "cached_input_tokens": u.get("cachedInputTokens", 0),
+            **({"cache_write_input_tokens": u["cacheWriteInputTokens"]} if u.get("cacheWriteInputTokens") else {}),
             "output_tokens": u.get("outputTokens", 0), "reasoning_output_tokens": u.get("reasoningOutputTokens", 0)}
 
 
@@ -269,7 +270,7 @@ def run(spec: dict, prompt: str, cwd: str, out=sys.stdout, codex: str = "codex",
         out.flush()
 
     client = _Client([codex, "app-server", *spec["server_argv"]], out)
-    state = {"thread": "", "turn": "", "usage": None, "last": None, "before": None, "window": None, "plan": None, "error": "", "done": None}
+    state = {"thread": "", "turn": "", "usage": None, "last": None, "total": None, "window": None, "plan": None, "error": "", "done": None}
     asker: ask_mcp.Asker | None = None
     writable: list[str] | None = None
     changes: dict[str, list] = {}   # the files of each patch: its approval request names only the patch
@@ -327,9 +328,11 @@ def run(spec: dict, prompt: str, cwd: str, out=sys.stdout, codex: str = "codex",
         elif method == "thread/tokenUsage/updated":
             tu = p.get("tokenUsage") or {}
             last, total = tu.get("last") or {}, {k: v for k, v in (tu.get("total") or {}).items() if isinstance(v, (int, float))}
-            if state["before"] is None:   # `total` runs over the thread: the turn's share is its end minus its start
-                state["before"] = {k: v - (last.get(k) or 0) for k, v in total.items()}
-            state["usage"] = {k: v - state["before"].get(k, 0) for k, v in total.items()} if total else last
+            before = state["total"] or {k: v - (last.get(k) or 0) for k, v in total.items()}
+            if state["turn"]:   # `total` runs over the thread (a compaction may reset it): the turn's share is what it grows by
+                used = state["usage"] or {}
+                state["usage"] = {k: used.get(k, 0) + max(0, v - before.get(k, 0)) for k, v in total.items()} if total else last
+            state["total"] = total   # before the turn: a resumed thread's count so far, which the server repeats
             state["last"], state["window"] = last or None, tu.get("modelContextWindow")
         elif method == "error" and not p.get("willRetry"):
             state["error"] = str(((p.get("error") or {}).get("message")) or "")
@@ -377,7 +380,8 @@ def run(spec: dict, prompt: str, cwd: str, out=sys.stdout, codex: str = "codex",
             return 1
         emit({"type": "turn.completed", "usage": _usage(state["usage"]),
               **({"context": {"used": state["last"].get("totalTokens", 0), "window": state["window"]}}
-                 if state["last"] and state["window"] else {})})
+                 if state["last"] and state["window"] else {}),
+              **({"model": got["model"], "provider": got.get("modelProvider")} if got.get("model") else {})})   # what the cost is estimated for
         return 0
     finally:
         if asker:

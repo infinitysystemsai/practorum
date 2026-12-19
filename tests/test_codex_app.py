@@ -42,8 +42,12 @@ for line in sys.stdin:
     rec(method=meth, params=p)
     if meth == "initialize": send({"id": m["id"], "result": {"userAgent": "fake"}})
     elif meth in ("thread/start", "thread/resume", "thread/fork"):
-        send({"id": m["id"], "result": {"thread": {"id": "t-new" if meth != "thread/resume" else p["threadId"]},
+        send({"id": m["id"], "result": {"thread": {"id": "t-new" if meth != "thread/resume" else p["threadId"]}, "model": "m-used", "modelProvider": "openai",
               "sandbox": {"type": "workspaceWrite", "writableRoots": json.loads(os.environ.get("FAKE_ROOTS", "[]"))}}})
+        if os.environ.get("FAKE_REPLAY"):   # the server repeats the last count of the turn before, as codex-cli 0.178 does
+            note("thread/tokenUsage/updated", {"threadId": p["threadId"], "turnId": "u0", "tokenUsage": {"last": {"totalTokens": 1100, "inputTokens": 1000,
+                 "cachedInputTokens": 300, "cacheWriteInputTokens": 50, "outputTokens": 100, "reasoningOutputTokens": 1}, "total": {"totalTokens": 5500, "inputTokens": 5000,
+                 "cachedInputTokens": 1000, "cacheWriteInputTokens": 50, "outputTokens": 500, "reasoningOutputTokens": 10}, "modelContextWindow": 258400}})
     elif meth == "turn/start":
         T, U = p["threadId"], "u1"
         send({"id": m["id"], "result": {"turn": {"id": U}}})
@@ -70,6 +74,10 @@ for line in sys.stdin:
              "changes": [{"path": "a.py", "kind": {"type": "add"}, "diff": ""}]}})
         note("item/completed", {"threadId": T, "turnId": U, "item": {"type": "agentMessage", "id": "m1", "text": "Hello"}})
         note("turn/plan/updated", {"threadId": T, "turnId": U, "plan": [{"step": "read", "status": "completed"}, {"step": "fix", "status": "pending"}]})
+        if os.environ.get("FAKE_USAGE"):
+            for last, total in json.loads(os.environ["FAKE_USAGE"]):
+                note("thread/tokenUsage/updated", {"threadId": T, "turnId": U, "tokenUsage": {"last": last, "total": total, "modelContextWindow": 258400}})
+            note("turn/completed", {"threadId": T, "turn": {"id": U, "status": "completed", "error": None}}); continue
         # running totals for the thread (5000 in before this turn) and each model request's own count: two requests here
         note("thread/tokenUsage/updated", {"threadId": T, "turnId": U, "tokenUsage": {"last": {"totalTokens": 700, "inputTokens": 600,
              "cachedInputTokens": 200, "outputTokens": 100, "reasoningOutputTokens": 2}, "total": {"totalTokens": 6200, "inputTokens": 5600,
@@ -114,7 +122,8 @@ class CodexAppTest(unittest.TestCase):
         self.assertIsNone(codex_app.exec_item({"type": "reasoning", "id": "r", "summary": [], "content": []}))
         self.assertEqual(codex_app.exec_item({"type": "reasoning", "id": "r", "summary": ["checked"]})["text"], "checked")
         self.assertEqual(lines[-1], {"type": "turn.completed", "usage": {"input_tokens": 1600, "cached_input_tokens": 600,
-                                     "output_tokens": 300, "reasoning_output_tokens": 7}, "context": {"used": 1200, "window": 258400}},
+                                     "output_tokens": 300, "reasoning_output_tokens": 7}, "context": {"used": 1200, "window": 258400},
+                                     "model": "m-used", "provider": "openai"},
                          "the turn's two requests together; the context is the last one's")
         start = next(g for g in got if g.get("method") == "thread/start")["params"]
         self.assertEqual({k: start[k] for k in ("sandbox", "approvalPolicy", "approvalsReviewer", "model")},
@@ -125,6 +134,17 @@ class CodexAppTest(unittest.TestCase):
         answers = {g["answer"]["id"]: g["answer"] for g in got if "answer" in g}
         self.assertEqual(answers[99]["result"], {"decision": "decline"}, "nobody approves: declined, as exec does")
         self.assertIn("error", answers[98], "a question to the user is refused")
+
+    def test_a_resumed_turn_does_not_count_the_turn_before_it(self):
+        _, lines, _ = self.turn(["--sandbox", "read-only", "--json", "resume", "t-old", "-"], FAKE_REPLAY="1")
+        self.assertEqual(lines[-1]["usage"], {"input_tokens": 1600, "cached_input_tokens": 600, "output_tokens": 300, "reasoning_output_tokens": 7})
+
+    def test_tokens_written_to_the_cache_are_reported_and_a_compaction_that_resets_the_total_takes_nothing_back(self):
+        use = lambda i, c, w, o: {"inputTokens": i, "cachedInputTokens": c, "cacheWriteInputTokens": w, "outputTokens": o, "reasoningOutputTokens": 0}
+        _, lines, _ = self.turn(["--sandbox", "read-only", "--json", "-"], FAKE_USAGE=json.dumps([
+            (use(1000, 0, 900, 10), use(1000, 0, 900, 10)), (use(50, 0, 0, 5), use(50, 0, 0, 5)), (use(200, 100, 60, 20), use(250, 100, 60, 25))]))
+        self.assertEqual(lines[-1]["usage"], {"input_tokens": 1200, "cached_input_tokens": 100, "cache_write_input_tokens": 960,
+                                              "output_tokens": 30, "reasoning_output_tokens": 0})
 
     def asked(self, asks, answer, rules=(), sandbox="workspace-write", inside=False, argv=(), ask=True, **env):
         """A turn whose `asks` are answered by `answer(question)`: ({request: result}, the chat's records)."""

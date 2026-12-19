@@ -33,6 +33,9 @@ export function logMessage(r: LogRecord): string {
     case "spawn": return t("Handed to a builder · {feature}", { feature }) + attempt
     case "worker_start": return t("Builder started · {feature}", { feature }) + (r.sandbox ? " · " + t("sandboxed ({name})", { name: String(r.sandbox) }) : "")
     case "warning": return t("Warning: {text}", { text: r.text || "" })
+    case "hidden_secret": return r.status === "refused"
+      ? t("A tool did not accept Practorum's certificate for {host}, so it got no key. Turn off “Hide from the agent” for {name}, or use another tool.", { host: String(r.host), name: String(r.name) })
+      : t("{name} went to {host} with {n} requests, and the agent did not see it", { name: String(r.name), host: String(r.host), n: Number(r.times) })
     case "secret_found": return t("Secret scan stopped the commit · {feature}", { feature }) + attempt
     case "secret_override": return t("Committed {feature} past the secret scan: {reason}", { feature, reason: String(r.reason || "") })
     case "question": {

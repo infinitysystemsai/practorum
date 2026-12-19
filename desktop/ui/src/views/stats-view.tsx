@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react"
 import { readCache, writeCache } from "@/lib/settings"
-import { Award, Flame, RefreshCw } from "lucide-react"
+import { Award, CircleHelp, Flame, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Card } from "@/components/ui/card"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { duration, tokens, usd } from "@/lib/format"
 import { engineName } from "@/lib/engines"
 import { locale, t, tn } from "@/lib/i18n"
@@ -20,8 +22,10 @@ type Stats = {
   days: { day: string; runs: number; turns: number }[]
   perPr?: Per; perFeature?: Per   // what one merged pull request of the runs, and one validated feature, cost on average
   costDays?: { day: string; costUsd: number }[]   // the last 30 days' priced cost
+  results?: { now: Results; before: Results }   // the runs that ended in the last 30 days, and in the 30 days before
   tools?: Record<"tools" | "connectors" | "skills", Used[]>   // most used first; never used ones with 0
 }
+type Results = { perMerged: Per; estimated: boolean; unpriced: number; merged: number; firstTime: number; started: number; redone: number; ended: number; alone: number }
 type Used = { name: string; count: number }
 type Limit = { engine: string; window: string; used: number; resets_at: number | null }
 
@@ -197,13 +201,51 @@ function Pareto({ models }: { models: Stats["models"] }) {
   )
 }
 
-function Tile({ id, label, value, note }: { id: string; label: string; value: string; note?: string }) {
+function Tile({ id, label, value, note, tip }: { id: string; label: string; value: string; note?: string; tip?: string }) {
   return (
-    <div id={id} className="stat rounded-lg border bg-card p-3">
-      <p className="text-xs text-muted-foreground">{t(label)}</p>
+    <Card id={id} size="sm" className="stat gap-0 rounded-lg border px-3 ring-0">
+      <div className="flex items-start justify-between gap-1">
+        <p className="text-xs text-muted-foreground">{t(label)}</p>
+        {tip && <Tooltip>
+          <TooltipTrigger render={<Button size="icon-xs" variant="ghost" aria-label={`${t(label)}: ${tip}`} className="stat-help -my-1 -mr-1 text-muted-foreground"><CircleHelp /></Button>} />
+          <TooltipContent>{tip}</TooltipContent>
+        </Tooltip>}
+      </div>
       <p className="stat-value mt-1 text-xl font-semibold tabular-nums">{value}</p>
       {note && <p className="stat-note text-xs text-muted-foreground">{note}</p>}
-    </div>
+    </Card>
+  )
+}
+
+const share = (n: number, of: number) => (of ? `${Math.round((n / of) * 100)}%` : "—")
+
+/** What the runs came to (stats.rs Period): the last 30 days, each number beside the one of the 30 days before. */
+function ResultTiles({ now, before }: { now: Results; before: Results }) {
+  const was = (value: string) => t("{value} before", { value })
+  const cost = [t("The cost of all runs that ended, divided by the changes they merged. A failed run's cost counts too.")]
+  if (now.unpriced) cost.push(tn(now.unpriced, "{n} run without any cost is left out.", "{n} runs without any cost are left out."))
+  if (now.estimated) cost.push(t("Estimated: an agent that reports no cost is counted at API prices."))
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-baseline gap-x-3">
+        <h2 className="text-title font-medium">{t("Results")}</h2>
+        <span className="text-xs text-muted-foreground">{t("Runs that ended in the last 30 days, and in the 30 days before")}</span>
+      </div>
+      <div id="stats-results" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Tile id="result-cost" label="Cost per merged change" value={money(now.perMerged.costUsd)} tip={cost.join(" ")}
+          note={[...(now.estimated ? [t("estimated")] : []), ...(now.perMerged.count ? [t("{n} merged", { n: now.perMerged.count })] : []),
+            was(money(before.perMerged.costUsd) + (before.estimated ? " " + t("(estimated)") : ""))].join(" · ")} />
+        <Tile id="result-first" label="Passed first time" value={share(now.firstTime, now.merged)}
+          tip={t("Merged changes that passed on the first attempt, out of all merged changes.")}
+          note={t("{n} of {m} merged", { n: now.firstTime, m: now.merged }) + " · " + was(share(before.firstTime, before.merged))} />
+        <Tile id="result-redo" label="Needed a redo" value={share(now.redone, now.started)}
+          tip={t("Changes that needed another attempt, a new plan, or a rebuild after a merge conflict, out of all changes that builders started.")}
+          note={t("{n} of {m} started", { n: now.redone, m: now.started }) + " · " + was(share(before.redone, before.started))} />
+        <Tile id="result-alone" label="Finished without you" value={share(now.alone, now.ended)}
+          tip={t("Runs that finished, asked you nothing, and needed no \"Build anyway\" and no secret let through, out of all runs that ended. Approving the plan or resuming a run does not count as help.")}
+          note={tn(now.ended, "{k} of {n} run", "{k} of {n} runs", { k: now.alone }) + " · " + was(share(before.alone, before.ended))} />
+      </div>
+    </section>
   )
 }
 
@@ -234,7 +276,7 @@ export function StatsView({ onOpenRun }: { onOpenRun: (space: string) => void })
           <Tile id="stat-chats" label="Chats" value={String(s.chats)} note={tn(s.turns, "{n} turn", "{n} turns")} />
           <Tile id="stat-time" label="Active time" value={duration(s.activeMs)} />
           <Tile id="stat-tokens" label="Tokens" value={tokens(s.tokens)} />
-          <Tile id="stat-cost" label="Cost" value={money(s.costUsd)} note={t("API price the CLIs report")} />
+          <Tile id="stat-cost" label="Cost" value={money(s.costUsd)} note={t("At API prices, Codex estimated")} />
         </div>
         {(s.perPr || s.perFeature) && <div className="grid grid-cols-2 gap-3">
           <Tile id="stat-per-pr" label="Cost per merged pull request" value={money(s.perPr?.costUsd ?? null)}
@@ -242,6 +284,8 @@ export function StatsView({ onOpenRun }: { onOpenRun: (space: string) => void })
               + (s.perPr?.unknown ? " · " + tn(s.perPr.unknown, "{n} not checked", "{n} not checked") : "")} />
           <Tile id="stat-per-feature" label="Cost per merged feature" value={money(s.perFeature?.costUsd ?? null)} note={tn(s.perFeature?.count ?? 0, "{n} feature", "{n} features")} />
         </div>}
+
+        {s.results && <ResultTiles {...s.results} />}
 
         <section className="flex flex-col gap-2">
           <h2 className="text-title font-medium">{t("Last 30 days")}</h2>

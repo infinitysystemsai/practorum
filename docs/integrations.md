@@ -49,8 +49,12 @@ Connectors are MCP servers the agents can use in runs and chats. Set them up in
   `~/.codeium/windsurf/mcp_config.json`. Those files are never changed. Their values go to the Keychain.
   A name that is taken gets `-2`, `-3`, and so on. Servers that only speak the older SSE transport are left out.
 - Each run, chat and automation gets the enabled servers with their values in a temp file only it can
-  read, deleted when it ends. One agent CLI reads that file; for the other, values go in its environment,
-  not on its command line.
+  read, deleted when it ends. The engine takes the header values of the remote servers out of that file before it starts
+  anything: the agent CLI gets an address on this computer and a placeholder, and the engine adds the real header
+  ([Safety](safety.md#sandbox), "Keys the agent does not hold"). It also renews a sign-in during a long run. A server that is
+  a program on this computer still gets its `env` values: one agent CLI reads them from that file; for the other they go in
+  its environment, not on its command line.
+- With the sandbox's network limited, a remote server is reached only when its host is on your list, as before.
 
 ## Issue links
 

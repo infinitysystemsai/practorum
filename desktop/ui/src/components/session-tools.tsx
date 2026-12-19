@@ -175,7 +175,7 @@ export function UsageDialog({ kind: shown, onClose, data, onBreakdown }: { kind:
       <DialogContent id="usage-dialog" className={kind === "context" && (onBreakdown || breakdown) ? "sm:max-w-lg" : "sm:max-w-sm"}>
         <DialogHeader>
           <DialogTitle>{kind === "context" ? t("Context") : t("Cost of this chat")}</DialogTitle>
-          <DialogDescription>{kind === "context" ? t("What the agent's last call read and wrote, against the model's window.") : t("Summed from this chat's usage records. Cost is the agent CLI's own figure at API prices.")}</DialogDescription>
+          <DialogDescription>{kind === "context" ? t("What the agent's last call read and wrote, against the model's window.") : t("Summed from this chat's usage records. Cost is at API prices: the agent CLI's own figure, or an estimate from the tokens for Codex.")}</DialogDescription>
         </DialogHeader>
         {kind === "context" && win > 0 && (
           <div className="h-2 overflow-hidden rounded-full bg-muted" role="img" aria-label={t("{pct}% of the window in use", { pct: Math.round((used / win) * 100) })}>

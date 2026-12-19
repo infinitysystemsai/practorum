@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import procs, runsecrets
 from . import sandbox as sandboxing
-from .contract import Feature, Check
+from .contract import Feature, Check, test_files_error
 from .space import ContextSpace
 
 TESTS_TIMEOUT = 900.0   # seconds one tests_pass command may run
@@ -62,25 +62,91 @@ def save_evidence(log: Path, head: str, out, err="") -> None:
     log.write_text(runsecrets.mask(body))   # a check that printed a run secret
 
 
-def _check_tests_pass(checkout: Path, c: Check, sandbox: bool = False, env: dict | None = None,
-                      log: Path | None = None, root: Path | None = None) -> tuple[bool, str]:
+def _run_command(checkout: Path, c: Check, sandbox: bool, env: dict | None, log: Path | None, root: Path | None,
+                 launcher: tuple = ()) -> tuple[int | None, str, str]:
+    """Run a check's command and keep its output in `log`: (exit code or None on timeout, stdout, stderr)."""
     # No shell: the command may be model-generated later, so never let it reach
     # a shell. shlex.split handles the ordinary "prog arg arg" test commands.
-    argv = shlex.split(c.params["command"])
+    argv = [*launcher, *shlex.split(c.params["command"])]
     if sandbox:   # it may write only in the worktree (`root`, else the checkout), temp folders and caches
         argv = sandboxing.wrap(argv, [root or checkout])
     head = f"$ {c.params['command']}\n(in {checkout})"
     # its own process group: a timeout ends the test runner's children too
     code, out, err = procs.run(argv, TESTS_TIMEOUT, cwd=checkout, env={**os.environ, **env} if env else None)
-    if code is None:
-        if log:
-            save_evidence(log, head + f"\ntimed out after {TESTS_TIMEOUT:.0f}s", out, err)
-        return False, f"timed out after {TESTS_TIMEOUT:.0f}s"
-    ok = code == 0
     if log:
-        save_evidence(log, head + f"\nexit {code}", out, err)
+        save_evidence(log, head + (f"\ntimed out after {TESTS_TIMEOUT:.0f}s" if code is None else f"\nexit {code}"), out, err)
+    return code, out, err
+
+
+def _why(code: int | None, out: str, err: str) -> str:
     # masked before it is cut: a cut through a run secret would leave a part no mask finds
-    return ok, ("ok" if ok else f"exit {code}: {runsecrets.mask(err or out)[-120:]}")
+    return f"timed out after {TESTS_TIMEOUT:.0f}s" if code is None else f"exit {code}: {runsecrets.mask(err or out)[-120:]}"
+
+
+def _check_tests_pass(checkout: Path, c: Check, sandbox: bool = False, env: dict | None = None,
+                      log: Path | None = None, root: Path | None = None) -> tuple[bool, str]:
+    code, out, err = _run_command(checkout, c, sandbox, env, log, root)
+    return (True, "ok") if code == 0 else (False, _why(code, out, err))
+
+
+def _copy_tests(repo: Path, commit: str, files: list[str], worktree: Path, git_dir: Path) -> str:
+    """Put the build's test `files` (paths from the repo's root) into the old code's checkout, from the build's commit:
+    what will be merged, which no process the build left running can swap for a link. Git replaces a link on the way, it
+    never writes through one. `git_dir` is the checkout's own, read before its setup ran: git never looks for a `.git`
+    there, where the setup could have put one that names programs. Returns why not ("" when done)."""
+    from . import gitutil
+    for f in files:
+        r = gitutil.run(repo, "--literal-pathspecs", "ls-tree", "--full-tree", "-z", commit, "--", f)
+        if r.returncode != 0 or not r.stdout.startswith("100"):   # 100644 or 100755: a file, not a folder or a link
+            return f"fails_before: the build committed no plain file {f}"
+    r = gitutil.run(repo, f"--git-dir={git_dir}", f"--work-tree={worktree.resolve()}", "--literal-pathspecs", *gitutil.NO_HOOKS,
+                    "checkout", commit, "--", *files)
+    if r.returncode != 0:
+        raise gitutil.GitError(r.stderr.strip())
+    return ""
+
+
+# not found, not executable, or killed from outside (a Stop, no memory left; bwrap adds 128): the test said nothing
+_NOT_RUN = (None, 126, 127, -9, 137)
+
+
+def fails_before(repo: Path, base: str, commit: str, c: Check, *, worktree: Path, branch: str, lock, record,
+                 evidence: Path, sandbox: bool = False, profile: str = "", at=Path) -> tuple[bool, str]:
+    """Does the passed check `c` fail on the code before the change, with only its `fails_before` files copied in?
+
+    The files come from the build's `commit`. The old code (`base`) gets a checkout of its own at `worktree`, set up as a build's is and with services of its
+    own, and is removed again whatever happens. `at(worktree)` is the folder in it the command runs in; `lock` guards
+    the repo's list of worktrees. An old code that cannot run the command proves nothing.
+    """
+    from . import gitutil, services   # here: the worker imports this module
+    from .worker import setup_worktree
+    files, log = c.params["fails_before"], evidence_file(evidence, c, "-before")
+    why = test_files_error(files)
+    if why:
+        return False, f"fails_before: {why}"
+    try:
+        with lock:
+            gitutil.discard_work(repo, worktree, branch)   # leftovers of a killed run under the same name
+            gitutil.worktree_add(repo, worktree, branch, base)
+        git_dir = Path(gitutil._git(worktree, "rev-parse", "--absolute-git-dir"))
+        setup_worktree(repo, worktree, record, sandbox=sandbox, profile=profile)
+        old = at(worktree)
+        why = _copy_tests(repo, commit, [str(old.relative_to(worktree) / f) for f in files], worktree, git_dir)
+        if why:
+            return False, why
+        with services.running(repo, worktree, evidence / "before", record, sandbox) as env:
+            # through env(1): the sandbox tools answer a program that is not there with codes of their own (71, 1), env with 127
+            code, out, err = _run_command(old, c, sandbox, env, log, worktree, ("/usr/bin/env", "--") if sandbox else ())
+    except (OSError, ValueError, RuntimeError) as e:
+        return False, f"could not run it on the old code: {e}"
+    finally:
+        with lock:
+            gitutil.discard_work(repo, worktree, branch)
+    if code == 0:
+        return False, "the test also passes without the change"
+    if code in _NOT_RUN:
+        return False, f"could not run it on the old code: {_why(code, out, err)}"
+    return True, f"ok, and it failed on the old code (exit {code})"
 
 
 _CHECKERS = {
@@ -113,9 +179,9 @@ def shell_syntax(command: str) -> str | None:
     return None
 
 
-def evidence_file(folder: Path, c: Check) -> Path:
-    """Where a check's output is kept inside an evidence folder."""
-    return Path(folder) / f"{re.sub(r'[^A-Za-z0-9._-]+', '-', c.id).strip('.-') or 'check'}.log"
+def evidence_file(folder: Path, c: Check, suffix: str = "") -> Path:
+    """Where a check's output is kept inside an evidence folder (`suffix` "-before": its output on the old code)."""
+    return Path(folder) / f"{re.sub(r'[^A-Za-z0-9._-]+', '-', c.id).strip('.-') or 'check'}{suffix}.log"
 
 
 def run_check(checkout: str | Path, c: Check, sandbox: bool = False, env: dict | None = None,

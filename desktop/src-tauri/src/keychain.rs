@@ -24,6 +24,9 @@ pub const SERVICE: &str = "practorum.connectors";
 /// Model source keys (providers.rs): service "practorum.providers", account `provider_account(id)`.
 pub const PROVIDERS_SERVICE: &str = "practorum.providers";
 
+/// Run secrets hidden from the agent: a service of its own, so that an app from before it finds no value to give away.
+pub const HIDDEN_SERVICE: &str = "practorum.hidden-secrets";
+
 pub fn provider_account(id: &str) -> String {
     format!("{id}/api_key")
 }
@@ -67,55 +70,133 @@ fn quoted(s: &str) -> String {
 #[cfg(target_os = "macos")]
 const LINE_MAX: usize = 4096;
 
+/// One command for `security -i`, on stdin, so that what it holds is on no command line.
+#[cfg(target_os = "macos")]
+fn security(line: &str) -> Result<(), String> {
+    if line.len() > LINE_MAX {
+        return Err("it is too long for the Keychain (about 4000 characters at most)".into());
+    }
+    let mut child = Command::new("security").arg("-i")
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped())
+        .spawn().map_err(|e| format!("could not run security: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(line.as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    // `security -i` can exit 0 after a failed command: its message on stderr says so
+    if !out.status.success() || !err.is_empty() { Err(if err.is_empty() { "unknown error".into() } else { err }) } else { Ok(()) }
+}
+
+/// The items of `service` in the user's login keychain, or in a keychain file of our own (HiddenKeychain).
+#[cfg(target_os = "macos")]
+fn set_item(service: &str, file: Option<&str>, account: &str, secret: &str) -> Result<(), String> {
+    if secret.contains(['\n', '\r']) {
+        return Err("a secret cannot contain a line break".into());
+    }
+    let at = file.map(|f| format!(" {}", quoted(f))).unwrap_or_default();
+    security(&format!("add-generic-password -U -s {} -a {} -w {}{at}\n", quoted(service), quoted(account), quoted(secret)))
+        .map_err(|e| format!("could not save {account} in the Keychain: {e}"))
+}
+
+#[cfg(target_os = "macos")]
+fn get_item(service: &str, file: Option<&str>, account: &str) -> Result<Option<String>, String> {
+    let out = Command::new("security")
+        .args(["find-generic-password", "-s", service, "-a", account, "-g"]).args(file)
+        .stdin(Stdio::null()).output().map_err(|e| format!("could not run security: {e}"))?;
+    if out.status.code() == Some(44) {
+        return Ok(None); // errSecItemNotFound
+    }
+    if !out.status.success() {
+        return Err(format!("could not read {account} from the Keychain"));
+    }
+    let text = String::from_utf8_lossy(&out.stderr);
+    let line = text.lines().find_map(|l| l.strip_prefix("password: ")).ok_or("the Keychain item has no password")?;
+    Ok(Some(parse_password(line)))
+}
+
+#[cfg(target_os = "macos")]
+fn delete_item(service: &str, file: Option<&str>, account: &str) -> Result<(), String> {
+    let out = Command::new("security")
+        .args(["delete-generic-password", "-s", service, "-a", account]).args(file)
+        .stdin(Stdio::null()).output().map_err(|e| format!("could not run security: {e}"))?;
+    match out.status.code() {
+        Some(0) | Some(44) => Ok(()),
+        _ => Err(format!("could not delete {account} from the Keychain")),
+    }
+}
+
 #[cfg(target_os = "macos")]
 impl Keychain for SystemKeychain {
+    fn set(&self, account: &str, secret: &str) -> Result<(), String> { set_item(&self.service, None, account, secret) }
+    fn get(&self, account: &str) -> Result<Option<String>, String> { get_item(&self.service, None, account) }
+    fn delete(&self, account: &str) -> Result<(), String> { delete_item(&self.service, None, account) }
+}
+
+/// macOS: the run secrets hidden from the agent, in a keychain file of our own in a folder the build sandbox closes. Its
+/// random password is in `passwords` (the login keychain): an agent that uses its own sign-in may read that, but not the
+/// file. The engine reads it the same way (connectors.py `hidden_get`). The file is never put on the user's list of keychains.
+#[cfg(target_os = "macos")]
+pub struct HiddenKeychain {
+    pub folder: std::path::PathBuf,
+    pub passwords: Box<dyn Keychain>,
+}
+
+#[cfg(target_os = "macos")]
+impl HiddenKeychain {
+    /// The file, unlocked, made first when `make`; None when there is none. Every use of it comes after this one went
+    /// well: a read of a keychain that is still locked opens a password window.
+    fn open(&self, make: bool) -> Result<Option<String>, String> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let why = |e: String| format!("the store of hidden secrets did not open: {e}");
+        if !make && !self.folder.is_dir() {
+            return Ok(None);
+        }
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.folder).map_err(|e| why(e.to_string()))?;
+        let path = self.folder.canonicalize().map_err(|e| why(e.to_string()))?.join("keys.keychain-db");
+        let file = path.to_str().filter(|f| !f.contains(['\n', '\r'])).ok_or("the state folder's name cannot be used")?.to_string();
+        let mut password = self.passwords.get(&file)?;
+        if path.exists() && password.is_none() {
+            if !make { return Ok(None) }
+            // nothing opens this file any more: it makes place for a new one
+            std::fs::rename(&path, path.with_extension(format!("old-{}", std::process::id()))).map_err(|e| why(e.to_string()))?;
+        }
+        if !path.exists() {
+            if !make { return Ok(None) }
+            let mut random = [0u8; 32];
+            ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut random).map_err(|_| "no random bytes".to_string())?;
+            let new: String = random.iter().map(|b| format!("{b:02x}")).collect();
+            self.passwords.set(&file, &new)?;
+            security(&format!("create-keychain -p {} {}\n", quoted(&new), quoted(&file))).map_err(why)?;
+            security(&format!("set-keychain-settings {}\n", quoted(&file))).map_err(why)?;   // it does not lock itself after a while
+            password = Some(new);
+        }
+        security(&format!("unlock-keychain -p {} {}\n", quoted(&password.unwrap_or_default()), quoted(&file))).map_err(why)?;
+        Ok(Some(file))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Keychain for HiddenKeychain {
     fn set(&self, account: &str, secret: &str) -> Result<(), String> {
-        if secret.contains(['\n', '\r']) {
-            return Err("a secret cannot contain a line break".into());
-        }
-        let line = format!("add-generic-password -U -s {} -a {} -w {}\n", quoted(&self.service), quoted(account), quoted(secret));
-        if line.len() > LINE_MAX {
-            return Err("the secret is too long for the Keychain (about 4000 characters at most)".into());
-        }
-        let mut child = Command::new("security").arg("-i")
-            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped())
-            .spawn().map_err(|e| format!("could not run security: {e}"))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(line.as_bytes());
-        }
-        let out = child.wait_with_output().map_err(|e| e.to_string())?;
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        // `security -i` can exit 0 after a failed command: its message on stderr says so
-        if !out.status.success() || !err.is_empty() {
-            return Err(format!("could not save {account} in the Keychain: {}", if err.is_empty() { "unknown error" } else { &err }));
-        }
-        Ok(())
+        let file = self.open(true)?;
+        set_item(HIDDEN_SERVICE, file.as_deref(), account, secret)
     }
-
     fn get(&self, account: &str) -> Result<Option<String>, String> {
-        let out = Command::new("security")
-            .args(["find-generic-password", "-s", &self.service, "-a", account, "-g"])
-            .stdin(Stdio::null()).output().map_err(|e| format!("could not run security: {e}"))?;
-        if out.status.code() == Some(44) {
-            return Ok(None); // errSecItemNotFound
-        }
-        if !out.status.success() {
-            return Err(format!("could not read {account} from the Keychain"));
-        }
-        let text = String::from_utf8_lossy(&out.stderr);
-        let line = text.lines().find_map(|l| l.strip_prefix("password: ")).ok_or("the Keychain item has no password")?;
-        Ok(Some(parse_password(line)))
+        match self.open(false)? { Some(file) => get_item(HIDDEN_SERVICE, Some(&file), account), None => Ok(None) }
     }
-
     fn delete(&self, account: &str) -> Result<(), String> {
-        let out = Command::new("security")
-            .args(["delete-generic-password", "-s", &self.service, "-a", account])
-            .stdin(Stdio::null()).output().map_err(|e| format!("could not run security: {e}"))?;
-        match out.status.code() {
-            Some(0) | Some(44) => Ok(()),
-            _ => Err(format!("could not delete {account} from the Keychain")),
-        }
+        match self.open(false)? { Some(file) => delete_item(HIDDEN_SERVICE, Some(&file), account), None => Ok(()) }
     }
+}
+
+/// Where the run secrets hidden from the agent live. Besides macOS the system's own store has them: the Linux sandbox
+/// closes it, and nothing inside WSL reads the Credential Manager.
+pub fn hidden() -> Box<dyn Keychain> {
+    #[cfg(target_os = "macos")]
+    return Box::new(HiddenKeychain { folder: crate::state_dir().join("hidden"), passwords: Box::new(SystemKeychain { service: HIDDEN_SERVICE.into() }) });
+    #[cfg(not(target_os = "macos"))]
+    Box::new(SystemKeychain { service: HIDDEN_SERVICE.into() })
 }
 
 #[cfg(target_os = "macos")]
@@ -254,6 +335,40 @@ mod tests {
         assert_eq!(parse_password("\"pl\"ain x\""), "pl\"ain x");
         assert_eq!(parse_password("0xC3A931  \"\\303\\2511\""), "é1");
         assert_eq!(parse_password("\"\""), "");
+    }
+
+    /// A keychain file of its own in a temp folder; its password stays in memory, and the login keychain is not asked.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn hidden_values_are_in_a_file_of_our_own_that_is_on_no_list() {
+        let lists = || ["list-keychains", "default-keychain"].map(|c| Command::new("security").arg(c).output().unwrap().stdout);
+        let before = lists();
+        let folder = std::env::temp_dir().join(format!("practorum-hidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let kc = HiddenKeychain { folder: folder.clone(), passwords: Box::<MemKeychain>::default() };
+        assert_eq!(kc.get("A_KEY").unwrap(), None, "no store yet");
+        kc.delete("A_KEY").unwrap();
+        assert!(!folder.exists(), "a look makes nothing");
+        let secret = "sk_test_\"made up\"\\0123456789";
+        kc.set("A_KEY", secret).unwrap();
+        kc.set("B_KEY", "other").unwrap();
+        let file = folder.canonicalize().unwrap().join("keys.keychain-db");
+        security(&format!("lock-keychain {}\n", quoted(file.to_str().unwrap()))).unwrap();
+        assert_eq!(kc.get("A_KEY").unwrap().as_deref(), Some(secret));
+        assert!(!std::fs::read(&file).unwrap().windows(8).any(|w| w == b"sk_test_"));
+        kc.delete("A_KEY").unwrap();
+        assert_eq!((kc.get("A_KEY").unwrap(), kc.get("B_KEY").unwrap().as_deref()), (None, Some("other")));
+        // a password that does not open it is an error, with no read after it, so no window
+        kc.passwords.set(file.to_str().unwrap(), "wrong").unwrap();
+        security(&format!("lock-keychain {}\n", quoted(file.to_str().unwrap()))).unwrap();
+        assert!(kc.get("B_KEY").unwrap_err().contains("did not open"));
+        // and when the password is gone, a save starts a new file beside the old one
+        kc.passwords.delete(file.to_str().unwrap()).unwrap();
+        assert_eq!(kc.get("B_KEY").unwrap(), None);
+        kc.set("C_KEY", "new").unwrap();
+        assert_eq!((kc.get("C_KEY").unwrap().as_deref(), kc.get("B_KEY").unwrap()), (Some("new"), None));
+        assert_eq!(lists(), before, "the user's list of keychains is as it was");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
