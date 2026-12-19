@@ -11,7 +11,7 @@ import { t } from "@/lib/i18n"
 
 /** A question an agent asked (practorum/ask_mcp.py): a `question` record, answered by an `answer` record of the same id. */
 export type Question = { event: "question"; id: string; text?: string; options?: string[]; kind?: string; tool?: string; input?: unknown; feature?: string
-  risk?: string; pattern?: string; subject?: string; bind?: string
+  risk?: string; pattern?: string; subject?: string; bind?: string; hidden?: boolean   // hidden: a computer-use call, whose input the chat does not keep
   context?: string; recommended?: string; wait?: boolean }   // context: Markdown for the answer; wait false: the agent goes on meanwhile  // a permission: a rough label of what the call can do, the rule offered and the exact one;
   // bind: for an MCP tool, the hash of its server config a saved rule holds for (practorum/ask_mcp.py server_hash); "unknown": no rule can be saved
 
@@ -127,7 +127,9 @@ export function QuestionCard({ q, onAnswer, onRule, pos, late, summary, guard }:
               {pos && pos[1] > 1 && <span className="q-pos ml-2 font-normal text-muted-foreground tabular-nums">{t("{n} of {total}", { n: pos[0], total: pos[1] })}</span>}
               {permission && q.risk && <Badge variant="outline" className={cn("q-risk ml-2 align-middle", RISK[q.risk])}>{t(q.risk)}</Badge>}
             </p>
-            {permission
+            {permission && q.hidden
+              ? <p className="q-text mt-1 text-sm">{t("Practorum shows what it does when it asks you itself.")}</p>
+              : permission
               ? <pre className="q-text mt-2 max-h-40 overflow-auto rounded-md border bg-background/60 p-2 font-mono text-xs whitespace-pre-wrap">{inputText(q.input)}</pre>
               : <p className="q-text mt-1 text-sm whitespace-pre-wrap">{q.text}</p>}
             {!permission && q.context && <div className="q-context mt-2 rounded-md border bg-background/60 px-3 py-2 text-sm"><Markdown text={q.context} /></div>}

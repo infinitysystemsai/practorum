@@ -414,10 +414,11 @@ class Asker:
     def __init__(self, dir: str | Path, log: str | Path, tag: dict | None = None,
                  timeout: float = 1800.0, poll: float = 1.0, max_questions: int = 0, rules: str | Path | None = None,
                  cwd: str = "", memory: bool = False, propose: bool = False, risk_based: bool = False,
-                 sure_reads: bool = True):
+                 sure_reads: bool = True, own: list[str] | None = None):
         self.dir = Path(dir)
         self.risk_based = risk_based   # a call that surely only reads passes; a delete or an unreadable shell line always asks
         self.sure_reads = sure_reads   # off in someone else's checkout: there even a sure read asks
+        self.own = own or []   # the computer-use tools the engine gave this turn: the app asks about each of their acts itself
         self.memory, self.propose = memory, propose   # the automation tools (see the module doc)
         # a chat's saved rules (`rules`, the app's chat-permissions.json), then its own; a build names none and
         # reads none: its ask rules must reach the user, never a chat's "always allow"
@@ -533,8 +534,10 @@ def call_tool(asker: Asker, name: str, args: dict) -> dict:
                               f"{'saved for good' if i == 0 else 'of this chat'}: {hit.get('pattern') or '*'}"})
                 return _text(json.dumps({"behavior": "allow", "updatedInput": inp}))
         extra = {"bind": server_hash(tool, asker.cwd)} if tool.startswith("mcp__") else {}
-        # the chat keeps this card, and a text to type may be a password: Practorum asks about each risky act itself
-        shown = {} if tool.startswith("mcp__practorum_mac__") else inp
+        # the chat keeps this card, and a text to type may be a password; the card says that it hides something
+        shown = inp
+        if tool in asker.own:
+            shown, extra["hidden"] = {}, True
         answer = asker.ask(f"Allow {tool}?", kind="permission", tool=tool, input=shown,
                            risk=risk(tool, shown, asker.cwd), pattern=suggest(tool, shown, asker.cwd),
                            subject=subject(tool, shown, asker.cwd), **extra)
@@ -648,13 +651,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cwd", default="", help="the agent's working folder (default: this process's)")
     p.add_argument("--memory", action="store_true", help="offer remember / report_outcome / publish_dashboard (automation runs)")
     p.add_argument("--propose", action="store_true", help="offer propose_automation (chats)")
+    p.add_argument("--own", default="", help="comma-separated names of the app's computer-use tools in this turn: a card hides what they carry")
     p.add_argument("--risk-based", action="store_true", help="a call that surely only reads passes without a question")
     p.add_argument("--no-sure-reads", action="store_true", help="with --risk-based: no call passes as a sure read (untrusted folders)")
     a = p.parse_args(argv)
     tag = json.loads(a.tag)
     asker = Asker(a.dir, a.log, tag if isinstance(tag, dict) else {}, a.timeout, max_questions=a.max, rules=a.rules or None,
                   cwd=a.cwd, memory=a.memory, propose=a.propose, risk_based=a.risk_based,
-                  sure_reads=not a.no_sure_reads)
+                  sure_reads=not a.no_sure_reads, own=[t for t in a.own.split(",") if t])
 
     def stop(*_):   # stopped with the run or chat: close what waits, then go
         asker.close()

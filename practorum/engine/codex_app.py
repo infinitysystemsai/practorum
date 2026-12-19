@@ -231,7 +231,7 @@ def _asker(ask: dict, cwd: str, writable: list[str] | None) -> ask_mcp.Asker | N
     if writable is None or _within(ask["dir"], writable) or _within(ask["rules"], writable):
         return None
     return ask_mcp.Asker(ask["dir"], ask["log"], timeout=float(ask["timeout"]), rules=ask["rules"], cwd=cwd,
-                         risk_based=bool(ask.get("risk_based")))
+                         risk_based=bool(ask.get("risk_based")), own=ask.get("own"))
 
 
 def _allowed(asker: ask_mcp.Asker, tool: str, inp: dict, ours: bool) -> bool:

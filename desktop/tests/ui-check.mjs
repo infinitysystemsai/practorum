@@ -4486,6 +4486,10 @@ const CHECKS = [
     const there = await __until(() => card() && card().dataset.id === "q-1" && card().checkVisibility());
     const r = { fresh, note, extra, once, shown, bare, there };
     return { ok: fresh && note.includes("Notes") && note.includes("chat one") && !note.includes("secret") && extra && extra.chat === "c1" && once && shown.includes("Asks for your OK in Notes") && bare && there && answers() === "", detail: JSON.stringify(r) };` },
+  { name: "background mode: a permission card that hides what a call carries says so", cfg: { chatRunning: true, chatTail: [
+      { event: "question", kind: "permission", id: "q-h1", tool: "mcp__practorum_mac__type", text: "Allow it?", input: {}, hidden: true, risk: "unknown", pattern: "", subject: "", bind: "unknown" }] }, body: `
+    ${toChat} await __until(() => __q('.question-card[data-id="q-h1"]')); const c = __q('.question-card[data-id="q-h1"]');
+    return { ok: c.textContent.includes("Practorum shows what it does when it asks you itself.") && !c.querySelector("pre"), detail: c.textContent };` },
   { name: "background mode: what the agent did in an app reads as a line of its own in the chat, whole and as plain text", cfg: { width: 720, chatTail: [
       { event: "notice", kind: "computer", text: "Pressed “New Note” in “Notes”: done" }, { event: "notice", kind: "computer", text: "Wrote “" + "<b>a long text</b> ".repeat(40) + "” in “Body” in “Notes”: done" },
       { event: "notice", kind: "computer", text: "Let the agent press “Share” in “Notes”? You said no." }] }, body: `

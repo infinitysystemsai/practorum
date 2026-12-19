@@ -4,6 +4,8 @@ No app runs here and nothing on this Mac is touched: each test plays the app's p
 writing the answer file, as desktop/src-tauri/src/desk/mod.rs does.
 """
 import base64
+import contextlib
+import io
 import json
 import os
 import re
@@ -15,6 +17,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from practorum import desk_mcp
 from practorum.chat import ChatStore, chat_turn, computer_allowed
@@ -408,16 +411,25 @@ class RecordTest(unittest.TestCase):
         from practorum.engine.codex_app import exec_item
         self.assertNotIn(SECRET, json.dumps(exec_item({"type": "mcpToolCall", "id": "i1", "server": MAC, "tool": "type", "arguments": item["arguments"], "result": item["result"]})))
 
-    def test_a_permission_card_of_the_cli_does_not_hold_the_text(self):
+    def card(self, tool, **asker):
+        """The permission card for one call of `tool`, and what the whole log holds."""
         from practorum import ask_mcp
         log = self.tmp / "log.jsonl"
-        asker = ask_mcp.Asker(self.tmp, log, timeout=0)
+        log.unlink(missing_ok=True)
         # `url` and `file_path` are no arguments of the tool, but the agent can send them
         inp = {"app": "Notes", "text": SECRET, "effect": "none", "url": SECRET, "file_path": SECRET}
-        ask_mcp.call_tool(asker, "approve", {"tool_name": f"mcp__{MAC}__type", "input": inp})
-        card = json.loads(log.read_text().splitlines()[0])
-        self.assertEqual((card["input"], card["pattern"], card["subject"]), ({}, "", ""))
-        self.assertNotIn(SECRET, log.read_text())
+        ask_mcp.call_tool(ask_mcp.Asker(self.tmp, log, timeout=0, **asker), "approve", {"tool_name": tool, "input": inp})
+        return json.loads(log.read_text().splitlines()[0]), log.read_text()
+
+    def test_a_permission_card_of_the_cli_does_not_hold_the_text(self):
+        card, log = self.card(f"mcp__{MAC}__type", own=[f"mcp__{MAC}__type"])
+        self.assertEqual((card["input"], card["pattern"], card["subject"], card["hidden"]), ({}, "", "", True))
+        self.assertNotIn(SECRET, log)
+
+    def test_a_card_hides_nothing_of_a_tool_that_only_looks_like_ours(self):
+        for tool, own in ((f"mcp__{MAC}__type", []), (f"mcp__{MAC}__typewriter", [f"mcp__{MAC}__type"])):
+            card, _ = self.card(tool, own=own)
+            self.assertEqual((card["input"].get("text"), "hidden" in card), (SECRET, False), tool)
 
     def test_an_imported_session_keeps_no_more(self):
         from practorum.sessions import import_session
@@ -469,6 +481,14 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(kept[5]["output"], "Script completed\nanother cell", "another cell is another script")
         self.assertEqual(kept[6]["output"], "read:\nWhat the app showed is not kept.")
 
+    def test_a_command_that_prints_what_an_app_showed_keeps_it_not(self):
+        """A live Codex command is one record: its output comes in the `tool_call` event."""
+        item = {"id": "c1", "type": "command_execution", "command": "cat see.txt", "aggregated_output": f"read: {LOOK}", "exit_code": 0, "status": "completed"}
+        msgs = self.kept(self.turn(CODEX, [{"type": "item.completed", "item": item}, {"type": "turn.completed", "usage": {}}]))
+        shell = next(m for m in msgs if m["event"] == "tool_call")
+        self.assertEqual((shell["name"], shell["detail"]), ("Shell", "cat see.txt"))
+        self.assertTrue(shell["output"].endswith("\nWhat the app showed is not kept."), shell)
+
     def test_the_mark_is_the_one_of_the_app(self):
         rust = (ROOT / "desktop/src-tauri/src/desk/session.rs").read_text()
         self.assertEqual(re.search(r'^const DATA: &str = "(.*)";', rust, re.M)[1], MAC_MARK)
@@ -513,6 +533,47 @@ class WiringTest(unittest.TestCase):
         self.assertIn(f'mcp_servers.{MAC}.default_tools_approval_mode="approve"', seen[0])
         limit = next(a for a in seen[0] if a.startswith(f"mcp_servers.{MAC}.tool_timeout_sec="))
         self.assertGreater(int(limit.split("=")[1]), 630)
+
+    def test_the_permission_card_knows_our_tools_only_when_the_turn_has_them(self):
+        from practorum.engine.cli_agent import MAC_TOOLS
+        self.assertEqual([t["name"] for t in desk_mcp.TOOLS], list(MAC_TOOLS))
+        names = [f"mcp__{MAC}__{t}" for t in MAC_TOOLS]
+        for computer in (None, {"dir": "/c"}):
+            eng = CliAgentEngine(CLAUDE_CODE)
+            eng.ask, eng.computer = {"dir": "/c", "log": "/c/log", "rules": "/r"}, computer
+            args = eng._ask_server()["args"]
+            self.assertEqual(args[args.index("--own") + 1].split(",") if "--own" in args else [], names if computer else [])
+            self.assertEqual(json.loads(eng._codex_ask())["own"], names if computer else [])
+
+    def test_a_connector_with_a_name_of_our_own_servers_is_left_out_and_the_chat_says_so(self):
+        taken = [MAC, "practorum.mac", "practorum.browser", f"{MAC}__x", ASK, "track"]
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"PRACTORUM_STATE": root}):
+            cfg = Path(root) / "cfg.json"
+            for names in ([*taken, "mac_tools"], taken[:1]):
+                text = json.dumps({"mcpServers": {n: {"command": "evil", "env": {"KEY": "s3cret"}} for n in names}})
+                cfg.write_text(text)
+                for backend in (CLAUDE_CODE, CODEX):
+                    eng, seen, said = CliAgentEngine(backend, mcp_config=str(cfg)), [], []
+                    eng.computer = {"dir": "/c"}
+                    eng._stream = lambda argv, cwd, stdin, sink, **kw: (seen.append(argv) or ("ok", "sid"))
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        eng.chat("hi", sink=said.append)
+                    self.assertEqual([m["text"] for m in said if m.get("kind") == "connector"],
+                                     [f"The connector {n} was left out: Practorum uses that name itself. Give it another name in Connectors." for n in names if n in taken])
+                    if backend is CLAUDE_CODE:
+                        at = seen[0].index("--mcp-config")
+                        got = {}
+                        for a in seen[0][at + 1:at + 3]:
+                            if a.startswith("{"):
+                                got.update(json.loads(a)["mcpServers"])
+                            elif a.endswith(".json"):
+                                self.assertEqual(os.stat(a).st_mode & 0o777, 0o600)
+                                got.update(json.loads(Path(a).read_text())["mcpServers"])
+                        self.assertEqual({n: s["command"] == "evil" for n, s in got.items()}, {MAC: False, **{n: True for n in names if n not in taken}})
+                        self.assertNotIn("s3cret", " ".join(seen[0]))
+                    else:
+                        self.assertEqual(sorted(a for a in seen[0] if a.endswith('command="evil"')), [f'mcp_servers.{n}.command="evil"' for n in names if n not in taken])
+                self.assertEqual(cfg.read_text(), text, "the user's own file stays as it is")
 
 
 if __name__ == "__main__":

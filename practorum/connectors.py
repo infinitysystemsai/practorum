@@ -239,6 +239,15 @@ def private_dir(d: Path) -> Path:
     return d
 
 
+def private_file(cfg: dict, d: Path) -> Path:
+    """`cfg`, which may hold secrets, in a new 0600 file of the private folder `d`. The caller deletes it; the app removes one
+    that was left after 3 days (connectors.rs write_temp)."""
+    fd, name = tempfile.mkstemp(prefix="mcp-", suffix=".json", dir=private_dir(d))   # 0600
+    with os.fdopen(fd, "w") as f:
+        json.dump(cfg, f)
+    return Path(name)
+
+
 def resolved_file(path: Path, get: Callable[[str], str | None] = keychain_get) -> Path | None:
     """Write the resolved config to a new 0600 file (the caller deletes it), or None if nothing is enabled. It goes in
     `mcp` beside the connectors file, in the app's state, as the app's own does (connectors.rs): never the temp folder,
@@ -251,10 +260,7 @@ def resolved_file(path: Path, get: Callable[[str], str | None] = keychain_get) -
     if not resolved["mcpServers"]:
         return None
     try:
-        fd, name = tempfile.mkstemp(prefix="mcp-", suffix=".json", dir=private_dir(Path(path).parent / "mcp"))   # 0600
+        return private_file(resolved, Path(path).parent / "mcp")
     except OSError as e:
         print(f"connectors not passed on: {e}", file=sys.stderr)
         return None
-    with os.fdopen(fd, "w") as f:
-        json.dump(resolved, f)
-    return Path(name)
