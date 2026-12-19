@@ -368,7 +368,8 @@ def qa_root() -> Path:
 
 
 def merge_key_dir() -> Path:
-    """Where the key that signs merge records is kept (evidence.py): no sandboxed command may read or write there."""
+    """Where the key that signs merge records is kept (evidence.py): no command wrapped here may read or write there. An agent
+    outside this sandbox (an engine that brings its own, a chat with full access) can read it: docs/safety.md, Merge record."""
     from .worker import state_dir
     return state_dir() / "merge-key"
 

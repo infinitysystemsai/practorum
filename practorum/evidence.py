@@ -234,7 +234,7 @@ def verify(path: Path, repo: Path | None = None, key: str | None = None) -> dict
             problems.append(f"line {n}: a line before it was changed or removed")
         prev = _sha(entry["record"].encode())
         feature = record.get("feature")
-        seen.add(_shown(feature.get("id")) if isinstance(feature, dict) else "")
+        seen.add((_shown(feature.get("id")) if isinstance(feature, dict) else "", _shown(record.get("commit"))))
         checks = record.get("checks")
         for c in checks if isinstance(checks, list) else []:
             if not isinstance(c, dict) or not isinstance(c.get("log"), str) or not c["log"]:
@@ -249,8 +249,10 @@ def verify(path: Path, repo: Path | None = None, key: str | None = None) -> dict
         if repo is not None:
             _compare(repo, f"line {n}: commit {_shown(record.get('head'))}", record, problems, notes)
     if (folder / "sessions").is_dir():
-        merged = dict.fromkeys(_shown(r.get("feature")) for r in ContextSpace(folder).all_records() if r.get("event") == "merged")
-        problems += [f"merge of {i} has no line" for i in merged if i not in seen]
+        # with its commit: a line of another run, whose feature may have the same id, does not count
+        merged = dict.fromkeys((_shown(r.get("feature")), _shown(r.get("commitId")))
+                               for r in ContextSpace(folder).all_records() if r.get("event") == "merged")
+        problems += [f"merge of {m[0]} has no line" for m in merged if m not in seen]
     else:
         notes.append("only the run folder can show that lines at the end are missing")
     if missing:
@@ -258,7 +260,7 @@ def verify(path: Path, repo: Path | None = None, key: str | None = None) -> dict
     if expected and key is None:
         notes.append("signed on this computer" if expected == own_key() else
                      "the key is not known here: compare it with the sender's")
-    return {"merges": sum(1 for x in lines if x), "problems": problems, "notes": notes, "key": _fingerprint(expected)}
+    return {"merges": sum(1 for x in lines if x), "problems": problems, "notes": notes, "key": fingerprint(expected)}
 
 
 def _shown(value) -> str:
@@ -281,7 +283,7 @@ def _compare(repo: Path, commit: str, record: dict, problems: list[str], notes: 
         notes.append(f"{commit} is not in the branch that is checked out")
 
 
-def _fingerprint(key: str) -> str:
+def fingerprint(key: str) -> str:
     """A public key as `ssh-keygen -l` shows it."""
     if not _KEY.fullmatch(key):
         return ""

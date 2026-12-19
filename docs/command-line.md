@@ -103,7 +103,23 @@ Inspect, continue, or open a pull request for a run:
     python3 -m practorum.cli pr --repo <repo> --space <repo>/.practorum/run-*
     python3 -m practorum.cli pr --repo <repo> --space <repo>/.practorum/run-* --draft   # as a draft PR
 
-What a run does to your repo:
+### Check a merge record
+
+With the Team plan, a run signs one line in `<run>/merges.jsonl` for each merge (what it holds and proves:
+[Merge record](safety.md#merge-record)). To check it:
+
+    python3 -m practorum.cli verify <repo>/.practorum/run-<id>
+    python3 -m practorum.cli verify merges.jsonl --key key.pub --repo <repo>    # a file somebody sent you
+
+It prints the problems, then notes, then the key. Exit code 0: no problems. 1: problems. 2: no merge record there.
+A run folder inside a repo is compared with that repo; for another place, name the repo with `--repo`. `--key` is the
+public key the lines must be signed with. Without it, only one key for all lines is required, so compare the `SHA256:` text
+with the sender's.
+
+To let somebody else check your merges, send them `merges.jsonl` and `~/.practorum/merge-key/key.pub` (never the file
+`key` beside it). Checking is free: they need no plan and no account.
+
+## What a run does to your repo
 
 - Merges land on the branch that is checked out. A run refuses to start while a
   merge or rebase of yours is in progress, and it never aborts one.

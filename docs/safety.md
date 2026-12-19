@@ -218,6 +218,27 @@ The guards:
   A tester that has a headless browser in the repo (for example Playwright) may save screenshots; they are kept there
   too and shown as thumbnails under the user test.
 
+### Merge record
+
+With the Team plan, a run adds one signed line to `<run>/merges.jsonl` for each feature it merges: the feature as planned,
+whether you approved its check commands, each check with its result and the hash of its output, the checks of earlier
+features that ran again, the builder, the reviewer and its answer, and the commits and the code (git trees) before and
+after. Run secrets are masked before the line is signed. `prac verify` checks the file (see
+[Command line](command-line.md#check-a-merge-record)); checking needs no plan.
+
+The key is made on first use with the system's `ssh-keygen` and kept in `~/.practorum/merge-key/`. Each line also holds
+the hash of the line before it. When a line cannot be signed or written, the merge still lands and the run log gets a
+`warning`.
+
+What it proves, and what it does not:
+
+- It shows any later change by somebody without the key: a changed, removed or moved line, a changed check output, a merge
+  without a line, a commit that is not in the repo. Lines cut from the end show only in the run folder, whose log names
+  each merge; a `merges.jsonl` on its own cannot show that.
+- It does not prove anything against the owner of the computer, who holds the key.
+- Commands in the [sandbox](#sandbox) cannot read the key. An agent that runs outside it can: a chat with full access, a
+  run with the sandbox off, and a build by an engine that brings its own sandbox, which leaves reads open.
+
 ### Services
 
 Checks and user tests that need a database or a dev server get them from **Settings → Services**, saved outside

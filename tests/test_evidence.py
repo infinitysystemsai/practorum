@@ -1,5 +1,7 @@
 """The signed merge record: what a run writes after each merge, and what `prac verify` finds when it was changed."""
 import base64
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -11,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
-from practorum import evidence, runsecrets, sandbox
+from practorum import cli, evidence, runsecrets, sandbox
 from practorum.contract import Check
 from practorum.engine.fake import FakeEngine
 from practorum.runner import Practorum
@@ -263,6 +265,15 @@ class RunRecordTest(RunCase):
         f.write_text(f.read_text().splitlines()[0] + "\n")
         self.assertEqual(evidence.verify(self.space)["problems"], ["merge of f2 has no line"])
 
+    def test_the_record_of_another_run_does_not_stand_for_this_one(self):
+        self.run_brief()
+        other, self.space = self.space, self.tmp / "space2"
+        self.git("rm", "-q", "-r", "alpha.txt", "sub")
+        self.git("commit", "-q", "-m", "again")
+        self.run_brief()
+        shutil.copy(other / "merges.jsonl", self.space)
+        self.assertEqual(evidence.verify(self.space, repo=self.repo)["problems"], ["merge of f1 has no line", "merge of f2 has no line"])
+
     def test_resume_continues_the_chain(self):
         rep = self.practorum(FakeEngine(break_always={"f2"}), max_attempts=1).run(BRIEF)
         self.assertEqual(rep.status, "failed")
@@ -321,3 +332,60 @@ class WhoGetsItTest(RunCase):
         self.practorum().resume(self.space)
         got = evidence.verify(self.space, repo=self.repo)
         self.assertEqual((got["merges"], got["problems"]), (1, ["merge of f1 has no line"]))
+
+
+@unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen")
+class VerifyCommandTest(RunCase):
+    def verify(self, *args) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = cli.main(["verify", *map(str, args)])
+        return code, out.getvalue()
+
+    def test_a_good_run_a_changed_one_and_no_record(self):
+        self.team()
+        self.space = self.repo / ".practorum" / "run-1"   # where the app keeps it: the repo is found from it
+        self.run_brief()
+        key = sandbox.merge_key_dir() / "key.pub"
+        for args in ((self.space,), (self.space / "merges.jsonl",), (self.space, "--repo", self.repo), (self.space, "--key", key)):
+            code, out = self.verify(*args)
+            self.assertEqual(code, 0, out)
+            self.assertIn("2 merges, no problems", out)
+            self.assertIn("SHA256:", out)
+            self.assertIn(str(key), out)
+            self.assertNotIn("not compared with a repo", out)
+        f = self.space / "merges.jsonl"
+        good = f.read_text()
+        f.write_text(good.replace("alpha.txt", "alphA.txt", 1))
+        code, out = self.verify(self.space)
+        self.assertEqual(code, 1)
+        self.assertIn("line 1: signature does not match", out)
+        self.assertNotIn("no problems", out)
+        f.write_text("")
+        self.assertEqual(self.verify(self.space)[0], 1, "an emptied file of a run that merged")
+        f.unlink()
+        self.assertEqual(self.verify(self.space)[0], 2)
+
+    def test_an_empty_folder_and_a_missing_one_hold_no_record(self):
+        for path in (self.root, self.root / "none"):
+            code, out = self.verify(path)
+            self.assertEqual(code, 2)
+            self.assertIn("no merge record", out)
+
+    def test_a_sent_file_is_checked_with_the_senders_key(self):
+        self.team()
+        self.run_brief()
+        sent = self.tmp / "sent"
+        sent.mkdir()
+        shutil.copy(self.space / "merges.jsonl", sent)
+        shutil.move(sandbox.merge_key_dir() / "key.pub", sent)
+        shutil.rmtree(sandbox.merge_key_dir())
+        (self.state / "account.json").unlink()   # checking needs no plan
+        code, out = self.verify(sent / "merges.jsonl", "--key", sent / "key.pub")
+        self.assertEqual(code, 0, out)
+        self.assertIn("not compared with a repo", out)
+        self.assertNotIn("merge-key", out, "not this computer's key")
+        self.assertEqual(self.verify(sent / "merges.jsonl", "--key", self.repo / "README.md")[0], 1)
+        code, out = self.verify(sent / "merges.jsonl", "--key", sent / "none.pub")
+        self.assertEqual(code, 1)
+        self.assertIn("cannot read the key", out)

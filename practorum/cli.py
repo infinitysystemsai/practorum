@@ -612,6 +612,36 @@ def _cmd_status(a: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_verify(a: argparse.Namespace) -> int:
+    from . import evidence, sandbox
+    path = Path(a.path).resolve()
+    folder = path if path.is_dir() else path.parent
+    repo = a.repo or (folder.parent.parent if folder.parent.name == ".practorum" else None)
+    try:
+        key = Path(a.key).read_text() if a.key else None
+    except (OSError, ValueError) as e:
+        print(f"cannot read the key {a.key}: {e}", file=sys.stderr)
+        return 1
+    try:
+        got = evidence.verify(path, repo=repo, key=key)
+    except OSError:
+        got = {"merges": 0, "problems": []}
+    merges, problems = got["merges"], got["problems"]
+    if not merges and not problems:
+        print(f"no merge record in {path}", file=sys.stderr)
+        return 2
+    print(f"{merges} merge{'' if merges == 1 else 's'}, "
+          f"{len(problems) or 'no'} problem{'' if len(problems) == 1 else 's'}")
+    for line in problems:
+        print(line)
+    for line in got["notes"] + ([] if repo else ["not compared with a repo: name it with --repo"]):
+        print(f"note: {line}")
+    if got["key"]:
+        own = got["key"] == evidence.fingerprint(evidence.own_key())
+        print(f"key: {got['key']}" + (f" ({sandbox.merge_key_dir() / 'key.pub'})" if own else ""))
+    return 1 if problems else 0
+
+
 def _sandbox_flag(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-sandbox", action="store_true",
                    help="let the build agent, worktree setup and check commands write outside the worktree")
@@ -850,6 +880,12 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("status", help="show a run's features and validation state")
     s.add_argument("--space", required=True)
     s.set_defaults(fn=_cmd_status)
+
+    vf = sub.add_parser("verify", help="check a run's signed merge record (exit 0: no problems, 1: problems, 2: no record)")
+    vf.add_argument("path", help="the run folder, <repo>/.practorum/run-…, or a merges.jsonl somebody sent")
+    vf.add_argument("--repo", default=None, help="compare with this repo's history (found from a run folder inside it)")
+    vf.add_argument("--key", default=None, help="the public key file (key.pub) the lines must be signed with")
+    vf.set_defaults(fn=_cmd_verify)
 
     a = p.parse_args(argv)
     kind, repo = _secret_scope(a)
