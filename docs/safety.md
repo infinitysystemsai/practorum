@@ -69,11 +69,14 @@ boundary: do not run work you do not trust with the sandbox as your only guard.
   (`sandbox-exec`, `bwrap`, `codex` or `""`); the feature panel shows it.
 
 **macOS permissions of the app.** macOS lets a program use the Accessibility and Screen Recording permission of the app
-that started it, even in the sandbox. So every program the engine starts (agent CLIs, checks, setup commands, services)
-starts without them: it cannot click or type in other apps, or read their windows, because Practorum may. Its own
-permission, if you gave it one, still counts. If that cannot be set up, the program does not start. One exception: the
-agent CLI in a chat with **computer use** on (below). Not covered yet: programs the app starts without the engine
-(the Terminal panel, a connector's test, plugin and skill commands).
+that started it, even in the sandbox. So the programs the engine starts (agent CLIs, checks, setup commands and
+services) start without them: they cannot click or type in other apps, or read their windows, because Practorum may.
+Their own permission, if you gave it one, still counts. If that cannot be set up, the program does not start. One
+exception: the agent CLI in a chat with **computer use** on (below). Other macOS permissions (folders such as
+Documents, Full Disk Access, Automation, Local Network) probably follow the same rule, so macOS may ask for them again
+in the agent's name. Not covered yet: git, with the hooks, filters and signing programs that a trusted repo's own config
+names (the engine's commits and the app's Commit button), a worktree's cleanup command, a model source's key helper,
+the Terminal panel, a connector's test, and plugin and skill commands.
 
 ## Agent questions
 
@@ -186,8 +189,9 @@ The guards:
 - **macOS permissions**: the first time, macOS asks to let Practorum record the screen (Screen Recording), control the
   Mac (Accessibility) and send keystrokes through System Events (Automation); the dialog in the chat says so.
 - **The limit of these guards.** In a chat with computer use on, the agent CLI and every command it runs can use
-  Practorum's Accessibility and Screen Recording permission directly, without the app list or your answer. Commands still
-  follow the chat's access level. Give Practorum these permissions only while you use this.
+  Practorum's Accessibility and Screen Recording permission directly, without the app list or your answer. A program
+  such a chat leaves running keeps the permission until it ends. Commands still follow the chat's access level. Give Practorum these permissions only while you use
+  this.
 
 ## Run guards
 

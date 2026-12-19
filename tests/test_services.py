@@ -325,15 +325,35 @@ class ServiceCommandsPermissionTest(unittest.TestCase):
             wt = Path(d)
             sleeper = subprocess.Popen(["sleep", "30"], start_new_session=True)
             def interrupted(p, *a, **k):
-                time.sleep(0.5)   # the command is up and has its child
+                end = time.monotonic() + 10   # until the command is up and has told its child's pid
+                while time.monotonic() < end and not ((wt / "pid").exists() and (wt / "pid").read_text().strip()):
+                    time.sleep(0.02)
                 raise KeyboardInterrupt
-            with mock.patch.object(subprocess.Popen, "communicate", interrupted), open(wt / "log", "ab") as out:
-                with self.assertRaises(KeyboardInterrupt):
-                    services._stop(sleeper, self.svc(wt, stop=f"sleep 31 & echo $! > {wt}/pid; sleep 32"), wt,
-                                   dict(os.environ), False, out)
-            pid = int((wt / "pid").read_text())
-            sleeper.kill()
-            sleeper.wait()
-            time.sleep(0.3)
-            with self.assertRaises(ProcessLookupError):
-                os.kill(pid, 0)
+            pid = 0
+            try:
+                with mock.patch.object(subprocess.Popen, "communicate", interrupted), open(wt / "log", "ab") as out:
+                    with self.assertRaises(KeyboardInterrupt):
+                        services._stop(sleeper, self.svc(wt, stop=f"sleep 31 & echo $! > {wt}/pid; sleep 32"), wt,
+                                       dict(os.environ), False, out)
+                pid = int((wt / "pid").read_text())
+                time.sleep(0.3)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+            finally:
+                sleeper.kill()
+                sleeper.wait()
+                if pid:
+                    try:
+                        os.kill(pid, 9)
+                    except ProcessLookupError:
+                        pass
+
+    def test_a_health_command_with_a_closed_pipe_is_healthy_quickly(self):
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            wt = Path(d)
+            t = time.monotonic()
+            ok = services._healthy(self.svc(wt, health="(while :; do echo x; done) | head -1 | grep -q x"), 1, wt,
+                                   dict(os.environ), False)
+            self.assertTrue(ok)
+            self.assertLess(time.monotonic() - t, 5)

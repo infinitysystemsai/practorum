@@ -94,6 +94,10 @@ go = os.read(fd, 1)
 os.close(fd)
 if not go:
     os._exit(125)
+import signal
+for n in ("SIGPIPE", "SIGXFSZ"):   # Python ignores these at its start; a command gets them as subprocess gives them
+    if hasattr(signal, n):
+        signal.signal(getattr(signal, n), signal.SIG_DFL)
 try:
     if sys.argv[2] == "1" and sys.platform == "darwin":
         import ctypes

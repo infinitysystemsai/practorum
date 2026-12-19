@@ -193,23 +193,26 @@ class GateTest(Case):
         procs.untrack(p.pid)
 
     def test_the_gate_leaves_descriptors_and_signals_as_exec_does(self):
-        code = ("import os,signal;print(sorted(int(x) for x in os.listdir('/dev/fd') if x.isdigit() and int(x)>2 and "
-                "os.path.exists('/dev/fd/'+x)), signal.getsignal(signal.SIGINT)==signal.SIG_IGN)")
-        r, w = os.pipe()
-        os.set_inheritable(w, False)
-        try:
-            outs = []
-            for keep in (False, True):
-                p = procs.spawn([sys.executable, "-c", code], keep_permissions=keep, stdout=subprocess.PIPE, text=True,
-                                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
-                outs.append(p.communicate(timeout=20)[0])
-                procs.untrack(p.pid)
-        finally:
+        # run the gate itself, with one descriptor opened inside it as Python does (non-inheritable) and one made inheritable
+        # perl, not Python, reads the state: Python sets these signals itself when it starts
+        code = ("opendir D, '/dev/fd'; print join(' ', sort grep /^\\d+$/, readdir D), '|'; "
+                "print join(' ', map { defined $SIG{$_} && $SIG{$_} eq 'IGNORE' ? 'ign' : 'dfl' } qw(INT PIPE XFSZ))")
+        # high numbers, so that the reader's own descriptor does not reuse them
+        gate = procs._GATE.replace("go = os.read", "a = os.dup2(0, 200, inheritable=False)\n"
+                                   "b = os.dup2(0, 201, inheritable=True)\nprint(a, b, flush=True)\ngo = os.read")
+        for disclaim in ("", "1"):
+            r, w = os.pipe()
+            os.write(w, b"1")
+            p = subprocess.run([sys.executable, "-I", "-S", "-c", gate, str(r), disclaim, "/usr/bin/perl", "perl", "-e", code],
+                               pass_fds=(r,), stdout=subprocess.PIPE, text=True, timeout=20,
+                               preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
             os.close(r)
             os.close(w)
-        self.assertEqual(outs[0].split("]")[1], outs[1].split("]")[1], "an ignored signal stays ignored")
-        for o in outs:
-            self.assertNotIn(str(w), o.split("]")[0], "a descriptor Python marked non-inheritable stays closed")
+            (a, b), seen = p.stdout.splitlines()[0].split(), p.stdout.splitlines()[1]
+            fds = [int(x) for x in seen.split("|")[0].split()]
+            self.assertNotIn(int(a), fds, "a descriptor Python marked non-inheritable stays closed")
+            self.assertIn(int(b), fds, "an inheritable one stays open")
+            self.assertTrue(seen.endswith("|ign dfl dfl"), "an ignored signal stays ignored; the pipe signals are default")
 
     def test_a_program_that_cannot_run_ends_the_same_way_with_or_without_the_permission(self):
         with tempfile.TemporaryDirectory() as d:
