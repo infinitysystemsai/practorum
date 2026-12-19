@@ -182,6 +182,9 @@ mod tests {
         let rc = if fail { "case \"$1\" in bootstrap) echo 'Bootstrap failed: 5' >&2; exit 5;; esac" } else { "" };
         fs::write(&exe, format!("#!/bin/sh\necho \"$@\" >> '{}'\n{rc}\nexit 0\n", log.display())).unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        // a process another test forks may hold the new file open for a moment, and Linux does not run it until then
+        assert!((0..100).any(|_| Command::new(&exe).output().is_ok() || { std::thread::sleep(std::time::Duration::from_millis(20)); false }));
+        fs::remove_file(&log).unwrap();
         (exe, log)
     }
 
