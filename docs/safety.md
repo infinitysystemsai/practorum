@@ -342,7 +342,8 @@ Practorum cannot promise this:
 - With the sandbox off, or on a system without one: every command of the run can write the answer, or merge by itself.
 - For builds by Codex, which brings its own sandbox. That one does not open the run folder, but its automatic review can let
   a command run outside it, and your own Codex settings can open more folders.
-- For a repo in a temp folder (`/tmp`, `$TMPDIR`), which every sandboxed command may write.
+- For a repo or a run folder (`--out`) in a temp folder (`/tmp`, `$TMPDIR`), also when a link in another repo leads there:
+  every sandboxed command may write in it.
 - Against an agent outside the run that can run commands as you: a chat with full access, or a command you allow in a chat.
 
 ### Merge record
