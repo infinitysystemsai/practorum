@@ -186,8 +186,10 @@ fn is_dialog(role: &str, sub: &str) -> bool {
 
 pub fn facts(el: &Ax) -> Result<Facts, i32> {
     let odd = ax::odd();
-    let mut a = el.many(&["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXIdentifier", "AXPosition",
-                          "AXSize", "AXEnabled", "AXSelected", "AXTitleUIElement", "AXChildren"])?.into_iter();
+    let a = el.many(&["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXIdentifier", "AXPosition",
+                      "AXSize", "AXEnabled", "AXSelected", "AXTitleUIElement", "AXChildren"])?;
+    let no_description = ax::failed(&a[3]);
+    let mut a = a.into_iter();
     let mut text = || a.next().and_then(ax::text_of).unwrap_or_default();
     let (role, sub, title, description, placeholder, identifier) = (text(), text(), text(), text(), text(), text());
     let frame = ax::frame_of(a.next(), a.next());
@@ -197,7 +199,10 @@ pub fn facts(el: &Ax) -> Result<Facts, i32> {
     let secure = is_secure(&role, &sub);
     let value = if secure || is_holder(&role) { String::new() } else { shown_value(el) };
     let label = label.map(|l| label_text(&l)).unwrap_or_default();
-    let name = name_of(&title, &description, &label, &role, &value, &placeholder, &identifier);
+    // what comes after the description in the order of names must not hide that it was not said
+    let name = if no_description { name_of(&title, "", "", &role, "", "", "") } else {
+        name_of(&title, &description, &label, &role, &value, &placeholder, &identifier)
+    };
     let press = el.actions().iter().any(|a| a == "AXPress");
     Ok(Facts { role, sub, name, secure, press, frame, value, state, kids, odd: odd != ax::odd() })
 }

@@ -40,6 +40,19 @@ fn a_field_with_no_value_is_empty_and_an_odd_answer_is_not() {
 }
 
 #[test]
+fn only_a_text_area_may_fail_to_say_its_description() {
+    const FAILURE: i32 = -25200;
+    assert!(ax::absent("AXDescription", "AXTextArea", FAILURE), "macOS says so of one that has none");
+    for role in ["AXButton", "AXTextField", "AXStaticText", "AXGroup", ""] {
+        assert!(!ax::absent("AXDescription", role, FAILURE), "{role}: it may be the only place that says Delete");
+        assert!(ax::absent("AXDescription", role, -25212), "{role}");
+    }
+    for (name, code) in [("AXTitle", FAILURE), ("AXChildren", FAILURE), ("AXDescription", -25201), ("AXDescription", ax::INVALID)] {
+        assert!(!ax::absent(name, "AXTextArea", code), "{name} {code}");
+    }
+}
+
+#[test]
 fn which_flag_wakes_which_app() {
     assert_eq!(wake_flag("com.tinyspeck.slackmacgap", true), Some("AXManualAccessibility"));
     for id in ["com.google.Chrome", "com.google.Chrome.canary", "com.brave.Browser", "com.microsoft.edgemac", "com.vivaldi.Vivaldi",
@@ -513,6 +526,19 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     done(Act::SetText(area.id.clone(), "line\n".repeat(60)), "Notes has 300");
     done(Act::Scroll(Some(area.id.clone()), Dir::Up, 2), "");
     done(Act::Scroll(None, Dir::Down, 1), "");
+
+    // a text area that does not say its description, as in TextEdit; only a press of it is not known to be safe
+    let plain = s.controls.iter().find(|c| c.role == "AXTextArea" && c.id != area.id).unwrap();
+    assert_eq!((plain.name.as_str(), plain.can_press), ("", false), "its label does not hide that");
+    assert!(matches!(risk(&middle(plain), &d.target(&app, &middle(plain)).unwrap(), Effect::None, &app.id), Risk::Unsure(_)));
+    done(Act::SetText(plain.id.clone(), "one".into()), "");
+    done(Act::Type(" twož".into()), "");
+    done(Act::Key("backspace".into()), "");
+    done(Act::Key("shift+x".into()), "");
+    assert_eq!(text(), "one twoX");
+    let typed = d.target(&app, &Act::Type("x".into())).unwrap();
+    assert_eq!(typed.control.as_ref().unwrap().id, plain.id);
+    assert_eq!(risk(&Act::Type("x".into()), &typed, Effect::None, &app.id), Risk::Plain);
 
     // refused, and nothing happened
     let before = label(&app);

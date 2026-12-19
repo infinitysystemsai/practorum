@@ -53,7 +53,7 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
         let icon = NSButton(frame: NSRect(x: 220, y: 280, width: 40, height: 30))
         icon.title = ""
         icon.setAccessibilityIdentifier("sendButton")
-        let field = NSTextField(frame: NSRect(x: 20, y: 240, width: 380, height: 24))
+        let field = NSTextField(frame: NSRect(x: 20, y: 240, width: 180, height: 24))
         field.placeholderString = "Report name"
         field.delegate = self
         let loud = NSTextField(frame: NSRect(x: 270, y: 284, width: 130, height: 24))
@@ -68,10 +68,13 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
         area.isVerticallyResizable = true
         area.delegate = self
         scroll.documentView = area
+        // a text area as macOS makes it, as in TextEdit: asked for its description it answers "failure"
+        let plain = NSTextView(frame: NSRect(x: 210, y: 240, width: 190, height: 24))
+        plain.setAccessibilityTitleUIElement(label)
         // draws itself and answers the mouse only: no press action
         let pad = Pad(frame: NSRect(x: 20, y: 20, width: 380, height: 60))
         pad.hit = { [label] in label.stringValue = "Pad clicked" }
-        for v in [label, count, nothing, bare, ticker, card, delete, check, icon, field, loud, secret, scroll, pad] { view.addSubview(v) }
+        for v in [label, count, nothing, bare, ticker, card, delete, check, icon, field, loud, secret, scroll, plain, pad] { view.addSubview(v) }
         // what a key with Command is here; it goes no further
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [label] e in
             guard e.modifierFlags.contains(.command) else { return e }

@@ -187,18 +187,20 @@ impl Hash for Ax {
     }
 }
 
+const FAILURE: i32 = -25200;
 // Answers that mean "there is no such attribute".
 const ABSENT: [i32; 3] = [-25205, -25208, -25212];
 // Failure, illegal argument, no such element: real apps answer these here and there for an element that is fine.
-const ODD_CODES: [i32; 3] = [-25200, -25201, INVALID];
+const ODD_CODES: [i32; 3] = [FAILURE, -25201, INVALID];
 // Where an odd answer may hide a dialog or a whole part of the window.
 const STRICT: [&str; 8] = ["AXRole", "AXSubrole", "AXParent", "AXChildren", "AXModal", "AXWindows", "AXFocusedWindow", "AXDefaultButton"];
 
 /// A native text area answers "failure" for an identifier it does not have. These two only name a control that nothing
-/// else names, and a control without a name is never judged safe.
-fn absent(name: &str, code: i32) -> bool {
-    const FAILURE: i32 = -25200;
-    ABSENT.contains(&code) || (code == FAILURE && matches!(name, "AXIdentifier" | "AXPlaceholderValue"))
+/// else names, and a control without a name is never judged safe. A text area answers so for its description too; for every
+/// other role that may be the only place that says "Delete". `role`: "" when it is not known.
+pub fn absent(name: &str, role: &str, code: i32) -> bool {
+    ABSENT.contains(&code)
+        || (code == FAILURE && (matches!(name, "AXIdentifier" | "AXPlaceholderValue") || (name, role) == ("AXDescription", "AXTextArea")))
 }
 
 thread_local! {
@@ -217,8 +219,8 @@ pub fn odd() -> u32 {
     ODD.get()
 }
 
-fn count(name: &str, code: i32) {
-    if code == 0 || absent(name, code) {
+fn count(name: &str, role: &str, code: i32) {
+    if code == 0 || absent(name, role, code) {
         return;
     }
     let kind = if ODD_CODES.contains(&code) && !STRICT.contains(&name) { &ODD } else { &MISSED };
@@ -237,6 +239,11 @@ fn error_of(o: &AnyObject) -> Option<i32> {
     let mut code = 0i32;
     let ok = unsafe { CFGetTypeID(o) == AXValueGetTypeID() && AXValueGetValue(o, ERROR, (&raw mut code).cast()) != 0 };
     ok.then_some(code)
+}
+
+/// In the answer to many questions: this one was answered with "failure".
+pub fn failed(o: &AnyObject) -> bool {
+    error_of(o) == Some(FAILURE)
 }
 
 impl Ax {
@@ -274,7 +281,7 @@ impl Ax {
     pub fn get(&self, name: &str) -> Result<Retained<AnyObject>, i32> {
         let mut out = std::ptr::null_mut();
         let code = self.ask(|| unsafe { AXUIElementCopyAttributeValue(&*self.0, &*NSString::from_str(name), &mut out) });
-        count(name, code);
+        count(name, "", code);
         unsafe { own(out) }.filter(|_| code == 0).ok_or(code)
     }
     /// Many attributes in one call, in the order of `names`; a missing one has another type and fails its cast.
@@ -286,7 +293,8 @@ impl Ax {
         miss_unless(code == 0 || code == INVALID);
         let all = unsafe { own(out) }.filter(|_| code == 0).and_then(cast::<NSArray>).ok_or(code)?;
         let all: Vec<_> = all.iter().collect();
-        all.iter().zip(names).for_each(|(o, n)| count(n, error_of(o).unwrap_or(0)));
+        let role = names.iter().position(|n| *n == "AXRole").and_then(|i| text_of(all.get(i)?.clone())).unwrap_or_default();
+        all.iter().zip(names).for_each(|(o, n)| count(n, &role, error_of(o).unwrap_or(0)));
         miss_unless(all.len() == names.len());
         if all.len() == names.len() { Ok(all) } else { Err(INVALID) }
     }
