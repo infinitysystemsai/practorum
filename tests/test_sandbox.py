@@ -482,13 +482,19 @@ class TokenModeTest(unittest.TestCase):
             self.assertIn('(deny process-exec (literal "/usr/bin/security"))', prof)
             self.assertIn(f'(deny file-read* (subpath "{self.kc}"))', prof)
 
-    def test_on_linux_a_model_source_closes_the_keyring_and_keeps_the_clis_settings(self):
+    def test_on_linux_a_model_source_closes_the_keyring_and_the_sign_in_and_keeps_the_clis_settings(self):
+        claude = self.home / ".claude"
+        claude.mkdir(exist_ok=True)
+        for f in ("settings.json", ".credentials.json"):
+            (claude / f).write_text("{}")
         with mock.patch.object(sandbox, "kind", return_value="bwrap"):
             argv = sandbox.wrap(["claude"], [self.root / "tree"], source=True)
             check = sandbox.wrap(["x"], [self.root / "tree"])
         self.assertIn("DBUS_SESSION_BUS_ADDRESS", argv)
-        self.assertNotIn(str(self.home / ".claude"), argv)
-        self.assertIn(str(self.home / ".claude"), check)
+        for a in (argv, check):
+            self.assertEqual(a[a.index(str(claude)) - 1], "--tmpfs")
+            self.assertNotIn(str(claude / ".credentials.json"), a)
+        self.assertEqual((argv.count(str(claude / "settings.json")), str(claude / "settings.json") in check), (2, False))
 
     @unittest.skipUnless(sandbox.kind() == "sandbox-exec", "needs macOS sandbox-exec")
     def test_a_real_command_under_the_token_mode_profile_cannot_run_security_nor_remove_the_keychain(self):

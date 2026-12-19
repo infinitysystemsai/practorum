@@ -272,6 +272,14 @@ def _state() -> Path:
     return Path(os.environ.get("PRACTORUM_STATE") or Path.home() / ".practorum")
 
 
+def _is_setting(name: str, header: str, value: str) -> bool:
+    """Whether the app keeps this header value as plain text (a mode, a region), not as a key in the Keychain."""
+    try:
+        return json.loads((_state() / "connectors.json").read_text())["mcpServers"][name]["headers"][header] == value
+    except (OSError, ValueError, KeyError, TypeError):
+        return False   # nothing says so: it is a key
+
+
 def _signed_in(name: str, url: str, given: str) -> str:
     """The access token of the server the user signed in to, renewed when needed; `given` when this is not it any more."""
     try:
@@ -305,9 +313,9 @@ def hide_keys(path) -> None:
             url, keys = str(s["url"]), {}
             for h, v in s["headers"].items():
                 start, _, word = v.rpartition(" ")   # "Bearer <token>"
-                auth = h.lower() == "authorization"
-                if not auth and not gateway.shaped(v):
-                    continue   # a setting, not a key
+                auth = h.lower() == "authorization" and " " not in start
+                if h.lower() != "authorization" and not gateway.shaped(v) and _is_setting(name, h, v):
+                    continue
                 renew = (lambda n=name, u=url, w=word: _signed_in(n, u, w)) if auth and start == "Bearer" else None
                 keys[h] = gateway.Key(word if auth else v, renew, LOOK)
                 s["headers"][h] = f"{start} {keys[h].placeholder}" if auth and start else keys[h].placeholder

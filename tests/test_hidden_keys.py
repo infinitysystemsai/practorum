@@ -138,6 +138,7 @@ class ConnectorFileTest(unittest.TestCase):
         self.assertNotIn(CONNECTOR_KEY, str(argv) + str(env))
 
     def test_a_header_that_is_a_setting_stays_and_a_file_of_the_users_own_is_not_touched(self):
+        (self.state / "connectors.json").write_text(json.dumps({"mcpServers": {"lin": {"headers": {"X-Mode": "read only"}}}}))
         p = self.file({"lin": self.lin(**{"X-Mode": "read only", "X-Api-Key": CONNECTOR_KEY}), "open": {"type": "http", "url": "https://open.test/mcp"}})
         connectors.hide_keys(p)
         cfg = json.loads(p.read_text())["mcpServers"]
@@ -147,6 +148,17 @@ class ConnectorFileTest(unittest.TestCase):
         before = mine.read_text()
         connectors.hide_keys(mine)
         self.assertEqual(mine.read_text(), before)
+
+    def test_a_value_is_hidden_whatever_its_form_unless_the_app_keeps_it_as_a_plain_setting(self):
+        (self.state / "connectors.json").write_text(json.dumps({"mcpServers": {"lin": {"url": "x", "headers": {
+            "X-Mode": "read only", "X-Auth": {"keychain": True}, "X-Short": {"keychain": True}}}}}))
+        p = self.file({"lin": self.lin(**{"X-Mode": "read only", "X-Auth": f"Bearer {CONNECTOR_KEY}", "X-Short": "pass word",
+                                          "Authorization": f"Custom id=abcdef, key={CONNECTOR_KEY}"})})
+        connectors.hide_keys(p)
+        got = json.loads(p.read_text())["mcpServers"]["lin"]["headers"]
+        self.assertEqual(got["X-Mode"], "read only")
+        for word in (CONNECTOR_KEY, "pass word", "abcdef"):
+            self.assertNotIn(word, p.read_text())
 
     def test_a_sign_in_is_renewed_during_a_long_run_but_not_for_an_address_that_changed(self):
         old = "expired-token-0000000000000"

@@ -431,7 +431,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     `signin`: `argv` is the agent CLI, which reads and saves its sign-in in the Keychain (with `security`); anything
     else may neither read the Keychain files nor run `security` (a copy of it would still find no file to read).
     `launch`: `argv` is the QA browser from an app bundle (see profile). `source`: `argv` is the agent CLI on a model
-    source: without `signin` it still reads its own folder (its settings and skills)."""
+    source: without `signin` it still reads its settings and skills in its own folder."""
     k, net = kind(), settings()
     limited = net["network"] == "limited"
     if limited and k != "sandbox-exec":   # never run it open instead
@@ -497,11 +497,13 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     # shortcut: a bus on an abstract socket (DBUS_SESSION_BUS_ADDRESS=unix:abstract=...) is still reachable, needs --unshare-net
     for d in [] if signin else [claude_home, codex_home]:
         os.makedirs(d, mode=0o700, exist_ok=True)
-    secrets = [] if signin else [*([] if source else [claude_home]), f"/run/user/{os.getuid()}"]   # the bus and the keyring sockets
+    secrets = [] if signin else [claude_home, f"/run/user/{os.getuid()}"]   # the bus and the keyring sockets
     os.makedirs(merge_key, mode=0o700, exist_ok=True)   # made now too: a key made while this runs stays hidden
     for p in hide + secrets:
         out += ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/dev/null", p] if os.path.exists(p) else []
     out += [] if signin else ["--unsetenv", "DBUS_SESSION_BUS_ADDRESS"]
+    for e in sorted(os.listdir(claude_home)) if source and not signin else []:   # its settings and skills come back, its sign-in does not
+        out += [] if e.startswith(".credentials") else ["--ro-bind-try", os.path.join(claude_home, e), os.path.join(claude_home, e)]
     # the QA recordings: only a pass's own folder in them comes back. Made now if missing: bwrap hides only what
     # exists, and a pass may start while this command runs
     os.makedirs(qa, mode=0o700, exist_ok=True)
