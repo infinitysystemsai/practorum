@@ -303,5 +303,39 @@ class RunTest(Case):
         self.assertIn("the service has the old code", Path(r["log"]).read_text())
 
 
+class PlannerTest(unittest.TestCase):
+    """The planner's JSON: where `fails_before` is read, and what it is told about it."""
+    def plan(self, *checks, final=()):
+        from test_run_guards import planner
+        seen, said = [], []
+        c = planner({"features": [{"id": "f1", "description": "d", "checks": list(checks)}], "final_checks": list(final)},
+                    seen).plan("brief", sink=said.append)
+        return c, [e["text"] for e in said if e["event"] == "warning"], seen[0]
+
+    def test_a_valid_list_is_kept(self):
+        params = {"command": "python3 t.py", "fails_before": ["tests/t.py"]}
+        c, warned, _ = self.plan({"id": "c", "kind": "tests_pass", "params": params})
+        self.assertEqual((c.features[0].checks[0].params, warned), (params, []))
+
+    def test_an_invalid_value_is_dropped_with_a_warning_and_the_check_stays(self):
+        for bad in ("t.py", [], ["../t.py"], ["/t.py"], [1], [f"t{n}.py" for n in range(21)], None):
+            c, warned, _ = self.plan({"id": "c", "kind": "tests_pass", "params": {"command": "x", "fails_before": bad}})
+            self.assertEqual(c.features[0].checks[0].params, {"command": "x"})
+            self.assertEqual(len(warned), 1, bad)
+            self.assertIn("fails_before", warned[0])
+            self.assertIn("c", warned[0])
+
+    def test_only_a_features_own_command_can_have_it(self):
+        files = {"fails_before": ["t.py"]}
+        c, warned, _ = self.plan({"id": "c", "kind": "file_contains", "params": {"path": "a", "needle": "a", **files}},
+                                 final=[{"id": "suite", "kind": "tests_pass", "params": {"command": "x", **files}}])
+        self.assertEqual(c.features[0].checks[0].params, {"path": "a", "needle": "a"})
+        self.assertEqual(c.final_checks[0].params, {"command": "x"})
+        self.assertEqual(len(warned), 2)
+
+    def test_the_planner_is_told_when_to_use_it(self):
+        self.assertIn("params.fails_before", self.plan({"kind": "tests_pass", "params": {"command": "x"}})[2])
+
+
 if __name__ == "__main__":
     unittest.main()

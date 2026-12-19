@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Callable
 
 from .. import connectors, permissions as perms, procs, providers, runsecrets, sandbox as sandboxing, skills as skill_list
-from ..contract import Contract, Feature, Check
+from ..contract import Contract, Feature, Check, test_files_error
 from . import UsageLimit
 
 _SUPPORTED_CHECKS = {"tests_pass", "file_contains", "file_equals"}
@@ -1005,6 +1005,21 @@ _BROWSER_SCRIPT = Path(__file__).resolve().parents[1] / "browser_mcp.py"
 BROWSER_READ = ("snapshot", "console", "requests", "list_tabs")   # its tools that only read; navigate, click and type act
 
 
+def _checked_params(c: dict, sink, final: bool = False) -> dict:
+    """A planned check's params, without a `fails_before` that cannot work: the check itself stays, and the run says so."""
+    params = c.get("params") or {}
+    if not isinstance(params, dict) or "fails_before" not in params:
+        return params
+    why = ("only a feature's tests_pass check can have it" if final or c.get("kind") != "tests_pass"
+           else test_files_error(params["fails_before"]))
+    if not why:
+        return params
+    if sink:
+        sink({"event": "warning", "text": f"check {c.get('id') or c.get('kind')}: its fails_before is left out, so its test is "
+                                          f"not tried on the old code: {why}"})
+    return {k: v for k, v in params.items() if k != "fails_before"}
+
+
 class CliAgentEngine:
     def __init__(self, backend: Backend, model: str | None = None,
                  timeout: float = 600.0, label: str | None = None,
@@ -1372,7 +1387,7 @@ class CliAgentEngine:
                     continue
                 proves = c.get("proves") if isinstance(c.get("proves"), list) else [c.get("proves")]
                 checks.append(Check(id=str(c.get("id") or f"{fid}-c{n}"), kind=c["kind"],
-                                    params=c.get("params") or {},
+                                    params=_checked_params(c, sink),
                                     proves=[int(p) for p in proves if isinstance(p, int) and not isinstance(p, bool)],
                                     assertions=_texts(c.get("assertions"))[:20]))
             if dropped and not checks:
@@ -1395,7 +1410,7 @@ class CliAgentEngine:
                                     preconditions=_texts(f.get("preconditions")), expected=expected))
         if not features:
             raise ValueError("planner returned no features")
-        final = [Check(id=str(c.get("id") or f"final-{n}"), kind="tests_pass", params=c["params"])
+        final = [Check(id=str(c.get("id") or f"final-{n}"), kind="tests_pass", params=_checked_params(c, sink, final=True))
                  for n, c in enumerate(data.get("final_checks") or [], 1)
                  if isinstance(c, dict) and c.get("kind") == "tests_pass"
                  and isinstance(c.get("params"), dict) and c["params"].get("command")]
@@ -1704,6 +1719,8 @@ Output ONLY a JSON object, no prose, in this shape:
 Milestones: for a bigger plan (more than about 4 features), group the features into 1 to 4 milestones, listed in build order; a feature may depend only on features of its own or an earlier milestone. A later milestone starts when the earlier ones have landed. For a small plan, leave `milestone` out. `final_checks` are tests_pass checks that run the repository's whole test suite; they run on the merged result after each milestone (or after the last feature). Leave `final_checks` empty when the repository has no test command.
 
 User tests (optional): when the brief changes something a person can try (a page, an API, a command), add `user_tests`: per milestone, 1 to 3 short scenarios a user would try, each with the steps and the expected result, e.g. "start the dev server, open /login, sign in with the seeded user, see the dashboard". A separate tester tries them after that milestone's checks pass. Leave `user_tests` out when there is nothing a user could try.
+
+Bug fixes: when a feature fixes a bug, give the tests_pass check that covers it `params.fails_before`: the 1 to 20 test files its builder writes or changes for this bug (paths as the command sees them, never the fixed code). Once the check passes, the same command runs on the code before the fix with only those files copied in, and it must fail there. So its command runs only those tests. Tell the builder in the feature's `instructions` to write tests that reach the bug through what the old code already has, and that fail without the fix. Leave `fails_before` out for new behaviour.
 
 Assertions: `assertions` is the behaviour the finished work must show, one short statement each with an id (A1, A2, ...). Each check lists in `assertions` the ids it proves; every assertion needs at least one check that proves it. A feature's `preconditions` lists what must be true before it is built (often what its deps provide); it may be empty.
 
