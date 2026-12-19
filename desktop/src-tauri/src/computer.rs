@@ -8,18 +8,14 @@ use std::process::Command;
 use serde_json::{json, Value};
 
 use super::chat_tools::update_meta;
+use super::desk::gate::never;
 use super::{chat_dir, chats_root, permissions, read_json, read_pid, state_dir};
 
-/// Parts of app names the agent never operates. Keep in step with DENY in practorum/mac_mcp.py.
-const DENY: &[&str] = &["terminal", "iterm", "warp", "ghostty", "kitty", "alacritty", "wezterm", "system settings",
-    "system preferences", "keychain", "password", "1password", "bitwarden", "lastpass", "dashlane", "keepass", "enpass",
-    "securityagent", "coreautha", "loginwindow", "script editor", "automator", "practorum"];
 const MAX_APPS: usize = 20;
 
+/// `app` is what the user typed: a name or a bundle id.
 pub(crate) fn denied(app: &str) -> bool {
-    let a = app.to_lowercase();
-    let a = a.strip_suffix(".app").unwrap_or(&a);
-    DENY.iter().any(|d| a.contains(d))
+    !app.is_empty() && never(app, app)
 }
 
 /// Turn computer use on or off for a chat and set the apps it may operate. Any change ends "allow for this

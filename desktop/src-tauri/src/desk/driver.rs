@@ -1,11 +1,137 @@
 // The plain types an app driver and the gate share.
 
+use std::time::Duration;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppId {
     pub name: String,
     pub id: String,
     pub pid: i32,
     pub started: u64,
+}
+
+/// What a driver saw of one window: the picture, its controls, and whether another window covers it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seen {
+    pub jpeg: Vec<u8>,
+    pub controls: Vec<Control>,
+    pub covered: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Outcome {
+    Done,
+    NoVisibleChange,
+    NotKnown,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fail {
+    LookAgain,
+    NeedsMouse(String),
+    Minimized,
+    Permission(&'static str),
+    Other(String),
+}
+
+pub trait Driver: Send + Sync {
+    fn resolve(&self, name: &str) -> Option<AppId>;
+    fn front(&self) -> Option<AppId>;
+    fn see(&self, app: &AppId) -> Result<Seen, Fail>;
+    fn act(&self, app: &AppId, act: &Act, front_mode: bool) -> Result<Outcome, Fail>;
+    fn activate(&self, app: &AppId) -> Result<(), Fail>;
+    /// None: the app is not in front; else the time since the user's last input.
+    fn idle_in(&self, app: &AppId) -> Option<Duration>;
+    fn locked(&self) -> bool;
+}
+
+/// A driver for tests: records the acts, answers from what the test scripted. Touches no real app.
+#[cfg(test)]
+pub mod fake {
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::Mutex;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct State {
+        apps: Vec<AppId>,
+        seen: HashMap<String, Seen>,
+        front: Option<AppId>,
+        idle: Option<Duration>,
+        locked: bool,
+        results: VecDeque<Result<Outcome, Fail>>,
+        acts: Vec<(AppId, Act, bool)>,
+        activated: Vec<AppId>,
+    }
+
+    #[derive(Default)]
+    pub struct FakeDriver(Mutex<State>);
+
+    impl FakeDriver {
+        fn st(&self) -> std::sync::MutexGuard<'_, State> {
+            self.0.lock().unwrap()
+        }
+        /// An app `resolve` finds by its name or bundle id.
+        pub fn with_app(self, app: AppId) -> Self {
+            self.st().apps.push(app);
+            self
+        }
+        pub fn set_seen(&self, app: &AppId, seen: Seen) {
+            self.st().seen.insert(app.id.to_lowercase(), seen);
+        }
+        pub fn set_front(&self, app: Option<AppId>) {
+            self.st().front = app;
+        }
+        pub fn set_idle(&self, idle: Option<Duration>) {
+            self.st().idle = idle;
+        }
+        pub fn set_locked(&self, locked: bool) {
+            self.st().locked = locked;
+        }
+        /// The next `act` answers this; with none queued it answers Done.
+        pub fn push_result(&self, r: Result<Outcome, Fail>) {
+            self.st().results.push_back(r);
+        }
+        /// Every act so far: the app, the act, and whether it was in front mode.
+        pub fn acts(&self) -> Vec<(AppId, Act, bool)> {
+            self.st().acts.clone()
+        }
+        pub fn activated(&self) -> Vec<AppId> {
+            self.st().activated.clone()
+        }
+    }
+
+    impl Driver for FakeDriver {
+        fn resolve(&self, name: &str) -> Option<AppId> {
+            let n = name.to_lowercase();
+            self.st().apps.iter().find(|a| a.name.to_lowercase() == n || a.id.to_lowercase() == n).cloned()
+        }
+        fn front(&self) -> Option<AppId> {
+            self.st().front.clone()
+        }
+        fn see(&self, app: &AppId) -> Result<Seen, Fail> {
+            self.st().seen.get(&app.id.to_lowercase()).cloned().ok_or_else(|| Fail::Other("nothing scripted to see".into()))
+        }
+        fn act(&self, app: &AppId, act: &Act, front_mode: bool) -> Result<Outcome, Fail> {
+            let mut st = self.st();
+            st.acts.push((app.clone(), act.clone(), front_mode));
+            st.results.pop_front().unwrap_or(Ok(Outcome::Done))
+        }
+        fn activate(&self, app: &AppId) -> Result<(), Fail> {
+            let mut st = self.st();
+            st.activated.push(app.clone());
+            st.front = Some(app.clone());
+            Ok(())
+        }
+        fn idle_in(&self, app: &AppId) -> Option<Duration> {
+            let st = self.st();
+            if st.front.as_ref() == Some(app) { st.idle } else { None }
+        }
+        fn locked(&self) -> bool {
+            self.st().locked
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -101,7 +227,29 @@ pub fn parse_combo(combo: &str) -> Option<Combo> {
 
 #[cfg(test)]
 mod tests {
+    use super::fake::FakeDriver;
     use super::*;
+
+    #[test]
+    fn the_fake_records_acts_and_answers_what_was_scripted() {
+        let a = AppId { name: "Notes".into(), id: "com.apple.Notes".into(), pid: 1, started: 2 };
+        let d = FakeDriver::default().with_app(a.clone());
+        assert_eq!(d.resolve("notes"), Some(a.clone()));
+        assert_eq!(d.resolve("mail"), None);
+        assert_eq!(d.idle_in(&a), None);
+        d.set_front(Some(a.clone()));
+        d.set_idle(Some(Duration::from_secs(3)));
+        assert_eq!(d.idle_in(&a), Some(Duration::from_secs(3)));
+        d.push_result(Err(Fail::LookAgain));
+        assert_eq!(d.act(&a, &Act::Open, false), Err(Fail::LookAgain));
+        assert_eq!(d.act(&a, &Act::Type("x".into()), true), Ok(Outcome::Done));
+        assert_eq!(d.acts().len(), 2);
+        assert!(d.see(&a).is_err());
+        d.set_seen(&a, Seen { jpeg: vec![1], controls: vec![], covered: false });
+        assert_eq!(d.see(&a).unwrap().jpeg, vec![1]);
+        d.set_locked(true);
+        assert!(d.locked());
+    }
 
     fn combo(c: &str) -> Combo {
         parse_combo(c).unwrap_or_else(|| panic!("{c}"))

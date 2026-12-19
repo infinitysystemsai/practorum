@@ -2,4 +2,5 @@
 #![allow(dead_code)] // until the gate and the drivers use these
 
 pub mod driver;
+pub mod gate;
 pub mod risk;
