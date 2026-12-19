@@ -431,7 +431,7 @@ class TokenModeTest(unittest.TestCase):
     def build(self, token: str | None, backend=CLAUDE_CODE, model=None) -> tuple[list, dict]:
         """A sandboxed build's (argv, environment) as _stream starts it."""
         eng, seen = CliAgentEngine(backend, model=model, sandbox=True), {}
-        eng._stream = lambda argv, cwd, stdin, sink, **kw: (seen.update(argv=argv, env=eng._env(kw.get("provider"))) or ("ok", ""))
+        eng._stream = lambda argv, cwd, stdin, sink, **kw: (seen.update(argv=argv, env=eng._env()) or ("ok", ""))
         with mock.patch.object(providers, "CLAUDE_TOKEN", token), mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             eng.execute(Feature(id="f", description="d"), str(self.root / "tree"))
         return seen["argv"], seen["env"] or {}
@@ -469,15 +469,26 @@ class TokenModeTest(unittest.TestCase):
                 start("")
             self.assertIn("sign in to Claude Code with `claude`", str(e.exception))
         with mock.patch.object(providers, "CLAUDE_TOKEN", ""):
-            self.assertFalse(cli_agent._signin(), "still token mode: the sandbox hides the Keychain")
+            self.assertFalse(CliAgentEngine(CLAUDE_CODE)._signin(), "still token mode: the sandbox hides the Keychain")
 
     def test_codex_and_a_model_source_never_get_the_token(self):
         _, env = self.build(self.TOKEN, backend=CODEX)
         self.assertNotIn(cli_agent.TOKEN_VAR, env)
         with mock.patch.dict(providers.PROVIDERS, {"gw": {"kind": "anthropic", "base_url": "https://gw.example", "key": "k"}}, clear=True):
             argv, env = self.build(self.TOKEN, model="@gw/m")
+            closed, _ = self.build(None, model="@gw/m")
         self.assertNotIn(cli_agent.TOKEN_VAR, env, "a source's own endpoint never gets the user's sign-in")
-        self.assertIn('(deny process-exec (literal "/usr/bin/security"))', argv[2])
+        for prof in (argv[2], closed[2]):   # it needs no sign-in: the Keychain, where the app's own keys are, stays closed
+            self.assertIn('(deny process-exec (literal "/usr/bin/security"))', prof)
+            self.assertIn(f'(deny file-read* (subpath "{self.kc}"))', prof)
+
+    def test_on_linux_a_model_source_closes_the_keyring_and_keeps_the_clis_settings(self):
+        with mock.patch.object(sandbox, "kind", return_value="bwrap"):
+            argv = sandbox.wrap(["claude"], [self.root / "tree"], source=True)
+            check = sandbox.wrap(["x"], [self.root / "tree"])
+        self.assertIn("DBUS_SESSION_BUS_ADDRESS", argv)
+        self.assertNotIn(str(self.home / ".claude"), argv)
+        self.assertIn(str(self.home / ".claude"), check)
 
     @unittest.skipUnless(sandbox.kind() == "sandbox-exec", "needs macOS sandbox-exec")
     def test_a_real_command_under_the_token_mode_profile_cannot_run_security_nor_remove_the_keychain(self):

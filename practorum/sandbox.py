@@ -14,7 +14,7 @@ What may be written besides the roots a caller gives (see docs/safety.md, Sandbo
                 CLI only (`signin`): the claude CLI saves a refreshed sign-in there. Every other sandboxed command
                 (checks, setup commands, services) may not read ~/Library/Keychains or run /usr/bin/security, which
                 reads any item that tool saved; nor may the agent CLI when the user saved a long-lived sign-in token,
-                which it then gets in its environment.
+                which it then gets in its environment, or when it runs on a model source with an address of its own.
 A QA pass's recording and its browser's socket (`qa_root()`) are closed to every command but that pass's own, even
 where the state folder is under a temp folder. So is the key that signs merge records (`merge_key_dir()`), to all.
 ~/.claude and ~/.claude.json are left out on purpose: the CLI runs without saving to them, and the settings
@@ -34,6 +34,8 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+
+from . import gateway
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 
@@ -422,12 +424,14 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
 SECURITY = "/usr/bin/security"
 
 
-def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = False, launch: bool = False) -> list[str]:
+def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = False, launch: bool = False,
+         source: bool = False) -> list[str]:
     """`argv` run so that it may write only under `writable` (folders or files) and the defaults above. With the
     network limited, it reaches outside only `hosts` (the model host: host:port each) and the user's hosts.
     `signin`: `argv` is the agent CLI, which reads and saves its sign-in in the Keychain (with `security`); anything
     else may neither read the Keychain files nor run `security` (a copy of it would still find no file to read).
-    `launch`: `argv` is the QA browser from an app bundle (see profile)."""
+    `launch`: `argv` is the QA browser from an app bundle (see profile). `source`: `argv` is the agent CLI on a model
+    source: without `signin` it still reads its own folder (its settings and skills)."""
     k, net = kind(), settings()
     limited = net["network"] == "limited"
     if limited and k != "sandbox-exec":   # never run it open instead
@@ -461,6 +465,8 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
             # and so is a model source on this Mac (a local gateway): NO_PROXY sends the CLI there directly
             ports += [(lambda p: p if p == "*" else int(p))(h.rsplit(":", 1)[1])
                       for h in [*map(host_port, hosts), *net["hosts"]] if h.rsplit(":", 1)[0] in ("localhost", "127.0.0.1")]
+            # and the local address that stands for a host it lets through (a model source, a remote connector)
+            ports += gateway.ports({*map(host_port, hosts), *net["hosts"]})
             proxy = f"http://127.0.0.1:{ports[0]}"
             via = ["/usr/bin/env", f"HTTPS_PROXY={proxy}", f"https_proxy={proxy}", f"HTTP_PROXY={proxy}",
                    f"http_proxy={proxy}", "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1"]
@@ -491,7 +497,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     # shortcut: a bus on an abstract socket (DBUS_SESSION_BUS_ADDRESS=unix:abstract=...) is still reachable, needs --unshare-net
     for d in [] if signin else [claude_home, codex_home]:
         os.makedirs(d, mode=0o700, exist_ok=True)
-    secrets = [] if signin else [claude_home, f"/run/user/{os.getuid()}"]   # the bus and the keyring sockets
+    secrets = [] if signin else [*([] if source else [claude_home]), f"/run/user/{os.getuid()}"]   # the bus and the keyring sockets
     os.makedirs(merge_key, mode=0o700, exist_ok=True)   # made now too: a key made while this runs stays hidden
     for p in hide + secrets:
         out += ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/dev/null", p] if os.path.exists(p) else []

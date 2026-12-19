@@ -1,20 +1,19 @@
-"""Model sources: a "@<id>/<model>" model runs its agent CLI against that endpoint, with the key only in the child's env."""
+"""Model sources: a "@<id>/<model>" model runs its agent CLI against a local address that stands for that endpoint, with a
+placeholder for the key."""
 import json
 import os
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from practorum import providers, runsecrets
+from practorum import gateway, providers, runsecrets
 from practorum.contract import Feature
 from practorum.engine.cli_agent import CliAgentEngine, CLAUDE_CODE, CODEX
 
-KEY = "sk-test-KEY-123456"
+KEY = "sk-test-KEY-123456abcdefghijklmnop"
 SOURCES = {
     "router": {"kind": "openrouter", "name": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "key": KEY},
     "local": {"kind": "ollama", "name": "Ollama", "base_url": "http://localhost:11434"},
@@ -34,6 +33,15 @@ def _calls(eng):
     eng.chat("hello")
     eng.execute(Feature(id="f", description="d"), ".")
     return seen
+
+
+def behind(url: str, header: str, placeholder: str) -> tuple:
+    """(the host a local address stands for, the key the service gets for this placeholder in this header)"""
+    host = gateway.real_host(url)
+    with gateway._lock:
+        keys = [k for o, ks in gateway._keys.items() if f"{o[1]}:{o[2]}" == host for h, k in ks
+                if h == header.lower() and k.placeholder == placeholder]
+    return host, keys[0].now() if keys else None
 
 
 class OneSettingsTest(unittest.TestCase):
@@ -167,13 +175,15 @@ class ProvidersTest(unittest.TestCase):
     def test_codex_on_an_openai_compatible_source(self):
         for argv, env in _calls(_engine(CODEX, "@router/qwen/qwen3-coder", mcp_config=None)):
             line = " ".join(argv)
-            self.assertNotIn(KEY, line)
+            self.assertNotIn(KEY, line + str(env))
             self.assertIn("-m qwen/qwen3-coder", line)
-            for flag in ('model_provider="practorum"', 'model_providers.practorum.base_url="https://openrouter.ai/api/v1"',
+            url = json.loads(next(a for a in argv if ".base_url=" in a).split("=", 1)[1])
+            self.assertTrue(url.endswith("/api/v1"), url)
+            self.assertEqual(behind(url, "authorization", env["PRACTORUM_PROVIDER_KEY"]), ("openrouter.ai:443", KEY))
+            for flag in ('model_provider="practorum"', 'model_providers.practorum.name="OpenRouter"',
                          'model_providers.practorum.wire_api="responses"', 'model_providers.practorum.env_key="PRACTORUM_PROVIDER_KEY"'):
                 self.assertIn(flag, argv)
-            self.assertEqual(env["PRACTORUM_PROVIDER_KEY"], KEY)
-            # hidden from the commands the agent runs, like a connector's secret
+            # its commands have no use for the placeholder
             exclude = [a for a in argv if a.startswith("shell_environment_policy.exclude=")]
             self.assertEqual(len(exclude), 1)
             self.assertIn("PRACTORUM_PROVIDER_KEY", json.loads(exclude[0].split("=", 1)[1]))
@@ -186,7 +196,7 @@ class ProvidersTest(unittest.TestCase):
         argv, env = _calls(_engine(CODEX, "@router/m1", mcp_config=str(cfg)))[0]
         exclude = json.loads(next(a for a in argv if a.startswith("shell_environment_policy.exclude=")).split("=", 1)[1])
         self.assertTrue({"PRACTORUM_PROVIDER_KEY", "GH_TOKEN"} <= set(exclude))
-        self.assertEqual((env["PRACTORUM_PROVIDER_KEY"], env["GH_TOKEN"]), (KEY, "ghp_x"))
+        self.assertEqual(env["GH_TOKEN"], "ghp_x")
 
     def test_codex_on_local_ollama_uses_oss(self):
         for argv, env in _calls(_engine(CODEX, "@local/llama3.2:3b")):
@@ -200,9 +210,10 @@ class ProvidersTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "users-own"}):
             calls = _calls(_engine(CLAUDE_CODE, "@gw/glm-5"))
         for argv, env in calls:
-            self.assertNotIn(KEY, " ".join(argv))
+            self.assertNotIn(KEY, " ".join(argv) + str(env))
             self.assertIn("glm-5", argv)
-            self.assertEqual((env["ANTHROPIC_BASE_URL"], env["ANTHROPIC_AUTH_TOKEN"]), ("https://gw.example.test", KEY))
+            self.assertEqual(behind(env["ANTHROPIC_BASE_URL"], "authorization", env["ANTHROPIC_AUTH_TOKEN"]), ("gw.example.test:443", KEY))
+            self.assertNotIn("_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL", env)
             self.assertEqual(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "glm-5")
             self.assertNotIn("ANTHROPIC_API_KEY", env)
             self.assertNotIn("PRACTORUM_PROVIDER_KEY", env)
@@ -210,13 +221,24 @@ class ProvidersTest(unittest.TestCase):
     def test_claude_without_a_key_never_falls_back_to_its_sign_in(self):
         with mock.patch.dict(providers.PROVIDERS, {"gw": {**SOURCES["gw"], "key": ""}}, clear=True):
             _, _, env = providers.cli_config("claude-code", "@gw/m")
-        self.assertEqual(env["ANTHROPIC_AUTH_TOKEN"], "none")
+        self.assertEqual((env["ANTHROPIC_AUTH_TOKEN"], env["ANTHROPIC_BASE_URL"]), ("none", "https://gw.example.test"), "no key, nothing to hide")
+
+    def test_the_clis_own_service_is_still_known_as_that_behind_the_local_address(self):
+        with mock.patch.dict(providers.PROVIDERS, {"api": {**SOURCES["gw"], "base_url": "https://api.anthropic.com"}}, clear=True):
+            _, _, env = providers.cli_config("claude-code", "@api/m")
+        self.assertEqual(env["_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL"], "1")
+
+    def test_a_proxy_of_the_users_environment_is_not_asked_for_the_local_address(self):
+        with mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://proxy.test:3128", "NO_PROXY": "corp.test", "no_proxy": ""}):
+            env = _engine(CLAUDE_CODE, "@gw/m")._env()
+        self.assertEqual((env["NO_PROXY"], env["no_proxy"]), ("corp.test,127.0.0.1",) * 2)
 
     def test_an_x_api_key_source_reads_its_key_from_an_env_variable(self):
         src = {**SOURCES["gw"], "key": "", "key_source": "env:MY_KEY", "auth": "x-api-key"}
+        sent = lambda env: behind(env["ANTHROPIC_BASE_URL"], "x-api-key", env["ANTHROPIC_API_KEY"])[1]
         with mock.patch.dict(providers.PROVIDERS, {"gw": src}, clear=True), mock.patch.dict(os.environ, {"MY_KEY": "from-env"}):
             _, _, env = providers.cli_config("claude-code", "@gw/m")
-        self.assertEqual(env["ANTHROPIC_API_KEY"], "from-env")
+        self.assertEqual(sent(env), "from-env")
         self.assertIsNone(env["ANTHROPIC_AUTH_TOKEN"], "no bearer token goes along")
         with mock.patch.dict(providers.PROVIDERS, {"gw": src}, clear=True), mock.patch.dict(os.environ, {}, clear=True):
             with self.assertRaises(ValueError):   # not set: refused, never sent without a key
@@ -224,88 +246,39 @@ class ProvidersTest(unittest.TestCase):
         # an app started from the Dock lacks the shell's variables: the app gives the login shell's value with the source
         shell = {**src, "key": "from-login-shell"}
         with mock.patch.dict(providers.PROVIDERS, {"gw": shell}, clear=True), mock.patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(providers.cli_config("claude-code", "@gw/m")[2]["ANTHROPIC_API_KEY"], "from-login-shell")
+            self.assertEqual(sent(providers.cli_config("claude-code", "@gw/m")[2]), "from-login-shell")
         with mock.patch.dict(providers.PROVIDERS, {"gw": shell}, clear=True), mock.patch.dict(os.environ, {"MY_KEY": "from-env"}):
-            self.assertEqual(providers.cli_config("claude-code", "@gw/m")[2]["ANTHROPIC_API_KEY"], "from-env", "the engine's own value first")
+            self.assertEqual(sent(providers.cli_config("claude-code", "@gw/m")[2]), "from-env", "the engine's own value first")
 
-    def test_codex_reads_an_env_key_into_its_hidden_variable(self):
+    def test_codex_on_a_source_whose_key_comes_from_an_env_variable(self):
         src = {**SOURCES["router"], "key": "", "key_source": "env:ROUTER_KEY"}
         with mock.patch.dict(providers.PROVIDERS, {"router": src}, clear=True), mock.patch.dict(os.environ, {"ROUTER_KEY": "rk"}):
             _, argv, env = providers.cli_config("codex", "@router/m")
-        self.assertEqual(env, {providers.KEY_VAR: "rk"})
+        url = json.loads(next(a for a in argv if ".base_url=" in a).split("=", 1)[1])
+        self.assertEqual(behind(url, "authorization", env[providers.KEY_VAR])[1], "rk")
         self.assertIn(f'model_providers.practorum.env_key="{providers.KEY_VAR}"', argv)
 
-    def test_a_key_helper_is_run_by_the_engine_and_a_failing_one_stops_the_call(self):
-        helper = f"helper:{sys.executable} -c \"print('hk-1')\""
-        src = {**SOURCES["gw"], "key": "", "key_source": helper, "slots": ["sonnet"]}
-        with mock.patch.dict(providers.PROVIDERS, {"gw": src, "router": {**SOURCES["router"], "key": "", "key_source": helper}}, clear=True):
-            _, argv, env = providers.cli_config("claude-code", "@gw/m")
-            # the CLI runs the helper itself and again every 5 minutes (and on a 401): a long build gets a fresh key
-            self.assertEqual(argv[0], "--settings")
-            self.assertEqual(json.loads(argv[1]), {"apiKeyHelper": f"{sys.executable} -c 'print('\"'\"'hk-1'\"'\"')'"})
-            self.assertEqual(subprocess.run(["/bin/sh", "-c", json.loads(argv[1])["apiKeyHelper"]], capture_output=True, text=True).stdout, "hk-1\n",
-                             "the same argv through the CLI's shell")
-            self.assertEqual((env["ANTHROPIC_AUTH_TOKEN"], env["ANTHROPIC_API_KEY"], env["CLAUDE_CODE_API_KEY_HELPER_TTL_MS"]), (None, None, "300000"))
-            self.assertEqual((env["ANTHROPIC_DEFAULT_SONNET_MODEL"], "ANTHROPIC_DEFAULT_OPUS_MODEL" in env), ("m", False), "only the slot it behaves like")
-            _, argv, env = providers.cli_config("codex", "@router/m")
-            self.assertEqual(env, {}, "no key in Codex's environment: it runs the helper itself")
-            auth = f'model_providers.practorum.auth={{command={json.dumps(sys.executable)},args=["-c","print(\'hk-1\')"],refresh_interval_ms=300000,timeout_ms=30000}}'
-            self.assertIn(auth, argv)
-            self.assertFalse(any("env_key" in a for a in argv), "auth and env_key do not go together")
-        for bad in (f"helper:{sys.executable} -c \"import sys; sys.exit(3)\"", f"helper:{sys.executable} -c \"print('')\"",
-                    "helper:/no/such/helper", "helper:echo $(id)"):
-            with mock.patch.dict(providers.PROVIDERS, {"gw": {**src, "key_source": bad}}, clear=True), self.assertRaises(ValueError, msg=bad):
-                providers.cli_config("claude-code", "@gw/m")
-
-    def test_a_fresh_key_from_a_helper_the_cli_runs_itself_is_masked_too(self):
-        d = Path(tempfile.mkdtemp(prefix="helper-"))
+    def test_a_key_helper_is_run_by_the_engine_again_and_again_and_a_failing_one_stops_the_call(self):
+        d = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (d / "n").write_text("0")
         (d / "helper.py").write_text("from pathlib import Path\np = Path(__file__).with_name('n')\ni = int(p.read_text()) + 1\n"
                                      "p.write_text(str(i))\nprint(f'fresh-key-{i}')\n")
-        src = {**SOURCES["gw"], "key": "", "key_source": f"helper:{sys.executable} {d / 'helper.py'}", "slots": ["sonnet"]}
-        with mock.patch.object(providers, "MASK_EVERY", 0.05), mock.patch.object(runsecrets, "VALUES", set()):
-            with mock.patch.dict(providers.PROVIDERS, {"gw-mask": src}, clear=True):
-                providers.cli_config("claude-code", "@gw-mask/m")
-                end = time.monotonic() + 10
-                while "fresh-key-3" not in runsecrets.VALUES and time.monotonic() < end:
-                    time.sleep(0.05)
-                self.assertTrue({"fresh-key-1", "fresh-key-2", "fresh-key-3"} <= runsecrets.VALUES, "each key the helper gave is masked")
-                providers.cli_config("claude-code", "@gw-mask/m")
-                self.assertEqual(sum(t.name == "mask-gw-mask" for t in threading.enumerate()), 1, "one refresher per source")
-            end = time.monotonic() + 10   # the source is gone (while the refresher still wakes often): so is it
-            while any(t.name == "mask-gw-mask" for t in threading.enumerate()) and time.monotonic() < end:
-                time.sleep(0.05)
-            self.assertFalse(any(t.name == "mask-gw-mask" for t in threading.enumerate()))
-
-    def test_a_sandboxed_claude_call_gets_the_key_from_a_helper_the_engine_runs(self):
-        """A helper run inside the sandbox would lack the network, the keychain or ~/.gnupg and its token cache."""
-        from practorum.engine import cli_agent
-        src = {**SOURCES["gw"], "key": "", "key_source": f"helper:{sys.executable} -c \"print('hk-boxed')\""}
-        with mock.patch.dict(providers.PROVIDERS, {"gw": src}, clear=True):
-            eng = CliAgentEngine(CLAUDE_CODE, model="@gw/m", sandbox=True)
-            seen, real_popen = [], subprocess.Popen
-            def start(argv, **kw):
-                if "env" not in kw:   # the helper the engine runs
-                    return real_popen(argv, **kw)
-                seen.append((argv, kw["env"]))
-                raise OSError("stop here")
-            with mock.patch.object(cli_agent.sandboxing, "kind", lambda: "sandbox-exec"), \
-                 mock.patch.object(cli_agent.sandboxing, "wrap", lambda argv, w, h=(), signin=False: ["sandbox-exec", *argv]), \
-                 mock.patch.object(cli_agent.procs, "spawn", start):
-                with self.assertRaises(OSError):
-                    eng.execute(Feature(id="f", description="d"), ".")
-                with self.assertRaises(OSError):
-                    eng._run("p", ".", write=True, writable=[Path(".").resolve()])
-                with self.assertRaises(OSError):
-                    eng._run("p", ".", write=False)
-        for argv, env in seen[:2]:
-            self.assertEqual(argv[0], "sandbox-exec")
-            self.assertNotIn("apiKeyHelper", " ".join(argv), "the CLI in the sandbox does not run the helper")
-            self.assertEqual(env["ANTHROPIC_AUTH_TOKEN"], "hk-boxed")
-            self.assertNotIn("hk-boxed", " ".join(argv))
-        argv, env = seen[2]
-        self.assertIn("apiKeyHelper", " ".join(argv), "outside the sandbox the CLI runs it itself, again during a long call")
-        self.assertNotIn("ANTHROPIC_AUTH_TOKEN", env)
+        src = {"key": "", "key_source": f"helper:{sys.executable} {d / 'helper.py'}"}
+        with mock.patch.dict(providers.PROVIDERS, {"gw": {**SOURCES["gw"], **src, "slots": ["sonnet"]}, "router": {**SOURCES["router"], **src}}, clear=True), \
+                mock.patch.object(runsecrets, "VALUES", set()), mock.patch.object(providers, "HELPER_LIFE", 0.0):
+            _, argv, env = providers.cli_config("claude-code", "@gw/m")
+            self.assertEqual(argv, [], "the CLI does not run it: its agent could too")
+            self.assertEqual((env["ANTHROPIC_DEFAULT_SONNET_MODEL"], "ANTHROPIC_DEFAULT_OPUS_MODEL" in env), ("m", False), "only the slot it behaves like")
+            sent = lambda: behind(env["ANTHROPIC_BASE_URL"], "authorization", env["ANTHROPIC_AUTH_TOKEN"])[1]
+            self.assertEqual([sent(), sent()], ["fresh-key-2", "fresh-key-3"], "a long build gets a fresh key")
+            self.assertTrue({"fresh-key-1", "fresh-key-2", "fresh-key-3"} <= runsecrets.VALUES, "each one is masked in the records")
+            _, argv, env = providers.cli_config("codex", "@router/m")
+            self.assertNotIn("helper.py", " ".join(argv))
+            self.assertIn('model_providers.practorum.env_key="PRACTORUM_PROVIDER_KEY"', argv)
+        for bad in (f"helper:{sys.executable} -c \"raise SystemExit(3)\"", f"helper:{sys.executable} -c \"print('')\"",
+                    "helper:/no/such/helper", "helper:echo $(id)"):
+            with mock.patch.dict(providers.PROVIDERS, {"gw": {**SOURCES["gw"], **src, "key_source": bad}}, clear=True), self.assertRaises(ValueError, msg=bad):
+                providers.cli_config("claude-code", "@gw/m")
 
     def test_bedrock_vertex_and_azure_sources(self):
         cloud = {"bed": {"kind": "bedrock", "name": "Bedrock", "base_url": "", "region": "us-east-1", "profile": "work"},
@@ -319,8 +292,8 @@ class ProvidersTest(unittest.TestCase):
             self.assertEqual((env["CLAUDE_CODE_USE_VERTEX"], env["CLOUD_ML_REGION"], env["ANTHROPIC_VERTEX_PROJECT_ID"]), ("1", "us-east5", "my-proj-1"))
             _, argv, env = providers.cli_config("codex", "@az/gpt-x")
             self.assertIn('model_providers.practorum.query_params={"api-version"="2025-04-01-preview"}', argv)
-            self.assertIn('model_providers.practorum.base_url="https://me.openai.azure.com/openai"', argv)
-            self.assertEqual(env, {providers.KEY_VAR: KEY})
+            url = json.loads(next(a for a in argv if ".base_url=" in a).split("=", 1)[1])
+            self.assertEqual(behind(url, "authorization", env[providers.KEY_VAR]), ("me.openai.azure.com:443", KEY))
             with self.assertRaises(ValueError):
                 providers.cli_config("codex", "@bed/x")
         bad = {"bed": {**cloud["bed"], "region": "us-east-1\nX=1"}}

@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .. import connectors, permissions as perms, prices, procs, providers, runsecrets, sandbox as sandboxing, skills as skill_list
+from .. import connectors, gateway, permissions as perms, prices, procs, providers, runsecrets, sandbox as sandboxing, skills as skill_list
 from ..contract import Contract, Feature, Check, test_files_error
 from . import UsageLimit
 
@@ -1000,13 +1000,6 @@ TOKEN_VAR = providers.TOKEN_VAR
 TOKEN_UNREAD = "The Claude sign-in token in the environment is empty: sign in to Claude Code with `claude` instead"
 
 
-def _signin() -> bool:
-    """Whether the claude CLI in the build sandbox needs its Keychain sign-in (it saves a refresh there): not when
-    the user set CLAUDE_CODE_OAUTH_TOKEN for Claude Code, which reaches it in its environment, so the sandbox hides the
-    Keychain and `security`."""
-    return providers.CLAUDE_TOKEN is None
-
-
 def _call(argv: list[str], cwd: str, stdin: str | None, timeout: float, env: dict | None) -> subprocess.CompletedProcess:
     """subprocess.run for one unstreamed agent call, in its own session: it and all it started end with the call."""
     proc = _start(argv, cwd=cwd, env=env, stdin=subprocess.PIPE if stdin is not None else None)
@@ -1065,6 +1058,11 @@ class CliAgentEngine:
             model = codex_retired().get(model, model)
         self._source = model                # "@<id>/<model>" of a model source, as cli_config takes it
         self.model, p_argv, p_env, self._provider_error = model, [], {}, ""
+        try:
+            if mcp_config:
+                connectors.hide_keys(mcp_config)   # now: before any command of the run could read them
+        except (OSError, ValueError) as e:
+            self._provider_error = f"the connectors' keys could not be kept from the agent: {e}"
         try:   # a model of a model source ("@<id>/<model>"): the CLI gets the plain id plus that source's flags and env
             self.model, p_argv, p_env = providers.cli_config(backend.name, model)
         except ValueError as e:
@@ -1086,19 +1084,19 @@ class CliAgentEngine:
     def available(self) -> bool:
         return shutil.which(self.backend.read_argv(self.model)[0]) is not None
 
-    def mcp_argv(self, provider: tuple | None = None) -> list[str]:
+    def mcp_argv(self) -> list[str]:
         """Extra argv wiring the connectors config into the agent CLI."""
-        return self._mcp(provider)[0]
+        return self._mcp()[0]
 
-    def _boxed_provider(self) -> tuple | None:
-        """The model source's (argv, env) for a claude call the build sandbox wraps: a key helper runs here, now,
-        outside it, and its key goes in the CLI's environment. None: the usual one."""
-        if self.backend.name != "claude-code" or self._provider_error or not (self._source or "").startswith("@"):
-            return None
-        try:
-            return providers.cli_config(self.backend.name, self._source, helper_in_cli=False)[1:]
-        except ValueError as e:
-            raise RuntimeError(str(e)) from None
+    def _on_source(self) -> bool:
+        """Whether the claude CLI talks to a model source with an address of its own (not Bedrock or Vertex)."""
+        return bool(self._provider[1].get("ANTHROPIC_BASE_URL"))
+
+    def _signin(self) -> bool:
+        """Whether the claude CLI in the build sandbox needs its Keychain sign-in (it saves a refresh there). Not when the
+        user set CLAUDE_CODE_OAUTH_TOKEN for Claude Code, which reaches it in its environment, nor on a model source, which
+        needs no sign-in: the sandbox then hides the Keychain, where the app's own keys are, and `security`."""
+        return providers.CLAUDE_TOKEN is None and not self._on_source()
 
     def build_sandbox(self) -> str:
         """What confines this engine's builds: a sandbox kind, "codex" (its own sandbox) or "" (nothing)."""
@@ -1118,7 +1116,7 @@ class CliAgentEngine:
             return [("aiplatform.googleapis.com" if region == "global" else f"{region}-aiplatform.googleapis.com") + ":443",
                     "oauth2.googleapis.com:443"]
         base = env.get("ANTHROPIC_BASE_URL")
-        return [sandboxing.host_port(base) if base else "api.anthropic.com:443"]
+        return [gateway.real_host(base) or sandboxing.host_port(base) if base else "api.anthropic.com:443"]
 
     def _codex_network(self, argv: list[str], sandboxed: bool, sink=None) -> list[str]:
         """Codex builds in its own sandbox: with the network limited, its commands get none (the CLI's model traffic
@@ -1182,7 +1180,7 @@ class CliAgentEngine:
         return {"command": sys.executable,
                 "args": ["-I", str(_BROWSER_SCRIPT), "--dir", str(b["dir"])] + (["--read-only"] if b.get("read_only") else [])}
 
-    def _mcp(self, provider: tuple | None = None) -> tuple[list[str], dict[str, str]]:
+    def _mcp(self) -> tuple[list[str], dict[str, str]]:
         """(argv, env) for the connectors and the ask-the-user server. The connectors file holds the secrets
         (the app writes it 0600).
 
@@ -1190,11 +1188,11 @@ class CliAgentEngine:
         `-c mcp_servers.<name>.*` overrides (values are TOML, so JSON-escaped). Secrets never go
         on its command line: they go in the child's environment, named by `env_vars` (stdio),
         `bearer_token_env_var` or `env_http_headers` (remote). A model source's flags and env come first
-        (practorum/providers.py); its key is hidden from the agent's shell like the connectors' secrets.
+        (practorum/providers.py). A remote server's header holds a placeholder (connectors.hide_keys).
         """
         if self._provider_error:
             raise RuntimeError(self._provider_error)
-        p_argv, p_env = provider or self._provider
+        p_argv, p_env = self._provider
         has_file = bool(self.mcp_config) and Path(self.mcp_config).is_file()
         ask = {ASK: self._ask_server()} if self.ask else {}
         if self.track:
@@ -1277,29 +1275,30 @@ class CliAgentEngine:
             out += ["-c", f"shell_environment_policy.exclude={json.dumps(_codex_excludes() + sorted(env))}"]
         return out, env
 
-    def _env(self, provider: tuple | None = None) -> dict[str, str] | None:
+    def _env(self) -> dict[str, str] | None:
         """The child's environment: ours plus the connectors' secrets and the model source's env
         (a None value removes a variable), and the user's own CLAUDE_CODE_OAUTH_TOKEN for a claude CLI when they set one.
         None: just ours."""
-        extra = self._mcp(provider)[1]
+        extra = self._mcp()[1]
         if self.backend.name == "claude-code" and (self._source or "").startswith("@"):
             extra = {**extra, TOKEN_VAR: None}   # a model source signs in its own way
         elif self.backend.name == "claude-code" and providers.CLAUDE_TOKEN is not None:
             if not providers.CLAUDE_TOKEN:   # rather than fall back to a Keychain sign-in the sandbox now hides
                 raise RuntimeError(TOKEN_UNREAD)
             extra = {**extra, TOKEN_VAR: providers.CLAUDE_TOKEN}
+        extra.update(gateway.no_proxy())
         if not extra:
             return None
         return {k: v for k, v in {**os.environ, **extra}.items() if v is not None}
 
-    def _add_mcp(self, argv: list[str], provider: tuple | None = None) -> list[str]:
+    def _add_mcp(self, argv: list[str]) -> list[str]:
         """Insert MCP argv where it cannot eat other arguments.
 
         `--mcp-config` takes several values, so it must be followed by another
         flag, never by the prompt: put it right after the program name. For the
         stdin backend, keep the trailing stdin marker ('-') last.
         """
-        extra = self.mcp_argv(provider)
+        extra = self.mcp_argv()
         if self.backend.name == "claude-code":   # codex's sandboxes read everywhere already
             # --add-dir gives a folder the rights of the working one (acceptEdits lets file commands change it): only
             # the orchestrator, which has no shell, gets it; the others read it by allow rules. Its edits are denied
@@ -1315,7 +1314,7 @@ class CliAgentEngine:
             return argv[:-1] + extra + ["-"]
         return argv + extra
 
-    def _argv(self, make: Callable[[str | None], list[str]], provider: tuple | None = None) -> list[str]:
+    def _argv(self, make: Callable[[str | None], list[str]]) -> list[str]:
         """The backend's argv for this engine's model, with its effort and connectors."""
         argv = list(make(self.model))
         at = len(argv) - (argv[-1:] == ["-"])   # the stdin marker stays last
@@ -1324,7 +1323,7 @@ class CliAgentEngine:
         fallback = fallback_for(self.role) if self.backend.name == "claude-code" else ""
         if fallback:
             argv[at:at] = ["--fallback-model", fallback]
-        return self._add_mcp(argv, provider)
+        return self._add_mcp(argv)
 
     def _run(self, prompt: str, cwd: str | Path, *, write: bool, sink=None,
              writable: list | None = None, timeout: float | None = None, env: dict | None = None,
@@ -1334,8 +1333,7 @@ class CliAgentEngine:
 
         `untrusted`: someone else's checkout (a pull request), whose own agent settings must not load.
         """
-        boxed = self._boxed_provider() if writable else None
-        argv = self._argv(self.backend.write_argv if write else self.backend.read_argv, boxed)
+        argv = self._argv(self.backend.write_argv if write else self.backend.read_argv)
         if untrusted:   # its hooks and .mcp.json would run commands; codex has no switch to skip them
             if self.backend.name != "claude-code":
                 raise ValueError(f"{self.name} cannot be told to ignore this folder's own agent settings; use Claude Code")
@@ -1350,12 +1348,12 @@ class CliAgentEngine:
         else:
             stdin = prompt
         if writable and self.backend.name != "codex":   # Codex keeps its own sandbox
-            argv = sandboxing.wrap(argv, writable, self.model_hosts(), signin=_signin())
+            argv = sandboxing.wrap(argv, writable, self.model_hosts(), signin=self._signin(), source=self._on_source())
         elif writable:
             argv = self._codex_network(argv, True, sink)
         timeout = timeout or self.timeout
         try:
-            base = self._env(boxed)
+            base = self._env()
             r = _call(one_settings(argv), cwd=str(cwd), stdin=stdin, timeout=timeout, env={**(base or os.environ), **env} if env else base)
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"{self.name} gave no answer within {timeout:.0f}s "
@@ -1474,7 +1472,7 @@ class CliAgentEngine:
         return bool(asked - {r.get("id") for r in recs if isinstance(r, dict) and r.get("event") == "answer"})
 
     def _stream(self, argv, cwd, stdin_data, sink, idle: float = 0, steer: Path | None = None,
-                env: dict | None = None, provider: tuple | None = None) -> tuple[str, str]:
+                env: dict | None = None) -> tuple[str, str]:
         """Run a streaming agent process; return (final_text, session_id).
 
         The process gets `build_timeout` seconds and never outlives this call. With `idle`, it is also
@@ -1482,7 +1480,7 @@ class CliAgentEngine:
         With `steer`, stdin stays open until the turn's result: each `<steer>/*.json` ({"text": ...}) that
         shows up before it goes into the running turn as a user message, and is recorded as one.
         """
-        base = self._env(provider)
+        base = self._env()
         argv = one_settings(argv)
         # its own session: a stop reaches all it started; one byte that is not UTF-8 must not end the reader
         proc = _start(argv, cwd=str(cwd or "."), env={**(base or os.environ), **env} if env else base,
@@ -1614,8 +1612,7 @@ class CliAgentEngine:
         if env:
             prompt += ("\nThese services are running for you (their ports): "
                        + ", ".join(f"{k}={v}" for k, v in env.items()) + ".\n")
-        boxed = self._boxed_provider() if self.build_sandbox() not in ("", "codex") else None
-        argv = self._argv(self.backend.stream_argv, boxed) + self._permission_argv(sink)
+        argv = self._argv(self.backend.stream_argv) + self._permission_argv(sink)
         stdin_data = None
         if self.backend.prompt_via == "arg":
             argv = argv + [prompt]
@@ -1624,10 +1621,10 @@ class CliAgentEngine:
         if self.build_sandbox() not in ("", "codex"):   # Codex keeps its own sandbox: one cannot run inside another
             # the ask server runs inside too and appends to the session's log
             root = Path(self.write_root or cwd).resolve()
-            argv = sandboxing.wrap(argv, [root] + ([self.ask["log"]] if self.ask else []), self.model_hosts(), signin=_signin())
+            argv = sandboxing.wrap(argv, [root] + ([self.ask["log"]] if self.ask else []), self.model_hosts(), signin=self._signin(), source=self._on_source())
         else:
             argv = self._codex_network(argv, self.sandbox, sink)
-        final, _ = self._stream(argv, cwd, stdin_data, sink, idle=self.idle_timeout, env=env, provider=boxed)
+        final, _ = self._stream(argv, cwd, stdin_data, sink, idle=self.idle_timeout, env=env)
         return (final or "done")[:_MSG]   # the worker splits it into summary and handoff
 
     def _permission_argv(self, sink=None) -> list[str]:

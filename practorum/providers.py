@@ -8,10 +8,12 @@ is still read for a command line start:
      "@claude_token": "<CLAUDE_CODE_OAUTH_TOKEN of the user's own environment, from a parent engine only>"}
 Both are taken when this module is imported (practorum.cli imports it first): the pipe is read and closed, the
 variables leave this process's environment, so no command the engine runs (checks, setup, git, gh) inherits a key. A model "@<id>/<model>" runs on provider <id>;
-`cli_config` gives the agent CLI what it needs, the key only in that child's environment, never on its argv:
+`cli_config` gives the agent CLI what it needs. A source's key is never part of that: the CLI gets an address on this
+computer and a placeholder, and this process puts the key into each request (practorum/gateway.py). The CLI's own
+environment is no place for a key: its agent's commands can read the environment it started with.
 
 - codex, openai / openrouter: `-c model_provider=...` and `model_providers.practorum.{name,base_url,wire_api,env_key}`;
-  the key in PRACTORUM_PROVIDER_KEY (the caller hides it from the agent's shell with shell_environment_policy.exclude).
+  the placeholder in PRACTORUM_PROVIDER_KEY.
 - codex, ollama: `--oss --local-provider ollama`, with CODEX_OSS_BASE_URL=<base_url>/v1.
 - codex, azure: as openai, plus `query_params={"api-version"=<api_version>}`.
 - claude, bedrock: CLAUDE_CODE_USE_BEDROCK=1 with AWS_REGION (and AWS_PROFILE); vertex: CLAUDE_CODE_USE_VERTEX=1 with
@@ -22,12 +24,8 @@ variables leave this process's environment, so no command the engine runs (check
   unless set) point at the chosen model.
 - "key_source": "keychain" (the key the app gives, the default), "env:NAME" (read from this process's environment at
   the call, else the login shell's value the app gives as "key"; not set is an error), "helper:<command>" (no shell; its one line of output is the key) or "none". A helper
-  runs here once at each call, so a broken one stops it, and then the CLI runs it itself and again every
-  HELPER_REFRESH_MS (claude: apiKeyHelper in --settings; codex: model_providers.<id>.auth), so a long build gets a
-  fresh key; no key sits in the CLI's environment, though its agent can still run the helper itself. A claude call the build sandbox wraps is the
-  exception: there the helper would lack the network, the keychain and its cache, so the engine runs it at that call.
-  The claude CLI passes its environment on to the commands its agent runs, so those can read this token: a key
-  given to that CLI is readable by its agent (docs/settings.md, Model sources). Codex hides it (see above).
+  runs here at each call, so a broken one stops it, and again every HELPER_LIFE seconds and after a 401, so a long
+  build gets a fresh key.
 """
 from __future__ import annotations
 import json
@@ -35,14 +33,12 @@ import os
 import re
 import shlex
 import subprocess
-import threading
-import time
 
-from . import runsecrets
+from . import gateway, runsecrets
 from .wsl import HANDED
 
 KEY_VAR = "PRACTORUM_PROVIDER_KEY"
-HELPER_REFRESH_MS = 300_000
+HELPER_LIFE = 300.0   # seconds a key from a helper is used before the helper runs again
 _CODEX_KINDS = ("openai", "openrouter", "ollama", "azure")
 _CLOUD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")   # a region, profile, project or API version
 
@@ -81,6 +77,7 @@ if CLAUDE_TOKEN and len(CLAUDE_TOKEN) >= 4:
     runsecrets.VALUES.add(CLAUDE_TOKEN)   # an agent that prints its environment writes it into no record
 
 
+_OWN_HOST = "api.anthropic.com"   # the claude CLI's own service, with a key of the user's
 _SLOTS = ("opus", "sonnet", "haiku")
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 
@@ -118,30 +115,6 @@ def _source_key(pid: str, p: dict) -> str:
     raise ValueError(f"model source {pid!r}: its key source {src!r} is not valid")
 
 
-MASK_EVERY = 60.0   # seconds between the engine's own runs of a helper the CLI runs itself
-_masking: set[str] = set()
-
-
-def _keep_masking(pid: str, p: dict) -> None:
-    """The CLI runs this source's helper itself, again every HELPER_REFRESH_MS, so a fresh key never passes through
-    here: run it here too, now and then, so a fresh key is masked in records as well (shortcut: a helper that gives a
-    new key at each run, with no cache, gives the CLI one this never sees; mask by pattern if that shows up)."""
-    if pid in _masking:
-        return
-    _masking.add(pid)
-
-    def loop():
-        time.sleep(MASK_EVERY)
-        while PROVIDERS.get(pid) is p:   # until the source is no longer this one
-            try:
-                _key(pid, p)
-            except ValueError:
-                pass   # the CLI's own run reports a broken helper
-            time.sleep(MASK_EVERY)
-        _masking.discard(pid)
-    threading.Thread(target=loop, daemon=True, name=f"mask-{pid}").start()
-
-
 def _helper(pid: str, p: dict) -> list[str] | None:
     """A helper key source's argv (no shell syntax, at most 500 characters); None for another key source."""
     kind, _, arg = str(p.get("key_source") or "").partition(":")
@@ -155,10 +128,8 @@ def _helper(pid: str, p: dict) -> list[str] | None:
         raise ValueError(f"model source {pid!r}: its key helper is not a command") from None
 
 
-def cli_config(backend: str, model: str | None, helper_in_cli: bool = True) -> tuple[str | None, list[str], dict[str, str | None]]:
+def cli_config(backend: str, model: str | None) -> tuple[str | None, list[str], dict[str, str | None]]:
     """(model for the CLI, extra argv, extra env) for one engine. A plain model passes through unchanged.
-    `helper_in_cli=False`: the claude CLI will run in the build sandbox, where a key helper lacks the network, the
-    keychain or its token cache; its key, run here, goes in the CLI's environment as a stored key does.
 
     Raises ValueError for a provider that is not set up or does not fit the engine.
     """
@@ -170,6 +141,10 @@ def cli_config(backend: str, model: str | None, helper_in_cli: bool = True) -> t
         raise ValueError(f"model source {pid!r} is not set up on this Mac (Settings -> Model sources)")
     kind, base = p.get("kind"), str(p.get("base_url") or "").rstrip("/")
     key = _key(pid, p) if kind not in ("bedrock", "vertex") else ""
+    def local(header: str) -> tuple[str, str]:
+        """(the source's address on this computer, the placeholder the CLI sends in `header` instead of the key)"""
+        k = gateway.Key(key, (lambda: _key(pid, p)) if _helper(pid, p) else None, HELPER_LIFE)
+        return gateway.local(base, {header: k}), k.placeholder
     def field(k: str, required: bool = True) -> str:
         v = str(p.get(k) or "")
         if (v or required) and not _CLOUD.match(v):
@@ -187,30 +162,25 @@ def cli_config(backend: str, model: str | None, helper_in_cli: bool = True) -> t
     if backend == "codex" and kind in _CODEX_KINDS:
         if kind == "ollama":
             return name, ["--oss", "--local-provider", "ollama"], {"CODEX_OSS_BASE_URL": f"{base}/v1"}
-        pre = "model_providers.practorum"
+        pre, hold = "model_providers.practorum", {}
+        if key:
+            base, hold[KEY_VAR] = local("Authorization")
         argv = ["-c", 'model_provider="practorum"', "-c", f"{pre}.name={json.dumps(str(p.get('name') or pid))}",
                 "-c", f"{pre}.base_url={json.dumps(base)}", "-c", f'{pre}.wire_api="responses"']
         if kind == "azure":
             argv += ["-c", f'{pre}.query_params={{"api-version"={json.dumps(field("api_version"))}}}']
-        if not key:
-            return name, argv, {}
-        if helper := _helper(pid, p):   # Codex runs it again itself (a bearer token), so a long build gets a fresh key
-            _keep_masking(pid, p)
-            cmd, args = helper[0], ",".join(json.dumps(a) for a in helper[1:])
-            return name, argv + ["-c", f"{pre}.auth={{command={json.dumps(cmd)},args=[{args}],refresh_interval_ms={HELPER_REFRESH_MS},timeout_ms=30000}}"], {}
-        return name, argv + ["-c", f'{pre}.env_key="{KEY_VAR}"'], {KEY_VAR: key}
+        return name, argv + (["-c", f'{pre}.env_key="{KEY_VAR}"'] if key else []), hold
     if backend == "claude-code" and kind == "anthropic":
         slots = p.get("slots") or list(_SLOTS)
         if not isinstance(slots, list) or not slots or any(x not in _SLOTS for x in slots):
             raise ValueError(f"model source {pid!r}: slots must name opus, sonnet or haiku")
-        env = {"ANTHROPIC_BASE_URL": base, **{f"ANTHROPIC_DEFAULT_{x.upper()}_MODEL": name for x in slots}}
-        if helper_in_cli and (helper := _helper(pid, p)):   # the CLI runs it in its shell: the same argv, each word quoted
-            _keep_masking(pid, p)
-            return name, ["--settings", json.dumps({"apiKeyHelper": " ".join(shlex.quote(a) for a in helper)})], {
-                **env, "ANTHROPIC_AUTH_TOKEN": None, "ANTHROPIC_API_KEY": None, "CLAUDE_CODE_API_KEY_HELPER_TTL_MS": str(HELPER_REFRESH_MS)}
+        header, var, other = (("X-Api-Key", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN") if p.get("auth") == "x-api-key"
+                              else ("Authorization", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"))
         # always a key of its own: without one the CLI would send its own sign-in to this endpoint
-        if p.get("auth") == "x-api-key":
-            return name, [], {**env, "ANTHROPIC_API_KEY": key or "none", "ANTHROPIC_AUTH_TOKEN": None}
-        return name, [], {**env, "ANTHROPIC_AUTH_TOKEN": key or "none", "ANTHROPIC_API_KEY": None}
+        url, hold = local(header) if key else (base, "none")
+        env = {"ANTHROPIC_BASE_URL": url, **{f"ANTHROPIC_DEFAULT_{x.upper()}_MODEL": name for x in slots}, var: hold, other: None}
+        if url != base and gateway.origin(base)[1] == _OWN_HOST:   # else the CLI takes this for another vendor's copy and does less
+            env["_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL"] = "1"
+        return name, [], env
     engine = "claude" if backend == "claude-code" else backend
     raise ValueError(f"model source {pid!r} ({kind}) does not work with the {engine} engine")

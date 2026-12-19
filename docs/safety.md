@@ -42,7 +42,8 @@ Checks, setup commands and services (everything but the agent CLI) may not write
 `~/Library/Keychains` or run `/usr/bin/security`: an item that tool saved (the app's own secrets too) is read by it with
 no prompt. The agent CLI keeps all three, as `claude` reads and saves its sign-in through `security`, so a command the
 agent runs can still reach them (read every Keychain item, delete the login keychain); `security` is on the default ask
-list for that.
+list for that. A `claude` build on a model source with a key needs no sign-in, so it loses all three as the checks do
+(on Linux: the keyring).
 
 **Claude sign-in.** The app never asks for or keeps a Claude account sign-in (Anthropic's terms do not let apps
 store Claude.ai credentials or tokens). Claude builds use Claude Code's own sign-in: run `claude` once and sign in
@@ -51,6 +52,23 @@ there with your Claude plan. To use an Anthropic API key, Amazon Bedrock or Goog
 `CLAUDE_CODE_OAUTH_TOKEN` you set for Claude Code in your own shell is taken out of the engine's environment and
 given only to each `claude` CLI it starts, whose sandbox is then the checks' one: no write to the login keychain, no
 `~/Library/Keychains`, no `security`. It and the model-source keys are masked in run records and chat transcripts.
+
+**Keys the agent does not hold.** The key of a model source and the keys and sign-ins of remote connectors stay in the
+engine's memory (`practorum/gateway.py`). The agent CLI gets an address on this computer (`http://127.0.0.1:<port>`) and a
+random placeholder that looks like the key; the engine puts the real key into each request on its way out. A command of
+the agent finds the key neither in its environment, nor in the one any program of the run started with, nor in a file or a
+record. The rules:
+
+- The key goes only to the service it belongs to, and only in its one header. The service's certificate is checked.
+- The address answers only to a request that holds the placeholder. Once the engine ends, the placeholder is worth nothing.
+- When the service repeats the key in an answer, the agent sees the placeholder.
+
+**The agent can use the key but not read it.** A command may call the service with the placeholder, so give the key few
+rights. Not covered: the agent CLI's own sign-in and the cloud sign-in of Bedrock and Vertex; a connector that is a program on this
+computer (it starts with its keys in its environment); a key in a connector's address; a connectors file of your own given with
+`--mcp-config`; a key read from an environment variable, which every program you start has; and a service that hands out new
+keys. A build on the CLI's own sign-in, a chat and a run with no sandbox can still read the Keychain, where the app
+keeps these keys (above).
 
 `~/.claude` and `~/.claude.json` are not writable on purpose: a real sandboxed `claude -p` build runs without
 them, and the settings and hooks there would run unsandboxed later. Things this list leaves out (a pnpm

@@ -66,18 +66,21 @@ They are saved in `~/.practorum/providers.json` (mode 0600), which never holds a
 
 | Kind | Engine | What the agent CLI gets |
 |---|---|---|
-| `openai` (OpenAI-compatible URL), `openrouter` | codex | `-c model_provider="practorum"`, `-c model_providers.practorum.base_url=…`, `wire_api="responses"`, `env_key="PRACTORUM_PROVIDER_KEY"`; the key in that variable |
+| `openai` (OpenAI-compatible URL), `openrouter` | codex | `-c model_provider="practorum"`, `-c model_providers.practorum.base_url=…`, `wire_api="responses"`, `env_key="PRACTORUM_PROVIDER_KEY"`; the placeholder in that variable |
 | `ollama` (on this Mac) | codex | `--oss --local-provider ollama`, `CODEX_OSS_BASE_URL=<base_url>/v1` |
 | `anthropic` (Anthropic-compatible URL) | claude-code | `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` (a Bearer token), the model aliases set to the chosen model |
 
+- With a key, the CLI never gets the source's own URL or the key: its base URL is an address on this computer, and it holds
+  a placeholder. The engine puts the key into each request ([Safety](safety.md#sandbox), "Keys the agent does not hold").
 - A source's models appear in every model picker under its name, as `@<id>/<model>`.
 - The URL must be https; plain http only to `localhost`, `127.0.0.1` or `[::1]`. Codex no longer speaks the
   Chat Completions API, so an OpenAI-compatible URL must offer `/responses`.
 - The key lives in the Keychain (service `practorum.providers`, account `<id>/api_key`). When the app starts an engine
   it passes the sources on an inherited pipe, never in the engine's environment (where `ps` would show them); the
-  engine reads and closes it at once, so checks, setup commands and git never see a key. Only the agent CLI of a model that uses the source gets it, in its
-  environment, never on its command line. Codex also hides it from the commands its agent runs. The `claude`
-  CLI has no such switch that leaves its permission modes alone, so its agent's shell can read the token.
+  engine reads and closes it at once, so neither the agent CLI nor checks, setup commands and git ever see a key. A key helper runs
+  in the engine too: at each call, again after 5 minutes, and when the service refuses the key.
+- The engine, not the CLI, checks the source's certificate. A company's own certificate must be in a file that `SSL_CERT_FILE` or
+  `NODE_EXTRA_CA_CERTS` names. A proxy in `HTTPS_PROXY` is used (an `http://` one).
 - An Anthropic-compatible source without a key still gets a placeholder token, so the CLI never sends its own
   sign-in to that endpoint.
 - Test sends one small request from the app: the model list, or a 1-token answer for an Anthropic-compatible URL.

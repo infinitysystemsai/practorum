@@ -6,6 +6,10 @@ Automations run without the app, so they resolve the file here. The rules are th
 with service "practorum.connectors" and account "<server>/<KEY>"; disabled servers are left out;
 `"oauth": true` adds `Authorization: Bearer <access token>` from the sign-in items (keychain.rs),
 renewing the token first when it expires within 2 minutes (connectors/oauth.rs).
+
+That file is for one engine, which takes the keys of the remote servers out of it before it starts any command
+(`hide_keys`): the agent CLI gets an address on this computer and placeholders (practorum/gateway.py). A local server's
+keys stay: the CLI starts that program with them in its environment.
 """
 from __future__ import annotations
 import contextlib
@@ -17,6 +21,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -24,8 +29,11 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
+from . import gateway
+
 SERVICE = "practorum.connectors"
 EARLY = 120   # renew a token that expires within this many seconds
+LOOK = 60.0   # how often an engine looks whether a sign-in it uses needs that
 RENEWAL_LOCK = "oauth.lock"   # beside connectors.json, as the app's (connectors/oauth.rs)
 
 
@@ -154,7 +162,7 @@ _TOOL = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 
 
 def _tool_list(key: str, path: Path | None) -> dict[str, list[str]]:
-    p = Path(path) if path else Path(os.environ.get("PRACTORUM_STATE") or Path.home() / ".practorum") / "connectors.json"
+    p = Path(path) if path else _state() / "connectors.json"
     try:
         servers = json.loads(p.read_text()).get("mcpServers") or {}
     except (OSError, ValueError, AttributeError):
@@ -258,3 +266,56 @@ def resolved_file(path: Path, get: Callable[[str], str | None] = keychain_get) -
     with os.fdopen(fd, "w") as f:
         json.dump(resolved, f)
     return Path(name)
+
+
+def _state() -> Path:
+    return Path(os.environ.get("PRACTORUM_STATE") or Path.home() / ".practorum")
+
+
+def _signed_in(name: str, url: str, given: str) -> str:
+    """The access token of the server the user signed in to, renewed when needed; `given` when this is not it any more."""
+    try:
+        s = json.loads((_state() / "connectors.json").read_text())["mcpServers"][name]
+        same = s.get("oauth") is True and s.get("url") == url and _for_url(keychain_get(f"{name}/oauth"), url)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        same = False
+    return (access_token(name, lock=_state() / RENEWAL_LOCK) if same else None) or given
+
+
+_took: set[str] = set()
+_taking = threading.Lock()
+
+
+def hide_keys(path) -> None:
+    """Take the header values of the remote servers out of a resolved connectors file: each such server gets its local
+    address and placeholders. Only in the app's own folder of them, where a file is for one engine; a file the user names
+    stays as it is. Once per file: this process's engines share it."""
+    p = os.path.realpath(path)
+    if os.path.dirname(p) != os.path.realpath(_state() / "mcp"):
+        return
+    with _taking:
+        if p in _took:
+            return
+        try:
+            cfg = json.loads(Path(p).read_text())
+            servers = [(n, s) for n, s in cfg["mcpServers"].items() if isinstance(s, dict) and s.get("url") and s.get("headers")]
+        except (OSError, ValueError, KeyError, AttributeError):
+            return   # no file, no connectors
+        for name, s in servers:
+            url, keys = str(s["url"]), {}
+            for h, v in s["headers"].items():
+                start, _, word = v.rpartition(" ")   # "Bearer <token>"
+                auth = h.lower() == "authorization"
+                if not auth and not gateway.shaped(v):
+                    continue   # a setting, not a key
+                renew = (lambda n=name, u=url, w=word: _signed_in(n, u, w)) if auth and start == "Bearer" else None
+                keys[h] = gateway.Key(word if auth else v, renew, LOOK)
+                s["headers"][h] = f"{start} {keys[h].placeholder}" if auth and start else keys[h].placeholder
+            if keys:
+                s["url"] = gateway.local(url, keys)
+        if servers:
+            fd, tmp = tempfile.mkstemp(prefix="mcp-", suffix=".json", dir=os.path.dirname(p))   # 0600
+            with os.fdopen(fd, "w") as f:
+                json.dump(cfg, f)
+            os.replace(tmp, p)
+        _took.add(p)
