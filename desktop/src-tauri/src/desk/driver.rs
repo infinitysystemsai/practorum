@@ -74,6 +74,14 @@ impl Target {
     }
 }
 
+/// Whether a click surely went to this app, which came to the front in the place of `before`. `there`: the processes with a
+/// window at that place now, the top one first. Is `before` one of them, the click was for it, and the app came over it later.
+pub fn went_to(there: &[i32], app: &AppId, before: Option<&AppId>) -> bool {
+    // the desktop is Finder's and is no window, so a click on it is not seen in `there`
+    let sure = before.is_some_and(|b| !there.contains(&b.pid) && !b.id.eq_ignore_ascii_case("com.apple.finder"));
+    sure && there.first() == Some(&app.pid)
+}
+
 pub trait Driver: Send + Sync {
     fn resolve(&self, name: &str) -> Option<AppId>;
     fn front(&self) -> Option<AppId>;
@@ -90,8 +98,9 @@ pub trait Driver: Send + Sync {
     fn idle_in(&self, app: &AppId) -> Option<Duration>;
     /// The time since the user's last input anywhere. Not known: ZERO.
     fn idle(&self) -> Duration;
-    /// The time since the user's last click, and whether the pointer is on a window of this app. None: not known.
-    fn clicked(&self, app: &AppId) -> Option<(Duration, bool)>;
+    /// The time since the user's last click, when it went to a window of this app. `before`: the app that was in front then.
+    /// None: it went somewhere else, or that is not known.
+    fn clicked(&self, app: &AppId, before: Option<&AppId>) -> Option<Duration>;
     /// Where the user's pointer is on the screen. None: not known.
     fn pointer(&self) -> Option<(f64, f64)>;
     fn locked(&self) -> bool;
@@ -117,7 +126,7 @@ pub mod fake {
         activated: Vec<AppId>,
         target: Target,
         released: Vec<AppId>,
-        clicked: Option<(Duration, bool)>,
+        clicked: Option<(Duration, Vec<i32>)>,
         pointer: Option<Option<(f64, f64)>>,
         hooks: Vec<Hook>,
     }
@@ -131,7 +140,7 @@ pub mod fake {
         fn st(&self) -> std::sync::MutexGuard<'_, State> {
             self.0.lock().unwrap()
         }
-        /// Do `f` when the next `call` ("see", "target", "act", "release") starts: what happens in the world meanwhile.
+        /// Do `f` when the next `call` ("front", "see", "target", "act", "release") starts: what happens in the world meanwhile.
         pub fn on(&self, call: &'static str, f: impl FnOnce(&FakeDriver) + Send + 'static) {
             self.st().hooks.push((call, Box::new(f)));
         }
@@ -142,9 +151,9 @@ pub mod fake {
             drop(st);
             f(self);
         }
-        /// The user clicked this long ago, on the app or somewhere else.
-        pub fn set_clicked(&self, ago: Duration, on_it: bool) {
-            self.st().clicked = Some((ago, on_it));
+        /// The user clicked this long ago, where these apps have a window now, the top one first.
+        pub fn set_clicked(&self, ago: Duration, there: &[AppId]) {
+            self.st().clicked = Some((ago, there.iter().map(|a| a.pid).collect()));
         }
         /// Not set: at (0, 0). None: not known.
         pub fn set_pointer(&self, at: Option<(f64, f64)>) {
@@ -199,6 +208,7 @@ pub mod fake {
             self.st().apps.iter().find(|a| a.name.to_lowercase() == n || a.id.to_lowercase() == n).cloned()
         }
         fn front(&self) -> Option<AppId> {
+            self.starts("front");
             self.st().front.clone()
         }
         fn see(&self, app: &AppId) -> Result<Seen, Fail> {
@@ -245,8 +255,8 @@ pub mod fake {
         fn idle(&self) -> Duration {
             self.st().idle.unwrap_or(Duration::MAX)
         }
-        fn clicked(&self, _: &AppId) -> Option<(Duration, bool)> {
-            self.st().clicked
+        fn clicked(&self, app: &AppId, before: Option<&AppId>) -> Option<Duration> {
+            self.st().clicked.as_ref().filter(|c| went_to(&c.1, app, before)).map(|c| c.0)
         }
         fn pointer(&self) -> Option<(f64, f64)> {
             self.st().pointer.unwrap_or(Some((0.0, 0.0)))

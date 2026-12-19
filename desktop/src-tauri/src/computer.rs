@@ -172,13 +172,18 @@ pub(crate) fn stop_in(root: &Path, id: Option<&str>) -> Result<usize, String> {
             let _ = send.send(off.map(|()| on || killed));
         });
     }
-    let mut n = 0;
+    let (mut n, mut late, mut errors) = (0, 0, vec![]);
     for _ in 0..started {
-        let one = done.recv_timeout(until.saturating_duration_since(Instant::now()))
-            .map_err(|_| "Stopped, but a chat's switch could not be turned off yet")?;
-        n += usize::from(one?);
+        match done.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(Ok(one)) => n += usize::from(one),
+            Ok(Err(e)) => errors.push(e),
+            Err(_) => late += 1,
+        }
     }
-    Ok(n)
+    if late > 0 {
+        errors.push(format!("Stopped, but the switch of {late} chat(s) could not be turned off yet"));
+    }
+    if errors.is_empty() { Ok(n) } else { Err(errors.join("\n")) }
 }
 
 /// Kill a chat's computer-use server, only while its pid is still that server. True when one was running.
@@ -282,6 +287,23 @@ mod tests {
         assert!(stop_in(&root, None).unwrap_err().contains("could not be turned off"));
         assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
         held.unlock().unwrap();
+    }
+
+    #[test]
+    fn the_stop_names_every_chat_that_did_not_stop_whole() {
+        let on = json!({"id": "ab12", "computer": {"on": true, "apps": []}});
+        let (root, _) = chat("two", on.clone());
+        for id in ["cd34", "ef56"] {
+            fs::create_dir_all(root.join(id)).unwrap();
+            fs::write(root.join(id).join("meta.json"), "{").unwrap();
+        }
+        let held = fs::File::open(root.join("ab12")).unwrap();
+        held.lock().unwrap();
+        let t = stop_in(&root, None).unwrap_err();
+        held.unlock().unwrap();
+        for what in ["cd34", "ef56", "could not be turned off"] {
+            assert_eq!(t.matches(what).count(), 1, "{what}: {t}");
+        }
     }
 
     #[test]

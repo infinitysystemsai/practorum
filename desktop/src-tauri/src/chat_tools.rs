@@ -32,9 +32,7 @@ pub(crate) fn update_meta(dir: &Path, change: impl FnOnce(&mut serde_json::Map<S
     let mut meta = super::desk::read_plain(&p, super::JSON_MAX).filter(Value::is_object).ok_or("no such chat")?;
     change(meta.as_object_mut().unwrap());
     let tmp = dir.join(format!("meta.json.{}.tmp", std::process::id()));
-    fs::write(&tmp, serde_json::to_string_pretty(&meta).unwrap())
-        .and_then(|_| fs::rename(&tmp, &p))
-        .map_err(|e| e.to_string())
+    super::unread::write_replace(&tmp, &p, serde_json::to_string_pretty(&meta).unwrap().as_bytes()).map_err(|e| e.to_string())
 }
 
 /// The same lock where the app and the engine share no file lock (Windows and WSL): the one who makes `meta.lock` holds
@@ -1022,6 +1020,20 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "kept on disk, no temp file left");
         assert!(update_meta(&root.join("gone"), |_| {}).is_err());
         assert_eq!(archive_chat("../x".into(), true), Err("bad chat id".to_string()));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_change_of_meta_is_never_written_through_a_link() {
+        let root = tmp("meta-link");
+        let dir = chat(&root, "0a", json!({"id": "0a"}), &[]);
+        let mine = root.join("mine.txt");
+        fs::write(&mine, "mine").unwrap();
+        std::os::unix::fs::symlink(&mine, dir.join(format!("meta.json.{}.tmp", std::process::id()))).unwrap();
+        update_meta(&dir, |m| { m.insert("archived".into(), json!(true)); }).unwrap();
+        assert_eq!(fs::read_to_string(&mine).unwrap(), "mine");
+        assert!(fs::symlink_metadata(dir.join("meta.json")).unwrap().is_file());
+        assert_eq!(read_json(&dir.join("meta.json")).unwrap(), json!({"id": "0a", "archived": true}));
     }
 
     #[test]

@@ -24,9 +24,7 @@ pub const DEADLINE: Duration = Duration::from_secs(600);
 const HOLD_MAX: Duration = Duration::from_secs(120);
 /// An app may come forward a moment after the act.
 const LATE: Duration = Duration::from_millis(300);
-/// An app that is in front again so soon after it was put back, and the user clicked: they want it there.
-const AGAIN: Duration = Duration::from_secs(5);
-/// Before the first act with the mouse: the user just used it to say yes.
+/// Before an act with the mouse after an answer: the user just used it.
 const SETTLED: Duration = Duration::from_secs(3);
 const ASKS_MAX: u8 = 3;
 const TEXT_MAX: usize = 8 * 1024;
@@ -376,8 +374,8 @@ struct Look {
 #[derive(Default)]
 struct Session {
     gate: Gate,
-    /// How often a background act brought a process forward, and when it was last put back.
-    forward: Vec<(AppId, u8, Duration)>,
+    /// How often a background act brought a process forward.
+    forward: Vec<(AppId, u8)>,
     turn: u64,
     /// The apps it has, with the time of the last request.
     holds: Vec<(AppId, Duration)>,
@@ -388,10 +386,8 @@ struct Session {
     arrow: Option<(AppId, [f64; 2])>,
     question: Option<Question>,
     waits: Option<AppId>,
-    /// Front mode: where the user's last answer or our last act left the mouse. None: not known, so it is the user's.
+    /// Front mode: where the user left the mouse to us. None after each answer, which they gave with it.
     pointer: Option<(f64, f64)>,
-    /// Front mode: nothing was done with the mouse yet.
-    first: bool,
 }
 
 impl Session {
@@ -557,7 +553,7 @@ impl Desk {
                 if self.lock().mine(job)?.gate.in_front_mode(&app) {
                     return Ok(Step::Answer(yes(format!("You may use the mouse in {name} now. If the user moves it, you must stop."))));
                 }
-                let text = format!("Let the agent use your mouse and bring {name} to the front? It stops when you move the mouse.");
+                let text = format!("Let the agent use your mouse and bring {name} to the front? It starts when you have not used mouse and keyboard for 3 seconds, and stops when you move the mouse.");
                 self.ask(job, app, None, text.clone(), text, format!("The agent says: “{}”", clean(&reason, 300)), ONCE)
             }
             Call::Act(name, act, effect) => {
@@ -699,10 +695,7 @@ impl Desk {
             match (q.answer, &q.target) {
                 (Some("allow_app"), _) => s.gate.allow_app(&q.app),
                 (Some("allow_unnamed"), _) => s.gate.allow_unnamed(&q.app),
-                (Some("allow_once"), None) => {
-                    s.gate.use_front_mode(&q.app);
-                    s.first = true;
-                }
+                (Some("allow_once"), None) => s.gate.use_front_mode(&q.app),
                 (Some("allow_once"), Some(t)) => job.approved = Some((q.app.clone(), t.clone())),
                 _ => {}
             }
@@ -725,7 +718,7 @@ impl Desk {
 
     /// The user's answer to a question. Only the app's own window may call this.
     pub fn answer(&self, id: &str, answer: &str) -> Result<(), String> {
-        let (now, turns, pointer) = (self.world.now(), self.world.turns(), self.driver.pointer());
+        let (now, turns) = (self.world.now(), self.world.turns());
         {
             let mut st = self.lock();
             let mut live = st.sessions.iter_mut().filter(|(c, s)| turns.iter().any(|t| (&t.0, t.1) == (*c, s.turn))).map(|(_, s)| s);
@@ -733,7 +726,7 @@ impl Desk {
             let s = s.ok_or("this question is not open any more")?;
             let q = s.question.as_mut().ok_or("this question is not open any more")?;
             q.answer = Some(q.answers.iter().find(|a| **a == answer).ok_or("this answer was not offered")?);
-            s.pointer = pointer;   // the user took the mouse to answer
+            s.pointer = None;
         }
         self.world.changed();
         Ok(())
@@ -930,8 +923,7 @@ impl Desk {
             return Err(no(LOOK_AGAIN));
         }
         if front_mode {
-            let left = self.lock().mine(job)?.pointer;
-            self.mouse_is_ours(job, left)?;
+            self.mouse_is_ours(job)?;
         }
         let arrow = match (act, &target.control) {
             (Act::Click(x, y), _) => Some([*x, *y]),
@@ -958,7 +950,7 @@ impl Desk {
                 let answers = if matches!(risk, Risk::Unsure(_)) { UNSURE } else { ONCE };
                 self.ask(job, app, Some(target), text, kept, format!("It asks because {why}."), answers)
             }
-            Verdict::Go if front_mode && self.driver.idle() < SETTLED && self.lock().mine(job)?.first => self.wait(job, &app, target),
+            Verdict::Go if front_mode && !self.settled(job)? => self.wait(job, &app, target),
             Verdict::Go => self.perform(job, app, act, &target, effect, front_mode).map(Step::Answer),
         }
     }
@@ -975,11 +967,25 @@ impl Desk {
         Ok(Step::Wait)
     }
 
-    /// Front mode: a mouse that is not where it was left is the user's, and ends the turn.
-    fn mouse_is_ours(&self, job: &Job, left: Option<(f64, f64)>) -> Result<Option<(f64, f64)>, Reply> {
+    /// Front mode: whether the mouse is ours. After an answer it is so once the user left it alone, at the place where it is then.
+    fn settled(&self, job: &Job) -> Result<bool, Reply> {
+        if self.lock().mine(job)?.pointer.is_some() {
+            return Ok(true);
+        }
+        // in this order: a move after the place was read shows as not idle
         let here = self.driver.pointer();
-        if left.zip(here).is_some_and(|(l, h)| (h.0 - l.0).hypot(h.1 - l.1) <= MOUSE_MOVED) {
-            return Ok(here);
+        if here.is_none() || self.driver.idle() < SETTLED {
+            return Ok(false);
+        }
+        self.lock().mine(job)?.pointer = here;
+        Ok(true)
+    }
+
+    /// Front mode: a mouse that was ours and is somewhere else now is the user's, and ends the turn.
+    fn mouse_is_ours(&self, job: &Job) -> Result<(), Reply> {
+        let Some(left) = self.lock().mine(job)?.pointer else { return Ok(()) };
+        if self.driver.pointer().is_some_and(|h| (h.0 - left.0).hypot(h.1 - left.1) <= MOUSE_MOVED) {
+            return Ok(());
         }
         self.lock().halted.insert(job.chat.clone(), (job.turn, MOVED));
         self.end(Some(&job.chat)).iter().for_each(|a| self.driver.release(a));
@@ -989,7 +995,7 @@ impl Desk {
     }
 
     fn perform(&self, job: &Job, app: AppId, act: &Act, target: &Target, effect: Effect, front_mode: bool) -> Result<Reply, Reply> {
-        let (old, pointer, began) = (self.driver.front(), self.driver.pointer(), self.world.now());
+        let (old, began) = (self.driver.front(), self.world.now());
         self.in_time(job)?;
         let result = self.driver.act(&app, act, target, front_mode);
         let app = if app.pid == 0 { self.opened(job, app) } else { app };
@@ -1005,10 +1011,7 @@ impl Desk {
         self.world.note(&job.chat, &format!("The agent: {what}: {end}"));
         self.live(job)?;
         if front_mode {
-            let at = self.mouse_is_ours(job, pointer).map_err(|r| Reply { text: format!("{} {}", reply.text, r.text), ..r })?;
-            let mut st = self.lock();
-            let s = st.mine(job)?;
-            (s.pointer, s.first) = (at, false);
+            self.mouse_is_ours(job).map_err(|r| Reply { text: format!("{} {}", reply.text, r.text), ..r })?;
         }
         reply.text += &pushed.unwrap_or_default();
         Ok(reply)
@@ -1042,13 +1045,8 @@ impl Desk {
                 return None;
             }
         }
-        let click = self.driver.clicked(app);
-        let now = self.world.now();
-        if let Some((_, on_it)) = click.filter(|c| c.0 <= now.saturating_sub(began)) {
-            let again = || self.lock().mine(job).is_ok_and(|s| s.forward.iter().any(|f| same(&f.0, app) && now.saturating_sub(f.2) < AGAIN));
-            if on_it || again() {
-                return None;   // the user brought it
-            }
+        if self.driver.clicked(app, old.as_ref()).is_some_and(|ago| ago <= self.world.now().saturating_sub(began)) {
+            return None;   // the user brought it
         }
         let back = old.is_some_and(|o| self.driver.activate(&o).is_ok());
         let times = {
@@ -1056,10 +1054,10 @@ impl Desk {
             st.front.retain(|f| !same(&f.0, app));
             let s = st.mine(job).ok()?;
             if !s.forward.iter().any(|f| same(&f.0, app)) {
-                s.forward.push((app.clone(), 0, now));
+                s.forward.push((app.clone(), 0));
             }
             let f = s.forward.iter_mut().find(|f| same(&f.0, app))?;
-            (f.1, f.2) = (f.1 + 1, now);
+            f.1 += 1;
             f.1
         };
         let done = if back { "the app of the user was put back" } else { "the app of the user could not be put back" };

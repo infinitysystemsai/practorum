@@ -515,7 +515,7 @@ fn an_app_the_user_brought_forward_stays() {
     r.look("a", "Notes");
     r.d.on("act", |d| {
         d.set_front(Some(notes()));
-        d.set_clicked(Duration::ZERO, true);
+        d.set_clicked(Duration::ZERO, &[notes()]);
     });
     let t = r.done("a", "press", press("1-1"));
     assert!(t.ok && !t.text.contains("front"));
@@ -963,28 +963,60 @@ fn a_mouse_moved_during_an_act_ends_the_turn() {
 }
 
 #[test]
-fn the_first_act_with_the_mouse_waits_until_the_user_is_idle() {
+fn the_mouse_is_taken_only_where_the_user_left_it_for_three_seconds() {
     let r = rig();
     r.d.set_idle(Some(Duration::ZERO));
     mouse(&r);
-    let mut j = r.job("a", "press", press("1-1"));
-    assert_eq!(r.desk.step(&mut j), Step::Wait);
-    assert!(r.d.acts().is_empty());
-    r.d.set_idle(Some(3 * S));
-    assert!(r.reply(&mut j).ok);
-    r.d.set_idle(Some(Duration::ZERO));
-    assert!(r.done("a", "press", press("1-1")).ok, "only the first: later input may be our own");
-    // moved between the yes and the first act
-    let r = rig();
-    mouse(&r);
-    r.d.set_pointer(Some((20.0, 0.0)));
+    let waits = |r: &Rig, id: &str, j: &mut Job| {
+        let done = r.d.acts().len();
+        // the hand goes away from the button
+        r.d.set_pointer(Some((40.0 + done as f64, 0.0)));
+        assert_eq!(r.desk.step(j), Step::Wait, "{id}");
+        r.d.set_idle(Some(3 * S - Duration::from_millis(1)));
+        assert_eq!(r.desk.step(j), Step::Wait, "{id}");
+        r.d.set_pointer(Some((80.0, 0.0)));
+        assert_eq!(r.d.acts().len(), done);
+        r.d.set_idle(Some(3 * S));
+        assert!(r.reply(j).ok, "{id}");
+        r.d.set_idle(Some(Duration::ZERO));
+    };
+    waits(&r, "1-1", &mut r.job("a", "press", press("1-1")));
+    assert!(r.done("a", "press", press("1-1")).ok, "only after an answer: later input may be our own");
+    // each answer is given with the mouse, also a no
+    let mut j = r.job("a", "press", press("1-2"));
+    assert_eq!(r.desk.step(&mut j), Step::Ask);
+    r.d.set_pointer(Some((300.0, 300.0)));
+    r.say("a", "allow_once").unwrap();
+    waits(&r, "1-2", &mut j);
+    let mut j = r.job("a", "press", press("1-2"));
+    assert_eq!(r.desk.step(&mut j), Step::Ask);
+    r.say("a", "deny").unwrap();
+    assert!(!r.reply(&mut j).ok);
+    waits(&r, "1-1", &mut r.job("a", "press", press("1-1")));
+    // from then on it is ours, and small moves add up
+    r.d.set_pointer(Some((86.0, 0.0)));
+    assert!(r.done("a", "press", press("1-1")).ok);
+    r.d.set_pointer(Some((92.0, 0.0)));
     assert!(r.done("a", "press", press("1-1")).stop);
     // where it is cannot be read
     let r = rig();
     r.d.set_pointer(None);
     mouse(&r);
-    assert!(r.done("a", "press", press("1-1")).stop);
-    assert!(r.d.acts().is_empty());
+    let mut j = r.job("a", "press", press("1-1"));
+    assert_eq!(r.desk.step(&mut j), Step::Wait);
+    r.later(WAIT_MAX);
+    assert!(!r.reply(&mut j).ok && r.d.acts().is_empty());
+}
+
+#[test]
+fn a_move_just_before_the_act_is_seen_after_it() {
+    let r = rig();
+    mouse(&r);
+    assert!(r.done("a", "press", press("1-1")).ok);
+    // the app in front is read once when a step begins, and once between the last check and the act
+    r.d.on("front", |d| d.on("front", |d| d.set_pointer(Some((20.0, 0.0)))));
+    let t = r.done("a", "press", press("1-1"));
+    assert!(t.stop && t.text.contains("Done."), "{}", t.text);
 }
 
 #[test]
@@ -1011,32 +1043,39 @@ fn the_mouse_is_given_back_with_the_turn_the_release_and_the_hold() {
 
 #[test]
 fn only_a_click_on_the_app_says_the_user_brought_it_forward() {
-    let r = rig();
-    r.look("a", "Notes");
-    let comes = |click: Option<(Duration, bool)>| {
-        r.d.set_front(Some(editor()));
+    let put_back = |ago: Duration, there: &[AppId]| {
+        let (r, there) = (rig(), there.to_vec());
+        r.look("a", "Notes");
         r.d.on("act", move |d| {
             d.set_front(Some(notes()));
-            if let Some((ago, on_it)) = click {
-                d.set_clicked(ago, on_it);
-            }
+            d.set_clicked(ago, &there);
         });
         let t = r.done("a", "press", press("1-1")).text;
         assert_eq!(t.contains("came to the front"), r.d.front() == Some(editor()), "{t}");
-        r.d.front() == Some(notes())
+        r.d.front() == Some(editor())
     };
-    assert!(!comes(Some((Duration::ZERO, false))), "a click somewhere else: put back");
-    // and again at once: now it is the user
-    r.later(4 * S);
-    assert!(comes(Some((Duration::ZERO, false))));
-    r.later(2 * S);
-    assert!(!comes(Some((Duration::ZERO, false))), "not for long");
-    let r2 = rig();
-    r2.look("a", "Notes");
-    r2.d.set_clicked(Duration::ZERO, true);
-    r2.later(S);
-    r2.d.set_clicked(S, true);
-    r2.d.on("act", |d| d.set_front(Some(notes())));
-    r2.done("a", "press", press("1-1"));
-    assert_eq!(r2.d.front(), Some(editor()), "a click before the act");
+    let now = Duration::ZERO;
+    assert!(!put_back(now, &[notes()]));
+    assert!(put_back(now, &[notes(), editor()]), "a click in the user's app, where the target lies now");
+    assert!(put_back(now, &[app("Photos", 102)]) && put_back(now, &[]), "somewhere else");
+    assert!(put_back(S, &[notes()]), "before the act");
+    // a click on the desktop is Finder's, and shows in no window
+    assert!(!crate::desk::driver::went_to(&[100], &notes(), Some(&app("finder", 300))));
+    assert!(!crate::desk::driver::went_to(&[100], &notes(), None), "not known who was in front");
+}
+
+#[test]
+fn a_click_in_the_users_app_never_keeps_the_target_in_front_also_soon_after() {
+    let r = rig();
+    r.look("a", "Notes");
+    for n in 1..=2 {
+        r.d.on("act", |d| {
+            d.set_front(Some(notes()));
+            d.set_clicked(Duration::ZERO, &[notes(), editor()]);
+        });
+        let t = r.done("a", "press", press("1-1")).text;
+        assert!(t.contains("came to the front") && t.contains("ask_for_mouse") == (n == 2), "{n}: {t}");
+        assert_eq!((r.d.front(), r.d.activated().len()), (Some(editor()), n));
+        r.later(S);
+    }
 }
