@@ -164,6 +164,16 @@ class ConnectorFileTest(unittest.TestCase):
             connectors.hide_keys(p)
             self.assertFalse({CONNECTOR_KEY, "second"} & set(json.loads(p.read_text())["mcpServers"]["lin"]["headers"]["Authorization"].split()), value)
 
+    def test_a_service_that_repeats_only_the_key_of_a_longer_value_does_not_show_it(self):
+        echo = Service(CONNECTOR_KEY, value="ApiKey {}")
+        self.addCleanup(echo.server_close)
+        self.addCleanup(echo.shutdown)
+        echo.answer = lambda h, ok, body: h.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n" + h.headers["Authorization"].split()[1].encode().ljust(40))
+        p = self.file({"lin": {"type": "http", "url": f"{echo.url}/mcp", "headers": {"Authorization": f"ApiKey {CONNECTOR_KEY}"}}})
+        connectors.hide_keys(p)
+        cfg = json.loads(p.read_text())["mcpServers"]["lin"]
+        self.assertEqual(ask(cfg["url"], "/mcp", cfg["headers"])[1].strip(), "*" * len(CONNECTOR_KEY))
+
     def test_a_sign_in_is_renewed_during_a_long_run_but_not_for_an_address_that_changed(self):
         old = "expired-token-0000000000000"
         (self.state / "connectors.json").write_text(json.dumps({"mcpServers": {"lin": {"type": "http", "url": f"{self.service.url}/mcp", "oauth": True}}}))

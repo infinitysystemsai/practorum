@@ -233,7 +233,9 @@ def _forms(real: bytes, shown: bytes) -> list[tuple[bytes, bytes]]:
 
 def put_back(keys: list[tuple[str, Key]], pairs: list) -> list[tuple[bytes, bytes]]:
     """What to replace in an answer of the service that has `keys`, the longest first."""
-    both = [*pairs, *((v.encode(), k.placeholder.encode()) for _, k in keys for v in k.values)]
+    both = [*pairs, *((v.encode(), k.placeholder.encode()) for _, k in keys for v in k.values),
+            # a value of several words (`Custom id=..., key=...`): each one that could be a key
+            *((w.encode(), b"*" * len(w)) for _, k in keys for v in k.values for w in re.split(r'[\s,;="]+', v) if w != v and shaped(w))]
     forms = {a: b for x, y in both if len(x) >= PUT_BACK_MIN for a, b in reversed(_forms(x, y))}
     return sorted(forms.items(), key=lambda p: -len(p[0]))
 

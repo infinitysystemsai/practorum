@@ -498,9 +498,8 @@ class TokenModeTest(unittest.TestCase):
             self.assertEqual(a[a.index(str(claude)) - 1], "--tmpfs")
             self.assertNotIn(str(claude / ".credentials.json"), a)
         self.assertEqual((argv.count(str(claude / "settings.json")), str(claude / "settings.json") in check), (2, False))
-        self.assertNotIn(str(claude / "keys"), argv, "a link there to a folder the user hides")
-        self.assertEqual([argv[i - 1] for i, a in enumerate(argv) if a == str(claude / "private")], ["--tmpfs"])
-        self.assertGreater(argv.index(str(claude / "private")), argv.index(str(claude)), "hidden after its folder came back")
+        self.assertEqual(argv[argv.index(str(claude / "keys")) - 2:][:2], ["--symlink", str(claude / "private")], "a link stays one")
+        self.assertEqual([argv[i - 1] for i, a in enumerate(argv) if a == str(claude / "private")][-1], "--tmpfs", "hidden after its folder came back")
 
     @unittest.skipUnless(sandbox.kind() == "sandbox-exec", "needs macOS sandbox-exec")
     def test_a_real_command_under_the_token_mode_profile_cannot_run_security_nor_remove_the_keychain(self):

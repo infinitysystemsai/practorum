@@ -500,9 +500,9 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     secrets = [] if signin else [f"/run/user/{os.getuid()}"]   # the bus and the keyring sockets
     out += [] if signin else ["--tmpfs", claude_home]   # before what the user hides, which may be in it
     for e in sorted(os.listdir(claude_home)) if source and not signin else []:   # its settings and skills come back, its sign-in does not
-        own_path = os.path.join(claude_home, e)
-        if not e.startswith(".credentials") and not any(_within(os.path.realpath(own_path), h) for h in hide):   # nor what a link there leads to
-            out += ["--ro-bind-try", own_path, own_path]
+        f = os.path.join(claude_home, e)
+        if not e.startswith(".credentials"):   # a link stays a link: what it leads to may be closed
+            out += ["--symlink", os.readlink(f), f] if os.path.islink(f) else ["--ro-bind-try", f, f]
     os.makedirs(merge_key, mode=0o700, exist_ok=True)   # made now too: a key made while this runs stays hidden
     for p in hide + secrets:
         out += ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/dev/null", p] if os.path.exists(p) else []
