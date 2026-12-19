@@ -99,9 +99,8 @@ def _healthy(s: dict, port: int, wt: Path, env: dict, sandbox: bool) -> bool:
         except (OSError, ValueError):
             return False
     try:
-        return subprocess.run(_sh(s["health"], wt, sandbox), cwd=wt, env=env, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10).returncode == 0
-    except subprocess.TimeoutExpired:
+        return procs.run(_sh(s["health"], wt, sandbox), 10, cwd=wt, env=env)[0] == 0   # None: it timed out
+    except RuntimeError:   # the run is stopping
         return False
 
 
@@ -127,12 +126,23 @@ def _stop(proc: subprocess.Popen, s: dict, wt: Path, env: dict, sandbox: bool, o
     # then ends what is left, procs.track)
     hurry = procs.stopping.is_set()
     if s["stop"]:
+        p = None   # spawn, not procs.run: that refuses to start once the run is stopping, and that is when this is needed
         try:
-            r = subprocess.run(_sh(s["stop"], wt, sandbox), cwd=wt, env=env, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=STOP_HURRY if hurry else STOP_TIMEOUT)
-            out.write(runsecrets.mask(r.stdout.decode("utf-8", "replace")).encode())
+            p = procs.spawn(_sh(s["stop"], wt, sandbox), cwd=wt, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            try:
+                got = p.communicate(timeout=STOP_HURRY if hurry else STOP_TIMEOUT)[0]
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)   # its children too: one that keeps the pipe open must not hang this
+                p.stdout.close()
+                p.wait()
+                raise
+            out.write(runsecrets.mask(got.decode("utf-8", "replace")).encode())
         except (OSError, subprocess.TimeoutExpired):
             pass
+        finally:
+            if p:
+                procs.untrack(p.pid)
     for sig, wait in ((signal.SIGTERM, 2 if hurry else 5), (signal.SIGKILL, 1 if hurry else 5)):   # the whole group too
         if proc.poll() is not None:
             break

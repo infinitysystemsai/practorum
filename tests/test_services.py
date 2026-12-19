@@ -5,7 +5,9 @@ Real git, worktrees and processes with the fake engine. The services file lives 
 import json
 import os
 import socket
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -253,3 +255,46 @@ class StopTest(ServiceBase):
                 cli_agent._call(["touch", str(marker)], self.tmp.name, None, 60, None)
         self.assertFalse(marker.exists(), "an agent CLI started after the Stop")
 
+
+
+class ServiceCommandsPermissionTest(unittest.TestCase):
+    """The health and stop commands run in the worktree: they must not use the app's Accessibility and Screen Recording."""
+    CODE = ("import ctypes,os; f=ctypes.CDLL(None).responsibility_get_pid_responsible_for_pid; "
+            "print(f(os.getpid())==os.getpid())")
+
+    def svc(self, wt, **kw):
+        return {"name": "web", "start": "true", "health": "", "stop": "", "timeout": 5, **kw}
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS permissions")
+    def test_health_and_stop_commands_are_their_own_responsible_process(self):
+        with tempfile.TemporaryDirectory() as d:
+            wt, seen = Path(d), Path(d) / "seen"
+            cmd = f'{sys.executable} -c "{self.CODE}" >> {seen}; exit 0'
+            self.assertTrue(services._healthy(self.svc(wt, health=cmd), 1, wt, dict(os.environ), False))
+            sleeper = subprocess.Popen(["sleep", "30"], start_new_session=True)
+            with open(wt / "log", "ab") as out:
+                services._stop(sleeper, self.svc(wt, stop=cmd), wt, dict(os.environ), False, out)
+            self.assertEqual(seen.read_text().split(), ["True", "True"])
+
+    def test_the_stop_command_still_runs_while_the_run_is_stopping(self):
+        from unittest import mock
+        from practorum import procs
+        with tempfile.TemporaryDirectory() as d:
+            wt = Path(d)
+            sleeper = subprocess.Popen(["sleep", "30"], start_new_session=True)
+            with mock.patch.object(procs, "stopping", mock.Mock(is_set=lambda: True)), open(wt / "log", "ab") as out:
+                services._stop(sleeper, self.svc(wt, stop="echo bye >> ran; echo said-it"), wt, dict(os.environ), False, out)
+            self.assertEqual((wt / "ran").read_text().strip(), "bye")
+            self.assertIn(b"said-it", (wt / "log").read_bytes())
+            self.assertIsNotNone(sleeper.poll())
+
+    def test_a_stop_command_that_hangs_is_ended_with_the_group_the_pipe_does_not_hold_it(self):
+        import time
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            wt = Path(d)
+            sleeper = subprocess.Popen(["sleep", "30"], start_new_session=True)
+            t = time.monotonic()
+            with mock.patch.object(services, "STOP_TIMEOUT", 1), open(wt / "log", "ab") as out:
+                services._stop(sleeper, self.svc(wt, stop="sleep 30 & sleep 30"), wt, dict(os.environ), False, out)
+            self.assertLess(time.monotonic() - t, 10)

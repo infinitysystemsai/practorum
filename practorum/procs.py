@@ -107,7 +107,8 @@ try:
         dc.argtypes = [ctypes.c_void_p, ctypes.c_int]
         attr = ctypes.c_void_p()
         c.posix_spawnattr_init.argtypes = [ctypes.c_void_p]
-        for rc in (c.posix_spawnattr_init(ctypes.byref(attr)), at(ctypes.byref(attr), 0x0040), dc(ctypes.byref(attr), 1)):
+        for rc in (c.posix_spawnattr_init(ctypes.byref(attr)), at(ctypes.byref(attr), 0x0040),
+                   dc(ctypes.byref(attr), 1)):
             if rc:
                 raise OSError(rc, os.strerror(rc))
         args = sys.argv[4:]
@@ -136,8 +137,8 @@ def spawn(argv: list[str], *, keep_permissions: bool = False, **kw) -> subproces
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), argv[0])
     r, w = os.pipe()
     try:
-        p = subprocess.Popen([sys.executable, "-I", "-S", "-c", _GATE, str(r), "" if keep_permissions else "1", exe, *argv], pass_fds=(r,),
-                             start_new_session=True, **kw)
+        p = subprocess.Popen([sys.executable, "-I", "-S", "-c", _GATE, str(r), "" if keep_permissions else "1", exe, *argv],
+                             pass_fds=(r,), start_new_session=True, **kw)
     except BaseException:
         os.close(w)
         raise

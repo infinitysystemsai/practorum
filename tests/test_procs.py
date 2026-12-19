@@ -208,7 +208,8 @@ class GateTest(Case):
             os.close(r)
             os.close(w)
         self.assertEqual(outs[0].split("]")[1], outs[1].split("]")[1], "an ignored signal stays ignored")
-        self.assertNotIn(str(w), outs[1].split("]")[0], "a descriptor Python marked non-inheritable stays closed")
+        for o in outs:
+            self.assertNotIn(str(w), o.split("]")[0], "a descriptor Python marked non-inheritable stays closed")
 
     def test_a_program_that_cannot_run_ends_the_same_way_with_or_without_the_permission(self):
         with tempfile.TemporaryDirectory() as d:
@@ -227,17 +228,21 @@ class GateTest(Case):
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS permissions")
     def test_a_failure_to_disclaim_stops_the_command(self):
-        with tempfile.TemporaryDirectory() as d:
-            gate = procs._GATE.replace("responsibility_spawnattrs_setdisclaim", "no_such_symbol")
-            r, w = os.pipe()
-            os.write(w, b"1")
-            p = subprocess.run([sys.executable, "-I", "-S", "-c", gate, str(r), "1", "/usr/bin/touch", "touch",
-                                str(Path(d) / "ran")], pass_fds=(r,), stderr=subprocess.PIPE, text=True)
-            os.close(r)
-            os.close(w)
-            self.assertEqual(p.returncode, 127)
-            self.assertIn("touch: ", p.stderr)
-            self.assertFalse((Path(d) / "ran").exists())
+        # a missing symbol, and a non-zero return from a spawn-attribute call
+        for old, new in (("responsibility_spawnattrs_setdisclaim", "no_such_symbol"),
+                         ("at(ctypes.byref(attr), 0x0040)", "at(ctypes.byref(attr), 0x7fff) or 22")):
+            with tempfile.TemporaryDirectory() as d:
+                gate = procs._GATE.replace(old, new)
+                self.assertNotEqual(gate, procs._GATE)
+                r, w = os.pipe()
+                os.write(w, b"1")
+                p = subprocess.run([sys.executable, "-I", "-S", "-c", gate, str(r), "1", "/usr/bin/touch", "touch",
+                                    str(Path(d) / "ran")], pass_fds=(r,), stderr=subprocess.PIPE, text=True)
+                os.close(r)
+                os.close(w)
+                self.assertEqual(p.returncode, 127, new)
+                self.assertIn("touch: ", p.stderr)
+                self.assertFalse((Path(d) / "ran").exists())
 
 
 class CommandTest(Case):
