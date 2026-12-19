@@ -77,12 +77,18 @@ unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;   // reads the grant; never asks
 }
 
+/// The two grants the driver needs, (Screen Recording, Accessibility), read without asking.
+#[cfg(target_os = "macos")]
+pub(crate) fn granted() -> (bool, bool) {
+    unsafe { (CGPreflightScreenCaptureAccess(), AXIsProcessTrusted()) }
+}
+
 /// Whether macOS lets the app record the screen and control the computer. Automation (System Events) cannot be read
 /// without asking, so it is not here.
 #[tauri::command]
 pub fn computer_permissions() -> Value {
     #[cfg(target_os = "macos")]
-    let (screen, accessibility) = unsafe { (CGPreflightScreenCaptureAccess(), AXIsProcessTrusted()) };
+    let (screen, accessibility) = granted();
     #[cfg(not(target_os = "macos"))]
     let (screen, accessibility) = (false, false);
     json!({ "screen": screen, "accessibility": accessibility })

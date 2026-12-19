@@ -3,4 +3,6 @@
 
 pub mod driver;
 pub mod gate;
+#[cfg(target_os = "macos")]
+pub mod mac;
 pub mod risk;

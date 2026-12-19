@@ -34,11 +34,38 @@ pub enum Fail {
     Other(String),
 }
 
+/// What an act would hit: judged for risk, shown to the user, and checked again by `act`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Target {
+    /// None: not known.
+    pub control: Option<Control>,
+    /// The text of the sheet or dialog the control is in, or that is open in the window; "" when there is none.
+    pub dialog: String,
+}
+
+impl Target {
+    /// Still the same target. A control may move; its id stands for one element of one process.
+    pub fn holds(&self, now: &Target) -> bool {
+        self.dialog == now.dialog
+            && match (&self.control, &now.control) {
+                (Some(a), Some(b)) => a.same(b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
 pub trait Driver: Send + Sync {
     fn resolve(&self, name: &str) -> Option<AppId>;
     fn front(&self) -> Option<AppId>;
+    /// The ids in it are valid until the next `see` of this app.
     fn see(&self, app: &AppId) -> Result<Seen, Fail>;
-    fn act(&self, app: &AppId, act: &Act, front_mode: bool) -> Result<Outcome, Fail>;
+    /// What this act would hit now: the control with that id, the control at the point, or the focused control.
+    fn target(&self, app: &AppId, act: &Act) -> Result<Target, Fail>;
+    /// Finds the target again first; when it no longer holds, LookAgain, and nothing is done.
+    fn act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail>;
+    /// The session ended: an act still typing stops, and what was switched on in the app to read it is put back.
+    fn release(&self, app: &AppId);
     fn activate(&self, app: &AppId) -> Result<(), Fail>;
     /// None: the app is not in front; else the time since the user's last input. In front, input time unknown: Some(ZERO).
     fn idle_in(&self, app: &AppId) -> Option<Duration>;
@@ -63,6 +90,8 @@ pub mod fake {
         results: VecDeque<Result<Outcome, Fail>>,
         acts: Vec<(AppId, Act, bool)>,
         activated: Vec<AppId>,
+        target: Target,
+        released: Vec<AppId>,
     }
 
     #[derive(Default)]
@@ -89,6 +118,10 @@ pub mod fake {
         pub fn set_locked(&self, locked: bool) {
             self.st().locked = locked;
         }
+        /// What a click, typing or a key hits, and the open dialog for every act. An id is looked up in what was seen.
+        pub fn set_target(&self, t: Target) {
+            self.st().target = t;
+        }
         /// The next `act` answers this; with none queued it answers Done.
         pub fn push_result(&self, r: Result<Outcome, Fail>) {
             self.st().results.push_back(r);
@@ -96,6 +129,9 @@ pub mod fake {
         /// Every act so far: the app, the act, and whether it was in front mode.
         pub fn acts(&self) -> Vec<(AppId, Act, bool)> {
             self.st().acts.clone()
+        }
+        pub fn released(&self) -> Vec<AppId> {
+            self.st().released.clone()
         }
         pub fn activated(&self) -> Vec<AppId> {
             self.st().activated.clone()
@@ -113,10 +149,29 @@ pub mod fake {
         fn see(&self, app: &AppId) -> Result<Seen, Fail> {
             self.st().seen.get(&app.id.to_lowercase()).cloned().ok_or_else(|| Fail::Other("nothing scripted to see".into()))
         }
-        fn act(&self, app: &AppId, act: &Act, front_mode: bool) -> Result<Outcome, Fail> {
+        fn target(&self, app: &AppId, act: &Act) -> Result<Target, Fail> {
+            let st = self.st();
+            let dialog = st.target.dialog.clone();
+            match act {
+                Act::Press(id) | Act::SetText(id, _) | Act::Scroll(Some(id), ..) => {
+                    let seen = st.seen.get(&app.id.to_lowercase());
+                    let c = seen.and_then(|s| s.controls.iter().find(|c| c.id == *id)).ok_or(Fail::LookAgain)?;
+                    Ok(Target { control: Some(c.clone()), dialog })
+                }
+                Act::Click(..) | Act::Type(_) | Act::Key(_) => Ok(st.target.clone()),
+                Act::Scroll(None, ..) | Act::Open => Ok(Target { control: None, dialog }),
+            }
+        }
+        fn act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail> {
+            if !target.holds(&self.target(app, act)?) {
+                return Err(Fail::LookAgain);
+            }
             let mut st = self.st();
             st.acts.push((app.clone(), act.clone(), front_mode));
             st.results.pop_front().unwrap_or(Ok(Outcome::Done))
+        }
+        fn release(&self, app: &AppId) {
+            self.st().released.push(app.clone());
         }
         fn activate(&self, app: &AppId) -> Result<(), Fail> {
             let mut st = self.st();
@@ -141,16 +196,25 @@ pub struct Control {
     pub name: String,
     pub secure: bool,
     pub can_press: bool,
+    /// x, y, width, height in points of the window's picture.
     pub frame: [f64; 4],
+}
+
+impl Control {
+    pub fn same(&self, now: &Control) -> bool {
+        (&self.id, &self.role, &self.name, self.secure) == (&now.id, &now.role, &now.name, now.secure)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     Press(String),
     SetText(String, String),
+    /// A point of the newest picture.
     Click(f64, f64),
     Type(String),
     Key(String),
+    /// The control to scroll (None: what has the focus), and how many pages.
     Scroll(Option<String>, Dir, u8),
     Open,
 }
@@ -242,14 +306,58 @@ mod tests {
         d.set_idle(Some(Duration::from_secs(3)));
         assert_eq!(d.idle_in(&a), Some(Duration::from_secs(3)));
         d.push_result(Err(Fail::LookAgain));
-        assert_eq!(d.act(&a, &Act::Open, false), Err(Fail::LookAgain));
-        assert_eq!(d.act(&a, &Act::Type("x".into()), true), Ok(Outcome::Done));
+        let none = Target::default();
+        assert_eq!(d.act(&a, &Act::Open, &none, false), Err(Fail::LookAgain));
+        assert_eq!(d.act(&a, &Act::Type("x".into()), &none, true), Ok(Outcome::Done));
         assert_eq!(d.acts().len(), 2);
         assert!(d.see(&a).is_err());
         d.set_seen(&a, Seen { jpeg: vec![1], controls: vec![], covered: false });
         assert_eq!(d.see(&a).unwrap().jpeg, vec![1]);
         d.set_locked(true);
         assert!(d.locked());
+        d.release(&a);
+        assert_eq!(d.released(), [a]);
+    }
+
+    fn send() -> Control {
+        Control { id: "1-2".into(), role: "AXButton".into(), name: "Send".into(), secure: false, can_press: true, frame: [1.0; 4] }
+    }
+
+    #[test]
+    fn a_target_holds_only_while_it_is_the_same_control_and_dialog() {
+        let t = |c: Option<Control>, d: &str| Target { control: c, dialog: d.into() };
+        let then = t(Some(send()), "Sure?");
+        assert!(then.holds(&then.clone()));
+        assert!(then.holds(&t(Some(Control { frame: [9.0; 4], ..send() }), "Sure?")), "a moved control is the same one");
+        for (now, what) in [
+            (t(Some(Control { id: "1-3".into(), ..send() }), "Sure?"), "another element"),
+            (t(Some(Control { role: "AXLink".into(), ..send() }), "Sure?"), "another kind"),
+            (t(Some(Control { name: "Delete".into(), ..send() }), "Sure?"), "another name"),
+            (t(Some(Control { secure: true, ..send() }), "Sure?"), "secure now"),
+            (t(None, "Sure?"), "gone"),
+            (t(Some(send()), ""), "the dialog closed"),
+            (t(Some(send()), "Delete it?"), "another dialog"),
+        ] {
+            assert!(!then.holds(&now), "{what}");
+            assert!(!now.holds(&then), "{what}, the other way");
+        }
+        assert!(t(None, "").holds(&t(None, "")));
+    }
+
+    #[test]
+    fn the_fake_acts_only_on_the_target_it_gave() {
+        let a = AppId { name: "Notes".into(), id: "com.apple.Notes".into(), pid: 1, started: 2 };
+        let d = FakeDriver::default().with_app(a.clone());
+        let press = Act::Press("1-2".into());
+        assert_eq!(d.target(&a, &press), Err(Fail::LookAgain), "nothing seen yet");
+        d.set_seen(&a, Seen { jpeg: vec![], controls: vec![send()], covered: false });
+        let t = d.target(&a, &press).unwrap();
+        assert_eq!(t.control, Some(send()));
+        d.set_target(Target { control: None, dialog: "Delete it?".into() });
+        assert_eq!(d.act(&a, &press, &t, false), Err(Fail::LookAgain), "a dialog opened in between");
+        assert!(d.acts().is_empty());
+        let t = d.target(&a, &press).unwrap();
+        assert_eq!(d.act(&a, &press, &t, false), Ok(Outcome::Done));
     }
 
     fn combo(c: &str) -> Combo {

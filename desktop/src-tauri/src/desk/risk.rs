@@ -208,7 +208,7 @@ fn listed(list: &[&str], app_id: &str) -> bool {
 }
 
 // Only a text field takes typed letters; one function, since Windows and Linux roles come later.
-fn is_text(c: &Control) -> bool {
+pub(super) fn is_text(c: &Control) -> bool {
     matches!(c.role.as_str(), "AXTextField" | "AXTextArea" | "AXComboBox" | "AXSearchField")
 }
 
