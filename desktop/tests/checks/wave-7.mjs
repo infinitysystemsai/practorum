@@ -167,11 +167,11 @@ export default (h) => [
     __q('.mtab[data-mode="stats"]').click(); await __until(() => __q("#stats-results"));
     const got = ["cost", "first", "redo", "alone"].map((k) => { const x = __q("#result-" + k); return x ? x.querySelector(".stat-value").textContent + " | " + x.querySelector(".stat-note").textContent : "missing"; });
     return { ok: got.join(" / ") === "$1.25 | estimated · 6 merged · $2.10 before / 75% | 6 of 8 merged · 50% before / 33% | 3 of 9 started · 50% before / 71% | 5 of 7 runs · 40% before", detail: JSON.stringify(got) };` },
-  { name: "Stats results without any run show dashes, never 0% or NaN; an older core's stats show no results", cfg: { stats: { ...h.STATS, results: { now: NO_RESULTS, before: NO_RESULTS } } }, body: `
+  { name: "Stats results without any run show dashes, never 0% or NaN; an older core's stats show no results", cfg: { stats: { ...h.STATS, results: { now: { ...NO_RESULTS, unpriced: 2 }, before: NO_RESULTS } } }, body: `
     __q('.mtab[data-mode="stats"]').click(); await __until(() => __q("#stats-results"));
     const got = [...document.querySelectorAll("#stats-results .stat")].map((x) => x.querySelector(".stat-value").textContent + x.querySelector(".stat-note").textContent);
     cfg.stats = { ...cfg.stats, results: undefined }; __q("#stats-refresh").click(); const gone = await __until(() => !__q("#stats-results")), page = !!__q("#stat-runs");
-    return { ok: got.length === 4 && got.every((x) => x.startsWith("—") && x.endsWith("— before") && !/%|NaN|\\$/.test(x)) && gone && page, detail: JSON.stringify({ got, gone, page }) };` },
+    return { ok: got.length === 4 && got[0] === "—— before" && got.every((x) => x.startsWith("—") && x.endsWith("— before") && !/%|NaN|\\$/.test(x)) && gone && page, detail: JSON.stringify({ got, gone, page }) };` },
   ...["light", "dark"].map((theme) => ({ name: "each Stats result says how it is counted on keyboard focus, and how many runs had no cost, " + theme, cfg: { stats: h.STATS, settings: { theme } }, body: `
     __q('.mtab[data-mode="stats"]').click(); await __until(() => __q("#stats-results"));
     const tips = {}; document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));   // focus shows a tooltip for the keyboard only

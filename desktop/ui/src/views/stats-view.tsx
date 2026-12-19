@@ -233,7 +233,7 @@ function ResultTiles({ now, before }: { now: Results; before: Results }) {
       </div>
       <div id="stats-results" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Tile id="result-cost" label="Cost per merged change" value={money(now.perMerged.costUsd)} tip={cost.join(" ")}
-          note={[...(now.estimated ? [t("estimated")] : []), t("{n} merged", { n: now.perMerged.count }),
+          note={[...(now.estimated ? [t("estimated")] : []), ...(now.perMerged.count ? [t("{n} merged", { n: now.perMerged.count })] : []),
             was(money(before.perMerged.costUsd) + (before.estimated ? " " + t("(estimated)") : ""))].join(" · ")} />
         <Tile id="result-first" label="Passed first time" value={share(now.firstTime, now.merged)}
           tip={t("Merged changes that passed on the first attempt, out of all merged changes.")}
