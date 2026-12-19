@@ -451,6 +451,15 @@ class WordsTest(unittest.TestCase):
                         self.assertNotIn(w.encode(), got, (text, at))
                     self.assertEqual(len(got.partition(b"\r\n\r\n")[2]), len(whole))
 
+    def test_a_word_after_the_end_of_the_word_before_it(self):
+        for value, text in (("ApiKey abcd1234", "y abcd1234"), ("ApiKey abcd1234", "Key abcd1234 "), ("X1 abcd1234 efgh5678", "1 abcd1234 e")):
+            a = Answer(gateway.put_back([("x", Key(value))], []))
+            try:
+                got = a.feed(b"HTTP/1.1 200 OK\r\n\r\n" + text.encode()) + a.end()
+            except gateway.Part:
+                continue
+            self.assertNotIn(b"abcd1234", got, text)
+
 
 class GuessTest(Case):
     """A service that repeats what it is sent must not tell a tool whether a guess at the key is right."""
@@ -472,6 +481,13 @@ class GuessTest(Case):
                 status, text, _ = ask(url, "/", {"Authorization": f"Bearer {key.placeholder}"}, body.encode())
                 self.assertEqual((status, text), (200, body), (start, known))
 
+    def get(self, *a):
+        """(status, text); 502 also for an answer that was cut off, as its head was at the tool already."""
+        try:
+            return ask(*a)[:2]
+        except http.client.IncompleteRead:
+            return 502, ""
+
     def serve_body(self):
         """A service that repeats the body."""
         service = self.serve()
@@ -487,12 +503,12 @@ class GuessTest(Case):
         self.assertEqual(ask(url, "/", auth, KEY.encode())[:2], (200, key.placeholder), "all of it is no guess")
         waiting = Answer(gateway.put_back([("x", key)], []), real={KEY.encode()})   # an answer that has begun
         waiting.feed(b"HTTP/1.1 200 OK\r\n\r\nhello ")
-        status, text, _ = ask(url, "/", auth, KEY[:20].encode() + b" " + KEY[:21].encode())
-        self.assertEqual(status, 502)
-        self.assertIn("not used again", text)
+        self.assertEqual(self.get(url, "/", auth, KEY[:20].encode() + b" " + KEY[:21].encode())[0], 502)
         asked = len(service.asked)
         for u in (url, other):
-            self.assertEqual(ask(u, "/", auth, b"hello")[0], 502)
+            status, text, _ = ask(u, "/", auth, b"hello")
+            self.assertEqual(status, 502)
+            self.assertIn("not used again", text)
         self.assertEqual(len(service.asked), asked, "and the key does not go out")
         with self.assertRaises(gateway.Part):
             waiting.feed(b"more")
@@ -521,6 +537,19 @@ class GuessTest(Case):
         for k, shown in (("sk-proj-a1B2c3D4e5F6a1B2" + "T3BlbkFJ" + "g7H8i9J0k1L2g7H8", "a1B2T3BlbkFJg7H8"), ("SG.aBcDeFgHiJkLmNoPqRsTuV." + "g7H8i9J0k1L2" * 3, "SG.aBcDeFgHiJkLmNoPqRsTuV.")):
             text = b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n" + shown.encode().ljust(40)
             self.assertIn(shown.encode(), Answer(swaps(k)).feed(text), "parts that are no secret")
+
+    def test_no_way_to_send_the_key_lets_a_part_of_it_through(self):
+        basic = lambda t: "Basic " + base64.b64encode(t.encode()).decode()   # noqa: E731
+        for way in ("{}", "Bearer {}", "Basic {}", "token={}", basic("{}:"), basic(":{}"), basic("user:{}"), basic("{}:x")):
+            with mock.patch.object(gateway, "_over", set()), mock.patch.object(gateway, "_keys", {}), mock.patch.object(gateway, "_local", {}):
+                key = Key(KEY)
+                service = self.serve_body()
+                url = gateway.local(service.url, {"Authorization": key})
+                mine = way.format(key.placeholder) if "{}" in way else basic(base64.b64decode(way[6:]).decode().format(key.placeholder))
+                for part, status in ((KEY[:17], 200), (KEY, 200), (base64.b64encode(KEY.encode())[8:34].decode(), 502)):
+                    self.assertEqual(self.get(url, "/", {"Authorization": mine}, f"{part} ".encode())[0], status, (mine, part))
+                gateway._over.clear()
+                self.assertEqual(self.get(url, "/", {"Authorization": mine}, f"{KEY[:28]} ".encode())[0], 502, mine)
 
     def test_a_key_of_few_kinds_of_characters_needs_a_longer_part(self):
         for real, n in (("0f1e2d3c4b5a69788796a5b4c3d2e1f0", 13), ("31415926535897932384626433832795", 15), ("q1w2e3r4t5y6u7i8o9p0a1s2d3f4g5h6", 11)):

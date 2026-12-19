@@ -279,7 +279,7 @@ def request_head(head: bytes, to: Origin, hosts: set[str], keys: list[tuple[str,
                 continue
             if re.search(rb"[\x00-\x1f\x7f]", real):
                 raise Refused(502, "the key cannot be sent in a header")
-            if new.startswith(b"Basic "):   # in an answer it goes back to what the tool sent
+            if new.startswith(b"Basic ") and real not in new:   # in an answer it goes back to what the tool sent
                 pairs.append((new[6:], sent.partition(b" ")[2].strip()))
             value = new
             used.append(key)
@@ -348,9 +348,9 @@ def _forms(real: bytes, shown: bytes, whole: bool = False) -> list[Swap]:
 
 def put_back(keys: list[tuple[str, Key]], pairs: list) -> list[Swap]:
     """What to replace in an answer of the service that has `keys`."""
+    swaps = [s for _, k in keys for v in k.values if len(v) >= PUT_BACK_MIN for s in _forms(v.encode(), k.placeholder.encode())]
     # a `Basic` value also holds what the tool itself put beside the key: a part of the key in it is found as the key's own
-    swaps = [s for x, y in pairs for s in _forms(x, y, True)]
-    swaps += [s for _, k in keys for v in k.values if len(v) >= PUT_BACK_MIN for s in _forms(v.encode(), k.placeholder.encode())]
+    swaps += [s for x, y in pairs for s in _forms(x, y, True)]
     return list({s[0]: s for s in reversed(swaps)}.values())
 
 
@@ -415,8 +415,13 @@ class Answer:
                         whole.add((start, end))
                     elif end == len(data) and not last:
                         whole.add((start, end))   # more of it may come: it waits, as all of it is in the tail below
-                    elif sum(m != n for m, n in zip(a[x:y], other[x:y])) >= least:   # the rest of it is no secret
-                        parts.add((start, end))
+                    else:
+                        if sum(m != n for m, n in zip(a[x:y], other[x:y])) >= least:   # the rest of it is no secret
+                            parts.add((start, end))
+                        for m in re.finditer(rb"[A-Za-z0-9]{%d,}" % PUT_BACK_MIN, a) if b" " in a else ():   # a whole word, and a bit more
+                            if x <= m.start() and m.end() <= y:
+                                out[zero + m.start():zero + m.end()] = b[m.start():m.end()]
+                                whole.add((zero + m.start(), zero + m.end()))
         if any(not any(s <= x and y <= e for s, e in whole) for x, y in parts):
             _over.update(self.real)
             raise Part
