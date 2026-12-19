@@ -1,7 +1,9 @@
 // Background mode: what the chats' agents do in the user's other apps, as the core says it. Read at the start, on each
 // `desk-changed` and when the window gets the focus; every window reads it for itself, so an answer in one shows in all.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react"
-import { invoke, onEvent, type Computer, type DeskKnown, type DeskPicture, type DeskRow } from "@/lib/tauri"
+import { invoke, onEvent, type Computer, type DeskKnown, type DeskPicture, type DeskRow, type StopKeys } from "@/lib/tauri"
+import { MAC } from "@/lib/platform"
+import { keySigns } from "@/lib/shortcuts"
 
 let rows: DeskRow[] = [], failed = false, change = 0, reading: Promise<void> | null = null, again = false
 const subs = new Set<() => void>()
@@ -34,6 +36,26 @@ export const useDesk = () => useSyncExternalStore(subscribe, () => rows)
 export const useDeskFailed = () => useSyncExternalStore(subscribe, () => failed)
 /** A number that is new after each change, also one that `useDesk` does not show (a confirmed list). */
 const useChange = () => useSyncExternalStore(subscribe, () => change)
+
+let stop: StopKeys = { keys: "", now: "idle" }, asked = 0
+const stopSubs = new Set<() => void>()
+function readStopKeys() {
+  const mine = ++asked
+  invoke<StopKeys | null>("stop_keys").catch(() => null).then((s) => {
+    if (mine !== asked) return
+    stop = s || { keys: "", now: "idle" }; stopSubs.forEach((f) => f())
+  })
+}
+function subscribeStopKeys(f: () => void) {
+  stopSubs.add(f)
+  if (!asked && MAC) { onEvent("stop-keys-changed", readStopKeys); addEventListener("focus", readStopKeys); readStopKeys() }
+  return () => { stopSubs.delete(f) }
+}
+/** The keys that stop every agent from any app, as the core has them. `signs`: what to show, only while they work. */
+export function useStopKeys() {
+  const { now, keys } = useSyncExternalStore(subscribeStopKeys, () => stop)
+  return { now, signs: now === "works" ? keySigns(keys).join("") : "" }
+}
 
 /** The newest picture of a chat's agent, in memory only; null: there is none, undefined: not read yet. `row`: its picture
  *  is read again only when that says it is another one. `about`: what it is for; one read for something else is never given. */

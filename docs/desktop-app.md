@@ -234,7 +234,8 @@ Python (engines and their helpers) is stopped and waited for, so none reads a ha
   zoom (50 to 200%, remembered), ⌘N new run or chat, ⌘1 / ⌘2 / ⌘3 Runs, Chat and
   Automations, ⌘, Settings, ⌥↑ / ⌥↓ previous or next item in the list, ⌘↵ approve the plan
   on screen, Esc stop what is on screen, ⌘J / ⌘⇧E / ⌘⇧B side panels, the Inbox keys (above); in a chat
-  ⇧Tab, ⌘⇧P and ⌘⇧M (above); ⌘. stops computer use in every chat (always on). ⌘/ shows them all. ⌘; starts keyboard navigation: R, S, M and P jump to the rail, the
+  ⇧Tab, ⌘⇧P and ⌘⇧M (above); ⌘. stops computer use in every chat (always on), and
+  Control+Option+. does so from any app, while a chat has computer use on. ⌘/ shows them all. ⌘; starts keyboard navigation: R, S, M and P jump to the rail, the
   list, the main view and the side panel (badges show them; announced for screen readers), J / K move, H / L change
   area, Enter opens and leaves, Esc leaves; a text field getting the focus ends it. Settings → Shortcuts turns
   any shortcut off (keys you type with stay on); a turned-off key does nothing, and the menu drops it too. The

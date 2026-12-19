@@ -2883,6 +2883,8 @@ pub fn run() {
             shell::setup(app)?;
             shell::restore_frame(app);
             tray::setup(app)?;
+            #[cfg(target_os = "macos")]
+            desk::hotkey::start(app.handle());   // after desk::start, which read what the user confirmed
             #[cfg(not(target_os = "macos"))]
             shell::listen_links(app);
             account::start();   // the plan of a signed-in account; nothing local waits for it
@@ -3002,7 +3004,7 @@ pub fn run() {
             readiness::print_page, readiness::readiness_criteria, readiness::set_readiness_criteria,
             worktrees::disk_space, diagnostics::network_check,
             computer::computer_permissions, computer::open_privacy_pane,
-            desk::desk_answer, desk::desk_status, desk::desk_picture, desk::desk_confirmed,
+            desk::desk_answer, desk::desk_status, desk::desk_picture, desk::desk_confirmed, desk::hotkey::stop_keys, desk::hotkey::set_stop_keys, desk::hotkey::pause_stop_keys,
             stats::plan_limits, diagnostics::update_cli,
             // end of wave 7
             // wave 8-sessions: its own commands

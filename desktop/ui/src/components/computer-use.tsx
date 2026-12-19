@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { t } from "@/lib/i18n"
 import { LivePicture, Said } from "@/components/desk-view"
-import { useArmed, useDeskFailed, useDeskKnown, useDeskPicture } from "@/lib/desk"
+import { useArmed, useDeskFailed, useDeskKnown, useDeskPicture, useStopKeys } from "@/lib/desk"
 import { quoteNames } from "@/lib/format"
 import { invoke, onEvent, type Computer, type DeskKnown, type DeskRow } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
@@ -54,6 +54,7 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
   const known = useDeskKnown(chat, computer, open)
   const yes = known?.apps ?? [], open_ = known?.open ?? [], more = known?.more ?? 0
   const unconfirmed = !!known && (open_.length > 0 || more > 0 || (on && !known.on)), held = busy || !known || unconfirmed
+  const { signs } = useStopKeys()
   const top = useRef<HTMLDivElement>(null), box = useRef<HTMLDivElement>(null), { armed, all, now } = useArmed(JSON.stringify([on, known ?? null]), box, open && unconfirmed)
   async function save(next: { on: boolean; apps: string[] }) {
     setBusy(true)
@@ -122,7 +123,8 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
             <li>{t("before it uses your mouse; moving the mouse then stops it")}</li>
           </ul>
           <p className="font-medium">{t("To stop it at once")}</p>
-          <p className="text-muted-foreground">{t("Click Stop in the chat, or press ⌘. in Practorum.")}</p>
+          <p id="computer-stop-how" className="text-muted-foreground">{signs ? t("Click Stop in the chat, press ⌘. in Practorum, or {keys} in any app.", { keys: signs })
+            : t("Click Stop in the chat, or press ⌘. in Practorum.")}</p>
           <p className="font-medium">{t("Pictures")}</p>
           <p className="text-muted-foreground">{t("Pictures of these apps go to your AI provider. The chat does not keep them.")}</p>
           <p className="font-medium">{t("macOS permissions")}</p>
@@ -173,22 +175,23 @@ export function useStopKey() {
 export function ComputerBar({ id, chat, computer, rows, visible, onChanged, onCheck }: { id?: string; chat: string; computer?: Computer; rows: DeskRow[]
   visible: boolean; onChanged: () => void; onCheck: () => void }) {
   const on = !!computer?.on || rows.length > 0   // an app in use shows also when the chat's file, which an agent can write, says off
-  const known = useDeskKnown(chat, computer, visible && !!computer?.on), failed = useDeskFailed(), [pictures, setPictures] = useState(true)
+  const known = useDeskKnown(chat, computer, visible && !!computer?.on), failed = useDeskFailed(), { signs } = useStopKeys(), [pictures, setPictures] = useState(true)
   const working = rows.length > 0, live = working && visible && !rows.some((r) => r.question)   // the question's card has its own picture
   const pic = useDeskPicture(rows[0], "", live && pictures)
   if (!on) return null
   const { text, tone, check } = failed ? { text: t("Practorum could not read what the agent does in other apps"), tone: "asks" as const, check: false } : working ? { ...stateOf(rows), check: false } : { check: false, ...mayUse(known) }
   return (
-    <>
+    <div className="@container shrink-0">
       <div id={id} role="status" className={cn("mt-3 flex shrink-0 items-center gap-2 rounded-md border px-3 py-1.5 text-xs", TONE[tone])}>
         <Monitor className={cn("size-3.5 shrink-0", tone === "mouse" ? "text-destructive" : tone === "asks" ? "text-info" : "text-muted-foreground")} />
         <span className="computer-state line-clamp-2 min-w-0 flex-1 wrap-anywhere" title={text}>{text}</span>
         {check && <Button size="xs" variant="outline" className="computer-check" onClick={onCheck}>{t("Check the list…")}</Button>}
         {live && (pic || !pictures) && <Button size="xs" variant="ghost" className="desk-live-toggle" aria-expanded={pictures} onClick={() => setPictures(!pictures)}>
           {pictures ? <ImageOff /> : <Image />}{pictures ? t("Hide picture") : t("Show picture")}</Button>}
+        {signs && <span className="computer-keys hidden shrink-0 text-muted-foreground @xl:inline">{t("{keys} stops every agent", { keys: signs })}</span>}
         <Button size="xs" variant={tone === "mouse" ? "destructive" : "outline"} className="computer-stop" onClick={() => stopComputer(chat).then(onChanged)}><MonitorOff />{t("Stop")}</Button>
       </div>
       {pic && <LivePicture pic={pic} />}
-    </>
+    </div>
   )
 }

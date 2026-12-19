@@ -23,7 +23,7 @@ use ax::{Ax, Frame, To};
 use evidence::{at_rest, bare, differ, evidence, one_break, outcome, renamed, set_changed, shows, typed_changed, Lines};
 use read::{default_button, dialog, facts, hit, inside, is_holder, out_of_secure, snap, stopped, sure_facts, ups, window, Clock, Facts, Open, Snap, Win};
 
-mod ax;
+pub(super) mod ax;
 mod evidence;
 mod read;
 #[cfg(test)]
@@ -107,7 +107,7 @@ fn run(program: &str, args: &[&str], limit: Duration, ended: &AtomicBool) -> Res
 
 const RETURN: u16 = 36;
 
-fn named_key(k: &str) -> Option<u16> {
+pub(super) fn named_key(k: &str) -> Option<u16> {
     Some(match k {
         "enter" => RETURN, "tab" => 48, "space" => 49, "delete" => 51, "escape" => 53, "forwarddelete" => 117,
         "left" => 123, "right" => 124, "down" => 125, "up" => 126, "home" => 115, "end" => 119, "pageup" => 116, "pagedown" => 121,
@@ -118,7 +118,7 @@ fn named_key(k: &str) -> Option<u16> {
 }
 
 // A layout without Latin letters (Cyrillic, Greek): macOS reads a shortcut by the key's place on a US keyboard.
-fn us_key(k: &str) -> Option<u16> {
+pub(super) fn us_key(k: &str) -> Option<u16> {
     const PLACES: &str = "asdfhgzxcv-bqweryt-------------ou-ip-lj-k----nm";   // the key's code is its index
     PLACES.find(k).filter(|_| k.len() == 1 && k != "-").map(|i| i as u16)
 }

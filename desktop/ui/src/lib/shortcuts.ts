@@ -16,6 +16,7 @@ export type Shortcut = {
   typing?: true      // in text fields too, though its modifier is ⌥ (⌥Space dictates into the message box)
   letter?: true      // turned off, it is a typed letter again: the guard lets it through, its own handler checks shortcutOn
   fixed?: true       // cannot get another key (several keys, or its key up matters too)
+  everywhere?: true  // works in every app: the core registers it with macOS (desk/hotkey.rs), no listener here acts on it
 }
 
 const INBOX = "#inbox", BOX = "#chat-input", REVIEWS = "#reviews"
@@ -47,6 +48,7 @@ export const SHORTCUTS: [string, Shortcut[]][] = [
     { id: "stop", keys: ["Esc"], label: "Stop the run or chat on screen", match: "Escape" },
     { id: "nav-mode", keys: ["⌘", ";"], label: "Keyboard navigation: jump between areas", match: "meta+;" },
     { id: "shortcuts", keys: ["⌘", "/"], label: "Show these shortcuts", match: "meta+/" },
+    ...(MAC ? [{ id: "stop-everywhere", keys: ["⌃", "⌥", "."], label: "Stop every agent in your apps, from any app", match: "ctrl+alt+.", everywhere: true } as Shortcut] : []),
   ]],
   ["In keyboard navigation (after ⌘;)", [
     { id: "nav-areas", keys: ["R", "S", "M", "P"], label: "Jump to the rail, the list, the main view or the panel" },
@@ -154,7 +156,10 @@ export function testOf(e: KeyboardEvent): string | null {
 // (stops computer use), and the chat box's Enter
 const SYSTEM = new Set(["meta+q", "meta+h", "meta+alt+h", "meta+m", "meta+ctrl+f", "meta+c", "meta+v", "meta+x", "meta+a", "meta+z", "meta+shift+z",
   "meta+Tab", "meta+`", "meta+.", "meta+Space", "ctrl+Space", ...(MAC ? [] : ["alt+F4", "meta+y"]), "Enter", "shift+Enter"])
-/** Why `test` cannot be `s`'s key: "system", the label of the shortcut that has it where both apply, or "" when it
+// what macOS can register for every app (desk/hotkey.rs checks the same)
+const NAMED = /^([a-z0-9,.;'`[\]\\/=-]|Space|Enter|Escape|Tab|Backspace|Delete|Home|End|Page(Up|Down)|Arrow(Up|Down|Left|Right)|F([1-9]|1\d|20))$/
+/** Why `test` cannot be `s`'s key: "system", the label of the shortcut that has it where both apply, for one that works
+ *  in every app also "modifier" (it has none) or "types" (macOS cannot register it, or it types a character), or "" when it
  *  is free. Without ⌘, ⌃ or ⌥ a key types, presses a button or scrolls: only a page's own shortcut (never in a text
  *  field) may have one, and one that works anywhere only Esc or F1–F24. Keys text fields edit with are refused too. Its own table key is
  *  always fine. */
@@ -163,6 +168,8 @@ export function clashOf(s: Shortcut, test: string, keys = loadSettings().shortcu
   if ([...SYSTEM].some((k) => k.toLowerCase() === low)) return "system"
   const mods = test.split("+"), key = mods.pop() || "", has = (m: string) => mods.includes(m)
   if (!s.match?.split("|").includes(test)) {
+    if (s.everywhere && !has("meta") && !has("ctrl") && !has("alt")) return "modifier"
+    if (s.everywhere && (!NAMED.test(key) || (has("alt") && !has("ctrl") && key.length === 1))) return "types"
     if (!s.on && !has("meta") && !has("ctrl") && !has("alt") && (s.in || !/^(Escape|F([1-9]|1\d|2[0-4]))$/.test(key))) return "system"
     // text fields edit with ⌃ + a letter (line start, the terminal's ⌃C) and ⌘ or ⌥ + an arrow, ⌫ or ⌦ (caret moves)
     if (has("ctrl") && !has("meta") && /^[a-z]$/i.test(key)) return "system"

@@ -52,7 +52,7 @@ fn key(e: &Entry, off: &[String], keys: &HashMap<String, String>) -> Option<Stri
 
 /// "meta+shift+k" as the menu's "CmdOrCtrl+Shift+K". Only keys the menu can name: anything else gives none, so a
 /// strange value from the UI can never keep the menu from being built.
-fn accelerator(test: &str) -> Option<String> {
+pub(crate) fn accelerator(test: &str) -> Option<String> {
     let parts: Vec<&str> = test.split('+').collect();
     let (key, mods) = parts.split_last()?;
     let mut out = Vec::new();

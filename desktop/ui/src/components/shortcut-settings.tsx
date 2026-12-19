@@ -4,7 +4,17 @@ import { Kbd, KbdGroup } from "@/components/ui/kbd"
 import { Switch } from "@/components/ui/switch"
 import type { Settings } from "@/lib/settings"
 import { t } from "@/lib/i18n"
+import { invoke } from "@/lib/tauri"
+import { useStopKeys } from "@/lib/desk"
+import { MAC } from "@/lib/platform"
 import { clashOf, rebindable, SHORTCUTS, signsOf, testOf, type Shortcut } from "@/lib/shortcuts"
+
+const WHY: Record<string, string> = {
+  system: "The system or the app keeps this key. Press another one.",
+  modifier: "It works in every app, so it needs Control, Option or Command. Press another one.",
+  types: "These keys cannot stop the agents from any app. Press another one.",
+}
+const NOTE: Record<string, string> = { taken: "Another app uses these keys. Choose others, or quit that app.", failed: "These keys do not work here. Choose others." }
 
 /** Settings → Shortcuts: every shortcut of the shared table, each with a switch where it can be turned off, and a
  *  Change button where it can get another key (a key another shortcut or the system uses is refused). */
@@ -13,7 +23,7 @@ export function ShortcutSettings({ s, set }: { s: Settings; set: (p: Partial<Set
   const turn = (id: string, on: boolean) => set({ shortcutsOff: on ? off.filter((x) => x !== id) : [...off, id] })
   const [rec, setRec] = useState<Shortcut | null>(null), [clash, setClash] = useState("")
   const reset = (id: string) => { const rest = { ...keys }; delete rest[id]; set({ shortcutKeys: rest }) }
-  const now = useRef({ keys, set }); now.current = { keys, set }
+  const now = useRef({ keys, set }), stop = useStopKeys(); now.current = { keys, set }
   // while recording, the next key press is the new key: the shortcut guard and the app's own listeners do not see it
   useEffect(() => {
     if (!rec) return
@@ -26,12 +36,18 @@ export function ShortcutSettings({ s, set }: { s: Settings; set: (p: Partial<Set
       if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) { setRec(null); return }
       const test = testOf(e)
       if (!test) return
-      const why = clashOf(rec, test, keys)
-      if (why) { setClash(why === "system" ? t("The system or the app keeps this key. Press another one.") : t("{name} already uses this key. Press another one.", { name: t(why) })); return }
+      // ⇧ with a sign is not part of a test, but it would be part of the keys in every app
+      const why = clashOf(rec, test, keys) || (rec.everywhere && e.shiftKey && !test.includes("shift") ? "types" : "")
+      if (why) { setClash(WHY[why] ? t(WHY[why]) : t("{name} already uses this key. Press another one.", { name: t(why) })); return }
       set({ shortcutKeys: { ...keys, [rec.id]: test } }); setRec(null)
     }
-    addEventListener("keydown", down, true)
-    return () => { removeEventListener("keydown", down, true); root.removeAttribute("data-recording-key"); setClash("") }
+    const leave = () => setRec(null)
+    addEventListener("keydown", down, true); addEventListener("blur", leave)
+    // the keys that stop every agent do nothing meanwhile: the core forgets that by itself when it is not said again
+    const pause = (on: boolean) => { if (MAC) invoke("pause_stop_keys", { on }).catch(() => {}) }
+    pause(true)
+    const id = setInterval(() => pause(true), 5000)
+    return () => { clearInterval(id); pause(false); removeEventListener("blur", leave); removeEventListener("keydown", down, true); root.removeAttribute("data-recording-key"); setClash("") }
   }, [rec])
   return (
     <div id="shortcut-settings" className="flex flex-col gap-10">
@@ -68,6 +84,7 @@ export function ShortcutSettings({ s, set }: { s: Settings; set: (p: Partial<Set
                       : <span className="w-12 text-right text-xs text-muted-foreground">{t("Always")}</span>}
                   </div>
                 </div>
+                {k.everywhere && rec?.id !== k.id && !off.includes(k.id) && NOTE[stop.now] && <p id="stop-keys-note" role="status" className="mt-1.5 text-xs text-warning">{t(NOTE[stop.now])}</p>}
                 {rec?.id === k.id && clash && <p id="shortcut-clash" role="alert" className="mt-1.5 text-xs text-destructive">{clash}</p>}
               </div>
             ))}

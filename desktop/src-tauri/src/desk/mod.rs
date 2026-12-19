@@ -24,6 +24,7 @@ use session::{label, no, parse, Desk, Job, Known, Reply, Step, World, DEADLINE, 
 pub mod driver;
 mod files;
 pub mod gate;
+pub mod hotkey;
 #[cfg(target_os = "macos")]
 pub mod mac;
 pub mod risk;
@@ -476,6 +477,12 @@ pub(crate) fn stop(chat: Option<&str>) -> Result<(), String> {
 pub(crate) fn chat_title(chat: &str) -> String {
     let title = label(&APP.known(chat).title);
     if title.is_empty() { "Chat".into() } else { title }
+}
+
+/// Whether Stop has something to stop: a chat with computer use on, or an agent that has an app.
+#[cfg(target_os = "macos")]
+fn in_use() -> bool {
+    APP.confirmed().values().any(is_on) || !desk_status().is_empty()
 }
 
 /// Whether a chat has a turn that Stop can end, or an app.
