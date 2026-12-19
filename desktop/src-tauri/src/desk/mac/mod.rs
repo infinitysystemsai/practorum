@@ -712,8 +712,10 @@ impl MacDriver {
             _ => vec![],
         };
         pressed.extend(default.clone().filter(|_| returns(act)));
+        let mut partial = s.partial;
         for (el, f) in pressed {
             let more = inside(&el, &f, s, self.max_nodes, clock)?;
+            partial |= f.unsaid || more.iter().any(|(_, f)| f.unsaid);
             under.extend(more.into_iter().filter(|(e, _)| !under.iter().any(|(u, _)| u == e)).collect::<Vec<_>>());
         }
         let sheet = chain.iter().find(|u| matches!(u.role.as_str(), "AXSheet" | "AXPopover"))
@@ -731,7 +733,7 @@ impl MacDriver {
                 f.control(id, w.frame)
             };
             let t = Target { control: control.as_ref().map(&mut known), under: under.iter().map(&mut known).collect(),
-                             default: default.as_ref().map(&mut known), dialog, partial: s.partial };
+                             default: default.as_ref().map(&mut known), dialog, partial };
             let old = n.other.len().saturating_sub(2 * MAX_NODES);
             n.other.drain(..old);
             t

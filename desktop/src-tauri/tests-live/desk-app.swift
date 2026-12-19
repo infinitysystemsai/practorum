@@ -3,7 +3,7 @@
 import AppKit
 
 final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate {
-    let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 420, height: 480), styleMask: [.titled, .closable],
+    let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 640, height: 480), styleMask: [.titled, .closable],
                           backing: .buffered, defer: false)
     let label = NSTextField(labelWithString: "Nothing yet")
     let area = NSTextView(frame: NSRect(x: 0, y: 0, width: 380, height: 80))
@@ -47,6 +47,17 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
         let inner = NSTextField(labelWithString: "Delete everything")
         inner.frame = NSRect(x: 10, y: 10, width: 160, height: 20)
         card.addSubview(inner)
+        // pressable views with a plain text area in them, see below; what else names the area says what it is for, or nothing does
+        for (i, name) in ["Quiet", "Labelled", "Hinted", "Numbered"].enumerated() {
+            let more = Card(frame: NSRect(x: 430, y: 400 - CGFloat(i) * 60, width: 190, height: 50))
+            (more.name, more.hit) = (name, { [label] in label.stringValue = "\(name) opened" })
+            let inside = NSTextView(frame: NSRect(x: 5, y: 5, width: 180, height: 20))
+            if i == 1 { inside.setAccessibilityTitleUIElement(inner.cell) }
+            if i == 2 { inside.setAccessibilityPlaceholderValue("Send it") }
+            if i == 3 { inside.setAccessibilityIdentifier("deleteAll") }
+            more.addSubview(inside)
+            view.addSubview(more)
+        }
         let delete = button("Delete", 280, #selector(remove(_:)))
         let check = NSButton(checkboxWithTitle: "Ready", target: self, action: #selector(ready(_:)))
         check.frame = NSRect(x: 220, y: 320, width: 160, height: 30)
@@ -71,7 +82,6 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
         scroll.documentView = area
         // a text area as macOS makes it, as in TextEdit: asked for its description it answers "failure"
         let plain = NSTextView(frame: NSRect(x: 210, y: 240, width: 190, height: 24))
-        plain.setAccessibilityTitleUIElement(label)
         // draws itself and answers the mouse only: no press action
         let pad = Pad(frame: NSRect(x: 20, y: 20, width: 380, height: 60))
         pad.hit = { [label] in label.stringValue = "Pad clicked" }
@@ -130,11 +140,11 @@ final class Pad: NSView {
 }
 
 final class Card: NSView {
-    var hit: () -> Void = {}
+    var hit: () -> Void = {}, name = "Open"
     override var acceptsFirstResponder: Bool { true }
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
-    override func accessibilityLabel() -> String? { "Open" }
+    override func accessibilityLabel() -> String? { name }
     override func accessibilityPerformPress() -> Bool { hit(); return true }
 }
 

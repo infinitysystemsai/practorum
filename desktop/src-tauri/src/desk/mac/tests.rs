@@ -528,9 +528,9 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     done(Act::Scroll(None, Dir::Down, 1), "");
 
     // a text area that does not say its description, as in TextEdit; only a press of it is not known to be safe
-    let plain = s.controls.iter().find(|c| c.role == "AXTextArea" && c.id != area.id).unwrap();
-    assert_eq!((plain.name.as_str(), plain.can_press), ("", false), "its label does not hide that");
-    assert!(matches!(risk(&middle(plain), &d.target(&app, &middle(plain)).unwrap(), Effect::None, &app.id), Risk::Unsure(_)));
+    let plain = s.controls.iter().find(|c| c.role == "AXTextArea" && c.name.is_empty() && c.frame[0] < 400.0).unwrap();
+    let judged = |act: &Act| { let t = d.target(&app, act).unwrap(); let r = risk(act, &t, Effect::None, &app.id); println!("{act:?}: {r:?}, {t:?}"); r };
+    assert!(!plain.can_press && matches!(judged(&middle(plain)), Risk::Unsure(_)), "{plain:?}");
     done(Act::SetText(plain.id.clone(), "one".into()), "");
     done(Act::Type(" twož".into()), "");
     done(Act::Key("backspace".into()), "");
@@ -539,6 +539,16 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     let typed = d.target(&app, &Act::Type("x".into())).unwrap();
     assert_eq!(typed.control.as_ref().unwrap().id, plain.id);
     assert_eq!(risk(&Act::Type("x".into()), &typed, Effect::None, &app.id), Risk::Plain);
+
+    // the same area inside something that is pressed
+    for (name, risky) in [("Quiet", false), ("Labelled", true), ("Hinted", true), ("Numbered", true)] {
+        let c = pick(&s, name);
+        let point = Act::Click(c.frame[0] + 20.0, c.frame[1] + 10.0);   // beside the area
+        for act in [press_of(&s, name), point] {
+            let r = judged(&act);
+            assert!(if risky { matches!(r, Risk::Risky(_)) } else { matches!(r, Risk::Unsure(_)) }, "{name} {act:?}: {r:?}");
+        }
+    }
 
     // refused, and nothing happened
     let before = label(&app);

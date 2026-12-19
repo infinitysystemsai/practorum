@@ -67,7 +67,7 @@ pub struct Target {
     /// dialog that shows no text says NO_DIALOG_TEXT.
     pub dialog: String,
     /// The window was not read whole, it has too much in it or a part did not answer: something may be open in it that is
-    /// not known here.
+    /// not known here. Or something that is pressed, or in it, did not say its whole name.
     pub partial: bool,
 }
 

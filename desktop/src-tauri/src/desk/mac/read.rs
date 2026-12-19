@@ -153,6 +153,9 @@ pub struct Facts {
     kids: Vec<Ax>,
     /// It gave an odd answer for one of these, so that one is empty here.
     odd: bool,
+    /// A text area that gave no description and did not say why: its name is all that else names it. Enough to write in it,
+    /// not to press it or what it is in.
+    pub unsaid: bool,
 }
 
 impl Facts {
@@ -188,23 +191,22 @@ pub fn facts(el: &Ax) -> Result<Facts, i32> {
     let odd = ax::odd();
     let a = el.many(&["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXIdentifier", "AXPosition",
                       "AXSize", "AXEnabled", "AXSelected", "AXTitleUIElement", "AXChildren"])?;
-    let no_description = ax::failed(&a[3]);
+    let unsaid = ax::failed(&a[3]);
     let mut a = a.into_iter();
     let mut text = || a.next().and_then(ax::text_of).unwrap_or_default();
     let (role, sub, title, description, placeholder, identifier) = (text(), text(), text(), text(), text(), text());
     let frame = ax::frame_of(a.next(), a.next());
     let state = [a.next(), a.next()].map(|o| o.and_then(ax::num_of).map(|n| n != 0.0));
-    let label = a.next().and_then(ax::el_of).filter(|_| title.is_empty() && description.is_empty());
+    let label = a.next().and_then(ax::el_of).filter(|_| unsaid || (title.is_empty() && description.is_empty()));
     let kids = a.next().map(ax::els_of).unwrap_or_default();
     let secure = is_secure(&role, &sub);
     let value = if secure || is_holder(&role) { String::new() } else { shown_value(el) };
     let label = label.map(|l| label_text(&l)).unwrap_or_default();
-    // what comes after the description in the order of names must not hide that it was not said
-    let name = if no_description { name_of(&title, "", "", &role, "", "", "") } else {
+    let name = if unsaid { [&title, &label, &placeholder, &words(&identifier)].map(|n| n.trim()).join(" ").trim().into() } else {
         name_of(&title, &description, &label, &role, &value, &placeholder, &identifier)
     };
     let press = el.actions().iter().any(|a| a == "AXPress");
-    Ok(Facts { role, sub, name, secure, press, frame, value, state, kids, odd: odd != ax::odd() })
+    Ok(Facts { role, sub, name, secure, press, frame, value, state, kids, odd: odd != ax::odd(), unsaid })
 }
 
 /// The facts of one element an act depends on: all of them or an error.
@@ -297,7 +299,7 @@ fn part(el: &Ax, s: &Snap, max: usize, clock: &Clock) -> Result<Vec<Node>, Fail>
     Ok(out)
 }
 
-/// What a control says besides its own name: the labels, pictures and named things in it.
+/// What a control says besides its own name: the labels, pictures and named things in it, and what did not say its name.
 pub fn inside(el: &Ax, f: &Facts, s: &Snap, max: usize, clock: &Clock) -> Result<Vec<(Ax, Facts)>, Fail> {
     if f.secure {
         return Ok(vec![]);
@@ -306,7 +308,7 @@ pub fn inside(el: &Ax, f: &Facts, s: &Snap, max: usize, clock: &Clock) -> Result
     if all.iter().any(|n| n.facts.odd) {
         return Err(Fail::LookAgain);
     }
-    let says = |n: &Node| n.facts.role == "AXImage" || !n.facts.name.is_empty();
+    let says = |n: &Node| n.facts.role == "AXImage" || n.facts.unsaid || !n.facts.name.is_empty();
     Ok(all.into_iter().filter(says).map(|n| (n.el, n.facts)).collect())
 }
 
