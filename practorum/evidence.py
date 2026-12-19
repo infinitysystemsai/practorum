@@ -241,7 +241,9 @@ def verify(path: Path, repo: Path | None = None, key: str | None = None) -> dict
     notes: list[str] = []
     first = next((x[0]["key"] for x in lines if x and x[0]["sig"]), "")
     if key is None:
-        expected = first and (own_key() if is_own_run(folder) else "") or first
+        expected = own_key() if is_own_run(folder) else first
+        if first and not expected:   # never the file's own key instead: anybody could have signed it
+            problems.append("this computer's key is gone, so nothing shows who signed: give a saved key.pub with --key")
     else:
         expected = public_key(key)
         if not _KEY.fullmatch(expected):

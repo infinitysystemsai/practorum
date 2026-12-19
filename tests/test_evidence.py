@@ -330,6 +330,8 @@ class RunRecordTest(RunCase):
             self.assertEqual(evidence.verify(self.space / "merges.jsonl")["problems"][:1], ["line 1: signed with another key"])
             shutil.copy(self.space / "merges.jsonl", self.root)
             self.assertEqual(evidence.verify(self.root / "merges.jsonl")["problems"], [])
+        shutil.rmtree(sandbox.merge_key_dir())
+        self.assertIn("this computer's key is gone", evidence.verify(self.space)["problems"][0])
 
     def test_a_stop_while_signing_loses_neither_the_line_nor_the_merge(self):
         def append(root, record, real=evidence.append):
