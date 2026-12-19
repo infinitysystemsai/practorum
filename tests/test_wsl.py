@@ -94,6 +94,25 @@ class WslTest(unittest.TestCase):
             (Path(d) / "run.stopped").write_text("1")
             self.assertEqual(track_mcp.run_state(d), "stopped")
 
+    def test_a_tracks_tools_and_schedules_share_the_windows_path_of_a_run_with_the_app(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state, sp = Path(tmp).resolve(), Path(tmp).resolve() / "repo/.practorum/run-1"
+            (sp / "sessions/main").mkdir(parents=True)
+            (sp / "sessions/main/records.jsonl").write_text('{"ts": "1", "event": "run_done"}\n')
+            (sp / "documents").mkdir()
+            (sp / "documents/pr_url.txt").write_text("https://github.com/a/b/pull/1")
+            ws = state / "tracks/w1"
+            ws.mkdir(parents=True)
+            (ws / "meta.json").write_text("{}")
+            with mock.patch.dict(os.environ, {wsl.MARK: "1", "WSL_DISTRO_NAME": "Ubuntu"}):
+                automations._to_track({"track": "w1"}, "ci", str(sp), state)
+                automations._deliver({"track": "w1"}, "ci", str(sp), state, "done", "did_work")
+            kept = "\\\\?\\UNC\\wsl.localhost\\Ubuntu" + str(sp).replace("/", "\\")
+            self.assertEqual(json.loads((ws / "work.jsonl").read_text())["id"], kept)
+            self.assertEqual(json.loads((ws / "deliveries.jsonl").read_text())["run"], kept)
+            got = track_mcp.Track(ws).read_status(kept)
+            self.assertEqual((got["status"], got["pr"]), ("done", "https://github.com/a/b/pull/1"))
+
     def test_the_module_runs_with_wsl_paths_after_its_pid_is_written(self):
         with tempfile.TemporaryDirectory() as d:
             pid_file = Path(d) / "run.pid.wsl"

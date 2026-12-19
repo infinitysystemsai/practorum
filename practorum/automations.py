@@ -65,7 +65,7 @@ from pathlib import Path
 
 from . import codehost, connectors, runsecrets
 from . import schedule as sched
-from .wsl import MARK
+from .wsl import MARK, from_wsl
 from .gitutil import AGENT_CONFIG   # what a pull request must not change before an agent starts in its checkout
 
 KINDS = ("cron", "watch", "git-hook", "after", "webhook", "github", "slack")
@@ -1620,7 +1620,7 @@ def _to_track(entry: dict, name: str, space: str, home) -> None:
         return
     try:
         with (folder / "work.jsonl").open("a") as f:
-            f.write(json.dumps({"at": time.time(), "kind": "run", "id": space, "title": f"{name} (automation)", "automation": name}) + "\n")
+            f.write(json.dumps({"at": time.time(), "kind": "run", "id": from_wsl(space), "title": f"{name} (automation)", "automation": name}) + "\n")
     except OSError:
         pass   # the run goes on; only its listing in the track is missed
 
@@ -1635,7 +1635,7 @@ def _deliver(entry: dict, name: str, space: str, home, status: str, outcome: str
     recs = _records(Path(space))
     said = [str(r.get("summary") or "") for r in recs if r.get("event") == "handoff" and r.get("summary")]
     said += [str(r.get("reason") or "") for r in recs if r.get("event") == "run_failed" and r.get("reason")]
-    line = {"at": time.time(), "automation": name, "run": space, "status": status, "outcome": outcome,
+    line = {"at": time.time(), "automation": name, "run": from_wsl(space), "status": status, "outcome": outcome,
             "summary": " ".join(" / ".join(said).split())[:600]}
     try:
         with (folder / "deliveries.jsonl").open("a") as f:

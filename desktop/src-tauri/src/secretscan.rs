@@ -102,7 +102,9 @@ fn outgoing(dir: &Path, staged: bool, only: &[String], unpushed: bool, most: u64
         }
         out += &crate::git(dir, &a)?;
     }
-    if unpushed && crate::git(dir, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok() {
+    if unpushed && crate::git(dir, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() {
+        crate::git(dir, &["rev-parse", "--git-dir"])?;   // no commit yet, or git does not answer: then nothing leaves
+    } else if unpushed {
         let n: u64 = crate::git(dir, &["rev-list", "--count", "HEAD", "--not", "--remotes"])?.trim().parse().map_err(|_| "git gave no commit count")?;
         if n > most {
             return Ok(None);
@@ -262,7 +264,9 @@ mod tests {
         let (repo, state) = (root.join("repo"), root.join("state"));
         std::fs::create_dir_all(&repo).unwrap();
         let commit = |m: &str| sh(&repo, &["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "-m", m]);
+        assert!(check_in(&state, &root.join("gone"), false, &[], true, None, "pushed", 1000).is_err(), "git that does not answer stops it");
         sh(&repo, &["init", "-q", "-b", "main"]);
+        check_in(&state, &repo, false, &[], true, None, "pushed", 1000).expect("a repo without a commit has nothing to push");
         std::fs::write(repo.join("a.txt"), "a\n").unwrap();
         sh(&repo, &["add", "-A"]); commit("a");
         sh(&repo, &["checkout", "-q", "-b", "side"]);

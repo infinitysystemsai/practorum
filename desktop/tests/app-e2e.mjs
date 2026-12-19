@@ -222,6 +222,18 @@ for (const [cmd, args] of [["diagnostics", {}], ["setup_status", {}], ["list_aut
   ["read_stats", {}], ["list_ports", {}], ["open_in_apps", {}], ["project_readiness", { repo: projects[0].repo, refresh: true, engine: "fake" }], ["disk_space", { path: projects[0].repo }]]) {
   await check(`${cmd} answers`, async () => JSON.stringify(await invoke(cmd, args))?.slice(0, 400))
 }
+for (const [i, { repo }] of projects.entries()) await check(`[project ${i + 1}] a track's lead agent sees how its run ended`, async () => {
+  const { id } = await invoke("create_track", { name: "e2e", goal: "Say hello", repo, engine: "claude-code", template: "triage" })
+  const dir = path.join(STATE, "tracks", id), space = (await invoke("list_runs", { repo })).find((r) => r.status === "done").space
+  const intro = fs.readFileSync(path.join(dir, "intro.md"), "utf8"); want(!WIN || !/[a-z]:\\|\\\\/i.test(intro), intro)   // a Windows path means nothing to the agent
+  fs.appendFileSync(path.join(dir, "work.jsonl"), JSON.stringify({ at: Date.now() / 1000, kind: "run", id: space, title: "hello" }) + "\n")   // as the app writes a start
+  const here = WIN ? wslPath : (p) => p, c = ["sh", "-c", "(cat; sleep 3) | python3 -I $0 --dir $1", here(path.resolve("practorum/track_mcp.py")), here(dir)]   // it answers while its input is open
+  const input = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_status", arguments: { id: space } } }) + "\n"
+  const r = spawnSync(WIN ? "wsl.exe" : c.shift(), WIN ? ["--exec", ...c] : c, { encoding: "utf8", input, timeout: 60_000 })
+  const said = JSON.parse(r.stdout || "{}").result?.content?.[0]?.text ?? ""
+  want(/"status": ?"done"/.test(said) && /validated/.test(said), r.stdout + r.stderr)
+  await invoke("delete_track", { id })
+})
 await check("a run's secret reaches its commands, and shows in no environment of the engine and no record", async () => {
   const repo = projects[0].repo, secret = "hunter-e2e-4242", at = (WIN ? wslPath(REPOS[0]) : repo).replaceAll("%", "%25").replaceAll("/", "%2F").replaceAll("\\", "%5C").replaceAll(":", "%3A")
   const setup = path.join(STATE, "worktrees", `${at}.json`)

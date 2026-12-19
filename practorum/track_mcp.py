@@ -45,6 +45,7 @@ from pathlib import Path
 
 if not __package__:   # run by path with -I (as the engine starts it): the Practorum package is beside this file's folder
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from practorum.wsl import to_wsl  # noqa: E402
 
 TASK_STATES = ("todo", "in_progress", "waiting", "done", "canceled")
 TASK_STAGES = ("triage", "plan", "fix", "validate", "confirm")   # where a finding stands (an advisory, a bug)
@@ -197,7 +198,7 @@ _TERMINAL = {"run_done", "run_failed", "plan_ready", "run_paused", "run_resumed"
 
 def run_state(space: str | Path) -> str:
     """A run's status as the app shows it: done, failed, awaiting (its plan waits), stopped, paused or running."""
-    sp = Path(space)
+    sp = Path(to_wsl(str(space)))   # a Windows app keeps its own path of it
     alive = _alive(sp / "run.pid")
     recs = [r for f in sorted((sp / "sessions").glob("*/records.jsonl")) for r in _lines(f)]
     recs.sort(key=lambda r: str(r.get("ts") or ""))
@@ -356,7 +357,7 @@ class Track:
             return None
         out = self.describe(w)
         if w["kind"] == "run":
-            sp = Path(w["id"])
+            sp = Path(to_wsl(str(w["id"])))
             feats = _json(sp / "documents" / "features.json").get("features") or []
             out["features"] = [{"id": f.get("id"), "status": f.get("status")} for f in feats if isinstance(f, dict)][:40]
             recs = sorted((r for f in (sp / "sessions").glob("*/records.jsonl") for r in _lines(f)),

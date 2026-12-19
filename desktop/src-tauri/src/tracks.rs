@@ -86,7 +86,7 @@ fn append(p: &Path, v: &Value) -> Result<(), String> {
 
 /// What the orchestrator is told before its first message (the chat's one-time `seed`).
 fn seed(name: &str, repo: &str, goal: &str) -> String {
-    format!("You are the lead agent of the track \u{201c}{name}\u{201d}, which works in the repository {repo}. Its goal:\n\n{goal}\n\n\
+    format!("You are the lead agent of the track \u{201c}{name}\u{201d}, which works in the repository {}. Its goal:\n\n{goal}\n\n\
 You plan the work, start it and keep track of it; you do not edit files yourself. Your track tools:\n\
 - start_run(brief): a build run. It plans the brief, the user approves the plan (unless they turned that off), then it builds, \
 checks and merges the features. Use it for feature-sized work, with a self-contained brief that says how to check the result.\n\
@@ -104,9 +104,9 @@ request_review(logbook) asks a fresh read-only reviewer, whose verdict lands in 
 (0-100), the tasks it covers (Task n) and a dated history.\n\
 Unless the user turned that off, each start waits for the user's approval, so say in the brief or prompt what it is for. \
 Starting work counts against the track's limits (how many at once, how many a day); list_work shows them. \
-Runs and chats you start share this Mac's CPU, memory and ports: start at most what it can carry at once. \
+Runs and chats you start share this computer's CPU, memory and ports: start at most what it can carry at once. \
 Keep the task list current, note each decision, and tell the user what you started and what waits on them. \
-When work you started finishes, fails or waits, the app wakes you with a message that starts with [practorum]: it comes from the app, not the user.")
+When work you started finishes, fails or waits, the app wakes you with a message that starts with [practorum]: it comes from the app, not the user.", crate::wsl::to_wsl(repo))
 }
 
 /// The whole introduction, kept as `<ws>/intro.md`: a compact that starts a fresh session puts it before the summary.
@@ -129,10 +129,15 @@ fn intro_of(d: &Path, meta: &Value) -> String {
     seed(&s("name"), &s("repo"), &s("goal")) + &starter_note(&s("template")) + &files_note(d)
 }
 
+/// A path in a text for an agent: on Windows the agents work inside WSL.
+fn agent_path(p: &Path) -> String {
+    crate::wsl::to_wsl(&p.to_string_lossy())
+}
+
 /// What the seed says of the shared folder (04-038).
 fn files_note(dir: &Path) -> String {
     format!("\n\nFiles the user shares with this track are in {} (read them there; name the ones a run or chat needs in its brief or prompt).",
-            dir.join("files").display())
+            agent_path(&dir.join("files")))
 }
 
 const SHARED_MAX: usize = 200;
@@ -248,7 +253,7 @@ fn starter_note(template: &str) -> String {
     }
     let home = crate::practorum_home();
     let list: Vec<String> = skills.iter().map(|(n, what)| format!("- {n}: {what} ({})",
-        home.join("practorum").join("starter_skills").join(n).join("SKILL.md").display())).collect();
+        agent_path(&home.join("practorum").join("starter_skills").join(n).join("SKILL.md")))).collect();
     format!("\n\nStarter skills for the work you start (a run's planner can pick them; in a chat prompt, say to follow the file):\n{}", list.join("\n"))
 }
 
@@ -1319,9 +1324,9 @@ fn from_run(state: &Path, chats: &Path, space: &str, name: &str, engine: &str) -
         .map(|f| format!("- {}: {} ({})\n", f["id"].as_str().unwrap_or(""), f["description"].as_str().unwrap_or(""), f["status"].as_str().unwrap_or("not started")))
         .collect();
     let docs = sp.join("documents");
-    let more = format!("\n\nThis track continues the run {space}. Read its plan ({}) and how it is checked ({}) before you plan. \
+    let more = format!("\n\nThis track continues the run {}. Read its plan ({}) and how it is checked ({}) before you plan. \
 What it left unfinished:\n{}Start runs for what is left; do not redo what is done.",
-        docs.join("features.json").display(), docs.join("validation.md").display(), if open.is_empty() { "- nothing listed\n".into() } else { open });
+        agent_path(sp), agent_path(&docs.join("features.json")), agent_path(&docs.join("validation.md")), if open.is_empty() { "- nothing listed\n".into() } else { open });
     let chat = meta["chat"].as_str().unwrap_or("").to_string();
     crate::chat_tools::update_meta(&chats.join(&chat), |m| {
         let s = m.get("seed").and_then(Value::as_str).unwrap_or("").to_string();
