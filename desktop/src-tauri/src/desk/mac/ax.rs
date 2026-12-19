@@ -491,12 +491,33 @@ pub fn key(to: To, code: u16, flags: u64, text: Option<&[u16]>) {
     }
 }
 
-/// What each key types on the user's keyboard layout, plain and with Shift, as `read_layout` found it last.
-static LAYOUT: Mutex<Vec<[String; 2]>> = Mutex::new(Vec::new());
+// ---------- the keyboard layout ----------
+
+/// What the keys of a layout type: plain, with Shift, with Command, with both; "" for nothing. With Command some layouts are
+/// another one: the key of a Bulgarian "," is ⌘Q.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout(Vec<[String; 4]>);
+
+impl Layout {
+    pub(super) fn of(types: impl Fn(u16, usize) -> String) -> Layout {
+        Layout((0..51).map(|code| std::array::from_fn(|i| types(code, i))).collect())
+    }
+    pub fn types(&self, code: u16, shift: bool, cmd: bool) -> &str {
+        self.0.get(usize::from(code)).map_or("", |k| &k[usize::from(shift) + 2 * usize::from(cmd)])
+    }
+    /// The key that types this character in this state, small or capital with Shift.
+    pub fn key(&self, c: &str, shift: bool, cmd: bool) -> Option<u16> {
+        (0..51).find(|code| {
+            let t = self.types(*code, shift, cmd);
+            t == c || (shift && t.to_lowercase() == c)
+        })
+    }
+}
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     static kTISPropertyUnicodeKeyLayoutData: *const AnyObject;
+    static kTISNotifySelectedKeyboardInputSourceChanged: *const AnyObject;
     fn TISCopyCurrentKeyboardLayoutInputSource() -> *mut AnyObject;
     fn TISGetInputSourceProperty(source: *const AnyObject, key: *const AnyObject) -> *const c_void;
     fn CFDataGetBytePtr(data: *const c_void) -> *const c_void;
@@ -504,34 +525,92 @@ unsafe extern "C" {
     fn UCKeyTranslate(layout: *const c_void, code: u16, action: u16, mods: u32, keyboard: u32, options: u32, dead: *mut u32, max: usize, n: *mut usize, out: *mut u16) -> i32;
 }
 
-/// Reads the user's keyboard layout for `typed` and `key_code`. Only on the main thread: macOS ends the app otherwise, and an
-/// event says what its key types only there too.
-pub fn read_layout() {
-    let Some(source) = (unsafe { own(TISCopyCurrentKeyboardLayoutInputSource()) }) else { return };
-    let data = unsafe { TISGetInputSourceProperty(&*source, kTISPropertyUnicodeKeyLayoutData) };
+/// What a key types on this layout with these modifiers (1: Command, 2: Shift). Only on the main thread, as all of TIS.
+fn translate(source: &AnyObject, code: u16, mods: u32) -> Option<String> {
+    let data = unsafe { TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) };
     if data.is_null() {
-        return;
+        return None;
     }
-    let types = |code: u16, mods: u32| {
-        let (mut out, mut n, mut dead) = ([0u16; 4], 0, 0);
-        let r = unsafe { UCKeyTranslate(CFDataGetBytePtr(data), code, 0, mods, LMGetKbdType().into(), 0, &mut dead, 4, &mut n, out.as_mut_ptr()) };
-        // an accent that waits for its letter is no character yet
-        if r != 0 || dead != 0 { String::new() } else { String::from_utf16_lossy(&out[..n.min(4)]).replace(char::is_control, "") }
-    };
-    const SHIFT: u32 = 2;
-    let all = (0..51).map(|code| [types(code, 0), types(code, SHIFT)]).collect();
-    *LAYOUT.lock().unwrap_or_else(|e| e.into_inner()) = all;
+    let (mut out, mut n, mut dead) = ([0u16; 4], 0, 0);
+    let r = unsafe { UCKeyTranslate(CFDataGetBytePtr(data), code, 0, mods, LMGetKbdType().into(), 0, &mut dead, 4, &mut n, out.as_mut_ptr()) };
+    // an accent that waits for its letter is no character yet
+    Some(if r != 0 || dead != 0 { String::new() } else { String::from_utf16_lossy(&out[..n.min(4)]).replace(char::is_control, "") })
 }
 
-/// The key that types this character without modifiers on the user's keyboard layout (on AZERTY, "a" is not key 0).
-pub fn key_code(c: &str) -> Option<u16> {
-    (0..51).find(|code| typed(*code, false) == c)
+fn read(source: &AnyObject) -> Option<Layout> {
+    translate(source, 0, 0)?;
+    Some(Layout::of(|code, i| translate(source, code, [0, 2, 1, 3][i]).unwrap_or_default()))
 }
 
-/// What a key types on the user's keyboard layout, plain or with Shift; "" when nothing.
-pub fn typed(code: u16, shift: bool) -> String {
-    let all = LAYOUT.lock().unwrap_or_else(|e| e.into_inner());
-    all.get(usize::from(code)).map(|k| k[usize::from(shift)].clone()).unwrap_or_default()
+/// The user's keyboard layout, read now; None: macOS gives none, or the main thread, where it must be read, did not come to it.
+/// Never kept: it may be another one a moment later, also because another app came to the front.
+pub fn layout(limit: Duration) -> Option<Layout> {
+    let now = || unsafe { own(TISCopyCurrentKeyboardLayoutInputSource()) }.and_then(|s| read(&s));
+    let (send, got) = std::sync::mpsc::channel();
+    crate::desk::arrow::on_main(move |_| _ = send.send(now()));
+    got.recv_timeout(limit).ok().flatten()
+}
+
+/// When macOS last said that the layout changed.
+static CHANGED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// The layout changed within the last second: what was read may still be the old one.
+pub fn layout_changed() -> bool {
+    CHANGED.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+}
+
+type Told = extern "C" fn(*const c_void, *const c_void, *const AnyObject, *const c_void, *const c_void);
+
+extern "C" fn told(_: *const c_void, _: *const c_void, _: *const AnyObject, _: *const c_void, _: *const c_void) {
+    *CHANGED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    crate::desk::hotkey::wake();
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFNotificationCenterGetDistributedCenter() -> *const c_void;
+    fn CFNotificationCenterAddObserver(center: *const c_void, observer: *const c_void, told: Told, name: *const AnyObject, object: *const c_void, behavior: isize);
+}
+
+/// Called once, on the main thread. Not through NSNotificationCenter: it holds these back while another app is in front,
+/// which is when they count.
+pub fn watch_layout() {
+    const AT_ONCE: isize = 4;
+    unsafe {
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), std::ptr::null(), told,
+            kTISNotifySelectedKeyboardInputSourceChanged, std::ptr::null(), AT_ONCE);
+    }
+}
+
+/// For a test that needs the main thread: runs it (`test`, its whole name) once more in a process of its own, and gives None
+/// here. There: every layout of this Mac, none of them chosen.
+#[cfg(test)]
+pub fn installed(test: &str) -> Option<Vec<(String, Layout, Retained<AnyObject>)>> {
+    #[link(name = "Carbon", kind = "framework")]
+    unsafe extern "C" {
+        static kTISPropertyInputSourceID: *const AnyObject;
+        fn TISCreateInputSourceList(which: *const c_void, all: bool) -> *mut AnyObject;
+    }
+    const OWN: &str = "PRACTORUM_TEST_LAYOUTS";
+    if std::env::var_os(OWN).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap()).args([test, "--exact", "--test-threads=1", "--nocapture"]).env(OWN, "1").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        println!("{said}");
+        assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+        return None;
+    }
+    let all = unsafe { own(TISCreateInputSourceList(std::ptr::null(), true)) }.and_then(cast::<NSArray>).unwrap();
+    Some(all.iter().filter_map(|s| {
+        let id = unsafe { &*TISGetInputSourceProperty(&*s, kTISPropertyInputSourceID).cast::<NSString>() };
+        Some((string(id), read(&s)?, s))
+    }).collect())
+}
+
+/// What macOS makes of an event with this key and these flags on this layout.
+#[cfg(test)]
+pub fn comes_out(source: &AnyObject, code: u16, flags: u64) -> String {
+    let mods = [(CMD, 1), (SHIFT, 2), (ALT, 8), (CTRL, 16)].iter().filter(|m| flags & m.0 != 0).map(|m| m.1).sum();
+    translate(source, code, mods).unwrap()
 }
 
 /// Where the user's pointer is.

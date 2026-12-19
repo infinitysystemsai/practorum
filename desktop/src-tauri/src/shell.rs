@@ -372,7 +372,7 @@ pub fn on_menu<R: Runtime>(app: &AppHandle<R>, e: tauri::menu::MenuEvent) {
         id if id.starts_with("recent:") => if let Some(t) = super::tray::recent_target(id) && let Some(label) = front(app) {
             let _ = app.emit_to(label.as_str(), "notification-open", t);
         },
-        id if id.starts_with("agent-") => match super::tray::agent_click(id, |c| super::chat_dir(&chats_root(), c).is_ok_and(|d| d.is_dir())) {
+        id if id.starts_with("agent-") => match super::tray::agent_click(id) {
             Some(Click::Open(t)) => if let Some(label) = front(app) { let _ = app.emit_to(label.as_str(), "notification-open", t); },
             Some(Click::Stop(chat)) => stop_agents(app, chat, false),
             _ => {}

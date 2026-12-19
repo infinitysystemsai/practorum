@@ -67,7 +67,7 @@ TOOLS = [{"name": name, "description": about, "inputSchema": {"type": "object", 
       "y": {"type": "number", "minimum": 0, "maximum": 99999, "description": "points from the top of the picture"}, **_EFFECT}),
     ("type", "Type text where the app's cursor is. Use it only when set_text does not work. A line break is the Return key and may "
      "send a message.", ["app", "text"], {**_APP, "text": _str("the text", 2000), **_EFFECT}),
-    ("key", "Press a key in an app: a plain key, shift+key, cmd+c/v/x/z/shift+z/a/s/f/w/t/n/l/r, or an arrow with cmd, alt or "
+    ("key", "Press a key in an app: a plain key (no F keys), shift+key, cmd+c/v/x/z/shift+z/a/s/f/w/t/n/l/r, or an arrow with cmd, alt or "
      "shift (e.g. enter, tab, cmd+s, alt+left). Others are refused.", ["app", "combo"], {**_APP, "combo": _str("e.g. cmd+s", 40), **_EFFECT}),
     ("scroll", "Scroll an app, or one control of it by its id from see.", ["app", "direction"],
      {**_APP, **_ID, "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},

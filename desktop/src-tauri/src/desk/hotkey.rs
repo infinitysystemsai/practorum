@@ -46,8 +46,6 @@ struct Said {
 
 static CHOICE: Mutex<Option<Choice>> = Mutex::new(None);
 static PAUSED: Mutex<Option<Instant>> = Mutex::new(None);
-/// When macOS last said that the keyboard layout changed.
-static LAYOUT: Mutex<Option<Instant>> = Mutex::new(None);
 static SAID: Mutex<Said> = Mutex::new(Said { now: Now::Idle, shown: String::new(), choice: String::new() });
 static WAKE: OnceLock<Sender<()>> = OnceLock::new();
 
@@ -95,14 +93,15 @@ struct Place {
     shown: String,
 }
 
-/// `types`: the character the key with this number types, plain or with Shift; "" for none. A sign that only Shift types is
-/// pressed with Shift. None: this keyboard does not type it.
-fn place(keys: &str, types: impl Fn(u16, bool) -> String) -> Option<Place> {
+/// `types`: the character the key with this number types, with Shift or not, with Command or not; "" for none. A sign that only
+/// Shift types is pressed with Shift. With Command the keys of some layouts are others. None: this keyboard does not type it.
+fn place(keys: &str, types: impl Fn(u16, bool, bool) -> String) -> Option<Place> {
     let Some((mods, key)) = keys.rsplit_once('+').filter(|k| k.1.chars().count() == 1) else {
         return Some(Place { keys: keys.into(), shown: keys.into() });
     };
+    let cmd = mods.split('+').any(|m| m == "meta");
     let us = |n: u16| US.chars().nth(n.into()).filter(|c| *c != '\0');
-    let typed = |shift: bool| (0..US.len() as u16).filter(|n| types(*n, shift) == key).find_map(us);
+    let typed = |shift: bool| (0..US.len() as u16).filter(|n| types(*n, shift, cmd) == key).find_map(us);
     let at = |mods: &str, us: char| Place { keys: format!("{mods}+{us}"), shown: format!("{mods}+{key}") };
     if let Some(c) = typed(false) {
         return Some(at(mods, c));
@@ -111,9 +110,10 @@ fn place(keys: &str, types: impl Fn(u16, bool) -> String) -> Option<Place> {
         let shift = if mods.split('+').any(|m| m == "shift") { "" } else { "+shift" };
         return Some(at(&format!("{mods}{shift}"), c));
     }
-    // a keyboard without Latin letters (Cyrillic, Greek): macOS itself goes by the place on a US keyboard there
-    let plain: Vec<String> = (0..US.len() as u16).map(|n| types(n, false)).collect();
-    let other = plain.iter().any(|t| !t.is_empty()) && !plain.iter().any(|t| t.len() == 1 && t.as_bytes()[0].is_ascii_alphabetic());
+    // a keyboard without Latin letters (Cyrillic, Greek): macOS itself goes by the place on a US keyboard there; with Command
+    // such a layout has them, so nothing is guessed
+    let plain: Vec<String> = (0..US.len() as u16).map(|n| types(n, false, false)).collect();
+    let other = !cmd && plain.iter().any(|t| !t.is_empty()) && !plain.iter().any(|t| t.len() == 1 && t.as_bytes()[0].is_ascii_alphabetic());
     other.then(|| Place { keys: keys.into(), shown: keys.into() })
 }
 
@@ -167,7 +167,7 @@ fn paused() -> bool {
     lock(&PAUSED).is_some_and(|t| t.elapsed() < PAUSE)
 }
 
-fn wake() {
+pub(super) fn wake() {
     if let Some(w) = WAKE.get() {
         let _ = w.send(());
     }
@@ -244,9 +244,7 @@ mod system {
     use tauri_plugin_global_shortcut::{Builder, GlobalShortcut, ShortcutState};
 
     use super::*;
-    use objc2::runtime::AnyObject;
-
-    use crate::desk::mac::ax::{read_layout, typed};
+    use crate::desk::mac::ax;
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -260,29 +258,6 @@ mod system {
         fn GetApplicationEventTarget() -> *mut c_void;
         fn RegisterEventHotKey(code: u32, mods: u32, id: KeyId, target: *mut c_void, options: u32, out: *mut *mut c_void) -> i32;
         fn UnregisterEventHotKey(key: *mut c_void) -> i32;
-        static kTISNotifySelectedKeyboardInputSourceChanged: *const AnyObject;
-    }
-
-    type Told = extern "C" fn(*const c_void, *const c_void, *const AnyObject, *const c_void, *const c_void);
-
-    #[link(name = "CoreFoundation", kind = "framework")]
-    unsafe extern "C" {
-        fn CFNotificationCenterGetDistributedCenter() -> *const c_void;
-        fn CFNotificationCenterAddObserver(center: *const c_void, observer: *const c_void, told: Told, name: *const AnyObject, object: *const c_void, behavior: isize);
-    }
-
-    extern "C" fn layout_changed(_: *const c_void, _: *const c_void, _: *const AnyObject, _: *const c_void, _: *const c_void) {
-        *lock(&LAYOUT) = Some(Instant::now());
-        wake();
-    }
-
-    /// Not through NSNotificationCenter: it holds these back while another app is in front, which is when the keys are needed.
-    fn watch_layout() {
-        const AT_ONCE: isize = 4;
-        unsafe {
-            CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), std::ptr::null(), layout_changed,
-                kTISNotifySelectedKeyboardInputSourceChanged, std::ptr::null(), AT_ONCE);
-        }
     }
 
     /// Whether no other app has these keys for itself alone. The system registers them for us also then, and never tells us
@@ -350,15 +325,14 @@ mod system {
         let (send, woken) = channel();
         let _ = WAKE.set(send.clone());
         app.listen_any("desk-changed", move |_| _ = send.send(()));
-        watch_layout();
         let app = app.clone();
         std::thread::spawn(move || {
             let (mut mac, mut has) = (Mac(app.clone()), None);
             loop {
-                let fresh = lock(&LAYOUT).is_some_and(|t| t.elapsed() < Duration::from_secs(1));
                 let c = choice();
-                mac.on_main(|_| read_layout());   // also for the driver, whose key presses go by it
-                let place = place(&c.keys, typed);
+                let layout = ax::layout(Duration::MAX);   // a busy main thread is no reason to take the keys away
+                let place = place(&c.keys, |n, shift, cmd| layout.as_ref().map_or("", |l| l.types(n, shift, cmd)).into());
+                let fresh = ax::layout_changed();
                 let now = look(&mut mac, &mut has, &c, place.as_ref(), crate::desk::in_use(), paused());
                 let said = Said { now: promised(now, fresh), shown: place.map_or(c.keys.clone(), |p| p.shown), choice: c.keys };
                 if std::mem::replace(&mut *lock(&SAID), said.clone()) != said {
@@ -467,8 +441,8 @@ mod tests {
     const SERBIAN_LATIN: Keyboard = ["asdfhgzxcv“bqweryt123465+97/80đoušip~ljćkčž,-nm.~~<", "ASDFHGZXCV”BQWERYT!\"#$&%*)'?(=ĐOUŠIP~LJĆKČŽ;_NM:~~>"];
     const RUSSIAN: Keyboard = ["фыварпячсм>ийцукне123465=97-80ъщгхшз~доэлжёб/тью~~]", "ФЫВАРПЯЧСМ<ИЙЦУКНЕ!\"№%,:+(._;)ЪЩГХШЗ~ДОЭЛЖЁБ?ТЬЮ~~["];
 
-    fn types(k: Keyboard) -> impl Fn(u16, bool) -> String {
-        move |code, shift| k[usize::from(shift)].chars().nth(code.into()).filter(|c| *c != '~').map(String::from).unwrap_or_default()
+    fn types(k: Keyboard) -> impl Fn(u16, bool, bool) -> String {
+        move |code, shift, _| k[usize::from(shift)].chars().nth(code.into()).filter(|c| *c != '~').map(String::from).unwrap_or_default()
     }
 
     #[test]
@@ -494,10 +468,16 @@ mod tests {
         assert_eq!(on(SERBIAN, "ctrl+alt+k"), same("ctrl+alt+k"));
         assert_eq!(on(RUSSIAN, "ctrl+alt+k"), same("ctrl+alt+k"));
         assert_eq!(on(RUSSIAN, DEFAULT), is("ctrl+alt+shift+7", "ctrl+alt+shift+."));
+        // other keys while Command is held: "Dvorak - QWERTY ⌘", and Cyrillic, where nothing is guessed
+        const DVORAK: Keyboard = ["aoeudi;qjk§x',.pfy123465]97[80=rg/cl~nh-ts\\wzbmv~~`", "AOEUDI:QJK±X\"<>PFY!@#$^%}(&{*)+RG?CL~NH_TS|WZBMV~~~"];
+        let two = |k: Keyboard, with: Keyboard, keys: &str| place(keys, |n, s, cmd| types(if cmd { with } else { k })(n, s, cmd)).map(|p| (p.keys, p.shown));
+        assert_eq!(two(DVORAK, ENGLISH, "meta+shift+u"), same("meta+shift+u"));
+        assert_eq!(two(DVORAK, ENGLISH, "ctrl+alt+u"), is("ctrl+alt+f", "ctrl+alt+u"));
+        assert_eq!((two(RUSSIAN, ENGLISH, "meta+ctrl+k"), two(RUSSIAN, RUSSIAN, "meta+ctrl+k")), (same("meta+ctrl+k"), None));
         // a key with a name is at one place everywhere; a key that a US keyboard does not have cannot be registered
         assert_eq!(on(FRENCH, "ctrl+ArrowUp"), same("ctrl+ArrowUp"));
         assert_eq!(on(FRENCH, "ctrl+alt+@"), None);
-        assert_eq!(place(DEFAULT, |_, _| String::new()), None, "a keyboard that says nothing");
+        assert_eq!(place(DEFAULT, |_, _, _| String::new()), None, "a keyboard that says nothing");
     }
 
     #[test]
@@ -556,8 +536,9 @@ mod tests {
     #[test]
     fn every_key_that_fits_has_a_number_and_a_name_for_the_system() {
         use tauri_plugin_global_shortcut::Shortcut;
-        for c in 'a'..='z' {
-            assert_eq!(code(&c.to_string()), crate::desk::mac::us_key(&c.to_string()).map(u32::from), "{c}");
+        let codes = [0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6];
+        for (c, n) in ('a'..='z').zip(codes) {
+            assert_eq!(code(&c.to_string()), Some(n), "{c}");
         }
         let signs = US.chars().filter(|c| *c != '\0').map(String::from);
         let names = ["Enter", "Escape", "Space", "Tab", "Backspace", "Delete", "Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
@@ -571,28 +552,32 @@ mod tests {
         assert_eq!(system::bits(DEFAULT), 4096 + 2048);
     }
 
-    /// Reads the layout of this Mac, changes nothing. In a process of its own: only there is a test on the main thread.
+    /// Every layout of this Mac, read without choosing it: what is registered types the chosen character, pressed as it is shown.
     #[cfg(target_os = "macos")]
     #[test]
-    fn the_layout_of_this_mac_is_read_also_with_shift() {
-        use crate::desk::mac::ax::{key_code, read_layout, typed};
-        const OWN: &str = "PRACTORUM_TEST_LAYOUT";
-        if std::env::var_os(OWN).is_none() {
-            let name = std::thread::current().name().unwrap().to_string();
-            let out = std::process::Command::new(std::env::current_exe().unwrap()).args([&name, "--exact", "--test-threads=1"]).env(OWN, "1").output().unwrap();
-            let said = String::from_utf8_lossy(&out.stdout);
-            return assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    fn on_every_layout_the_keys_are_the_chosen_ones_or_none() {
+        use crate::desk::mac::ax;
+        let Some(all) = ax::installed("desk::hotkey::tests::on_every_layout_the_keys_are_the_chosen_ones_or_none") else { return };
+        let (mut right, mut by_place, mut none) = (0, 0, 0);
+        for (id, l, source) in &all {
+            let latin = (0..51).any(|n| matches!(l.types(n, false, false).as_bytes(), [c] if c.is_ascii_alphabetic()));
+            for (mods, c) in ["ctrl+alt", "meta+ctrl", "meta+alt", "meta+shift"].iter().flat_map(|m| US.chars().filter(|c| *c != '\0').map(move |c| (m, c))) {
+                let Some(p) = place(&format!("{mods}+{c}"), |n, shift, cmd| l.types(n, shift, cmd).into()) else { none += 1; continue };
+                let key = p.keys.rsplit_once('+').unwrap().1;
+                let held = |m: &str, flag: u64| if p.shown.split('+').any(|x| x == m) { flag } else { 0 };
+                // the character of a key is the one without ⌃ and ⌥. With a chosen ⇧: the plain one ("⇧ and the key of 1"), or
+                // the one that only ⇧ types
+                let comes = |flags| ax::comes_out(source, code(key).unwrap() as u16, held("meta", ax::CMD) | flags) == c.to_string();
+                if comes(held("shift", ax::SHIFT)) || (mods.contains("shift") && comes(0)) {
+                    right += 1;
+                } else {
+                    assert!(!latin && !mods.contains("meta") && key == c.to_string(), "{id} {mods}+{c}: {p:?}");
+                    by_place += 1;
+                }
+            }
         }
-        read_layout();
-        let (plain, shift, codes) = std::thread::spawn(|| {   // as the driver and the worker ask
-            let (p, s): (Vec<_>, Vec<_>) = (0..51).map(|n| (typed(n, false), typed(n, true))).unzip();
-            let codes: Vec<_> = p.iter().filter(|t| !t.is_empty()).map(|t| key_code(t).map(|n| p[usize::from(n)] == *t)).collect();
-            (p, s, codes)
-        }).join().unwrap();
-        assert!(codes.len() > 40 && codes.iter().all(|c| *c == Some(true)), "{plain:?}");
-        // each letter key types its capital with Shift, on every keyboard
-        assert!(plain.iter().zip(&shift).filter(|(p, s)| *p != *s && p.to_uppercase() == **s).count() > 20, "{plain:?} {shift:?}");
-        assert!(place("ctrl+alt+1", typed).is_some());
+        println!("{} layouts: {right} right, {by_place} by the place on a US keyboard, {none} do not work", all.len());
+        assert!(all.len() > 100 && right > 10 * none);
     }
 
     /// With F20 and all four modifiers, which no keyboard here can press; nothing else is registered.

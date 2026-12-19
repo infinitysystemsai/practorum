@@ -259,15 +259,75 @@ fn typed_text_is_split_where_a_reader_sees_one_character() {
     assert!(clusters("").is_empty());
 }
 
+/// A layout from what its keys type plain, with Shift, with Command and with both; "~": nothing.
+fn layout(states: [&str; 4]) -> Layout {
+    Layout::of(|code, i| states[i].chars().nth(code.into()).filter(|c| *c != '~').map(String::from).unwrap_or_default())
+}
+
 #[test]
-fn a_shortcut_letter_has_its_place_on_a_us_keyboard() {
-    let codes = [0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6];
-    for (c, code) in ('a'..='z').zip(codes) {
-        assert_eq!(us_key(&c.to_string()), Some(code), "{c}");
+fn a_key_comes_out_as_the_one_that_was_named_or_not_at_all() {
+    const US: &str = "asdfhgzxcv§bqweryt123465=97-80]ou[ip~lj'k;\\,/nm.~~`";
+    const FRENCH: &str = "qsdfhgwxcv@bazeryt&é\"'§(-çè)!à$ou~ip~ljùkm~;=n,:~~<";
+    const FRENCH_SHIFT: &str = "QSDFHGWXCV#BAZERYT123465_97°80*OU~IP~LJ%KM£.+N?/~~>";
+    const BULGARIAN: &str = "ьяаогжюйъэ§ф,уеищш123465.97-80;дкцсз~втчнм(рбхпл~~~";
+    let us = layout([US, "ASDFHGZXCV±BQWERYT!@#$^%+(&_*)}OU{IP~LJ\"K:|<?NM>~~~", US, US]);
+    let french = layout([FRENCH, FRENCH_SHIFT, FRENCH, FRENCH_SHIFT]);
+    let bulgarian = layout([BULGARIAN, BULGARIAN, US, &US.to_uppercase()]);
+    let dvorak = layout(["aoeudi;qjk§x',.pfy123465]97[80=rg/cl~nh-ts\\wzbmv~~`", "", US, US]);
+    let key = |l: &Layout, k: &str| stroke(&parse_combo(k).unwrap(), Some(l)).map(|s| s.code);
+    for (l, k, code) in [(&us, "cmd+a", 0), (&french, "cmd+a", 12), (&french, "cmd+w", 6), (&french, "cmd+z", 13), (&french, "cmd+shift+z", 13),
+                         (&bulgarian, "cmd+w", 13), (&bulgarian, "cmd+shift+z", 6), (&dvorak, "cmd+w", 13), (&dvorak, "cmd+s", 1)] {
+        assert_eq!(key(l, k), Ok(code), "{k}");
     }
-    for k in ["1", "enter", "с", "", "as"] {
-        assert_eq!(us_key(k), None, "{k}");
+    // the plain "," of Bulgarian and "'" of this Dvorak are at the key that is ⌘Q there
+    assert_eq!((key(&bulgarian, "cmd+,"), key(&dvorak, "cmd+'")), (Ok(43), Ok(39)));
+    assert!(key(&french, "cmd+[").is_err() && key(&layout([US, US, "", ""]), "cmd+a").is_err(), "no place on a US keyboard in its stead");
+    for k in ["ctrl+a", "alt+a", "cmd+alt+a", "cmd+ctrl+a"] {
+        assert!(matches!(key(&us, k), Err(Fail::Other(_))), "{k}");
     }
+    // changed after it was read: not sent
+    let sent = |k: &str, changed| stroke(&parse_combo(k).unwrap(), Some(&us)).unwrap().still(changed);
+    assert_eq!((sent("cmd+a", true), sent("cmd+a", false), sent("x", true)), (Err(Fail::LookAgain), Ok(()), Ok(())));
+    // not known: refused, and said so; a key with a name and one that brings its text need no layout
+    let blind = |k: &str| stroke(&parse_combo(k).unwrap(), None);
+    assert!(matches!(blind("cmd+a"), Err(Fail::Other(w)) if w.contains("layout could not be read") && w.contains("nothing was done")));
+    assert_eq!(blind("alt+left").unwrap().code, 123);
+    assert_eq!(blind("shift+x").unwrap(), Stroke { code: 0, flags: ax::SHIFT, text: Some(vec![88]) });
+    assert_eq!((key(&us, "x"), key(&bulgarian, "x"), key(&french, "é")), (Ok(7), Ok(7), Ok(19)));
+}
+
+#[test]
+fn a_layout_that_cannot_be_read_in_time_is_not_known() {
+    // no app loop runs here, so nobody answers
+    let t = Instant::now();
+    assert_eq!(ax::layout(Duration::from_millis(50)), None);
+    assert!(t.elapsed() < Duration::from_secs(1));
+    let k = parse_combo("cmd+a").unwrap();
+    assert!(matches!(stroke_now(&k), Err(Fail::Other(_))) && t.elapsed() < Duration::from_secs(3));
+}
+
+/// Every layout of this Mac, read without choosing it: ⌘ with each character gives that character, or nothing is pressed.
+#[test]
+fn on_every_layout_a_command_key_is_the_named_one_or_refused() {
+    let Some(all) = ax::installed("desk::mac::tests::on_every_layout_a_command_key_is_the_named_one_or_refused") else { return };
+    let allowed = |c: char, shift: bool| if shift { c == 'z' } else { "cvxasfwtnlrz".contains(c) };
+    let (mut sum, mut other) = ([0; 3], [0; 3]);
+    for (id, l, source) in &all {
+        let mut n = [0; 3];   // right, refused, wrong
+        for (c, shift) in ('!'..='~').filter(|c| !c.is_ascii_uppercase()).flat_map(|c| [(c, false), (c, true)]) {
+            let combo = Combo { cmd: true, ctrl: false, alt: false, shift, key: c.into() };
+            let i = match stroke(&combo, Some(l)) {
+                // what macOS makes of exactly this key with exactly these flags
+                Ok(s) => if ax::comes_out(source, s.code, s.flags).to_lowercase() == c.to_string() { 0 } else { 2 },
+                Err(_) => 1,
+            };
+            (if allowed(c, shift) { &mut n } else { &mut other })[i] += 1;
+        }
+        println!("{id}: {} right, {} refused, {} wrong", n[0], n[1], n[2]);
+        n.iter().zip(&mut sum).for_each(|(n, s)| *s += n);
+    }
+    println!("{} layouts; allowed keys {sum:?}, all other characters {other:?}", all.len());
+    assert!(all.len() > 100 && sum[0] > sum[1] && sum[2] + other[2] == 0, "{sum:?} {other:?}");
 }
 
 #[test]

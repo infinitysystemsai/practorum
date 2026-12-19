@@ -121,9 +121,18 @@ pub fn open_privacy_pane(pane: String) -> Result<(), String> {
 /// both places. Returns how many chats it stopped.
 #[tauri::command(async)]
 pub fn stop_computer(id: Option<String>) -> Result<usize, String> {
+    // the app's own state first: it alone decides what an agent may do, and an agent may have moved its folder away
     let off = desk::stop(id.as_deref());
-    let n = stop_in(&chats_root(), id.as_deref())?;
-    off.map(|()| n)
+    both(off, stop_in(&chats_root(), id.as_deref()))
+}
+
+/// The stop in the app's own state and in the chats' files, as one answer.
+fn both(app: Result<usize, String>, files: Result<usize, String>) -> Result<usize, String> {
+    match (app, files) {
+        (Ok(a), Ok(b)) => Ok(a.max(b)),
+        (Err(a), Err(b)) => Err(format!("{a}\n{b}")),
+        (Err(e), _) | (_, Err(e)) => Err(e),
+    }
 }
 
 /// What of the stop may take time, all chats at once: a chat's file that something holds.
@@ -292,6 +301,15 @@ mod tests {
             }
         }
         assert!(fs::read_to_string(&secret).unwrap().contains("true"), "nothing is written through the link");
+    }
+
+    #[test]
+    fn a_stop_counts_what_either_place_had_on_and_tells_both_errors() {
+        let e = |s: &str| Err(s.to_string());
+        for (app, files, want) in [(Ok(1), Ok(0), Ok(1)), (Ok(0), Ok(2), Ok(2)), (Ok(0), Ok(0), Ok(0)), (e("a"), Ok(1), e("a")),
+                                   (Ok(1), e("b"), e("b")), (e("a"), e("b"), e("a\nb"))] {
+            assert_eq!(both(app, files), want);
+        }
     }
 
     #[test]

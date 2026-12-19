@@ -405,3 +405,31 @@ fn a_chat_is_served_in_order_and_a_panic_ends_only_its_request() {
     work(&desk, &p.app, &mut open);
     assert_eq!(open.len(), 1, "asks again: a yes does not outlive a panic");
 }
+
+#[test]
+fn a_stop_needs_no_folder() {
+    let notes = AppId { name: "Notes".into(), id: "com.apple.Notes".into(), pid: 100, started: 7 };
+    for chat in [Some("ab12"), None] {
+        let p = place();
+        let d = Arc::new(FakeDriver::default().with_app(notes.clone()));
+        d.set_seen(&notes, Seen { jpeg: vec![1], controls: vec![], covered: false, left_out: false });
+        let desk = Arc::new(Desk::new(d, p.app.clone()));
+        p.ask(1, "see", json!({"app": "Notes"}));
+        let mut open = p.app.take();
+        work(&desk, &p.app, &mut open);
+        let q = desk.status()[0]["question"]["id"].as_str().unwrap().to_string();
+        desk.answer(&q, "allow_app").unwrap();
+        work(&desk, &p.app, &mut open);
+        assert_eq!(desk.status().len(), 1, "it has the app");
+        // the agent moves its folder away
+        fs::rename(&p.dir, p.dir.with_file_name("away")).unwrap();
+        assert_eq!(stop_with(&desk, &p.app, chat), Ok(1), "{chat:?}");
+        assert!(desk.status().is_empty() && !p.app.confirmed().values().any(is_on));
+        assert_eq!(crate::computer::stop_in(&p.app.root, Some("ab12")), Ok(0), "a missing folder is no error");
+        fs::rename(p.dir.with_file_name("away"), &p.dir).unwrap();
+        p.ask(2, "see", json!({"app": "Notes"}));
+        work(&desk, &p.app, &mut p.app.take());
+        assert!(p.refused(2).contains("pressed Stop"), "{}", p.refused(2));
+        assert_eq!(stop_with(&desk, &p.app, chat), Ok(0), "nothing was on any more");
+    }
+}

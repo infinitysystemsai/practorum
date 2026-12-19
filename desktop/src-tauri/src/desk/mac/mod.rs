@@ -20,7 +20,7 @@ use super::arrow;
 use super::driver::{parse_combo, went_to, Act, AppId, Combo, Control, Dir, Driver, Fail, Outcome, Seen, Target};
 use super::risk::{is_text, line_break, presses, returns};
 use crate::computer::granted;
-use ax::{Ax, Frame, To};
+use ax::{Ax, Frame, Layout, To};
 use evidence::{at_rest, bare, differ, evidence, one_break, outcome, renamed, set_changed, shows, typed_changed, Lines};
 use read::{default_button, dialog, facts, hit, inside, is_holder, out_of_secure, snap, stopped, sure_facts, ups, window, Clock, Facts, Open, Snap, Win};
 
@@ -118,28 +118,55 @@ pub(super) fn named_key(k: &str) -> Option<u16> {
     })
 }
 
-// A layout without Latin letters (Cyrillic, Greek): macOS reads a shortcut by the key's place on a US keyboard.
-pub(super) fn us_key(k: &str) -> Option<u16> {
-    const PLACES: &str = "asdfhgzxcv-bqweryt-------------ou-ip-lj-k----nm";   // the key's code is its index
-    PLACES.find(k).filter(|_| k.len() == 1 && k != "-").map(|i| i as u16)
+/// What is sent for a key.
+#[derive(Debug, PartialEq)]
+struct Stroke {
+    code: u16,
+    flags: u64,
+    /// The characters it stands for; None leaves them to the keyboard layout.
+    text: Option<Vec<u16>>,
 }
 
-fn post_key(to: To, c: &Combo) -> Result<(), Fail> {
+impl Stroke {
+    /// Directly before it is sent. `changed`: the layout did, a moment ago; the app that came to the front may have brought
+    /// another one.
+    fn still(&self, changed: bool) -> Result<(), Fail> {
+        let by_layout = self.text.is_none() && self.flags & ax::CMD != 0;
+        if by_layout && changed { Err(Fail::LookAgain) } else { Ok(()) }
+    }
+}
+
+/// `layout`: the one of now; None: not known. With Command the app goes by what the key gives in that state, so the key is the
+/// one that gives the named character there, or none.
+fn stroke(c: &Combo, layout: Option<&Layout>) -> Result<Stroke, Fail> {
     let mods = [(c.shift, ax::SHIFT), (c.ctrl, ax::CTRL), (c.alt, ax::ALT), (c.cmd, ax::CMD)];
     let flags = mods.iter().filter(|m| m.0).fold(0, |f, m| f | m.1);
     if let Some(code) = named_key(&c.key) {
-        ax::key(to, code, flags, None);
-        return Ok(());
+        return Ok(Stroke { code, flags, text: None });
     }
-    let code = ax::key_code(&c.key);
-    if c.cmd || c.ctrl || c.alt {
-        let code = code.or_else(|| us_key(&c.key)).ok_or_else(|| Fail::Other(format!("this keyboard has no key for {:?}", c.key)))?;
-        ax::key(to, code, flags, None);
-    } else {
-        let text = if c.shift { c.key.to_uppercase() } else { c.key.clone() };
-        ax::key(to, code.unwrap_or(0), flags, Some(&text.encode_utf16().collect::<Vec<_>>()));
+    if c.ctrl || c.alt {
+        // an app may take ⌥A as "a" or as the "å" it types, and ⌃A as "a" or as a control character
+        return Err(Fail::Other("Control or Option with a character is not the same key in every app".into()));
     }
-    Ok(())
+    if c.cmd {
+        let l = layout.ok_or_else(|| Fail::Other("the keyboard layout could not be read, so nothing was done".into()))?;
+        let code = l.key(&c.key, c.shift, true).ok_or_else(|| Fail::Other(format!("this keyboard has no key for {:?} with Command", c.key)))?;
+        return Ok(Stroke { code, flags, text: None });
+    }
+    // the text says what it is; the code is for an app that looks at the key too
+    let code = layout.and_then(|l| l.key(&c.key, false, false).or_else(|| l.key(&c.key, false, true))).unwrap_or(0);
+    let text = if c.shift { c.key.to_uppercase() } else { c.key.clone() };
+    Ok(Stroke { code, flags, text: Some(text.encode_utf16().collect()) })
+}
+
+/// Waits for the main thread, so before the last checks of an act.
+fn stroke_now(c: &Combo) -> Result<Stroke, Fail> {
+    const LAYOUT: Duration = Duration::from_secs(1);
+    stroke(c, named_key(&c.key).is_none().then(|| ax::layout(LAYOUT)).flatten().as_ref())
+}
+
+fn post(to: To, s: &Stroke) {
+    ax::key(to, s.code, s.flags, s.text.as_deref());
 }
 
 // ---------- apps ----------
@@ -437,7 +464,8 @@ fn point(act: &Act, f: &Found) -> Option<(f64, f64)> {
     }
 }
 
-fn perform(o: &Open, act: &Act, way: &Way, f: &Found, web: bool, to: To) -> Result<(), Fail> {
+/// `keys`: for `Way::Key` and `Way::PageKeys`.
+fn perform(o: &Open, act: &Act, way: &Way, keys: Option<&Stroke>, f: &Found, web: bool, to: To) -> Result<(), Fail> {
     let (el, c, w) = (f.el.as_ref(), f.target.control.as_ref(), &f.win);
     let clock = o.clock(READ);
     let pages = if let Act::Scroll(_, _, n) = act { (*n).clamp(1, 20) } else { 1 };
@@ -462,12 +490,14 @@ fn perform(o: &Open, act: &Act, way: &Way, f: &Found, web: bool, to: To) -> Resu
             let Act::Type(text) = act else { return Err(Fail::LookAgain) };
             type_text(o, el, text, web, f.default.as_ref(), to)?;
         }
-        Way::Key(k) => {
+        Way::Key(_) => {
+            let k = keys.ok_or(Fail::LookAgain)?;
             if el.is_some() && o.focus().as_ref() != el {
                 return Err(Fail::LookAgain);
             }
             o.may_post(to)?;
-            post_key(to, k)?;
+            k.still(ax::layout_changed())?;
+            post(to, k);
         }
         Way::Pages(area, by_page) => for _ in 0..pages {
             clock.check()?;
@@ -477,10 +507,10 @@ fn perform(o: &Open, act: &Act, way: &Way, f: &Found, web: bool, to: To) -> Resu
             }
         },
         Way::Show(el) => _ = el.perform("AXScrollToVisible"),
-        Way::PageKeys(k) => for _ in 0..pages {
+        Way::PageKeys(_) => for _ in 0..pages {
             clock.check()?;
             o.alive()?;
-            post_key(to, k)?;
+            post(to, keys.ok_or(Fail::LookAgain)?);
         },
         Way::Wheel => {
             let Act::Scroll(_, dir, _) = act else { return Err(Fail::LookAgain) };
@@ -786,6 +816,7 @@ impl MacDriver {
         let writes = matches!(act, Act::SetText(..) | Act::Type(_));
         let in_field = (writes || matches!(act, Act::Key(_))) && c.is_some_and(is_text);
         let text = el.filter(|_| in_field).and_then(|e| Some((e, field(e)?)));
+        let keys = if let Way::Key(k) | Way::PageKeys(k) = way { Some(stroke_now(k)?) } else { None };
         // the control once more: reading the dialog and the field took time
         if let (Some(el), Some(c)) = (el, c) {
             if !c.same(&sure_facts(el, clock)?.control(c.id.clone(), f.win.frame)) {
@@ -804,7 +835,7 @@ impl MacDriver {
         if let Some(point) = point(act, f).filter(|_| to != To::System) {
             arrow::show(arrow::At { pid: o.app.pid, wid: f.win.wid, window: f.win.frame, sheet: f.sheet, point, ended: o.ended.clone() });
         }
-        perform(o, act, way, f, web, to).map_err(|f| {
+        perform(o, act, way, keys.as_ref(), f, web, to).map_err(|f| {
             arrow::hide();
             f.began(None)
         })?;

@@ -112,7 +112,8 @@ fn follow(at: At, n: u64) {
     on_main(move |_| if NEWEST.load(Relaxed) == n { away() });
 }
 
-fn on_main(f: impl Fn(MainThreadMarker) + Send + 'static) {
+/// Does this on the main thread when it gets to it. Returns at once.
+pub fn on_main(f: impl Fn(MainThreadMarker) + Send + 'static) {
     let block = RcBlock::new(move || if let Some(m) = MainThreadMarker::new() { f(m) });
     unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
 }

@@ -174,7 +174,7 @@ pub fn parse(tool: &str, args: &Value) -> Result<Call, String> {
         "key" => {
             let k = text("combo", 1, 40)?;
             if !parse_combo(&k).is_some_and(|c| key_allowed(&c)) {
-                return Err("this key is not one an agent may press: plain keys, shift+key, cmd+c/v/x/z/shift+z/a/s/f/w/t/n/l/r, and \
+                return Err("this key is not one an agent may press: plain keys (no F keys), shift+key, cmd+c/v/x/z/shift+z/a/s/f/w/t/n/l/r, and \
                             arrows with cmd, alt or shift".into());
             }
             Act::Key(k)

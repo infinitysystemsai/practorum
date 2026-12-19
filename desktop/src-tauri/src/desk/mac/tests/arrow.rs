@@ -48,6 +48,10 @@ fn host(name: String) {
                     let s = d.see(&app).unwrap();
                     format!("{:?}", go(&d, &app, &press_of(&s, arg)))
                 }
+                "key" => {
+                    let s = stroke_now(&parse_combo(arg).unwrap());
+                    s.map(|s| post(To::Pid(app.pid), &s)).map_or_else(|e| format!("{e:?}"), |()| format!("{}", ax::layout(PROGRAM).is_some()))
+                }
                 "ask" => { d.asks(); "asked".into() }
                 "release" => { d.release(&app); "released".into() }
                 "under" => format!("{:?}", pids_at(at().0, at().1)),
@@ -152,6 +156,14 @@ fn live_the_arrow_shows_where_the_agent_acts_and_touches_nothing() {
     assert!(!green(&seen, count), "the picture of the window is without it");
     assert!(picture(&Win { wid: a.wid, ..win }, 2, &NEVER).is_err(), "nobody gets a picture of it");
     assert!(wait(moment, || arrow().is_none()), "it goes by itself");
+    assert_eq!(d.front().as_ref(), Some(&front));
+
+    // a key with Command goes by the layout of now, which only a process with an app loop can read; this one is sent to the
+    // test app alone, which has no menu, and says what came
+    for (k, came) in [("cmd+a", "Key a ⌘"), ("cmd+l", "Key l ⌘"), ("cmd+shift+z", "Key z ⌘⇧")] {
+        assert_eq!(host.say(&format!("key {k}")), "true");
+        assert!(wait(moment, || label(&app) == came), "{k}: {}", label(&app));
+    }
     assert_eq!(d.front().as_ref(), Some(&front));
 
     // gone at once on Stop and at a question

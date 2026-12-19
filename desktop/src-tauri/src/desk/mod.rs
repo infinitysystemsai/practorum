@@ -404,6 +404,8 @@ pub fn start(window: AppHandle) {
     let Some(desk) = DESK.as_ref() else { return };
     let _ = APP.window.set(window);
     APP.confirmed();
+    #[cfg(target_os = "macos")]
+    mac::ax::watch_layout();
     let (send, receive) = channel();
     std::thread::spawn(move || {
         let _ = catch_unwind(|| APP.left_taken());   // before the first take: the files of this run are never in between
@@ -467,12 +469,16 @@ pub(crate) fn switched_off(chat: &str, forget: bool) -> Result<(), String> {
     saved
 }
 
-/// The user's Stop for one chat or all (None). Waits for no driver.
-pub(crate) fn stop(chat: Option<&str>) -> Result<(), String> {
-    let Some(desk) = DESK.as_ref() else { return Ok(()) };
-    let saved = APP.forbid(chat, false);
+/// The user's Stop for one chat or all (None). Waits for no driver and looks at no chat's folder. Gives how many were on.
+pub(crate) fn stop(chat: Option<&str>) -> Result<usize, String> {
+    DESK.as_ref().map_or(Ok(0), |desk| stop_with(desk, &APP, chat))
+}
+
+fn stop_with(desk: &Arc<Desk>, app: &App, chat: Option<&str>) -> Result<usize, String> {
+    let on = app.confirmed().iter().filter(|(c, copy)| is_on(copy) && chat.is_none_or(|x| x == c.as_str())).count();
+    let saved = app.forbid(chat, false);
     desk.stop(chat);   // after it, so no question opens again
-    saved
+    saved.map(|()| on)
 }
 
 /// A chat's title for a place outside the windows: cleaned and cut like the names in a question.

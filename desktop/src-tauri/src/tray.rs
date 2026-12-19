@@ -188,13 +188,13 @@ fn keep_place(shown: &[Line], now: Vec<Line>, open: bool) -> Vec<Line> {
 pub(crate) enum Click { Open(Value), Stop(Option<String>), Nothing }
 
 /// What a click on an item of the agents' part does; None: it is not of that part. A Stop stops the chat it names, also when
-/// its turn just ended. `there`: whether the chat still exists.
-pub(crate) fn agent_click(id: &str, there: impl Fn(&str) -> bool) -> Option<Click> {
+/// its turn just ended or its folder is gone.
+pub(crate) fn agent_click(id: &str) -> Option<Click> {
     let what = id.strip_prefix("agent-")?;
     if id == STOP_ALL { return Some(Click::Stop(None)) }
     Some(match what.split_once(':') {
         Some(("open", c)) => shell::notification_target(&HashMap::from([("chat".to_string(), json!(c))])).map_or(Click::Nothing, Click::Open),
-        Some(("stop", c)) if there(c) => Click::Stop(Some(c.into())),
+        Some(("stop", c)) if crate::valid_chat_id(c) => Click::Stop(Some(c.into())),
         _ => Click::Nothing,
     })
 }
@@ -412,14 +412,15 @@ mod tests {
 
     #[test]
     fn a_click_stops_the_chat_its_item_was_made_for_and_no_other() {
-        let click = |id: &str| agent_click(id, |c| c == "a1");
+        let click = agent_click;
         assert_eq!(click("agent-open:a1"), Some(Click::Open(json!({ "chat": "a1" }))));
         assert_eq!(click("agent-open:c0de"), Some(Click::Open(json!({ "chat": "c0de" }))), "to read what it did");
+        // no folder is asked: the agent may have moved its own away
         assert_eq!(click("agent-stop:a1"), Some(Click::Stop(Some("a1".into()))));
         assert_eq!(click("agent-stop-all"), Some(Click::Stop(None)));
-        // the chat is gone, so there is nothing to stop; and never a Stop for all by mistake
-        for old in ["agent-stop:b2", "agent-stop:", "agent-stop:../a1", "agent-more"] {
-            assert_eq!(click(old), Some(Click::Nothing), "{old}");
+        // never a Stop for all by mistake
+        for none in ["agent-stop:", "agent-stop:../a1", "agent-more"] {
+            assert_eq!(click(none), Some(Click::Nothing), "{none}");
         }
         for other in ["inbox", "recent:chat:a1", "stop"] {
             assert_eq!(click(other), None, "{other}");

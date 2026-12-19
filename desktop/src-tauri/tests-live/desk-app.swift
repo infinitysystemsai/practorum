@@ -72,6 +72,12 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
         let pad = Pad(frame: NSRect(x: 20, y: 20, width: 380, height: 60))
         pad.hit = { [label] in label.stringValue = "Pad clicked" }
         for v in [label, count, nothing, bare, ticker, card, delete, check, icon, field, loud, secret, scroll, pad] { view.addSubview(v) }
+        // what a key with Command is here; it goes no further
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [label] e in
+            guard e.modifierFlags.contains(.command) else { return e }
+            label.stringValue = "Key \(e.characters!.lowercased()) ⌘\(e.modifierFlags.contains(.shift) ? "⇧" : "")"
+            return nil
+        }
         window.orderFrontRegardless()
         window.makeFirstResponder(area)
         if CommandLine.arguments.contains("sheet") {
