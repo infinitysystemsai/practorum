@@ -418,8 +418,10 @@ class Answer:
                     else:
                         if sum(m != n for m, n in zip(a[x:y], other[x:y])) >= least:   # the rest of it is no secret
                             parts.add((start, end))
-                        for m in re.finditer(rb"[A-Za-z0-9]{%d,}" % PUT_BACK_MIN, a) if b" " in a else ():   # a whole word, and a bit more
-                            if x <= m.start() and m.end() <= y:
+                        for kind in (b"[^ ]", b"[A-Za-z0-9]") if b" " in a else ():   # a whole word, and a bit more
+                            for m in re.finditer(kind + b"{%d,}" % PUT_BACK_MIN, a):
+                                if not x <= m.start() < m.end() <= y:
+                                    continue
                                 out[zero + m.start():zero + m.end()] = b[m.start():m.end()]
                                 whole.add((zero + m.start(), zero + m.end()))
         if any(not any(s <= x and y <= e for s, e in whole) for x, y in parts):

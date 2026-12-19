@@ -452,13 +452,15 @@ class WordsTest(unittest.TestCase):
                     self.assertEqual(len(got.partition(b"\r\n\r\n")[2]), len(whole))
 
     def test_a_word_after_the_end_of_the_word_before_it(self):
-        for value, text in (("ApiKey abcd1234", "y abcd1234"), ("ApiKey abcd1234", "Key abcd1234 "), ("X1 abcd1234 efgh5678", "1 abcd1234 e")):
+        for value, text, word in (("ApiKey abcd1234", "y abcd1234", "abcd1234"), ("ApiKey abcd1234", "Key abcd1234 ", "abcd1234"),
+                                  ("X1 abcd1234 efgh5678", "1 abcd1234 e", "abcd1234"), ("ApiKey abcd-1234", "my abcd-1234 ", "abcd-1234"),
+                                  ("X id=abcdefgh, k", "my id=abcdefgh; ", "abcdefgh")):
             a = Answer(gateway.put_back([("x", Key(value))], []))
             try:
                 got = a.feed(b"HTTP/1.1 200 OK\r\n\r\n" + text.encode()) + a.end()
             except gateway.Part:
                 continue
-            self.assertNotIn(b"abcd1234", got, text)
+            self.assertNotIn(word.encode(), got, text)
 
 
 class GuessTest(Case):
