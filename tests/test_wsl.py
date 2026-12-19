@@ -1,6 +1,8 @@
 """Windows: the start that runs the engine inside WSL 2 turns Windows paths into WSL paths and records its pid."""
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -81,7 +83,8 @@ class WslTest(unittest.TestCase):
                 {"name": "KEY", "kinds": ["build"], "repos": ["\\\\?\\C:\\work\\app"]}]}))
             self.assertEqual(runsecrets.env_for("build", "/mnt/c/work/app"), {"KEY": "v4lue"})
             self.assertEqual(runsecrets.env_for("build", "/mnt/c/work/other"), {})
-            self.assertEqual(runsecrets.given(), {"PRACTORUM_RUN_SECRETS": '{"KEY": "v4lue"}'})
+            with runsecrets.given() as (env, fds):
+                self.assertEqual((env, os.pread(fds[0], 99, 0)), ({"PRACTORUM_RUN_SECRETS_FD": str(fds[0])}, b'{"KEY": "v4lue"}'))
 
     def test_a_stopped_run_is_stopped_though_its_engine_recorded_an_interrupt(self):
         with tempfile.TemporaryDirectory() as d:
@@ -104,6 +107,37 @@ class WslTest(unittest.TestCase):
             self.assertEqual(pid_file.read_text(), str(os.getpid()))
         self.assertEqual(ran, {"module": "practorum.cli", "argv": ["practorum.cli", "run", "--repo", "/mnt/c/code/app"],
                                "path": "/home/me/.local/bin:/usr/bin", "pid_env": None})
+
+    def test_secrets_come_in_files_that_are_gone_before_any_program_starts_and_never_in_an_environment(self):
+        # the real start, but for the login shell (it looks whether the files are there) and the module it runs
+        start = """
+import json, os, runpy, subprocess, sys
+files = sys.argv[1:3]
+import pwd
+pwd.getpwuid = lambda uid: sys.exit("a shell started while a file was there") if any(map(os.path.exists, files)) else (_ for _ in ()).throw(KeyError())
+real = runpy.run_module
+def engine(module, **kw):
+    import practorum.providers as p, practorum.runsecrets as r
+    child = "import json, practorum.runsecrets as r; print(json.dumps(r.env_for('build', '/x', None)))"
+    with r.given() as (env, fds):
+        got = subprocess.run([sys.executable, "-c", child], env={**os.environ, **env}, pass_fds=fds, capture_output=True, text=True)
+        shown = [k for k, v in {**os.environ, **env}.items() if "SECRET-" in v or v in files]
+    print(json.dumps([p.PROVIDERS["gw"]["key"], r.env_for("build", "/x"), json.loads(got.stdout or "null"), shown]))
+runpy.run_module = engine
+sys.argv = ["wsl", "practorum.cli"]
+real("practorum.wsl", run_name="__main__")
+"""
+        with tempfile.TemporaryDirectory() as d:
+            keys, given = Path(d) / "a.json", Path(d) / "b.json"
+            keys.write_text(json.dumps({"gw": {"kind": "openai", "key": "SECRET-1"}}))
+            given.write_text(json.dumps({"TOKEN": "SECRET-2"}))
+            (Path(d) / "run-secrets.json").write_text(json.dumps({"secrets": [{"name": "TOKEN", "kinds": ["build"], "repos": ["*"]}]}))
+            env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1]), "PRACTORUM_STATE": d,
+                   "PRACTORUM_PROVIDERS_FILE": str(keys), "PRACTORUM_RUN_SECRETS_FILE": str(given)}
+            r = subprocess.run([sys.executable, "-c", start, str(keys), str(given)], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(r.stdout), ["SECRET-1", {"TOKEN": "SECRET-2"}, {"TOKEN": "SECRET-2"}, []])
+            self.assertFalse(keys.exists() or given.exists())
 
     def test_only_the_engines_own_modules_run(self):
         with self.assertRaises(SystemExit):

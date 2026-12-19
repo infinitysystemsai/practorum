@@ -404,7 +404,7 @@ fn resolve_noting(cfg: &Value, kc: &dyn Keychain, left_out: &mut dyn FnMut(&str,
 
 /// Write a resolved config to a new 0600 file in `dir` (0700, this user's own, not a link). The caller deletes it when
 /// the engine exits; one an engine outlived is removed after 3 days.
-fn write_temp(dir: &Path, cfg: &Value) -> Result<PathBuf, String> {
+pub(crate) fn write_temp(dir: &Path, cfg: &Value) -> Result<PathBuf, String> {
     static N: AtomicU64 = AtomicU64::new(0);
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     #[cfg(unix)]

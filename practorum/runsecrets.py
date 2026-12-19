@@ -9,17 +9,30 @@ the checks can read them; they never go into a brief. A value also never goes in
 masks every value set here. A name that would change how programs run (PATH, DYLD_*, GIT_*, ...) is never set.
 """
 from __future__ import annotations
+import contextlib
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
 
-from .wsl import to_wsl
+from .wsl import HANDED, to_wsl
 
 SERVICE = "practorum.run-secrets"
 KINDS = ("build", "qa", "automation")
-# a Windows app hands the values over: they are in the system keychain there, which nothing inside WSL can read
-_GIVEN = json.loads(os.environ.pop("PRACTORUM_RUN_SECRETS", "") or "{}")
+
+
+def _take() -> dict[str, str]:
+    """The values a Windows app hands over (they are in the system keychain there, which nothing inside WSL can read),
+    or a parent engine that has them (`given`)."""
+    fd = os.environ.pop("PRACTORUM_RUN_SECRETS_FD", "")
+    if fd.isdigit():
+        with contextlib.suppress(OSError, ValueError), os.fdopen(int(fd), encoding="utf-8") as f:
+            return json.load(f)
+    return HANDED.pop("RUN_SECRETS", {})
+
+
+_GIVEN = _take()
 VALUES: set[str] = set()   # every value set in this process, masked in records
 _NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 # also what sends the agent CLIs, gh or a package manager elsewhere (a proxy, a model URL or its headers, a config
@@ -33,9 +46,18 @@ _RESERVED = re.compile(r"^(PATH|HOME|SHELL|USER|LOGNAME|TMPDIR|PWD|IFS|ENV|BASH_
                        r"(LD_|DYLD|PYTHON|GIT_|PRACTORUM|SSH_|GPG_|CLAUDE_|CODEX_|XDG_|NPM_CONFIG_|PIP_|UV_|YARN_).*)$")   # GIT_ but not GITHUB_TOKEN
 
 
-def given() -> dict[str, str]:
-    """What an engine this one starts needs to have the values the Windows app handed over."""
-    return {"PRACTORUM_RUN_SECRETS": json.dumps(_GIVEN)} if _GIVEN else {}
+@contextlib.contextmanager
+def given():
+    """(environment, descriptors to pass on) for an engine this one starts, so it has the values the Windows app handed
+    over: in a file with no name, never in the environment, which the kernel shows to this user's other programs."""
+    if not _GIVEN:
+        yield {}, ()
+        return
+    with tempfile.TemporaryFile("w+", encoding="utf-8") as f:
+        json.dump(_GIVEN, f)
+        f.flush()
+        f.seek(0)
+        yield {"PRACTORUM_RUN_SECRETS_FD": str(f.fileno())}, (f.fileno(),)
 
 
 def valid_name(name: str) -> bool:

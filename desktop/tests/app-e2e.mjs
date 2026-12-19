@@ -222,6 +222,25 @@ for (const [cmd, args] of [["diagnostics", {}], ["setup_status", {}], ["list_aut
   ["read_stats", {}], ["list_ports", {}], ["open_in_apps", {}], ["project_readiness", { repo: projects[0].repo, refresh: true, engine: "fake" }], ["disk_space", { path: projects[0].repo }]]) {
   await check(`${cmd} answers`, async () => JSON.stringify(await invoke(cmd, args))?.slice(0, 400))
 }
+await check("a run's secret reaches its commands, and shows in no environment of the engine and no record", async () => {
+  const repo = projects[0].repo, secret = "hunter-e2e-4242", at = (WIN ? wslPath(REPOS[0]) : repo).replaceAll("%", "%25").replaceAll("/", "%2F").replaceAll("\\", "%5C").replaceAll(":", "%3A")
+  const setup = path.join(STATE, "worktrees", `${at}.json`)
+  await invoke("save_run_secret", { name: "E2E_TOKEN", value: secret, kinds: ["build"], repos: [repo] })
+  fs.mkdirSync(path.dirname(setup), { recursive: true })
+  fs.writeFileSync(setup, JSON.stringify({ copy: [], setup: `echo "got $E2E_TOKEN"; test "$E2E_TOKEN" = ${secret.slice(0, 6)}""${secret.slice(6)} && sleep 8` }))   // as the app's settings save it, after a native dialog
+  const s = await invoke("start_run", { repo, brief: "f7 :: Seven :: writefile seven.txt = 7", engine: "fake", options: { allowNoE2e: true, readiness: "off" } })
+  const pid = await until(() => pids(s)[WIN ? 1 : 0], Boolean, 60, "no engine")
+  const c = ["cat", `/proc/${pid.trim()}/environ`], seen = WIN ? spawnSync("wsl.exe", ["--exec", ...c], { encoding: "utf8" }) : spawnSync(c[0], c.slice(1), { encoding: "utf8" })
+  want(seen.stdout.includes("PATH="), `the engine's environment was not read: ${seen.stderr}`)
+  want(!seen.stdout.includes(secret), "the secret is in the engine's environment")
+  const r = await until(() => invoke("read_run", { space: s }), (r) => !["running", "planning"].includes(r.status), 120, "the run did not end")
+  want(r.status === "done", { status: r.status, error: r.error, engine: engineLog(s) })
+  const files = fs.readdirSync(s, { recursive: true }).map((f) => path.join(s, f)).filter((f) => fs.statSync(f).isFile()).map((f) => [f, fs.readFileSync(f, "utf8")])
+  want(files.some(([, t]) => t.includes("got [redacted]")), "the setup command is not in the records")
+  want(!files.some(([, t]) => t.includes(secret)), files.filter(([, t]) => t.includes(secret)).map(([f]) => f))
+  const left = path.join(STATE, "mcp"); want(!fs.existsSync(left) || !fs.readdirSync(left).some((f) => fs.readFileSync(path.join(left, f), "utf8").includes(secret)), "a file with the secret is left")
+  fs.rmSync(setup); await invoke("delete_run_secret", { name: "E2E_TOKEN" })
+})
 await check("an automation is made, listed, run and deleted", async () => {
   await invoke("create_automation", { kind: "cron", repo: projects[0].repo, brief: "f9 :: Nine :: writefile nine.txt = 9", name: "e2e-nightly", engine: "fake", at: "03:00" })
   const l = await invoke("list_automations"); want(l.some((a) => a.name === "e2e-nightly"), l)

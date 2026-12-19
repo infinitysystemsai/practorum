@@ -1,6 +1,7 @@
 """Windows: the app starts the engine inside WSL 2 as `python3 -m practorum.wsl <module> <args...>`
 (desktop/src-tauri/src/wsl.rs), so builds run on Linux with the bubblewrap sandbox.
 
+Before anything else: the secrets the app hands over are read from their files, which are deleted (HANDED).
 Before the module runs: each argument that is a Windows path (C:\\x, \\\\wsl.localhost\\Ubuntu\\x, or one after
 `--name=`) becomes its WSL path; the engine leads its own process group and writes its pid where PRACTORUM_WSL_PID
 says (the app stops it by signalling that group, as it does on macOS and Linux); and PATH becomes the login shell's,
@@ -9,6 +10,7 @@ so agent CLIs installed through the user's shell profile are found.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import pwd
 import re
@@ -22,6 +24,7 @@ _DRIVE = re.compile(r"([A-Za-z]):[\\/](.*)", re.S)
 _WSL_SHARE = re.compile(r"\\\\wsl(?:\$|\.localhost)\\[^\\]+(\\.*)?", re.I | re.S)
 _OPTION = re.compile(r"(--[\w-]+=)(.*)", re.S)
 MARK = "PRACTORUM_WINDOWS"   # set while a Windows app's engine runs
+HANDED: dict[str, dict] = {}   # "PROVIDERS" and "RUN_SECRETS": taken by providers.py and runsecrets.py
 LOGIN_WAIT = 4   # seconds a login shell gets to print its PATH, as the app gives one on macOS and Linux
 
 
@@ -70,9 +73,24 @@ def _login_path() -> str | None:
     return m.group(1) if m and m.group(1) else None
 
 
+def _take_handed() -> dict[str, dict]:
+    """What the app's one-time files hold. No program started later finds the files, or their names in its environment."""
+    got = {}
+    for what in ("PROVIDERS", "RUN_SECRETS"):
+        if path := os.environ.pop(f"PRACTORUM_{what}_FILE", ""):
+            with contextlib.suppress(OSError, ValueError):
+                try:
+                    got[what] = json.loads(Path(path).read_text(encoding="utf-8"))
+                finally:
+                    Path(path).unlink(missing_ok=True)
+    return got
+
+
 def main(argv: list[str]) -> None:
     if not argv or not argv[0].startswith("practorum."):
         sys.exit("usage: python3 -m practorum.wsl practorum.<module> [args...]")
+    from practorum import wsl as shared   # this file runs as __main__: the engine's modules import another copy of it
+    shared.HANDED.update(_take_handed())
     module, args = argv[0], [to_wsl(a) for a in argv[1:]]
     with contextlib.suppress(OSError):   # already a group (and session) leader: nothing to do
         os.setpgid(0, 0)

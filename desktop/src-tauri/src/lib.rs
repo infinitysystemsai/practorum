@@ -1986,11 +1986,11 @@ fn pass_providers(cmd: &mut Command, sources: Option<String>) {
     }
 }
 
-// shortcut: no inherited pipe off Unix, so the sources go in the environment; pass a handle when Windows is supported.
+/// Windows: no pipe reaches a program inside WSL but its stdin, which is the engine's own; a file it deletes does.
 #[cfg(not(unix))]
 fn pass_providers(cmd: &mut Command, sources: Option<String>) {
-    if let Some(p) = sources {
-        cmd.env("PRACTORUM_PROVIDERS", p);
+    if let Some(v) = sources.and_then(|p| serde_json::from_str(&p).ok()) {
+        wsl::hand(cmd, "PRACTORUM_PROVIDERS_FILE", &v);
     }
 }
 

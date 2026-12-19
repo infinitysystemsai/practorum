@@ -92,8 +92,9 @@ fn store() -> (PathBuf, SystemKeychain) {
     (crate::state_dir().join("run-secrets.json"), SystemKeychain { service: SERVICE.into() })
 }
 
-/// Windows: the values go along with an engine that may start a run (PRACTORUM_RUN_SECRETS): they are in the Credential
-/// Manager, which nothing inside WSL reads. The engine gives a run only those scoped to it (practorum/runsecrets.py).
+/// Windows: the values go along with an engine that may start a run, in a file it deletes as it reads it (wsl.rs
+/// `hand`): they are in the Credential Manager, which nothing inside WSL reads. The engine gives a run only those scoped
+/// to it (practorum/runsecrets.py), as it does on the other systems, where it reads them from the keychain itself.
 /// shortcut: a schedule that fires without the app has none; keep them in the Secret Service of WSL if that is needed.
 #[cfg(windows)]
 pub(crate) fn hand_over(cmd: &mut std::process::Command) {
@@ -101,7 +102,7 @@ pub(crate) fn hand_over(cmd: &mut std::process::Command) {
     let all: serde_json::Map<String, Value> = load(&file).iter().filter_map(|s| s["name"].as_str())
         .filter_map(|n| Some((n.to_string(), json!(kc.get(n).ok()??)))).collect();
     if !all.is_empty() {
-        cmd.env("PRACTORUM_RUN_SECRETS", Value::Object(all).to_string());
+        crate::wsl::hand(cmd, "PRACTORUM_RUN_SECRETS_FILE", &Value::Object(all));
     }
 }
 #[cfg(not(windows))]

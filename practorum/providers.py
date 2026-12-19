@@ -39,6 +39,7 @@ import threading
 import time
 
 from . import runsecrets
+from .wsl import HANDED
 
 KEY_VAR = "PRACTORUM_PROVIDER_KEY"
 HELPER_REFRESH_MS = 300_000
@@ -47,6 +48,8 @@ _CLOUD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")   # a region, profile,
 
 
 def _take() -> dict:
+    if "PROVIDERS" in HANDED:   # from a Windows app
+        return HANDED.pop("PROVIDERS")
     raw = os.environ.pop("PRACTORUM_PROVIDERS", "")
     fd = os.environ.pop("PRACTORUM_PROVIDERS_FD", "")
     if fd.isdigit():

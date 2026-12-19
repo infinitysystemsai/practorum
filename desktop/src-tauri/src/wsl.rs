@@ -22,7 +22,7 @@ use std::time::Duration;
 pub(crate) const NO_WINDOW: u32 = 0x0800_0000;
 
 /// The variables an engine gets inside WSL (unset ones are skipped); /p: a path, translated.
-const WSLENV: &str = "PYTHONPATH/p:PRACTORUM_STATE/p:PRACTORUM_HOME/p:PRACTORUM_WSL_PID:PRACTORUM_PROVIDERS:PRACTORUM_RUN_SECRETS";
+const WSLENV: &str = "PYTHONPATH/p:PRACTORUM_STATE/p:PRACTORUM_HOME/p:PRACTORUM_WSL_PID:PRACTORUM_PROVIDERS_FILE:PRACTORUM_RUN_SECRETS_FILE";
 
 /// Where the engine writes its pid inside WSL, beside the app's pid file of its wsl.exe (`run.pid` -> `run.pid.wsl`).
 pub(crate) fn linux_pid_file(pid_file: &std::path::Path) -> std::path::PathBuf {
@@ -201,6 +201,17 @@ pub(crate) fn engine(home: &Path, module: &str) -> Command {
     cmd.current_dir(home).env("PYTHONPATH", home).env("PRACTORUM_STATE", crate::state_dir()).env("WSLENV", wslenv(WSLENV))
         .args(["--exec", "python3", "-B", "-m", "practorum.wsl", module]);
     cmd
+}
+
+/// Secrets for an engine: in a new file in the app's state that only this user reads, named by `var`. practorum/wsl.py
+/// deletes it as it reads it, before it starts any program. Never in the environment itself: the kernel shows a process's
+/// start environment to every program of the same user. One whose engine never started goes after 3 days (write_temp).
+#[cfg(windows)]
+pub(crate) fn hand(cmd: &mut Command, var: &str, secrets: &Value) {
+    match crate::connectors::write_temp(&crate::state_dir().join("mcp"), secrets) {
+        Ok(p) => { cmd.env(var, to_wsl(&p.to_string_lossy())); }
+        Err(e) => eprintln!("secrets not passed on: {e}"),
+    }
 }
 
 /// `wsl.exe` in the default distribution, with no console window and its own messages in UTF-8.
