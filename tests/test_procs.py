@@ -178,6 +178,67 @@ class GateTest(Case):
         with self.assertRaises(FileNotFoundError):
             procs.spawn(["/no/such/program"])
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS permissions")
+    def test_a_command_is_its_own_responsible_process(self):
+        code = "import ctypes,os; f=ctypes.CDLL(None).responsibility_get_pid_responsible_for_pid; print(f(os.getpid())==os.getpid())"
+        for keep, want in ((False, "True"), (True, "False")):
+            p = procs.spawn([sys.executable, "-c", code], keep_permissions=keep, stdout=subprocess.PIPE, text=True)
+            self.assertEqual(p.communicate(timeout=20)[0].strip(), want)
+            procs.untrack(p.pid)
+
+    def test_the_gate_keeps_environment_and_pipes(self):
+        p = procs.spawn(["/bin/sh", "-c", 'printf %s "$X"; cat'], env={"X": "caf\u00e9", "PATH": "/bin:/usr/bin"},
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.assertEqual(p.communicate(b"in", timeout=20)[0], "caf\u00e9in".encode())
+        procs.untrack(p.pid)
+
+    def test_the_gate_leaves_descriptors_and_signals_as_exec_does(self):
+        code = ("import os,signal;print(sorted(int(x) for x in os.listdir('/dev/fd') if x.isdigit() and int(x)>2 and "
+                "os.path.exists('/dev/fd/'+x)), signal.getsignal(signal.SIGINT)==signal.SIG_IGN)")
+        r, w = os.pipe()
+        os.set_inheritable(w, False)
+        try:
+            outs = []
+            for keep in (False, True):
+                p = procs.spawn([sys.executable, "-c", code], keep_permissions=keep, stdout=subprocess.PIPE, text=True,
+                                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
+                outs.append(p.communicate(timeout=20)[0])
+                procs.untrack(p.pid)
+        finally:
+            os.close(r)
+            os.close(w)
+        self.assertEqual(outs[0].split("]")[1], outs[1].split("]")[1], "an ignored signal stays ignored")
+        self.assertNotIn(str(w), outs[1].split("]")[0], "a descriptor Python marked non-inheritable stays closed")
+
+    def test_a_program_that_cannot_run_ends_the_same_way_with_or_without_the_permission(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "plain").write_text("#!/bin/sh\n")
+            for keep in (False, True):
+                for missing in ("no-such-program-here", "/no/such/program", str(Path(d) / "plain")):
+                    with self.assertRaises(FileNotFoundError, msg=missing):
+                        procs.spawn([missing], keep_permissions=keep)
+                # a relative path is the gate's: it ends with 127 and says why on stderr
+                for rel in ("./plain", "./none"):
+                    p = procs.spawn([rel], keep_permissions=keep, cwd=d, stderr=subprocess.PIPE, text=True)
+                    err = p.communicate(timeout=20)[1]
+                    procs.untrack(p.pid)
+                    self.assertEqual(p.returncode, 127, rel)
+                    self.assertIn(f"{rel}: ", err)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS permissions")
+    def test_a_failure_to_disclaim_stops_the_command(self):
+        with tempfile.TemporaryDirectory() as d:
+            gate = procs._GATE.replace("responsibility_spawnattrs_setdisclaim", "no_such_symbol")
+            r, w = os.pipe()
+            os.write(w, b"1")
+            p = subprocess.run([sys.executable, "-I", "-S", "-c", gate, str(r), "1", "/usr/bin/touch", "touch",
+                                str(Path(d) / "ran")], pass_fds=(r,), stderr=subprocess.PIPE, text=True)
+            os.close(r)
+            os.close(w)
+            self.assertEqual(p.returncode, 127)
+            self.assertIn("touch: ", p.stderr)
+            self.assertFalse((Path(d) / "ran").exists())
+
 
 class CommandTest(Case):
     def test_an_interrupt_before_the_command_is_listed_stops_it(self):

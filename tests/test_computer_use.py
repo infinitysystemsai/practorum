@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from practorum import ask_mcp, mac_mcp
 from practorum.chat import ChatStore, chat_turn, computer_allowed
@@ -317,6 +318,17 @@ class DriverArgvTest(unittest.TestCase):
                 d.open_app("-a")
         self.assertEqual(seen[0][-2:], ["--", "-e"])   # after `--`: a script argument, not an option
         self.assertEqual(len(seen), 1)                 # the bad identifier never reached `open`
+
+
+class PermissionsTest(unittest.TestCase):
+    def test_only_a_chat_turn_with_computer_use_keeps_the_apps_permissions(self):
+        for computer, want in (({"dir": "d", "log": "l"}, True), (None, False)):
+            eng = CliAgentEngine(CLAUDE_CODE)
+            eng.computer = computer
+            with mock.patch("practorum.engine.cli_agent._start", side_effect=RuntimeError("stop")) as start:
+                with self.assertRaises(RuntimeError):
+                    eng._stream(["x"], ".", None, lambda *a, **k: None)
+            self.assertIs(start.call_args.kwargs.get("keep_permissions"), want)
 
 
 class MoreToolsTest(ComputerCase):

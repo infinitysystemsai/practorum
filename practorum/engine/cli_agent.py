@@ -958,13 +958,14 @@ def _forget(proc) -> None:
     procs.untrack(proc.pid)
 
 
-def _start(argv: list[str], **kw) -> subprocess.Popen:
+def _start(argv: list[str], *, keep_permissions: bool = False, **kw) -> subprocess.Popen:
     """Start an agent CLI in a session of its own, listed in _GROUPS and with the watcher (procs.track), which ends it
     if the engine dies first (a SIGKILL). Once the engine is stopping (cli.py `_stop`) none starts: a judge call or a
     retry after a Stop raises the interrupt the stop unwinds with."""
     if procs.stopping.is_set():
         raise KeyboardInterrupt
-    proc = procs.spawn(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", **kw)
+    proc = procs.spawn(argv, keep_permissions=keep_permissions, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                       errors="replace", **kw)
     try:
         _GROUPS.add(proc.pid)
         if procs.stopping.is_set():   # the stop signalled _GROUPS between the check above and the add
@@ -1427,7 +1428,7 @@ class CliAgentEngine:
         argv = one_settings(argv)
         # its own session: a stop reaches all it started; one byte that is not UTF-8 must not end the reader
         proc = _start(argv, cwd=str(cwd or "."), env={**(base or os.environ), **env} if env else base,
-                      stdin=subprocess.PIPE if stdin_data is not None else None)
+                      stdin=subprocess.PIPE if stdin_data is not None else None, keep_permissions=bool(self.computer))
         lines: queue.Queue = queue.Queue()
         err_tail = [""]
 
