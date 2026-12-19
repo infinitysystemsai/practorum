@@ -67,8 +67,10 @@ pub struct Target {
     /// dialog that shows no text says NO_DIALOG_TEXT.
     pub dialog: String,
     /// The window was not read whole, it has too much in it or a part did not answer: something may be open in it that is
-    /// not known here. Or something that is pressed, or in it, did not say its whole name.
+    /// not known here.
     pub partial: bool,
+    /// Something that is pressed, or that is in it, did not say its whole name.
+    pub unsaid: bool,
 }
 
 pub const NO_DIALOG_TEXT: &str = "(an open dialog that shows no text)";
@@ -82,7 +84,9 @@ impl Target {
             _ => false,
         };
         self.dialog == now.dialog
-            && (self.partial || !now.partial)   // else less is known than when it was judged
+            // else less is known than when it was judged
+            && (self.partial || !now.partial)
+            && (self.unsaid || !now.unsaid)
             && same(&self.control, &now.control)
             && same(&self.default, &now.default)
             && self.under.len() == now.under.len()
@@ -474,7 +478,13 @@ mod tests {
         }
         // less is known now than when it was judged; more is fine
         let part = Target { partial: true, ..then.clone() };
-        assert!(!then.holds(&part) && part.holds(&then) && part.holds(&part.clone()));
+        let unsaid = Target { unsaid: true, ..then.clone() };
+        let both = Target { partial: true, ..unsaid.clone() };
+        for one in [&part, &unsaid] {
+            assert!(!then.holds(one) && one.holds(&then) && one.holds(one));
+            assert!(!one.holds(&both) && both.holds(one));
+        }
+        assert!(!part.holds(&unsaid) && !unsaid.holds(&part), "a yes for the one is none for the other");
     }
 
     #[test]

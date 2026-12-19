@@ -379,6 +379,7 @@ pub fn risk(act: &Act, t: &Target, effect: Effect, app_id: &str) -> Risk {
     // nobody knows what it asks, so also "Cancel" may be the wrong answer
     let r = if dialog_text.contains(NO_DIALOG_TEXT) { top(r, Risk::Unsure("an open dialog shows no text")) } else { r };
     let r = if t.partial { top(r, Risk::Unsure("not all of this window could be read")) } else { r };
+    let r = if t.unsaid { top(r, Risk::Unsure("a text area there does not say what it is for")) } else { r };
     // the user may switch Unsure off for a session: not in a risky dialog, and not for a Return, or a Space outside a text
     // field, which may send or press something
     match (r, dialog_risky(dialog_text)) {
@@ -821,6 +822,16 @@ mod tests {
         assert!(is_unsure(on("OK", "")) && is_unsure(on("Cancel", "Sure?")));
         assert!(is_risky(on("Delete", "")));
         assert!(is_risky(on("Cancel", DELETE_DIALOG)), "Unsure may be switched off; a risky dialog still asks");
+    }
+
+    #[test]
+    fn a_press_on_something_that_did_not_say_its_whole_name_is_never_plain() {
+        let on = |under: &str| {
+            let t = Target { control: Some(ctl("Open")), under: vec![ctl(under)], unsaid: true, ..Default::default() };
+            super::risk(&Act::Press("c1".into()), &t, Effect::None, NOTES)
+        };
+        assert!(is_unsure(on("")) && is_unsure(on("Notes")));
+        assert!(is_risky(on("Delete")), "what it did say still counts");
     }
 
     #[test]

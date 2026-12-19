@@ -53,7 +53,7 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
             (more.name, more.hit) = (name, { [label] in label.stringValue = "\(name) opened" })
             let inside = NSTextView(frame: NSRect(x: 5, y: 5, width: 180, height: 20))
             if i == 1 { inside.setAccessibilityTitleUIElement(inner.cell) }
-            if i == 2 { inside.setAccessibilityPlaceholderValue("Send it") }
+            if i == 2 { inside.setAccessibilityPlaceholderValue("sendButton") }
             if i == 3 { inside.setAccessibilityIdentifier("deleteAll") }
             more.addSubview(inside)
             view.addSubview(more)

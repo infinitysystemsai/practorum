@@ -123,8 +123,17 @@ pub fn name_of(title: &str, description: &str, label: &str, role: &str, value: &
     let value = if matches!(role, "AXButton" | "AXLink" | "AXPopUpButton" | "AXMenuButton" | "AXStaticText") { value } else { "" };
     let id = words(identifier);
     let all = [title, description, label, value, placeholder, &id].map(str::trim);
-    let name = all.iter().find(|n| n.chars().any(char::is_alphanumeric)).or_else(|| all.iter().find(|n| !n.is_empty())).copied().unwrap_or("");
-    // a web page's code name as a label: "sendButton", not "iPhone"
+    said(all.iter().find(|n| n.chars().any(char::is_alphanumeric)).or_else(|| all.iter().find(|n| !n.is_empty())).copied().unwrap_or(""))
+}
+
+/// For a control that did not say its description: everything else that names it, since a risky word may be in any of it.
+pub fn all_names(title: &str, label: &str, placeholder: &str, identifier: &str) -> String {
+    [said(title), said(label), said(placeholder), words(identifier)].join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+// A web page's code name as a label, as words: "sendButton", not "iPhone".
+fn said(name: &str) -> String {
+    let name = name.trim();
     let code = name.chars().all(char::is_alphanumeric)
         && name.chars().take(2).all(char::is_lowercase)
         && name.chars().any(char::is_uppercase);
@@ -202,7 +211,7 @@ pub fn facts(el: &Ax) -> Result<Facts, i32> {
     let secure = is_secure(&role, &sub);
     let value = if secure || is_holder(&role) { String::new() } else { shown_value(el) };
     let label = label.map(|l| label_text(&l)).unwrap_or_default();
-    let name = if unsaid { [&title, &label, &placeholder, &words(&identifier)].map(|n| n.trim()).join(" ").trim().into() } else {
+    let name = if unsaid { all_names(&title, &label, &placeholder, &identifier) } else {
         name_of(&title, &description, &label, &role, &value, &placeholder, &identifier)
     };
     let press = el.actions().iter().any(|a| a == "AXPress");

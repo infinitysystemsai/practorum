@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use super::super::driver::{Effect, NO_DIALOG_TEXT};
 use super::super::risk::{risk, Risk};
 use super::evidence::{differ, VALUE};
-use super::read::{covered, name_of, words};
+use super::read::{all_names, covered, name_of, words};
 use super::*;
 
 mod arrow;
@@ -97,6 +97,20 @@ fn the_name_is_the_first_thing_that_says_something() {
     assert_eq!(n("", "sendButton", "", "AXButton", "", "", ""), "send button");
     assert_eq!(n("iPhone", "", "", "AXButton", "", "", ""), "iPhone");
     assert_eq!(n("GitHub", "", "", "AXButton", "", "", ""), "GitHub");
+}
+
+#[test]
+fn a_text_area_that_did_not_say_its_description_is_named_by_all_else() {
+    assert_eq!(all_names("Note ", "", " Write here", "_NS:9"), "Note Write here");
+    assert_eq!(all_names("", "", "", ""), "");
+    // a code name in any place is read as words, as in every other name
+    for (t, l, p, i) in [("sendButton", "", "", ""), ("Note", "deleteAll", "", ""), ("Note", "Text", "sendButton", ""), ("iPhone", "", "", "delete_all")] {
+        let name = all_names(t, l, p, i);
+        let area = Control { id: "2".into(), role: "AXTextArea".into(), name: name.clone(), secure: false, can_press: false, frame: [0.0; 4] };
+        let card = Control { id: "1".into(), role: "AXButton".into(), name: "Open".into(), can_press: true, ..area.clone() };
+        let t = Target { control: Some(card), under: vec![area], unsaid: true, ..Default::default() };
+        assert!(matches!(risk(&Act::Press("1".into()), &t, Effect::None, "x"), Risk::Risky(_)), "{name}");
+    }
 }
 
 #[test]
