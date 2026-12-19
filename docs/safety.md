@@ -233,8 +233,11 @@ the hash of the line before it. When a line cannot be signed or written, the mer
 What it proves, and what it does not:
 
 - It shows any later change by somebody without the key: a changed, removed or moved line, a changed check output, a merge
-  without a line, a commit that is not in the repo. Lines cut from the end show only in the run folder, whose log names
-  each merge; a `merges.jsonl` on its own cannot show that.
+  without a line, a line of another run, a commit that is not in the repo. Each line names the merges before it, so a line
+  taken out shows once a later one is there. Lines cut from the end show only in the run folder, whose log names each merge;
+  that log is not signed, and a `merges.jsonl` on its own cannot show it.
+- Without `--key`, a run folder of this computer must be signed with this computer's key. In any other file a stranger's own
+  key passes, with a note: give the sender's `key.pub`.
 - It does not prove anything against the owner of the computer, who holds the key.
 - Commands in the [sandbox](#sandbox) cannot read the key. An agent that runs outside it can: a chat with full access, a
   run with the sandbox off, and a build by an engine that brings its own sandbox, which leaves reads open.

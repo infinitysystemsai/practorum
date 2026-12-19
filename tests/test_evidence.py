@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -17,7 +18,7 @@ from practorum import cli, evidence, runsecrets, sandbox
 from practorum.contract import Check
 from practorum.engine.fake import FakeEngine
 from practorum.runner import Practorum
-from practorum.space import ContextSpace
+from practorum.space import ContextSpace, remember_run
 from tests.test_loop import BRIEF, _init_repo
 
 WARNING = "merge record is off: open the app to renew the Team plan"
@@ -113,6 +114,35 @@ class SignedLinesTest(StateCase):
                {**good, "key": "cert-authority " + good["key"]}, {**good, "key": good["key"] + "\nx"}]
         f.write_text("".join(json.dumps(x) + "\n" for x in bad) + "\xff\n")
         self.assertGreaterEqual(len(evidence.verify(f)["problems"]), len(bad) + 1)
+
+    def test_words_beside_the_signed_text_are_refused(self):
+        evidence.append(self.root, {"head": "h"})
+        f = self.root / "merges.jsonl"
+        good = f.read_text()
+        end = "-----END SSH SIGNATURE-----\\n"
+        for bad in (good.replace('{"record"', '{"record": "{}", "record"', 1), good.replace("}\n", ', "approved_by": "me"}\n'),
+                    good.replace(end, end + "approved by me")):
+            self.assertNotEqual(bad, good)
+            f.write_text(bad)
+            self.assertTrue(evidence.verify(f)["problems"], bad)
+
+    def test_a_lost_public_key_is_made_again(self):
+        evidence.append(self.root, {"head": "h0"})
+        (sandbox.merge_key_dir() / "key.pub").unlink()
+        self.assertEqual(evidence.append(self.root, {"head": "h1"}), "")
+        self.assertEqual(evidence.verify(self.root / "merges.jsonl", key=evidence.own_key())["problems"], [])
+
+    def test_a_line_with_an_odd_number_does_not_stop_the_record(self):
+        (self.root / "merges.jsonl").write_bytes(evidence._line('{"n": "x"}', "", "") + b"\n")
+        self.assertEqual(evidence.append(self.root, {"head": "h"}), "")
+
+    def test_files_that_never_end_are_not_read(self):
+        os.mkfifo(self.root / "merges.jsonl")
+        self.assertRaises(OSError, evidence.verify, self.root)
+        self.assertRaises(OSError, evidence.append, self.root, {"head": "h"})
+        with (self.root / "big.log").open("wb") as f:
+            f.truncate(evidence.LOG_MAX + 1)
+        self.assertEqual(evidence._log_sha(self.root, "big.log"), "")
 
     def test_two_runs_make_one_key(self):
         roots = [self.root / str(n) for n in range(8)]
@@ -273,6 +303,63 @@ class RunRecordTest(RunCase):
         self.run_brief()
         shutil.copy(other / "merges.jsonl", self.space)
         self.assertEqual(evidence.verify(self.space, repo=self.repo)["problems"], ["merge of f1 has no line", "merge of f2 has no line"])
+
+    def test_a_line_taken_out_before_the_next_merge_shows(self):
+        taken = []
+
+        def append(root, record, real=evidence.append):
+            if taken == ["f1"]:
+                (root / "merges.jsonl").write_text("")
+            taken.append(record["feature"]["id"])
+            return real(root, record)
+        with mock.patch.object(evidence, "append", append):
+            self.run_brief()
+        shutil.copy(self.space / "merges.jsonl", self.root)
+        self.assertEqual(evidence.verify(self.root / "merges.jsonl")["problems"], ["merge of f1 has no line"], "without the run log too")
+
+    def test_lines_of_another_run_are_named(self):
+        self.run_brief()
+        evidence.append(self.space, {"run": "run-x"})
+        self.assertEqual(evidence.verify(self.space / "merges.jsonl")["problems"], ["line 3: from another run, run-x"])
+
+    def test_a_run_of_this_computer_needs_its_own_key(self):
+        self.run_brief()
+        remember_run(self.space)   # as `prac run` does
+        with mock.patch.object(evidence, "own_key", return_value="ssh-ed25519 AAAA"):
+            self.assertIn("line 1: signed with another key", evidence.verify(self.space)["problems"])
+            self.assertEqual(evidence.verify(self.space / "merges.jsonl")["problems"][:1], ["line 1: signed with another key"])
+            shutil.copy(self.space / "merges.jsonl", self.root)
+            self.assertEqual(evidence.verify(self.root / "merges.jsonl")["problems"], [])
+
+    def test_a_stop_while_signing_loses_neither_the_line_nor_the_merge(self):
+        def append(root, record, real=evidence.append):
+            signal.raise_signal(signal.SIGINT)
+            return real(root, record)
+        with mock.patch.object(evidence, "append", append):
+            self.assertNotEqual(self.practorum().run(BRIEF).status, "done")
+        self.assertEqual([r["feature"] for r in ContextSpace(self.space).all_records() if r.get("event") == "merged"], ["f1"])
+        self.assertEqual(evidence.verify(self.space, repo=self.repo)["problems"], [])
+
+    def test_a_repo_that_names_a_server_is_not_fetched_from(self):
+        self.run_brief()
+        called = self.tmp / "called"
+        (self.tmp / "ssh").write_text(f"#!/bin/sh\ntouch '{called}'\nexit 1\n")
+        (self.tmp / "ssh").chmod(0o755)
+        bare = self.tmp / "repo2"
+        self.git("init", "-q", str(bare))
+        for k, v in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"),
+                     ("remote.origin.url", "ssh://host.invalid/x"), ("remote.origin.promisor", "true")):
+            subprocess.run(["git", "-C", str(bare), "config", k, v], check=True)
+        with mock.patch.dict(os.environ, {"PATH": f"{self.tmp}:{os.environ['PATH']}"}):
+            problems = evidence.verify(self.space, repo=bare)["problems"]
+        self.assertTrue(problems)
+        self.assertFalse(called.exists(), "git went to the server the repo names")
+
+    def test_a_run_log_that_cannot_be_read_is_a_problem(self):
+        self.run_brief()
+        (self.space / "sessions" / "zz").mkdir()
+        os.mkfifo(self.space / "sessions" / "zz" / "records.jsonl")
+        self.assertTrue(any(p.startswith("the run log cannot be read") for p in evidence.verify(self.space)["problems"]))
 
     def test_resume_continues_the_chain(self):
         rep = self.practorum(FakeEngine(break_always={"f2"}), max_attempts=1).run(BRIEF)

@@ -624,14 +624,17 @@ def _cmd_verify(a: argparse.Namespace) -> int:
         return 1
     try:
         got = evidence.verify(path, repo=repo, key=key)
-    except OSError:
+    except FileNotFoundError:
         got = {"merges": 0, "problems": []}
+    except OSError as e:
+        print(f"cannot read the merge record: {e}", file=sys.stderr)
+        return 1
     merges, problems = got["merges"], got["problems"]
     if not merges and not problems:
         print(f"no merge record in {path}", file=sys.stderr)
         return 2
     print(f"{merges} merge{'' if merges == 1 else 's'}, "
-          f"{len(problems) or 'no'} problem{'' if len(problems) == 1 else 's'}")
+          f"{len(problems) or 'no'} problem{'' if len(problems) == 1 else 's'}" + (f" ({got['run']})" if got["run"] else ""))
     for line in problems:
         print(line)
     for line in got["notes"] + ([] if repo else ["not compared with a repo: name it with --repo"]):

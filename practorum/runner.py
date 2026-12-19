@@ -523,18 +523,20 @@ class Practorum:
                     before = gitutil.head(self.repo)
                     conflict, reason = self._land(f, base, branch, worktree, contract)
                     if not reason:
-                        landed = [c.id for g in contract.features if g.status == "validated" for c in g.checks if c.kind != "judge"]
+                        landed = [g for g in contract.features if g.status == "validated"]
                         f.status = "validated"
                         done_ids.add(f.id)
                         remaining.pop(f.id, None)
-                        record_merge(
-                            space, self.repo, f, before=before, branch=branch, rechecked=landed,
-                            commands_approved=self._approved is not None and set(_commands([f])) <= self._approved,
-                            builder=self.engine, reviewer=self.validator_engine)
-                        gitutil.discard_work(self.repo, worktree, branch)
-                        space.append_record(orch, {"event": "merged", "feature": f.id,
-                                                   "commitId": f.commit_id,
-                                                   "head": gitutil.head(self.repo)})   # what the run's diff ends at
+                        try:   # first: a stop while the record is signed ends the run right after it
+                            space.append_record(orch, {"event": "merged", "feature": f.id,
+                                                       "commitId": f.commit_id,
+                                                       "head": gitutil.head(self.repo)})   # what the run's diff ends at
+                        finally:
+                            record_merge(
+                                space, self.repo, f, before=before, branch=branch, landed=landed,
+                                commands_approved=self._approved is not None and set(_commands([f])) <= self._approved,
+                                builder=self.engine, reviewer=self.validator_engine)
+                            gitutil.discard_work(self.repo, worktree, branch)
                         failed = failed or self._milestone_check(space, orch, contract, f.milestone,
                                                                  done_ids, remaining)
                         _persist(space, contract)
