@@ -4,6 +4,7 @@
 
 use std::sync::LazyLock;
 
+use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
 use regex::Regex;
 
 use super::driver::{Act, Control, Effect};
@@ -127,25 +128,22 @@ fn invisible(c: char) -> bool {
         | '\u{feff}' | '\u{ffa0}')
 }
 
-// The text as a reader sees it: fullwidth letters folded, case folded, invisible characters dropped.
-// shortcut: no Unicode normalization crate, so math letters (𝐒𝐞𝐧𝐝) and precomposed accents ("sénd") are not folded;
-// add `unicode-normalization` (already in the tree through url) to get the full NFKC and NFD of Freefall.
+// The text as a reader sees it: compatibility forms folded (fullwidth Ｓｅｎｄ, math 𝐒𝐞𝐧𝐝, ligatures), case folded
+// (ß becomes ss) and invisible characters dropped.
 fn normalize(text: &str) -> String {
-    text.chars()
-        .filter(|c| !invisible(*c))
-        .map(|c| match c {
-            '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
-            '\u{3000}' => ' ',
-            _ => c,
-        })
-        .flat_map(|c| c.to_lowercase())
-        .collect::<String>()
-        .replace('ß', "ss")
+    let n: String = text.chars().filter(|c| !invisible(*c)).collect();
+    ComposingNormalizer::new_nfkc().normalize(&n).to_lowercase().replace('ß', "ss")
 }
 
-// Without combining marks: "submi̇t" (a lowercased Turkish İ is i plus a combining dot) reads as submit.
+// Without combining marks, from an NFD copy: "sénd" and "submi̇t" (lowercased İ is i plus a dot) read as send and submit.
+// Marks stay in the other copy: accented words in the lists and Devanagari vowel signs need them.
 fn strip_marks(text: &str) -> String {
-    text.chars().filter(|c| !matches!(c, '\u{300}'..='\u{36f}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')).collect()
+    let d = DecomposingNormalizer::new_nfd().normalize(text).chars().filter(|c| !is_mark(*c)).collect::<String>();
+    ComposingNormalizer::new_nfc().normalize(&d).into_owned()
+}
+
+fn is_mark(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36f}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
 }
 
 fn matches_any(text: &str) -> bool {
@@ -292,6 +290,23 @@ mod tests {
                   "Install", "Accept", "Allow", "Cancel subscription", "Log in", "删除", "Ѕеnd", "Ｓｅｎｄ", "send_button"] {
             assert!(is_risky(press(n, "", Effect::None)), "{n}");
         }
+    }
+
+    #[test]
+    fn folded_spellings() {
+        for n in ["sénd", "SUBMİT", "\u{1d412}\u{1d41e}\u{1d427}\u{1d41d}", "Ｓｅｎｄ", "s\u{200b}end", "Paßwort", "ﬁre send"] {
+            assert!(is_risky(press(n, "", Effect::None)), "{n}");
+        }
+        // an accented word that is safe stays safe
+        assert_eq!(press("pagó", "", Effect::None), Risk::Plain);
+    }
+
+    #[test]
+    fn other_scripts_still_match() {
+        for n in ["पासवर्ड", "भेजें", "लॉग इन", "إرسال", "كلمة المرور", "ارسل الرسالة", "보내기", "암호 입력", "送信"] {
+            assert!(is_risky(press(n, "", Effect::None)), "{n}");
+        }
+        assert_eq!(press("암호화", "", Effect::None), Risk::Plain);
     }
 
     #[test]
