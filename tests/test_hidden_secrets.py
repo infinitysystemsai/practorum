@@ -488,6 +488,16 @@ class StoreTest(unittest.TestCase):
         self.security(f"lock-keychain {q(file)}")
         self.assertEqual(connectors.hidden_get("PAY_KEY", ask), KEY)
         self.assertIsNone(connectors.hidden_get("OTHER", ask))
+        # open now: an agent with its own sign-in may run `security` and knows the password, but not for a file it cannot read
+        other = os.path.join(os.path.realpath(state), "other.keychain-db")
+        shutil.copy(file, other)
+        seen = {}
+        for f in (file, other):
+            read = f"security find-generic-password -s {connectors.HIDDEN_SERVICE} -a PAY_KEY -w {shlex.quote(f)}"
+            unlock = f"security unlock-keychain -p {shlex.quote(passwords[file])} {shlex.quote(f)}"
+            argv = sandbox.wrap(["/bin/sh", "-c", f"{unlock} && {read}" if f == other else f"{read}; {unlock} && {read}"], [state], signin=True)
+            seen[f] = KEY in subprocess.run(argv, capture_output=True, text=True, timeout=20).stdout
+        self.assertEqual(seen, {file: False, other: True}, "the copy outside the hidden folder shows that the try itself works")
         self.security(f"lock-keychain {q(file)}")
         asked = []
         run = subprocess.run
