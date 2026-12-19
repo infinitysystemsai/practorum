@@ -2727,6 +2727,7 @@ fn delete_chat(id: String) -> Result<Option<String>, String> {
     let kept = chat_tools::drop_worktree(&dir);
     stats::remember_chat(&state_dir(), &dir);
     worktrees::to_trash(&dir)?;
+    let _ = desk::switched_off(&id);   // in memory it always counts; the chat is gone either way
     Ok(kept)
 }
 

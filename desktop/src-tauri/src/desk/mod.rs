@@ -18,9 +18,11 @@ use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter as _};
 
 use driver::Driver;
-use session::{no, parse, Desk, Job, Known, Reply, Step, World, POLL};
+use files::Folder;
+use session::{no, parse, Desk, Job, Known, Reply, Step, World, DEADLINE, POLL};
 
 pub mod driver;
+mod files;
 pub mod gate;
 #[cfg(target_os = "macos")]
 pub mod mac;
@@ -68,12 +70,8 @@ fn seconds() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
-fn is_dir(p: &Path) -> bool {
-    fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
-}
-
 /// A file an agent may have put there: never through a link, never waiting on a pipe, never more than `max`.
-fn read_plain(p: &Path, max: u64) -> Option<Value> {
+pub(crate) fn read_plain(p: &Path, max: u64) -> Option<Value> {
     let mut o = fs::OpenOptions::new();
     o.read(true);
     #[cfg(unix)]
@@ -174,38 +172,38 @@ impl App {
 
     // ---------- files ----------
 
-    /// The folder `desk/<name>` of a chat, when every part of the way is a real folder.
-    fn folder(&self, chat: &str, name: &str) -> Option<PathBuf> {
-        let dir = crate::chat_dir(&self.root, chat).ok()?;
-        let desk = dir.join("desk");
-        let to = desk.join(name);
-        (is_dir(&dir) && is_dir(&desk) && is_dir(&to)).then_some(to)
+    /// The folder `desk` of a chat.
+    fn folder(&self, chat: &str) -> Option<Folder> {
+        Folder::open(&crate::chat_dir(&self.root, chat).ok()?)?.sub("desk")
     }
 
-    /// The new requests of every chat that may have one, oldest first. Each file is taken once: renamed, then read.
+    /// The new requests of every chat that may have one, oldest first. Each file is taken once: renamed, then read. What has
+    /// not the name of a request is not touched.
     fn take(&self) -> Vec<Request> {
         let mut chats: HashSet<String> = self.confirmed().into_iter().map(|c| c.0).collect();
         chats.extend(lock(&self.turns).keys().cloned());
         let mut found = vec![];
         for chat in chats {
-            let Some(dir) = self.folder(&chat, "requests") else { continue };
-            for f in fs::read_dir(&dir).into_iter().flatten().flatten().take(64) {
-                let p = f.path();
-                if p.extension().is_none_or(|x| x != "json") {
-                    continue;
-                }
-                let id = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            let Some(dir) = self.folder(&chat).and_then(|d| d.sub("requests")) else { continue };
+            for name in dir.names() {
+                let Some(id) = name.strip_suffix(".json").filter(|id| valid_rid(id)).map(String::from) else { continue };
                 let key = (chat.clone(), id.clone());
-                let plain = fs::symlink_metadata(&p).is_ok_and(|m| m.is_file() && m.len() <= REQUEST_MAX);
-                let taken = p.with_extension("taken");
-                if !plain || !valid_rid(&id) || lock(&self.open).contains(&key) || fs::rename(&p, &taken).is_err() {
-                    let _ = fs::remove_file(&p);   // a link goes, never what it points to
+                if lock(&self.open).contains(&key) {
+                    dir.remove(&name);
                     continue;
                 }
-                let r = read_plain(&taken, REQUEST_MAX).unwrap_or_default();
+                let taken = format!("{id}.taken");
+                if !dir.rename(&name, &taken) {
+                    continue;
+                }
+                let Some(r) = dir.read(&taken, REQUEST_MAX) else {
+                    dir.remove(&taken);   // a link goes, never what it points to
+                    continue;
+                };
+                let r: Value = serde_json::from_slice(&r).unwrap_or_default();
                 let open = lock(&self.open).iter().filter(|o| o.0 == chat).count();
                 let turn = lock(&self.turns).get(&chat).cloned();
-                match check(&r, turn.as_ref(), open) {
+                match check(&r, turn.as_ref(), open, self.now()) {
                     Ok(job) => {
                         lock(&self.open).insert(key);
                         found.push((r["at"].as_f64().unwrap_or(0.0), Request { id, job: job(&chat) }));
@@ -218,7 +216,14 @@ impl App {
         found.into_iter().map(|f| f.1).collect()
     }
 
-    /// Writes the answer in one step, and forgets the request.
+    fn forget(&self, chat: &str, id: &str) {
+        if let Some(dir) = self.folder(chat).and_then(|d| d.sub("requests")) {
+            dir.remove(&format!("{id}.taken"));
+        }
+        lock(&self.open).remove(&(chat.to_string(), id.to_string()));
+    }
+
+    /// Writes the answer, and forgets the request.
     fn respond(&self, chat: &str, id: &str, r: &Reply) {
         let mut v = json!({ "ok": r.ok, "text": r.text });
         if let Some(i) = &r.image {
@@ -227,33 +232,30 @@ impl App {
         if r.stop {
             v["stop"] = json!(true);
         }
-        if let Some(req) = self.folder(chat, "requests") {
-            let _ = fs::create_dir(req.with_file_name("responses"));
-            let _ = fs::remove_file(req.join(format!("{id}.taken")));
+        if let Some(desk) = self.folder(chat) {
+            desk.make("responses");
+            if let Some(dir) = desk.sub("responses") {
+                dir.write(&format!("{id}.json"), v.to_string().as_bytes());
+            }
         }
-        if let Some(dir) = self.folder(chat, "responses") {
-            let tmp = dir.join(format!("{id}.json.tmp"));
-            let _ = fs::remove_file(&tmp);
-            // create_new: never through something that was put there
-            let written = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).and_then(|mut f| f.write_all(v.to_string().as_bytes()));
-            let _ = written.and_then(|()| fs::rename(&tmp, dir.join(format!("{id}.json"))));
-        }
-        lock(&self.open).remove(&(chat.to_string(), id.to_string()));
+        self.forget(chat, id);
     }
 }
 
-/// Whether a request is one to run: filed in the turn that runs now, not long ago, with a call that exists.
-fn check(r: &Value, turn: Option<&Turn>, open: usize) -> Result<impl FnOnce(&str) -> Job, String> {
+/// Whether a request is one to run: filed in the turn that runs now, not long ago, with a call that exists. `clock`: now, as
+/// the app counts it.
+fn check(r: &Value, turn: Option<&Turn>, open: usize, clock: Duration) -> Result<impl FnOnce(&str) -> Job, String> {
     let turn = turn.ok_or("Practorum runs no turn of this chat, so its agent may not use other apps.")?.clone();
     let now = seconds();
-    if !r["at"].as_f64().is_some_and(|at| at >= turn.since && (now - at).abs() <= OLD) {
+    let Some(at) = r["at"].as_f64().filter(|at| *at >= turn.since && (now - at).abs() <= OLD) else {
         return Err("This request is too old. Ask again.".into());
-    }
+    };
+    let until = clock + DEADLINE - Duration::from_secs_f64((now - at).max(0.0));
     if open >= OPEN_MAX {
         return Err("Too many requests wait already. Wait for their answers.".into());
     }
     let call = parse(r["tool"].as_str().unwrap_or(""), &r["args"]).map_err(|why| format!("Practorum refused the request: {why}."))?;
-    Ok(move |chat: &str| Job::new(chat, turn.n, call))
+    Ok(move |chat: &str| Job::new(chat, turn.n, call, until))
 }
 
 impl World for App {
@@ -306,12 +308,14 @@ impl World for App {
             let _ = w.emit("desk-changed", ());
         }
     }
-    /// Answers nobody fetched may hold pictures.
+    /// Answers nobody fetched may hold pictures. The next turn may run already: its own stay.
     fn over(&self, chat: &str) {
-        let Some(dir) = self.folder(chat, "responses") else { return };
-        for f in fs::read_dir(dir).into_iter().flatten().flatten() {
-            if f.file_name().to_str().and_then(|n| n.split_once('.')).is_some_and(|(id, _)| valid_rid(id)) {
-                let _ = fs::remove_file(f.path());
+        let Some(dir) = self.folder(chat).and_then(|d| d.sub("responses")) else { return };
+        let names = dir.names();   // before the turn is looked up, so a turn that starts now loses nothing
+        let next = lock(&self.turns).get(chat).map(|t| UNIX_EPOCH + Duration::from_secs_f64(t.since));
+        for n in names.iter().filter(|n| n.split_once('.').is_some_and(|(id, _)| valid_rid(id))) {
+            if next.is_none_or(|next| dir.modified(n).is_some_and(|m| m < next)) {
+                dir.remove(n);
             }
         }
     }
@@ -336,7 +340,12 @@ fn work(desk: &Arc<Desk>, app: &App, open: &mut Vec<Request>) {
             Step::Answer(no("Something went wrong in Practorum. It is not known if anything was done. Look with see before you go on."))
         });
         if let Step::Answer(a) = &step {
-            app.respond(&r.job.chat, &r.id, a);
+            // nobody waits for the answer of a turn that is over
+            if app.turns().contains(&(r.job.chat.clone(), r.job.turn)) {
+                app.respond(&r.job.chat, &r.id, a);
+            } else {
+                app.forget(&r.job.chat, &r.id);
+            }
         }
         !matches!(step, Step::Answer(_))
     });
@@ -392,6 +401,9 @@ pub(crate) fn turn_of(dir: &Path) -> Option<u64> {
 
 pub(crate) fn turn_ends(n: u64) {
     APP.turn_ends(n);
+    if let Some(desk) = DESK.as_ref() {
+        desk.turn_ended(n);
+    }
 }
 
 /// For `switched_on`: asked when the user's click arrives.
@@ -418,8 +430,9 @@ pub(crate) fn switched_off(chat: &str) -> Result<(), String> {
 /// The user's Stop for one chat or all (None). Waits for no driver.
 pub(crate) fn stop(chat: Option<&str>) -> Result<(), String> {
     let Some(desk) = DESK.as_ref() else { return Ok(()) };
-    desk.stop(chat);
-    APP.forbid(chat)
+    let saved = APP.forbid(chat);
+    desk.stop(chat);   // after it, so no question opens again
+    saved
 }
 
 // ---------- commands ----------

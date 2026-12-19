@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use super::driver::{parse_combo, private_use, Act, AppId, Combo, Control, Dir, Driver, Effect, Fail, Outcome, Target};
 use super::gate::{access, decide, Now, Session as Gate, Verdict};
-use super::risk::{returns, risk, Risk};
+use super::risk::{invisible, line_break, returns, risk, Risk};
 
 #[cfg(test)]
 mod tests;
@@ -18,17 +18,22 @@ mod tests;
 /// How often a request that waits is tried again.
 pub const POLL: Duration = Duration::from_millis(200);
 const WAIT_MAX: Duration = Duration::from_secs(60);
-/// The agent's tool must wait longer than this and WAIT_MAX together.
-const ASK_MAX: Duration = Duration::from_secs(600);
+/// From the moment a request was filed to its answer, with the queue, all questions and all waits. The agent's tool waits
+/// 30 s longer.
+pub const DEADLINE: Duration = Duration::from_secs(600);
 const HOLD_MAX: Duration = Duration::from_secs(120);
 /// An app may come forward a moment after the act.
 const LATE: Duration = Duration::from_millis(300);
+/// An app that is in front again so soon after it was put back, and the user clicked: they want it there.
+const AGAIN: Duration = Duration::from_secs(5);
+/// Before the first act with the mouse: the user just used it to say yes.
+const SETTLED: Duration = Duration::from_secs(3);
 const ASKS_MAX: u8 = 3;
 const TEXT_MAX: usize = 8 * 1024;
 const PICTURE_MAX: usize = 1_500_000;
 const CONTROLS_MAX: usize = 500;
 const TYPE_MAX: usize = 2000;
-const MOUSE_MOVED: f64 = 10.0;
+pub const MOUSE_MOVED: f64 = 10.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
@@ -95,8 +100,10 @@ pub enum Step {
 /// One request of an agent, until it is answered.
 pub struct Job {
     pub chat: String,
-    turn: u64,
+    pub turn: u64,
     call: Call,
+    /// Nothing is done after this time of `World::now`.
+    pub until: Duration,
     question: Option<String>,
     /// "Allow once" counts for this process and this target only.
     approved: Option<(AppId, Target)>,
@@ -106,8 +113,8 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn new(chat: &str, turn: u64, call: Call) -> Job {
-        Job { chat: chat.into(), turn, call, question: None, approved: None, asks: 0, waits: None }
+    pub fn new(chat: &str, turn: u64, call: Call, until: Duration) -> Job {
+        Job { chat: chat.into(), turn, call, until, question: None, approved: None, asks: 0, waits: None }
     }
 }
 
@@ -229,18 +236,27 @@ fn yes(text: impl Into<String>) -> Reply {
     Reply { ok: true, text: text.into(), ..Default::default() }
 }
 
-/// Text of an app or an agent on one line, with nothing in it that hides or turns around what the reader sees.
+/// Text of an app or an agent on one line, with nothing in it that hides or turns around what the reader sees. What is cut
+/// off is counted.
 fn clean(s: &str, max: usize) -> String {
-    let hidden = |c: char| {
-        private_use(c) || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
-    };
-    let plain: String = s.chars().filter(|c| !hidden(*c)).map(|c| match c {
+    let plain: String = s.chars().filter(|c| !private_use(*c) && !invisible(*c)).map(|c| match c {
         '“' | '”' => '"',
         c if c.is_control() => ' ',
         c => c,
     }).collect();
     let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() <= max { line } else { line.chars().take(max).chain(['…']).collect() }
+    let more = line.chars().count().saturating_sub(max);
+    if more == 0 { line } else { format!("{}… ({more} more characters)", line.chars().take(max).collect::<String>()) }
+}
+
+/// All of a text to type: line breaks and what a reader would not see are made visible.
+fn whole(s: &str) -> String {
+    s.replace("\r\n", "\n").chars().map(|c| match c {
+        c if line_break(c) => "⏎".into(),
+        '“' | '”' => "\"".into(),
+        c if c.is_control() || private_use(c) || invisible(c) || (c.is_whitespace() && c != ' ') => format!("‹U+{:04X}›", c as u32),
+        c => c.to_string(),
+    }).collect()
 }
 
 fn quoted(s: &str) -> String {
@@ -251,18 +267,23 @@ fn named(c: Option<&Control>) -> String {
     c.map(|c| clean(&c.name, 100)).filter(|n| !n.is_empty()).map_or("a control with no name".into(), |n| format!("“{n}”"))
 }
 
-/// What an act does, for the user. A secret is not shown.
-fn describe(act: &Act, t: &Target, effect: Effect, app: &AppId) -> String {
+/// What an act does, for the user. A secret is not shown. `kept`: for the chat's file, where a text for an unknown place does
+/// not go either, since it may be a password.
+fn describe(act: &Act, t: &Target, effect: Effect, app: &AppId, kept: bool) -> String {
     let (c, app) = (t.control.as_ref(), quoted(&app.name));
-    let text = |s: &str| if effect == Effect::Secret || c.is_some_and(|c| c.secure) { "a secret text".into() } else { format!("“{}”", clean(s, 300)) };
+    let secret = effect == Effect::Secret || c.map_or(kept, |c| c.secure);
+    let text = |s: &str| if secret { "a secret text".into() } else { format!("“{}”", whole(s)) };
+    let letter = |k: &str| parse_combo(k).is_some_and(|c| !c.cmd && c.key.chars().count() == 1);
+    let focus = || if c.is_some() { format!("in {} in {app}", named(c)) } else { format!("in {app}, it is not known in which control") };
     match act {
         Act::Press(_) => format!("press {} in {app}", named(c)),
         Act::Click(x, y) if c.is_none() => format!("click at ({x:.0}, {y:.0}) in {app}"),
         Act::Click(..) => format!("click {} in {app}", named(c)),
         Act::SetText(_, s) if s.is_empty() => format!("empty {} in {app}", named(c)),
         Act::SetText(_, s) => format!("write {} in {} in {app}", text(s), named(c)),
-        Act::Type(s) => format!("type {} in {app}", text(s)),
-        Act::Key(k) => format!("press the key {} in {app}", clean(k, 40)),
+        Act::Type(s) => format!("type {} {}", text(s), focus()),
+        Act::Key(k) if secret && letter(k) => format!("press a secret key {}", focus()),
+        Act::Key(k) => format!("press the key {} {}", clean(k, 40), focus()),
         Act::Scroll(_, d, _) => format!("scroll {} in {app}", format!("{d:?}").to_lowercase()),
         Act::Open => format!("open {app}"),
     }
@@ -274,11 +295,11 @@ fn besides(act: &Act, t: &Target) -> String {
     if let Some(d) = t.default.as_ref().filter(|_| returns(act)) {
         out += &format!(" Return presses {}.", named(Some(d)));
     }
-    let own = t.control.as_ref().map(|c| clean(&c.name, 100)).unwrap_or_default();
-    let mut under: Vec<String> = t.under.iter().map(|c| clean(&c.name, 100)).filter(|n| !n.is_empty() && *n != own).collect();
+    let said = t.control.as_ref().filter(|_| !matches!(act, Act::Scroll(..) | Act::Open)).map(|c| &c.name);
+    let mut under: Vec<String> = t.under.iter().filter(|c| Some(&c.name) != said).map(|c| clean(&c.name, 100)).filter(|n| !n.is_empty()).collect();
     under.dedup();
     if !under.is_empty() {
-        out += &format!(" There: {}{}.", under.iter().take(5).map(|n| format!("“{n}”")).collect::<Vec<_>>().join(", "), if under.len() > 5 { " and more" } else { "" });
+        out += &format!(" There: {}{}.", under.iter().take(5).map(|n| format!("“{n}”")).collect::<Vec<_>>().join(", "), if under.len() > 5 { format!(" and {} more", under.len() - 5) } else { String::new() });
     }
     if !t.dialog.is_empty() {
         out += &format!(" An open dialog says: “{}”", clean(&t.dialog, 400));
@@ -336,38 +357,56 @@ struct Question {
     /// An act: what the user sees and says yes to.
     target: Option<Target>,
     text: String,
+    /// The same for the chat's file.
+    kept: String,
     why: String,
     answers: &'static [&'static str],
     answer: Option<&'static str>,
-    at: Duration,
+    until: Duration,
+}
+
+/// A look at an app.
+struct Look {
+    app: AppId,
+    ids: Vec<String>,
+    jpeg: Arc<Vec<u8>>,
 }
 
 /// What one chat has: the yes of the user (until Stop, a changed list, or the end of the app), and what its turn uses.
 #[derive(Default)]
 struct Session {
     gate: Gate,
-    /// How often a background act brought a process forward.
-    forward: Vec<(AppId, u8)>,
+    /// How often a background act brought a process forward, and when it was last put back.
+    forward: Vec<(AppId, u8, Duration)>,
     turn: u64,
     /// The apps it has, with the time of the last request.
     holds: Vec<(AppId, Duration)>,
     last: Option<AppId>,
-    /// The ids of the newest look at each app.
-    seen: Vec<(AppId, Vec<String>)>,
-    picture: Option<Arc<Vec<u8>>>,
-    arrow: Option<[f64; 2]>,
+    /// The newest look at each app, the last one at the end.
+    seen: Vec<Look>,
+    /// Where the agent acts in the picture of that app.
+    arrow: Option<(AppId, [f64; 2])>,
     question: Option<Question>,
     waits: Option<AppId>,
-    /// Front mode: where we left the mouse.
+    /// Front mode: where the user's last answer or our last act left the mouse. None: not known, so it is the user's.
     pointer: Option<(f64, f64)>,
+    /// Front mode: nothing was done with the mouse yet.
+    first: bool,
 }
 
 impl Session {
-    /// The apps to release.
+    /// The apps to release. The yes for the background stays.
     fn end_turn(&mut self) -> Vec<AppId> {
+        let gone = self.let_go(|_| true);
         let old = std::mem::take(self);
         (self.gate, self.forward) = (old.gate, old.forward);
-        old.holds.into_iter().map(|h| h.0).collect()
+        gone
+    }
+    /// Ends holds, and the right to the mouse with them.
+    fn let_go(&mut self, which: impl Fn(&Duration) -> bool) -> Vec<AppId> {
+        let gone: Vec<AppId> = self.holds.extract_if(.., |h| which(&h.1)).map(|h| h.0).collect();
+        gone.iter().for_each(|a| self.gate.end_front_mode(a));
+        gone
     }
 }
 
@@ -448,7 +487,7 @@ impl Desk {
                     gone.extend(s.end_turn());
                     over.push(chat.clone());
                 } else if s.question.is_none() {
-                    gone.extend(s.holds.extract_if(.., |h| now.saturating_sub(h.1) >= HOLD_MAX).map(|h| h.0));
+                    gone.extend(s.let_go(|last| now.saturating_sub(*last) >= HOLD_MAX));
                 }
             }
         }
@@ -469,11 +508,25 @@ impl Desk {
         if runs { Ok(()) } else { Err(no("This turn is over.")) }
     }
 
+    fn in_time(&self, job: &Job) -> Result<(), Reply> {
+        if self.world.now() < job.until { Ok(()) } else { Err(no("This took too long, so nothing was done. Ask again if it is still needed.")) }
+    }
+
+    /// After a slow call of the driver: the end of the session may have come, and its release, before that call began.
+    fn after(&self, job: &Job, app: &AppId) -> Result<(), Reply> {
+        let r = self.live(job).and_then(|()| self.lock().mine(job).map(|_| ()));
+        if r.is_err() && !self.held(app) {
+            self.driver.release(app);
+        }
+        r
+    }
+
     fn go(&self, job: &mut Job) -> Result<Step, Reply> {
         self.live(job)?;
         if self.is_open(job)? {
             return Ok(Step::Ask);
         }
+        self.in_time(job)?;
         let known = self.world.known(&job.chat);
         let call = job.call.clone();
         match call {
@@ -505,13 +558,13 @@ impl Desk {
                     return Ok(Step::Answer(yes(format!("You may use the mouse in {name} now. If the user moves it, you must stop."))));
                 }
                 let text = format!("Let the agent use your mouse and bring {name} to the front? It stops when you move the mouse.");
-                self.ask(job, app, None, text, format!("The agent says: “{}”", clean(&reason, 300)), ONCE)
+                self.ask(job, app, None, text.clone(), text, format!("The agent says: “{}”", clean(&reason, 300)), ONCE)
             }
             Call::Act(name, act, effect) => {
                 let app = match (&name, &act) {
                     (Some(n), _) => self.find(&known, n)?,
                     (None, Act::Press(id) | Act::SetText(id, _)) => {
-                        let seen = |s: &Session| s.seen.iter().find(|(_, ids)| ids.contains(id)).map(|s| s.0.clone());
+                        let seen = |s: &Session| s.seen.iter().find(|l| l.ids.contains(id)).map(|l| l.app.clone());
                         let app = self.lock().sessions.get(&job.chat).and_then(seen);
                         self.still(&app.ok_or_else(|| no(LOOK_FIRST))?)?
                     }
@@ -593,7 +646,7 @@ impl Desk {
             return Ok(None);
         }
         let text = format!("Let the agent look at and work in {name}?");
-        self.ask(job, app.clone(), None, text, "Pictures of its windows go to the AI provider of this chat.".into(), APP).map(Some)
+        self.ask(job, app.clone(), None, text.clone(), text, "Pictures of its windows go to the AI provider of this chat.".into(), APP).map(Some)
     }
 
     fn hold(&self, job: &Job, app: &AppId) -> Result<(), Reply> {
@@ -623,10 +676,10 @@ impl Desk {
 
     // ---------- questions ----------
 
-    fn ask(&self, job: &mut Job, app: AppId, target: Option<Target>, text: String, why: String, answers: &'static [&'static str]) -> Result<Step, Reply> {
+    #[allow(clippy::too_many_arguments)]
+    fn ask(&self, job: &mut Job, app: AppId, target: Option<Target>, text: String, kept: String, why: String, answers: &'static [&'static str]) -> Result<Step, Reply> {
         let id = crate::account::random_token().map_err(no)?;
-        let at = self.world.now();
-        self.lock().mine(job)?.question = Some(Question { id: id.clone(), app, target, text, why, answers, answer: None, at });
+        self.lock().mine(job)?.question = Some(Question { id: id.clone(), app, target, text, kept, why, answers, answer: None, until: job.until });
         job.question = Some(id);
         self.world.changed();
         Ok(Step::Ask)
@@ -639,15 +692,17 @@ impl Desk {
         let q = {
             let mut st = self.lock();
             let s = st.mine(job)?;
-            if s.question.as_ref().is_some_and(|q| q.id == id && q.answer.is_none() && now.saturating_sub(q.at) < ASK_MAX) {
+            if s.question.as_ref().is_some_and(|q| q.id == id && q.answer.is_none() && now < q.until) {
                 return Ok(true);
             }
             let q = s.question.take_if(|q| q.id == id).ok_or_else(|| no(CHANGED))?;
-            s.pointer = None;   // the user took the mouse to answer
             match (q.answer, &q.target) {
                 (Some("allow_app"), _) => s.gate.allow_app(&q.app),
                 (Some("allow_unnamed"), _) => s.gate.allow_unnamed(&q.app),
-                (Some("allow_once"), None) => s.gate.use_front_mode(&q.app),
+                (Some("allow_once"), None) => {
+                    s.gate.use_front_mode(&q.app);
+                    s.first = true;
+                }
                 (Some("allow_once"), Some(t)) => job.approved = Some((q.app.clone(), t.clone())),
                 _ => {}
             }
@@ -659,7 +714,7 @@ impl Desk {
             Some(_) => "The user said yes",
             None => "The user did not answer in time",
         };
-        self.world.note(&job.chat, &format!("{} {said}.", q.text));
+        self.world.note(&job.chat, &format!("{} {said}.", q.kept));
         self.world.changed();
         match q.answer {
             Some("deny") => Err(no("The user said no. Do not try to do it in another way.")),
@@ -670,13 +725,15 @@ impl Desk {
 
     /// The user's answer to a question. Only the app's own window may call this.
     pub fn answer(&self, id: &str, answer: &str) -> Result<(), String> {
-        let (now, turns) = (self.world.now(), self.world.turns());
+        let (now, turns, pointer) = (self.world.now(), self.world.turns(), self.driver.pointer());
         {
             let mut st = self.lock();
-            let open = st.sessions.iter_mut().filter(|(c, s)| turns.iter().any(|t| (&t.0, t.1) == (*c, s.turn))).filter_map(|(_, s)| s.question.as_mut());
-            let q = open.into_iter().find(|q| q.id == id && q.answer.is_none() && now.saturating_sub(q.at) < ASK_MAX);
-            let q = q.ok_or("this question is not open any more")?;
+            let mut live = st.sessions.iter_mut().filter(|(c, s)| turns.iter().any(|t| (&t.0, t.1) == (*c, s.turn))).map(|(_, s)| s);
+            let s = live.find(|s| s.question.as_ref().is_some_and(|q| q.id == id && q.answer.is_none() && now < q.until));
+            let s = s.ok_or("this question is not open any more")?;
+            let q = s.question.as_mut().ok_or("this question is not open any more")?;
             q.answer = Some(q.answers.iter().find(|a| **a == answer).ok_or("this answer was not offered")?);
+            s.pointer = pointer;   // the user took the mouse to answer
         }
         self.world.changed();
         Ok(())
@@ -684,11 +741,12 @@ impl Desk {
 
     /// Who works in which app.
     pub fn status(&self) -> Vec<Value> {
+        let now = self.world.now();
         let st = self.lock();
         let mut out = vec![];
         for (chat, s) in &st.sessions {
             for (app, _) in &s.holds {
-                let q = s.question.as_ref().filter(|q| q.answer.is_none() && same(&q.app, app));
+                let q = s.question.as_ref().filter(|q| q.answer.is_none() && now < q.until && same(&q.app, app));
                 let question = q.map(|q| json!({ "id": q.id, "text": q.text, "why": q.why, "answers": q.answers }));
                 let waits = question.is_some() || s.waits.as_ref().is_some_and(|w| same(w, app));
                 let mode = if s.gate.in_front_mode(app) { "front" } else { "background" };
@@ -699,11 +757,16 @@ impl Desk {
         out
     }
 
-    /// The newest picture of a chat, and the point in it where the agent acts.
+    /// The newest picture of the app a chat asks about, else of the one it last looked at, and the point where the agent acts.
     pub fn picture(&self, chat: &str) -> Option<(Arc<Vec<u8>>, Option<[f64; 2]>)> {
         let st = self.lock();
         let s = st.sessions.get(chat)?;
-        Some((s.picture.clone()?, s.arrow))
+        let look = match &s.question {
+            Some(q) => s.seen.iter().find(|l| same(&l.app, &q.app)),
+            None => s.seen.last(),
+        }?;
+        let acts = s.question.as_ref().is_none_or(|q| q.target.is_some());
+        Some((look.jpeg.clone(), s.arrow.as_ref().filter(|a| acts && same(&a.0, &look.app)).map(|a| a.1)))
     }
 
     // ---------- the end ----------
@@ -718,9 +781,9 @@ impl Desk {
         self.lock().sessions.values().any(|s| s.holds.iter().any(|h| same(&h.0, app)))
     }
 
-    /// The list or the switch of a chat changed. Waits for nothing: the driver may hang.
-    pub fn reset(self: &Arc<Self>, chat: Option<&str>) {
-        for app in self.end(chat) {
+    /// Waits for nothing: the driver may hang.
+    fn release_soon(self: &Arc<Self>, apps: Vec<AppId>) {
+        for app in apps {
             let me = self.clone();
             std::thread::spawn(move || {
                 if !me.held(&app) {
@@ -728,7 +791,22 @@ impl Desk {
                 }
             });
         }
+    }
+
+    /// The list or the switch of a chat changed.
+    pub fn reset(self: &Arc<Self>, chat: Option<&str>) {
+        self.release_soon(self.end(chat));
         self.world.changed();
+    }
+
+    /// A turn is over. What still runs of it stops; a yes for work in the background stays.
+    pub fn turn_ended(self: &Arc<Self>, turn: u64) {
+        let ended = self.lock().sessions.iter_mut().find(|(_, s)| s.turn == turn).map(|(c, s)| (c.clone(), s.end_turn()));
+        if let Some((chat, apps)) = ended {
+            self.release_soon(apps);
+            self.world.over(&chat);
+            self.world.changed();
+        }
     }
 
     /// The user's Stop, for one chat or all (None): these turns do nothing more.
@@ -740,7 +818,7 @@ impl Desk {
 
     fn release(&self, job: &Job) -> Reply {
         let gone: Vec<AppId> = match self.lock().sessions.get_mut(&job.chat) {
-            Some(s) => s.holds.drain(..).map(|h| h.0).collect(),
+            Some(s) => s.let_go(|_| true),
             None => vec![],
         };
         gone.iter().for_each(|a| self.driver.release(a));
@@ -795,15 +873,15 @@ impl Desk {
 
     fn see(&self, job: &Job, app: &AppId) -> Result<Step, Reply> {
         let seen = self.driver.see(app);
-        self.live(job)?;
+        self.after(job, app)?;
         let seen = seen.map_err(|f| failed(app, f))?;
         let jpeg = Arc::new(seen.jpeg);
         {
             let mut st = self.lock();
             let s = st.mine(job)?;
-            s.seen.retain(|(a, _)| !same(a, app));
-            s.seen.push((app.clone(), seen.controls.iter().map(|c| c.id.clone()).collect()));
-            (s.picture, s.arrow) = (Some(jpeg.clone()), None);
+            s.seen.retain(|l| !same(&l.app, app));
+            s.seen.push(Look { app: app.clone(), ids: seen.controls.iter().map(|c| c.id.clone()).collect(), jpeg: jpeg.clone() });
+            s.arrow = None;
         }
         self.world.changed();
         let mut text = format!("The window of {}. A point of the picture is what click takes.", quoted(&app.name));
@@ -846,20 +924,21 @@ impl Desk {
             return Err(no(needs_mouse(&app, "it comes to the front")));
         }
         let target = self.driver.target(&app, act);
-        self.live(job)?;
+        self.after(job, &app)?;
         let target = target.map_err(|f| failed(&app, f))?;
         if job.waits.as_ref().is_some_and(|(_, then)| !then.holds(&target)) {
             return Err(no(LOOK_AGAIN));
         }
         if front_mode {
-            self.mouse_is_ours(job)?;
+            let left = self.lock().mine(job)?.pointer;
+            self.mouse_is_ours(job, left)?;
         }
         let arrow = match (act, &target.control) {
             (Act::Click(x, y), _) => Some([*x, *y]),
             (_, Some(c)) => Some([c.frame[0] + c.frame[2] / 2.0, c.frame[1] + c.frame[3] / 2.0]),
             _ => None,
         };
-        self.lock().mine(job)?.arrow = arrow;
+        self.lock().mine(job)?.arrow = arrow.map(|at| (app.clone(), at));
         let risk = risk(act, &target, effect, &app.id);
         let approved = job.approved.as_ref().is_some_and(|(a, t)| same(a, &app) && t.holds(&target));
         // read again: the target took time, and the user may have come, stopped or switched off since
@@ -874,10 +953,12 @@ impl Desk {
             }
             Verdict::AskAct(why) => {
                 (job.asks, job.waits, job.approved) = (job.asks + 1, None, None);
-                let text = format!("Let the agent {}?{}", describe(act, &target, effect, &app), besides(act, &target));
+                let text = |kept| format!("Let the agent {}?{}", describe(act, &target, effect, &app, kept), besides(act, &target));
+                let (text, kept) = (text(false), text(true));
                 let answers = if matches!(risk, Risk::Unsure(_)) { UNSURE } else { ONCE };
-                self.ask(job, app, Some(target), text, format!("It asks because {why}."), answers)
+                self.ask(job, app, Some(target), text, kept, format!("It asks because {why}."), answers)
             }
+            Verdict::Go if front_mode && self.driver.idle() < SETTLED && self.lock().mine(job)?.first => self.wait(job, &app, target),
             Verdict::Go => self.perform(job, app, act, &target, effect, front_mode).map(Step::Answer),
         }
     }
@@ -894,12 +975,11 @@ impl Desk {
         Ok(Step::Wait)
     }
 
-    /// Front mode: a mouse that is not where we left it is the user's.
-    fn mouse_is_ours(&self, job: &Job) -> Result<(), Reply> {
+    /// Front mode: a mouse that is not where it was left is the user's, and ends the turn.
+    fn mouse_is_ours(&self, job: &Job, left: Option<(f64, f64)>) -> Result<Option<(f64, f64)>, Reply> {
         let here = self.driver.pointer();
-        let Some(left) = self.lock().mine(job)?.pointer else { return Ok(()) };
-        if here.is_some_and(|h| (h.0 - left.0).hypot(h.1 - left.1) <= MOUSE_MOVED) {
-            return Ok(());
+        if left.zip(here).is_some_and(|(l, h)| (h.0 - l.0).hypot(h.1 - l.1) <= MOUSE_MOVED) {
+            return Ok(here);
         }
         self.lock().halted.insert(job.chat.clone(), (job.turn, MOVED));
         self.end(Some(&job.chat)).iter().for_each(|a| self.driver.release(a));
@@ -909,11 +989,12 @@ impl Desk {
     }
 
     fn perform(&self, job: &Job, app: AppId, act: &Act, target: &Target, effect: Effect, front_mode: bool) -> Result<Reply, Reply> {
-        let (old, began) = (self.driver.front(), self.world.now());
+        let (old, pointer, began) = (self.driver.front(), self.driver.pointer(), self.world.now());
+        self.in_time(job)?;
         let result = self.driver.act(&app, act, target, front_mode);
         let app = if app.pid == 0 { self.opened(job, app) } else { app };
         let pushed = if front_mode { None } else { self.put_back(job, &app, old, began) };
-        let what = describe(act, target, effect, &app);
+        let what = describe(act, target, effect, &app, true);
         let mut reply = match result {
             Ok(Outcome::Done) => yes("Done."),
             Ok(Outcome::NoVisibleChange) => yes("Nothing visible changed. Look with see before you try again."),
@@ -924,8 +1005,10 @@ impl Desk {
         self.world.note(&job.chat, &format!("The agent: {what}: {end}"));
         self.live(job)?;
         if front_mode {
-            let at = self.driver.pointer();
-            self.lock().mine(job)?.pointer = at;
+            let at = self.mouse_is_ours(job, pointer).map_err(|r| Reply { text: format!("{} {}", reply.text, r.text), ..r })?;
+            let mut st = self.lock();
+            let s = st.mine(job)?;
+            (s.pointer, s.first) = (at, false);
         }
         reply.text += &pushed.unwrap_or_default();
         Ok(reply)
@@ -959,8 +1042,13 @@ impl Desk {
                 return None;
             }
         }
-        if self.driver.switched() <= self.world.now().saturating_sub(began) {
-            return None;   // the user may have done it
+        let click = self.driver.clicked(app);
+        let now = self.world.now();
+        if let Some((_, on_it)) = click.filter(|c| c.0 <= now.saturating_sub(began)) {
+            let again = || self.lock().mine(job).is_ok_and(|s| s.forward.iter().any(|f| same(&f.0, app) && now.saturating_sub(f.2) < AGAIN));
+            if on_it || again() {
+                return None;   // the user brought it
+            }
         }
         let back = old.is_some_and(|o| self.driver.activate(&o).is_ok());
         let times = {
@@ -968,10 +1056,10 @@ impl Desk {
             st.front.retain(|f| !same(&f.0, app));
             let s = st.mine(job).ok()?;
             if !s.forward.iter().any(|f| same(&f.0, app)) {
-                s.forward.push((app.clone(), 0));
+                s.forward.push((app.clone(), 0, now));
             }
             let f = s.forward.iter_mut().find(|f| same(&f.0, app))?;
-            f.1 += 1;
+            (f.1, f.2) = (f.1 + 1, now);
             f.1
         };
         let done = if back { "the app of the user was put back" } else { "the app of the user could not be put back" };

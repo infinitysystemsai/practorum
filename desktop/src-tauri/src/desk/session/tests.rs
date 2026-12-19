@@ -96,7 +96,7 @@ fn rig() -> Rig {
 impl Rig {
     fn job(&self, chat: &str, tool: &str, args: Value) -> Job {
         let turn = self.w.turns().iter().find(|t| t.0 == chat).map_or(99, |t| t.1);
-        Job::new(chat, turn, parse(tool, &args).unwrap())
+        Job::new(chat, turn, parse(tool, &args).unwrap(), self.w.now() + DEADLINE)
     }
     fn step(&self, chat: &str, tool: &str, args: Value) -> Step {
         self.desk.step(&mut self.job(chat, tool, args))
@@ -341,7 +341,7 @@ fn only_an_offered_answer_to_an_open_question_counts_and_only_once() {
 #[test]
 fn no_answer_in_time_the_end_of_the_turn_stop_and_a_changed_list_are_each_a_no() {
     let ends: [(&str, fn(&Rig)); 4] = [
-        ("in time", |r| r.later(ASK_MAX)),
+        ("in time", |r| r.later(DEADLINE)),
         ("turn is over", |r| *r.w.turns.lock().unwrap() = vec![("a".into(), 9)]),
         ("Stop", |r| r.desk.stop(Some("a"))),
         ("settings", |r| r.desk.reset(Some("a"))),
@@ -515,7 +515,7 @@ fn an_app_the_user_brought_forward_stays() {
     r.look("a", "Notes");
     r.d.on("act", |d| {
         d.set_front(Some(notes()));
-        d.set_switched(Duration::ZERO);
+        d.set_clicked(Duration::ZERO, true);
     });
     let t = r.done("a", "press", press("1-1"));
     assert!(t.ok && !t.text.contains("front"));
@@ -565,7 +565,7 @@ fn an_open_question_keeps_the_hold_and_a_yes_outlives_the_turn() {
     r.look("a", "Notes");
     let mut j = r.job("a", "press", press("1-2"));
     r.desk.step(&mut j);
-    r.later(2 * HOLD_MAX);
+    r.later(2 * HOLD_MAX);   // shorter than the deadline
     assert_eq!(r.desk.step(&mut j), Step::Ask);
     assert!(!r.done("b", "see", json!({"app": "Notes"})).ok);
     r.w.turns.lock().unwrap()[0].1 = 5;
@@ -587,21 +587,21 @@ fn the_mouse_is_asked_for_and_a_moved_mouse_ends_the_turn() {
     assert_eq!(r.desk.step(&mut j), Step::Ask);
     assert_eq!(r.offered("a"), ["allow_once", "deny"]);
     assert!(r.question("a")["why"].as_str().unwrap().contains("it has no other way"));
+    r.d.set_pointer(Some((50.0, 50.0)));
     r.say("a", "allow_once").unwrap();
     assert!(r.reply(&mut j).ok);
     assert_eq!(r.desk.status()[0]["mode"], "front");
-    r.d.set_pointer((50.0, 50.0));
     assert!(r.done("a", "press", press("1-1")).ok);
     assert!(r.d.acts()[0].2, "in front mode");
-    r.d.set_pointer((58.0, 56.0));   // 10 points
+    r.d.set_pointer(Some((58.0, 56.0)));   // 10 points
     assert!(r.done("a", "press", press("1-1")).ok);
     // a question is answered with the mouse
     let mut j = r.job("a", "press", press("1-2"));
     r.desk.step(&mut j);
-    r.d.set_pointer((300.0, 300.0));
+    r.d.set_pointer(Some((300.0, 300.0)));
     r.say("a", "allow_once").unwrap();
     assert!(r.reply(&mut j).ok);
-    r.d.set_pointer((300.0, 311.0));
+    r.d.set_pointer(Some((300.0, 311.0)));
     let t = r.done("a", "press", press("1-2"));
     assert!(!t.ok && t.stop && t.text.contains("moved the mouse"), "{}", t.text);
     assert!(r.done("a", "see", json!({"app": "Notes"})).stop, "the whole turn");
@@ -773,4 +773,270 @@ fn setup_says_what_is_missing() {
         assert!(t.contains(what), "{what}: {t}");
     }
     assert!(r.question("a").is_null());
+}
+
+// ---------- what the user sees is what the yes counts for ----------
+
+#[test]
+fn the_picture_is_of_the_app_in_the_question() {
+    let r = rig();
+    r.d.set_seen(&notes(), Seen { jpeg: b"NOTES".to_vec(), ..seen(controls()) });
+    r.d.set_seen(&app("Mail", 101), Seen { jpeg: b"MAIL".to_vec(), ..seen(vec![ctl("2-1", "AXButton", "Send")]) });
+    let shown = |r: &Rig| r.desk.picture("a").map(|(p, at)| (String::from_utf8_lossy(&p).to_string(), at));
+    r.look("a", "Mail");
+    r.look("a", "Notes");
+    assert_eq!(shown(&r), Some(("NOTES".into(), None)));
+    let mut j = r.job("a", "click", json!({"app": "Mail", "x": 5, "y": 6}));
+    assert_eq!(r.desk.step(&mut j), Step::Ask);
+    assert_eq!(shown(&r), Some(("MAIL".into(), Some([5.0, 6.0]))));
+    r.say("a", "deny").unwrap();
+    r.reply(&mut j);
+    assert_eq!(shown(&r), Some(("NOTES".into(), None)), "the arrow was for the other app");
+    // an app nobody looked at has none
+    r.change("a", |k| k.apps.push(("Photos".into(), "com.apple.Photos".into())));
+    r.look("a", "Notes");
+    assert_eq!(r.step("a", "see", json!({"app": "Photos"})), Step::Ask);
+    assert_eq!(shown(&r), None);
+}
+
+#[test]
+fn the_question_shows_all_that_the_yes_counts_for() {
+    let r = rig();
+    r.look("a", "Notes");
+    let ask = |t: Target, tool: &str, args: Value| {
+        r.d.set_target(t);
+        let mut j = r.job("a", tool, args);
+        assert_eq!(r.desk.step(&mut j), Step::Ask);
+        let q = r.question("a")["text"].as_str().unwrap().to_string();
+        r.say("a", "deny").unwrap();
+        r.reply(&mut j);
+        q
+    };
+    let send = || ctl("1-2", "AXButton", "Send");
+    // the key presses what has the focus
+    let q = ask(Target { control: Some(send()), under: vec![send()], ..Default::default() }, "key", json!({"app": "Notes", "combo": "space"}));
+    assert!(q.contains("press the key space in “Send” in “Notes”"), "{q}");
+    let q = ask(Target { under: vec![send()], ..Default::default() }, "key", json!({"app": "Notes", "combo": "space"}));
+    assert!(q.contains("not known") && q.contains("There: “Send”"), "{q}");
+    // the typed word is not the name of the button
+    let q = ask(Target { control: Some(body()), under: vec![send()], ..Default::default() }, "type", json!({"app": "Notes", "text": "Send\n"}));
+    assert!(q.contains("type “Send⏎” in “Body”") && q.contains("There: “Send”"), "{q}");
+    // all of a long text, and what a reader would not see
+    let long = format!("{}\r\nlast  line\u{202e}\t“x”", "é".repeat(1950));
+    let q = ask(Target { control: Some(body()), ..Default::default() }, "type", json!({"app": "Notes", "text": long}));
+    assert!(q.contains(&format!("“{}⏎last  line‹U+202E›‹U+0009›\"x\"”", "é".repeat(1950))), "{q}");
+    // a cut name says how much is missing, and how many more there are
+    let many = (0..8).map(|i| ctl(&format!("1-{i}"), "AXButton", &format!("{i}{}", "n".repeat(149)))).collect();
+    let q = ask(Target { control: Some(send()), under: many, ..Default::default() }, "click", json!({"app": "Notes", "x": 1, "y": 1}));
+    assert!(q.contains("n… (50 more characters)”") && q.contains("and 3 more"), "{q}");
+}
+
+#[test]
+fn a_text_for_an_unknown_place_is_never_written_down() {
+    let r = rig();
+    r.look("a", "Notes");
+    for (t, args) in [
+        (Target::default(), json!({"app": "Notes", "text": "hunter2"})),
+        (Target { control: Some(body()), ..Default::default() }, json!({"app": "Notes", "text": "hunter2", "effect": "secret"})),
+    ] {
+        r.d.set_target(t);
+        let mut j = r.job("a", "type", args);
+        assert_eq!(r.desk.step(&mut j), Step::Ask);
+        r.say("a", "allow_once").unwrap();
+        assert!(r.reply(&mut j).ok);
+    }
+    // nor one letter by letter
+    r.d.set_target(Target::default());
+    let mut j = r.job("a", "key", json!({"app": "Notes", "combo": "shift+q"}));
+    assert_eq!(r.desk.step(&mut j), Step::Ask);
+    r.say("a", "allow_once").unwrap();
+    assert!(r.reply(&mut j).ok);
+    assert!(!format!("{:?}", r.w.notes.lock().unwrap()).contains("shift+q"));
+    let mut j = r.job("a", "type", json!({"app": "Notes", "text": "hunter2"}));
+    r.desk.step(&mut j);
+    assert!(r.question("a")["text"].as_str().unwrap().contains("hunter2"), "but the user sees what they say yes to");
+    r.say("a", "deny").unwrap();
+    r.reply(&mut j);
+    let all = format!("{:?}", r.w.notes.lock().unwrap());
+    assert!(all.contains("type") && !all.contains("hunter2"), "{all}");
+}
+
+// ---------- time ----------
+
+#[test]
+fn nothing_is_done_after_the_deadline_of_a_request() {
+    let late = "took too long";
+    // it waited behind another one
+    let r = rig();
+    r.look("a", "Notes");
+    let mut j = r.job("a", "press", press("1-1"));
+    r.later(DEADLINE);
+    let t = r.reply(&mut j);
+    assert!(!t.ok && t.text.contains(late), "{}", t.text);
+    // a second question does not start the time again
+    r.look("a", "Notes");
+    let send = |dialog: &str| Target { control: Some(ctl("1-2", "AXButton", "Send")), dialog: dialog.into(), ..Default::default() };
+    r.d.set_target(send(""));
+    let mut j = r.job("a", "click", json!({"app": "Notes", "x": 5, "y": 5}));
+    assert_eq!(r.desk.step(&mut j), Step::Ask);
+    r.later(DEADLINE - 10 * S);
+    r.say("a", "allow_once").unwrap();
+    r.d.set_target(send("Sure?"));
+    assert_eq!(r.desk.step(&mut j), Step::Ask);
+    r.later(10 * S);
+    assert!(r.question("a").is_null() && r.say("a", "allow_once").is_err());
+    assert!(r.reply(&mut j).text.contains("in time"));
+    // the app took long to answer
+    r.look("a", "Notes");
+    let w = r.w.clone();
+    r.d.on("target", move |_| *w.now.lock().unwrap() += DEADLINE);
+    assert!(r.done("a", "press", press("1-1")).text.contains(late));
+    assert!(r.d.acts().is_empty());
+}
+
+#[test]
+fn the_end_of_a_turn_stops_an_act_that_runs() {
+    let r = rig();
+    r.look("a", "Notes");
+    let (desk, w) = (r.desk.clone(), r.w.clone());
+    let (tell, told) = channel();
+    r.d.on("act", move |d| {
+        w.turns.lock().unwrap().remove(0);
+        desk.turn_ended(1);
+        tell.send((0..200).any(|_| {
+            std::thread::sleep(Duration::from_millis(5));
+            d.released().contains(&notes())
+        })).unwrap();
+    });
+    let t = r.done("a", "press", press("1-1"));
+    assert!(told.recv().unwrap(), "the driver is told while the act runs");
+    assert!(!t.ok && t.text.contains("turn is over"), "{}", t.text);
+    assert!(r.desk.status().is_empty() && r.w.over.lock().unwrap().as_slice() == ["a"]);
+    // the number of another turn changes nothing
+    r.look("b", "Notes");
+    r.desk.turn_ended(1);
+    assert_eq!(r.desk.status().len(), 1);
+    // the yes for the background stays
+    r.done("b", "release", json!({}));
+    r.w.turns.lock().unwrap().push(("a".into(), 5));
+    assert!(r.done("a", "see", json!({"app": "Notes"})).ok);
+}
+
+#[test]
+fn an_app_is_released_again_when_the_end_came_before_the_driver_began() {
+    for call in ["see", "target"] {
+        let r = rig();
+        r.look("a", "Notes");
+        let desk = r.desk.clone();
+        r.d.on(call, move |d| {
+            desk.stop(Some("a"));
+            while d.released().is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let t = if call == "see" { r.done("a", "see", json!({"app": "Notes"})) } else { r.done("a", "press", press("1-1")) };
+        assert!(t.stop);
+        assert_eq!(r.d.released(), [notes(), notes()], "{call}");
+    }
+}
+
+// ---------- the user's mouse and keys ----------
+
+/// Chat a may use the mouse in Notes; the pointer is at (0, 0).
+fn mouse(r: &Rig) {
+    r.look("a", "Notes");
+    let mut j = r.job("a", "ask_for_mouse", json!({"reason": "x"}));
+    assert_eq!(r.desk.step(&mut j), Step::Ask, "asked each time");
+    r.say("a", "allow_once").unwrap();
+    assert!(r.reply(&mut j).ok);
+}
+
+#[test]
+fn a_mouse_moved_during_an_act_ends_the_turn() {
+    let r = rig();
+    mouse(&r);
+    r.d.on("act", |d| d.set_pointer(Some((8.0, 7.0))));
+    let t = r.done("a", "press", press("1-1"));
+    assert!(!t.ok && t.stop && t.text.contains("Done.") && t.text.contains("moved the mouse"), "{}", t.text);
+    assert!(r.done("a", "see", json!({"app": "Notes"})).stop);
+    assert!(r.released(&notes()));
+}
+
+#[test]
+fn the_first_act_with_the_mouse_waits_until_the_user_is_idle() {
+    let r = rig();
+    r.d.set_idle(Some(Duration::ZERO));
+    mouse(&r);
+    let mut j = r.job("a", "press", press("1-1"));
+    assert_eq!(r.desk.step(&mut j), Step::Wait);
+    assert!(r.d.acts().is_empty());
+    r.d.set_idle(Some(3 * S));
+    assert!(r.reply(&mut j).ok);
+    r.d.set_idle(Some(Duration::ZERO));
+    assert!(r.done("a", "press", press("1-1")).ok, "only the first: later input may be our own");
+    // moved between the yes and the first act
+    let r = rig();
+    mouse(&r);
+    r.d.set_pointer(Some((20.0, 0.0)));
+    assert!(r.done("a", "press", press("1-1")).stop);
+    // where it is cannot be read
+    let r = rig();
+    r.d.set_pointer(None);
+    mouse(&r);
+    assert!(r.done("a", "press", press("1-1")).stop);
+    assert!(r.d.acts().is_empty());
+}
+
+#[test]
+fn the_mouse_is_given_back_with_the_turn_the_release_and_the_hold() {
+    let ends: [(&str, fn(&Rig)); 4] = [
+        ("turn", |r| r.w.turns.lock().unwrap()[0].1 = 5),
+        ("turn, told at once", |r| {
+            r.w.turns.lock().unwrap()[0].1 = 5;
+            r.desk.turn_ended(1);
+        }),
+        ("release", |r| assert!(r.done("a", "release", json!({})).ok)),
+        ("two minutes", |r| r.later(HOLD_MAX)),
+    ];
+    for (what, end) in ends {
+        let r = rig();
+        mouse(&r);
+        end(&r);
+        assert!(r.done("a", "see", json!({"app": "Notes"})).ok, "{what}: the yes for the background stays");
+        assert_eq!(r.desk.status()[0]["mode"], "background", "{what}");
+        assert!(r.done("a", "press", press("1-1")).ok && !r.d.acts()[0].2, "{what}");
+        mouse(&r);
+    }
+}
+
+#[test]
+fn only_a_click_on_the_app_says_the_user_brought_it_forward() {
+    let r = rig();
+    r.look("a", "Notes");
+    let comes = |click: Option<(Duration, bool)>| {
+        r.d.set_front(Some(editor()));
+        r.d.on("act", move |d| {
+            d.set_front(Some(notes()));
+            if let Some((ago, on_it)) = click {
+                d.set_clicked(ago, on_it);
+            }
+        });
+        let t = r.done("a", "press", press("1-1")).text;
+        assert_eq!(t.contains("came to the front"), r.d.front() == Some(editor()), "{t}");
+        r.d.front() == Some(notes())
+    };
+    assert!(!comes(Some((Duration::ZERO, false))), "a click somewhere else: put back");
+    // and again at once: now it is the user
+    r.later(4 * S);
+    assert!(comes(Some((Duration::ZERO, false))));
+    r.later(2 * S);
+    assert!(!comes(Some((Duration::ZERO, false))), "not for long");
+    let r2 = rig();
+    r2.look("a", "Notes");
+    r2.d.set_clicked(Duration::ZERO, true);
+    r2.later(S);
+    r2.d.set_clicked(S, true);
+    r2.d.on("act", |d| d.set_front(Some(notes())));
+    r2.done("a", "press", press("1-1"));
+    assert_eq!(r2.d.front(), Some(editor()), "a click before the act");
 }

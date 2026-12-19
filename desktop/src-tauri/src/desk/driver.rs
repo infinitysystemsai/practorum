@@ -88,8 +88,10 @@ pub trait Driver: Send + Sync {
     fn activate(&self, app: &AppId) -> Result<(), Fail>;
     /// None: the app is not in front; else the time since the user's last input. In front, input time unknown: Some(ZERO).
     fn idle_in(&self, app: &AppId) -> Option<Duration>;
-    /// The time since the user last did what can bring another app forward, a click or a shortcut. Not known: ZERO.
-    fn switched(&self) -> Duration;
+    /// The time since the user's last input anywhere. Not known: ZERO.
+    fn idle(&self) -> Duration;
+    /// The time since the user's last click, and whether the pointer is on a window of this app. None: not known.
+    fn clicked(&self, app: &AppId) -> Option<(Duration, bool)>;
     /// Where the user's pointer is on the screen. None: not known.
     fn pointer(&self) -> Option<(f64, f64)>;
     fn locked(&self) -> bool;
@@ -115,8 +117,8 @@ pub mod fake {
         activated: Vec<AppId>,
         target: Target,
         released: Vec<AppId>,
-        switched: Option<Duration>,
-        pointer: (f64, f64),
+        clicked: Option<(Duration, bool)>,
+        pointer: Option<Option<(f64, f64)>>,
         hooks: Vec<Hook>,
     }
 
@@ -140,12 +142,13 @@ pub mod fake {
             drop(st);
             f(self);
         }
-        /// The user clicked, or used a shortcut, this long ago. Not set: long ago.
-        pub fn set_switched(&self, ago: Duration) {
-            self.st().switched = Some(ago);
+        /// The user clicked this long ago, on the app or somewhere else.
+        pub fn set_clicked(&self, ago: Duration, on_it: bool) {
+            self.st().clicked = Some((ago, on_it));
         }
-        pub fn set_pointer(&self, at: (f64, f64)) {
-            self.st().pointer = at;
+        /// Not set: at (0, 0). None: not known.
+        pub fn set_pointer(&self, at: Option<(f64, f64)>) {
+            self.st().pointer = Some(at);
         }
         /// The app ended and runs again as `now`, or does not run any more.
         pub fn set_app(&self, now: AppId) {
@@ -239,11 +242,14 @@ pub mod fake {
             let st = self.st();
             (st.front.as_ref() == Some(app)).then(|| st.idle.unwrap_or_default())
         }
-        fn switched(&self) -> Duration {
-            self.st().switched.unwrap_or(Duration::MAX)
+        fn idle(&self) -> Duration {
+            self.st().idle.unwrap_or(Duration::MAX)
+        }
+        fn clicked(&self, _: &AppId) -> Option<(Duration, bool)> {
+            self.st().clicked
         }
         fn pointer(&self) -> Option<(f64, f64)> {
-            Some(self.st().pointer)
+            self.st().pointer.unwrap_or(Some((0.0, 0.0)))
         }
         fn locked(&self) -> bool {
             self.st().locked

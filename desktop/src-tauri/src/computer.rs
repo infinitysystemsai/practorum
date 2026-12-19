@@ -3,6 +3,7 @@
 // app's own copy of what the user confirmed here, which is what counts for background mode (desk).
 
 use std::fs;
+use std::io::ErrorKind::{NotADirectory, NotFound};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::channel;
@@ -143,8 +144,12 @@ pub(crate) fn stop_in(root: &Path, id: Option<&str>) -> Result<usize, String> {
     let (send, done) = channel();
     let mut started = 0;
     for dir in dirs {
-        let Some(meta) = desk::read_meta(&dir) else { continue };
-        let on = meta["computer"]["on"].as_bool().unwrap_or(false);
+        let meta = desk::read_meta(&dir);
+        let on = match &meta {
+            Some(m) => m["computer"]["on"] == true,
+            // a file that is there and cannot be read counts as on
+            None => !fs::symlink_metadata(dir.join("meta.json")).is_err_and(|e| matches!(e.kind(), NotFound | NotADirectory)),
+        };
         if !on && !dir.join("computer.pid").exists() {
             let _ = fs::remove_file(dir.join("computer-ok"));
             continue;
@@ -161,6 +166,9 @@ pub(crate) fn stop_in(root: &Path, id: Option<&str>) -> Result<usize, String> {
                     }
                 })
             };
+            let off = off.map_err(|e| if meta.is_some() { e } else {
+                format!("Stopped, but the file of the chat {} could not be read, so its switch may still be on", dir.file_name().unwrap_or_default().display())
+            });
             let _ = send.send(off.map(|()| on || killed));
         });
     }
@@ -274,6 +282,52 @@ mod tests {
         assert!(stop_in(&root, None).unwrap_err().contains("could not be turned off"));
         assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
         held.unlock().unwrap();
+    }
+
+    #[test]
+    fn the_stop_reaches_a_chat_whose_file_cannot_be_read() {
+        // a program whose command line looks like the server's
+        let (root, _) = chat("odd", json!({}));
+        let script = root.join("mac_mcp.py");
+        fs::write(&script, "while :; do sleep 0.05; done").unwrap();
+        let dir = root.join("ab12");
+        let file = dir.join("meta.json");
+        let on = json!({"id": "ab12", "computer": {"on": true, "apps": []}});
+        let secret = root.join("secret.json");
+        fs::write(&secret, on.to_string()).unwrap();
+        let large = json!({"id": "ab12", "pad": "x".repeat(5 << 20), "computer": {"on": true, "apps": []}});
+        for what in ["link", "broken", "large", "none"] {
+            let _ = fs::remove_file(&file);
+            match what {
+                "link" => std::os::unix::fs::symlink(&secret, &file).unwrap(),
+                "broken" => fs::write(&file, "{").unwrap(),
+                "large" => fs::write(&file, large.to_string()).unwrap(),
+                _ => {}
+            }
+            let mut server = Command::new("sh").arg(&script).spawn().unwrap();
+            fs::write(dir.join("computer.pid"), server.id().to_string()).unwrap();
+            fs::write(dir.join("computer-ok"), "").unwrap();
+            let t = Instant::now();
+            let reaped = std::thread::spawn(move || server.wait().unwrap());   // else it stays a zombie that ps shows
+            let r = stop_in(&root, Some("ab12"));
+            let ended = (0..200).any(|_| {
+                std::thread::sleep(Duration::from_millis(10));
+                reaped.is_finished()
+            });
+            if !ended {
+                stop_server(&dir);
+            }
+            assert!(ended && t.elapsed() < Duration::from_secs(3) && !dir.join("computer-ok").exists(), "{what}");
+            match what {
+                "link" | "broken" => assert!(r.unwrap_err().contains("could not be read"), "{what}"),
+                _ => assert_eq!(r, Ok(1), "{what}"),
+            }
+        }
+        assert!(fs::read_to_string(&secret).unwrap().contains("true"), "nothing is written through the link");
+        fs::write(&file, large.to_string()).unwrap();
+        stop_in(&root, None).unwrap();
+        let m = read_json(&file).unwrap();
+        assert!(m["computer"]["on"] == false && m["pad"] == large["pad"], "switched off, and nothing lost");
     }
 
     #[test]

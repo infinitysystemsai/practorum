@@ -91,7 +91,9 @@ fn a_bad_old_or_homeless_request_is_refused() {
         assert!(p.refused(n).contains(why), "{n}: {}", p.refused(n));
     }
     assert!(p.answer(6).is_none(), "too large to look at");
-    assert!(fs::read_dir(p.dir.join("desk/requests")).unwrap().next().is_none());
+    let mut left: Vec<_> = fs::read_dir(p.dir.join("desk/requests")).unwrap().flatten().map(|e| e.file_name()).collect();
+    left.sort();
+    assert_eq!(left, ["b-000000000001.json", "d-00000000000G.json", "d-1.json"], "what is no request is not touched");
     // filed in an earlier turn
     at(8, json!(seconds() - 2.0));
     p.app.turn_starts("ab12", false, &json!({"cwd": ""}));
@@ -242,9 +244,67 @@ fn what_is_left_of_a_turn_is_removed() {
     fs::create_dir_all(p.dir.join("desk/responses")).unwrap();
     p.app.respond("ab12", &rid(1), &no("x"));
     fs::write(p.dir.join("desk/responses/other.txt"), "").unwrap();
+    // the next turn has an answer already
+    std::thread::sleep(Duration::from_millis(20));
+    p.app.turn_starts("ab12", false, &json!({"cwd": ""}));
+    std::thread::sleep(Duration::from_millis(20));
+    p.app.respond("ab12", &rid(2), &no("x"));
+    p.app.over("ab12");
+    assert!(p.answer(1).is_none() && p.answer(2).is_some());
+    p.app.turn_ends(p.app.turns()[0].1);
     p.app.over("ab12");
     let left: Vec<_> = fs::read_dir(p.dir.join("desk/responses")).unwrap().flatten().map(|e| e.file_name()).collect();
     assert_eq!(left, ["other.txt"]);
+}
+
+#[test]
+fn what_a_request_of_an_ended_turn_did_is_told_to_nobody() {
+    let p = place();
+    let desk = Arc::new(Desk::new(Arc::new(FakeDriver::default()), p.app.clone()));
+    p.ask(1, "setup", json!({}));
+    let mut open = p.app.take();
+    p.app.turn_ends(p.app.turns()[0].1);
+    work(&desk, &p.app, &mut open);
+    assert!(open.is_empty() && p.answer(1).is_none() && lock(&p.app.open).is_empty());
+    assert!(fs::read_dir(p.dir.join("desk/requests")).unwrap().next().is_none());
+}
+
+#[test]
+fn the_time_of_a_request_runs_from_when_it_was_filed() {
+    let p = place();
+    p.app.turns.lock().unwrap().get_mut("ab12").unwrap().since -= 100.0;
+    for (n, ago, left) in [(1, 50.0, 550), (2, -50.0, 600)] {
+        p.file(&format!("{}.json", rid(n)), json!({"tool": "setup", "args": {}, "at": seconds() - ago}));
+        let until = p.app.take()[0].job.until;
+        let left = Duration::from_secs(left);
+        assert!(until <= p.app.now() + left && until + Duration::from_secs(5) > p.app.now() + left, "{ago}: {until:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_swapped_for_a_link_changes_nothing_elsewhere() {
+    let p = place();
+    let victim = p.app.state.join("victim");
+    fs::create_dir_all(&victim).unwrap();
+    for n in ["a", "c"] {
+        fs::write(victim.join(n), "mine").unwrap();
+    }
+    let requests = p.dir.join("desk/requests");
+    fs::write(requests.join("a"), "theirs").unwrap();
+    let f = p.app.folder("ab12").unwrap().sub("requests").unwrap();
+    fs::rename(&requests, p.dir.join("desk/old")).unwrap();
+    std::os::unix::fs::symlink(&victim, &requests).unwrap();
+    assert_eq!(f.read("a", 100).unwrap(), b"theirs");
+    f.rename("a", "b");
+    f.remove("c");
+    f.write("new", b"x");
+    assert_eq!(fs::read_dir(&victim).unwrap().count(), 2);
+    assert_eq!(fs::read_to_string(victim.join("a")).unwrap() + &fs::read_to_string(victim.join("c")).unwrap(), "minemine");
+    let mut there: Vec<_> = fs::read_dir(p.dir.join("desk/old")).unwrap().flatten().map(|e| e.file_name()).collect();
+    there.sort();
+    assert_eq!(there, ["b", "new"]);
+    assert!(p.app.folder("ab12").unwrap().sub("requests").is_none(), "and a link is not opened");
 }
 
 #[test]

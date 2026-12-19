@@ -236,6 +236,16 @@ pub struct MacDriver {
     max_nodes: usize,
 }
 
+/// The process whose window is on top at this point of the screen.
+fn pid_at(x: f64, y: f64) -> Option<i32> {
+    let me = std::process::id() as i32;
+    ax::windows().into_iter().find(|w| {
+        let f = w.frame;
+        // our own arrow lets clicks through
+        !(w.pid == me && w.layer > 0) && w.alpha > 0.0 && x >= f[0] && y >= f[1] && x < f[0] + f[2] && y < f[1] + f[3]
+    }).map(|w| w.pid)
+}
+
 impl Open<'_> {
     /// Asked as late as possible before each thing that is done.
     fn alive(&self) -> Result<(), Fail> {
@@ -253,13 +263,7 @@ impl Open<'_> {
     /// Before the real pointer does something at a point: this app is what the user would hit there.
     fn may_point(&self, x: f64, y: f64) -> Result<(), Fail> {
         self.in_front()?;
-        let me = std::process::id() as i32;
-        let top = ax::windows().into_iter().find(|w| {
-            let f = w.frame;
-            // our own arrow lets clicks through
-            !(w.pid == me && w.layer > 0) && w.alpha > 0.0 && x >= f[0] && y >= f[1] && x < f[0] + f[2] && y < f[1] + f[3]
-        });
-        if top.is_some_and(|w| w.pid == self.app.pid) { Ok(()) } else { Err(Fail::Other("something else is over that point".into())) }
+        if pid_at(x, y) == Some(self.app.pid) { Ok(()) } else { Err(Fail::Other("something else is over that point".into())) }
     }
 }
 
@@ -998,8 +1002,15 @@ impl Driver for MacDriver {
         }
     }
 
-    fn switched(&self) -> Duration {
-        ax::switched().unwrap_or_default()
+    fn idle(&self) -> Duration {
+        ax::idle().unwrap_or_default()
+    }
+
+    fn clicked(&self, app: &AppId) -> Option<(Duration, bool)> {
+        autoreleasepool(|_| {
+            let (x, y) = ax::pointer()?;
+            Some((ax::clicked()?, pid_at(x, y) == Some(app.pid)))
+        })
     }
 
     fn pointer(&self) -> Option<(f64, f64)> {

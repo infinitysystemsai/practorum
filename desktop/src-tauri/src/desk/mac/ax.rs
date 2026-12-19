@@ -420,11 +420,10 @@ pub fn idle() -> Option<Duration> {
     since(ANY)
 }
 
-/// Time since the user last pressed the left button, or a key such as cmd.
-pub fn switched() -> Option<Duration> {
+/// Time since the last click with the left button.
+pub fn clicked() -> Option<Duration> {
     const LEFT_DOWN: u32 = 1;
-    const FLAGS_CHANGED: u32 = 12;
-    Some(since(LEFT_DOWN)?.min(since(FLAGS_CHANGED)?))
+    since(LEFT_DOWN)
 }
 
 /// When a process started, in microseconds since 1970, from the system.
@@ -509,8 +508,8 @@ pub fn pointer() -> Option<(f64, f64)> {
 #[cfg(test)]
 pub static POINTER_USED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Do `act` with the real pointer at a point, then put the pointer back. `may` is asked before the pointer moves and
-/// again when it is there; false: it said no and nothing was done.
+/// Do `act` with the real pointer at a point, then put the pointer back, if the user did not take it. `may` is asked before
+/// the pointer moves and again when it is there; false: it said no and nothing was done.
 fn with_pointer(x: f64, y: f64, may: impl Fn() -> bool, act: impl FnOnce(&AnyObject, Pair)) -> bool {
     if !may() {
         return false;
@@ -530,7 +529,10 @@ fn with_pointer(x: f64, y: f64, may: impl Fn() -> bool, act: impl FnOnce(&AnyObj
         // the app must have taken the events before the pointer leaves
         std::thread::sleep(Duration::from_millis(80));
     }
-    unsafe { CGWarpMouseCursorPosition(Pair { x: old.0, y: old.1 }) };
+    // moved from there by the user: it stays where they have it, and the caller sees that
+    if pointer().is_none_or(|p| (p.0 - x).hypot(p.1 - y) <= crate::desk::session::MOUSE_MOVED) {
+        unsafe { CGWarpMouseCursorPosition(Pair { x: old.0, y: old.1 }) };
+    }
     still
 }
 

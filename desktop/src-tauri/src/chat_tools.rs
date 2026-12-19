@@ -28,7 +28,8 @@ pub(crate) fn update_meta(dir: &Path, change: impl FnOnce(&mut serde_json::Map<S
     lock.lock().map_err(|e| e.to_string())?;
     #[cfg(windows)]
     let _lock = LockFile::take(dir, LOCK_WAIT)?;
-    let mut meta = read_json(&p).filter(Value::is_object).ok_or("no such chat")?;
+    // not through a link: it would copy a file the agent may not read into the chat
+    let mut meta = super::desk::read_plain(&p, super::JSON_MAX).filter(Value::is_object).ok_or("no such chat")?;
     change(meta.as_object_mut().unwrap());
     let tmp = dir.join(format!("meta.json.{}.tmp", std::process::id()));
     fs::write(&tmp, serde_json::to_string_pretty(&meta).unwrap())

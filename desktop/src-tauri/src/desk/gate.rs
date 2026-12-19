@@ -92,6 +92,9 @@ impl Session {
     pub fn use_front_mode(&mut self, app: &AppId) {
         self.front.add(app);
     }
+    pub fn end_front_mode(&mut self, app: &AppId) {
+        self.front.remove(app);
+    }
     pub fn in_front_mode(&self, app: &AppId) -> bool {
         self.front.has(app)
     }
