@@ -36,8 +36,16 @@ pub fn state() -> &'static str {
     }
 }
 
-trait Stream: Read + Write + Send {}
-impl<T: Read + Write + Send> Stream for T {}
+trait Stream: Read + Write + Send {
+    /// The socket it reads from: on Windows a read timeout set on a clone of it does not count.
+    fn tcp(&self) -> &TcpStream;
+}
+impl Stream for TcpStream {
+    fn tcp(&self) -> &TcpStream { self }
+}
+impl Stream for rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+    fn tcp(&self) -> &TcpStream { &self.sock }
+}
 
 /// The session to connect with, when the account may use the relay.
 fn wanted() -> Option<String> {
@@ -97,8 +105,7 @@ fn connect(base: &str, session: &str) -> Result<WebSocket<Box<dyn Stream>>, Stri
     let addr = (host.as_str(), url.port_or_known_default().unwrap_or(443)).to_socket_addrs().map_err(|e| e.to_string())?
         .next().ok_or("the server has no address")?;
     let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(10)).map_err(|e| e.to_string())?;
-    let sock = tcp.try_clone().map_err(|e| e.to_string())?;
-    let _ = sock.set_read_timeout(Some(Duration::from_secs(20)));   // the handshake
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(20)));   // the handshake
     let stream: Box<dyn Stream> = if url.scheme() == "wss" {
         let name = rustls::pki_types::ServerName::try_from(host).map_err(|e| e.to_string())?;
         Box::new(rustls::StreamOwned::new(rustls::ClientConnection::new(tls()?, name).map_err(|e| e.to_string())?, tcp))
@@ -108,7 +115,7 @@ fn connect(base: &str, session: &str) -> Result<WebSocket<Box<dyn Stream>>, Stri
     let mut req = url.as_str().into_client_request().map_err(|e| e.to_string())?;
     req.headers_mut().insert("Authorization", format!("Bearer {session}").parse().map_err(|_| "bad session")?);
     let (ws, _) = tungstenite::client(req, stream).map_err(|e| format!("could not connect: {e}"))?;
-    let _ = sock.set_read_timeout(Some(Duration::from_secs(1)));   // from now on a read waits a second at most
+    let _ = ws.get_ref().tcp().set_read_timeout(Some(Duration::from_secs(1)));   // from now on a read waits a second at most
     Ok(ws)
 }
 

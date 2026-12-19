@@ -254,8 +254,9 @@ pub fn preview_file(root: String, path: String) -> Result<String, String> {
 }
 
 fn serve_file(mut client: TcpStream, root: &str, me: u16, pre: &str) -> io::Result<()> {
-    let _ = client.set_read_timeout(Some(Duration::from_secs(10)));
-    let (line, headers) = read_head(&mut BufReader::new(client.try_clone()?))?;
+    let mut cr = BufReader::new(client.try_clone()?);
+    let _ = cr.get_ref().set_read_timeout(Some(Duration::from_secs(10)));   // on what reads: Windows keeps it per clone
+    let (line, headers) = read_head(&mut cr)?;
     let own = [format!("127.0.0.1:{me}"), format!("localhost:{me}")];
     if !header(&headers, "host").is_some_and(|h| own.iter().any(|o| o == h)) {
         return respond(&mut client, "403 Forbidden", "text/plain", b"not for this host");
@@ -445,10 +446,10 @@ fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
 }
 
 fn serve(mut client: TcpStream, host: &str, port: u16, me: u16, tls: &AtomicBool) -> io::Result<()> {
-    let _ = client.set_read_timeout(Some(Duration::from_secs(10)));  // a client that never sends its head does not keep a thread
     let mut cr = BufReader::new(client.try_clone()?);
+    let _ = cr.get_ref().set_read_timeout(Some(Duration::from_secs(10)));  // a client that never sends its head does not keep a thread
     let (line, headers) = read_head(&mut cr)?;
-    let _ = client.set_read_timeout(None);  // the body and a web socket may idle as long as they like
+    let _ = cr.get_ref().set_read_timeout(None);  // the body and a web socket may idle as long as they like
     let (line, passed) = take_pass(&line);
     // the page's own requests (WebKit says same-origin, or none for a typed address) and the panel's load; a request
     // that says nothing (curl, another process) gets no cookie
