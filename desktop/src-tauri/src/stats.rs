@@ -8,6 +8,9 @@
 // Usage records carry no model, so they are given one by where they sit in a run: records without a
 // feature are planning (builder engine, plan model), a feature's records after its handoff are the
 // reviewer's until its next attempt starts, the rest are the builder's. A chat's are its own engine's.
+//
+// The results (what a merged change costs, what passed first time, what needed a redo, what finished without the user)
+// count the runs that ended, each once and whole, in the period its last record is in.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -15,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{all_runs, chats_root, event, log_size, projects, read_json, read_messages, state_dir, ts, with_log};
@@ -34,6 +38,19 @@ struct Item {
     usage: BTreeMap<(String, String), Use>,   // (engine, model) -> use
     cost_days: BTreeMap<i64, f64>,            // day -> priced cost of the usage records of that day
     tools: BTreeMap<String, u64>,             // "tool:<name>", "connector:<server>", "skill:<name>", "slash:<word>" -> calls
+    outcome: Outcome,
+}
+
+/// What a run's work came to (a chat has none).
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Outcome {
+    last: Option<i64>,   // the day of its last record
+    estimated: bool,     // some of its cost is an estimate
+    merged: u64,
+    first_time: u64,     // merged, and never failed or planned again
+    started: u64,        // features of the plan that a builder began (what a new plan made of one is not new work)
+    redone: u64,
+    helped: bool,        // it asked the user, or the user passed a gate for it
 }
 
 /// One tool call: an MCP tool counts for its connector, a Skill call also for its skill.
@@ -134,13 +151,79 @@ fn add_use(item: &mut Item, who: (String, String), r: &Value) {
     }
 }
 
+fn outcome(log: &[Value], last: Option<i64>) -> Outcome {
+    let mut o = Outcome { last, ..Default::default() };
+    let (mut started, mut merged, mut failed, mut redone, mut remade) = (HashSet::new(), HashSet::new(), HashSet::new(), HashSet::new(), HashSet::new());
+    for r in log {
+        match (event(r), r["feature"].as_str()) {
+            // attempt numbers start again on a resume, and a build that a usage limit cut off is the same attempt again
+            (Some("spawn"), Some(f)) => {
+                started.insert(f);
+                if failed.contains(f) || r["attempt"].as_u64() > Some(1) { redone.insert(f); }
+            }
+            (Some("merged"), Some(f)) => { started.insert(f); merged.insert(f); }
+            (Some("feature_failed"), Some(f)) => { failed.insert(f); }
+            (Some("merge_conflict"), Some(f)) => { redone.insert(f); }
+            (Some("replan"), Some(f)) => {
+                redone.insert(f);
+                remade.extend(r["into"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|n| *n != f));
+            }
+            (Some("question" | "readiness_override" | "secret_override"), _) => o.helped = true,
+            (Some("usage"), _) => o.estimated |= r["cost_usd"].is_number() && r["cost_estimated"] == true,
+            _ => {}
+        }
+    }
+    o.merged = merged.len() as u64;
+    o.first_time = merged.iter().filter(|f| !redone.contains(*f) && !remade.contains(*f)).count() as u64;
+    o.started = started.difference(&remade).count() as u64;
+    o.redone = started.difference(&remade).filter(|f| redone.contains(*f)).count() as u64;
+    o
+}
+
+/// The results of one period's runs.
+#[derive(Default)]
+struct Period {
+    cost: f64,
+    cost_merged: u64,   // what merged in the runs with a cost
+    unpriced: u64,
+    ended: u64,
+    alone: u64,
+    sum: Outcome,
+}
+
+impl Period {
+    fn add(&mut self, item: &Item, done: bool) {
+        let o = &item.outcome;
+        if item.usage.values().any(|u| u.priced) {
+            self.cost += item.usage.values().map(|u| u.cost).sum::<f64>();
+            self.cost_merged += o.merged;
+        } else {
+            self.unpriced += 1;
+        }
+        self.ended += 1;
+        self.alone += u64::from(done && !o.helped);
+        self.sum.estimated |= o.estimated;
+        self.sum.merged += o.merged;
+        self.sum.first_time += o.first_time;
+        self.sum.started += o.started;
+        self.sum.redone += o.redone;
+    }
+
+    fn json(&self) -> Value {
+        let o = &self.sum;
+        json!({ "perMerged": per(self.cost_merged, self.cost), "estimated": o.estimated, "unpriced": self.unpriced,
+                "merged": o.merged, "firstTime": o.first_time, "started": o.started, "redone": o.redone,
+                "ended": self.ended, "alone": self.alone })
+    }
+}
+
 fn run_item(log: &[Value], cfg: &Value) -> Item {
     let s = |k: &str| cfg[k].as_str().unwrap_or("").to_string();
     let builder = (s("engine"), s("model"));
     let planner = (s("engine"), if s("plan_model").is_empty() { s("model") } else { s("plan_model") });
     let reviewer = if s("validator_engine").is_empty() { builder.clone() } else { (s("validator_engine"), s("validator_model")) };
     let times: Vec<i64> = log.iter().filter_map(|r| ts_ms(ts(r))).collect();
-    let mut item = Item::default();
+    let mut item = Item { outcome: outcome(log, times.iter().max().map(|t| t.div_euclid(86_400_000))), ..Default::default() };
     if let (Some(lo), Some(hi)) = (times.iter().min(), times.iter().max()) {
         item.active_ms = hi - lo;
         item.days.push(lo.div_euclid(86_400_000));
@@ -206,7 +289,7 @@ fn item_json(i: &Item) -> Value {
         "activeMs": i.active_ms, "days": i.days,
         "usage": i.usage.iter().map(|((e, m), u)| json!([e, m, u.tokens, u.cost, u.priced])).collect::<Vec<_>>(),
         "costDays": i.cost_days.iter().map(|(d, c)| json!([d, c])).collect::<Vec<_>>(),
-        "tools": i.tools,
+        "tools": i.tools, "outcome": i.outcome,
     })
 }
 
@@ -219,6 +302,7 @@ fn item_from(v: &Value) -> Item {
             Use { tokens: u[2].as_u64()?, cost: u[3].as_f64()?, priced: u[4].as_bool()? }))).collect(),
         cost_days: list("costDays").iter().filter_map(|x| Some((x[0].as_i64()?, x[1].as_f64()?))).collect(),
         tools: v["tools"].as_object().map(|o| o.iter().filter_map(|(k, n)| Some((k.clone(), n.as_u64()?))).collect()).unwrap_or_default(),
+        outcome: Outcome::deserialize(&v["outcome"]).unwrap_or_default(),
     }
 }
 
@@ -373,6 +457,15 @@ fn stats_in_with(state: &Path, chats: &Path, today: i64, connectors: &[String], 
     // what a merged pull request and a validated feature cost, from the priced runs that made them
     let (mut prs, mut pr_cost, mut feats, mut feat_cost) = (0u64, 0f64, 0u64, 0f64);
     let (mut opened, mut unknown) = (0u64, 0u64);
+    let (mut now, mut before) = (Period::default(), Period::default());
+    let mut ended = |item: &Item, status: &str| {
+        let ago = item.outcome.last.map(|d| today - d).filter(|_| matches!(status, "done" | "failed" | "stopped"));
+        match ago {
+            Some(0..30) => now.add(item, status == "done"),
+            Some(30..60) => before.add(item, status == "done"),
+            _ => {}
+        }
+    };
     let merge = |into: &mut Item, item: &Item| {
         into.active_ms += item.active_ms;
         for (d, c) in &item.cost_days {
@@ -410,6 +503,7 @@ fn stats_in_with(state: &Path, chats: &Path, today: i64, connectors: &[String], 
                 longest = Some(json!({ "name": run.name, "project": name, "space": run.space, "ms": item.active_ms }));
             }
             run_days.extend(&item.days);
+            ended(&item, &run.status);
             if item.usage.values().any(|u| u.priced) {
                 let cost: f64 = item.usage.values().map(|u| u.cost).sum();
                 if !run.pr.is_empty() {
@@ -430,6 +524,7 @@ fn stats_in_with(state: &Path, chats: &Path, today: i64, connectors: &[String], 
             done += u64::from(d["status"] == "done");
             failed += u64::from(d["status"] == "failed");
             run_days.extend(&item.days);
+            ended(&item, d["status"].as_str().unwrap_or(""));
             merge(&mut proj, &item);
         }
         runs += count;
@@ -444,6 +539,7 @@ fn stats_in_with(state: &Path, chats: &Path, today: i64, connectors: &[String], 
         done += u64::from(d["status"] == "done");
         failed += u64::from(d["status"] == "failed");
         run_days.extend(&item.days);
+        ended(&item, d["status"].as_str().unwrap_or(""));
         merge(&mut total, &item);
     }
     let (mut chat_count, mut turns) = (0u64, 0u64);
@@ -487,6 +583,7 @@ fn stats_in_with(state: &Path, chats: &Path, today: i64, connectors: &[String], 
         "activeMs": total.active_ms, "tokens": all.tokens, "costUsd": money(&all),
         "models": models, "longest": longest, "projects": per_project, "days": days,
         "perPr": per_pr, "perFeature": per(feats, feat_cost), "tools": tool_report(&total.tools, connectors, skills),
+        "results": { "now": now.json(), "before": before.json() },
         "costDays": (today - 29..=today).map(|d| {
             let (y, m, dd) = civil_from_days(d);
             json!({ "day": format!("{y:04}-{m:02}-{dd:02}"), "costUsd": (total.cost_days.get(&d).copied().unwrap_or(0.0) * 1e6).round() / 1e6 })
@@ -1068,6 +1165,175 @@ mod tests {
         assert_eq!(claude_limits(&state, 200).len(), 2);
         fs::write(state.join("plan-limits/claude.json"), "not json").unwrap();
         assert!(claude_limits(&state, 0).is_empty());
+    }
+
+    // ---------- results: the four numbers, now (2026-11-12 to 2026-12-11) and the 30 days before ----------
+
+    /// One project and its folders, with the results of its runs on 2026-12-11.
+    struct Results { state: PathBuf, chats: PathBuf, repo: PathBuf }
+
+    impl Results {
+        fn new(name: &str) -> Self {
+            let root = tmp(name);
+            let r = Results { state: root.join("state"), chats: root.join("chats"), repo: root.join("a") };
+            fs::create_dir_all(&r.state).unwrap();
+            fs::write(r.state.join("projects.json"), json!({"projects": [{"name": "alpha", "repo": r.repo.to_string_lossy()}]}).to_string()).unwrap();
+            r
+        }
+
+        /// A run whose orchestrator wrote `events` one second apart from `start` (`2026-12-10T10:00`).
+        fn run(&self, name: &str, start: &str, events: &[Value]) -> PathBuf {
+            let recs: Vec<Value> = events.iter().enumerate().map(|(i, e)| {
+                let mut e = e.clone();
+                e["ts"] = json!(format!("{start}:{i:02}.000Z"));
+                e
+            }).collect();
+            run(&self.repo, name, json!({"engine": "fake"}), &recs, &[])
+        }
+
+        fn read(&self) -> Value {
+            stats_in(&self.state, &self.chats, days_from_civil(2026, 12, 11))["results"].clone()
+        }
+    }
+
+    fn ev(event: &str) -> Value { json!({"event": event}) }
+    fn of(event: &str, feature: &str) -> Value { json!({"event": event, "feature": feature}) }
+    fn spawn(feature: &str, attempt: u64) -> Value { json!({"event": "spawn", "feature": feature, "attempt": attempt}) }
+    fn cost(usd: f64) -> Value { json!({"event": "usage", "input_tokens": 1, "cost_usd": usd}) }
+
+    #[test]
+    fn cost_per_merged_change_is_the_cost_of_all_ended_runs_by_what_merged() {
+        let r = Results::new("res-cost");
+        r.run("run-1", "2026-12-10T10:00", &[cost(1.0), spawn("f1", 1), cost(0.5), of("merged", "f1"), spawn("f2", 1), of("merged", "f2"), ev("run_done")]);
+        r.run("run-2", "2026-12-09T10:00", &[cost(1.5), spawn("f1", 1), of("feature_failed", "f1"), ev("run_failed")]);
+        r.run("run-3", "2026-12-08T10:00", &[spawn("f1", 1), of("merged", "f1"), ev("run_done")]);
+        r.run("run-4", "2026-11-11T10:00", &[cost(4.0), spawn("f1", 1), of("merged", "f1"), ev("run_done")]);
+        r.run("run-5", "2026-10-12T10:00", &[cost(99.0), spawn("f1", 1), of("merged", "f1"), ev("run_done")]);
+        let s = r.read();
+        assert_eq!(s["now"]["perMerged"], json!({"count": 2, "costUsd": 1.5}), "a failed run's cost counts, a run without a cost is left out: {s}");
+        assert_eq!((s["now"]["unpriced"].as_u64(), s["now"]["estimated"].as_bool()), (Some(1), Some(false)));
+        assert_eq!(s["before"]["perMerged"], json!({"count": 1, "costUsd": 4.0}), "the 30 days before, and nothing older");
+    }
+
+    #[test]
+    fn an_estimated_cost_is_marked_for_its_own_period() {
+        let r = Results::new("res-estimated");
+        r.run("run-1", "2026-12-10T10:00", &[cost(1.0), json!({"event": "usage", "cost_usd": 0.5, "cost_estimated": true}), spawn("f1", 1), of("merged", "f1"), ev("run_done")]);
+        r.run("run-2", "2026-11-01T10:00", &[cost(1.0), spawn("f1", 1), of("merged", "f1"), ev("run_done")]);
+        let s = r.read();
+        assert_eq!((s["now"]["estimated"].as_bool(), s["before"]["estimated"].as_bool()), (Some(true), Some(false)), "{s}");
+    }
+
+    #[test]
+    fn passed_first_time_counts_merged_features_that_never_failed() {
+        let r = Results::new("res-first");
+        r.run("run-1", "2026-12-10T10:00", &[
+            spawn("good", 1), of("merged", "good"),
+            spawn("again", 1), of("feature_failed", "again"), spawn("again", 2), of("merged", "again"),
+            spawn("limit", 1), ev("run_paused"), ev("run_resumed"), spawn("limit", 1), of("merged", "limit"),
+            spawn("lost", 1), of("feature_failed", "lost"), ev("run_failed")]);
+        let s = r.read();
+        assert_eq!((s["now"]["firstTime"].as_u64(), s["now"]["merged"].as_u64()), (Some(2), Some(3)),
+                   "a build that a usage limit cut off is not a second attempt, an unmerged feature is not in it: {s}");
+    }
+
+    #[test]
+    fn a_redo_is_a_new_attempt_a_replan_or_a_merge_conflict() {
+        let r = Results::new("res-redo");
+        r.run("run-1", "2026-12-10T10:00", &[
+            spawn("good", 1), of("merged", "good"),
+            spawn("again", 1), of("feature_failed", "again"), spawn("again", 2), of("merged", "again"),
+            spawn("clash", 1), of("merge_conflict", "clash"), of("feature_failed", "clash"),
+            spawn("big", 1), of("feature_failed", "big"), json!({"event": "replan", "feature": "big", "into": ["big-1", "big-2"]}),
+            spawn("big-1", 1), of("merged", "big-1"), spawn("big-2", 1), of("merged", "big-2"),
+            ev("run_failed")]);
+        let s = r.read();
+        assert_eq!((s["now"]["redone"].as_u64(), s["now"]["started"].as_u64()), (Some(3), Some(4)), "what a new plan made of `big` is its redo, not new work: {s}");
+        assert_eq!((s["now"]["firstTime"].as_u64(), s["now"]["merged"].as_u64()), (Some(1), Some(4)), "and did not pass first time: {s}");
+    }
+
+    #[test]
+    fn finished_without_you_is_a_done_run_that_asked_nothing_and_had_no_override() {
+        let r = Results::new("res-alone");
+        r.run("run-1", "2026-12-10T10:00", &[ev("plan_ready"), ev("resume_start"), ev("run_done")]);
+        let asked = r.run("run-2", "2026-12-10T10:00", &[ev("run_done")]);
+        fs::write(asked.join("sessions/w1/ask.jsonl"), lines(&[json!({"ts": "2026-12-10T10:00:00.000Z", "event": "question", "id": "q-1"})])).unwrap();
+        r.run("run-3", "2026-12-10T10:00", &[ev("readiness_override"), ev("run_done")]);
+        r.run("run-4", "2026-12-10T10:00", &[of("secret_override", "f1"), ev("run_done")]);
+        r.run("run-5", "2026-12-10T10:00", &[ev("run_failed")]);
+        let stopped = r.run("run-6", "2026-12-10T10:00", &[ev("run_failed")]);
+        fs::write(stopped.join("run.stopped"), "1").unwrap();
+        let s = r.read();
+        assert_eq!((s["now"]["alone"].as_u64(), s["now"]["ended"].as_u64()), (Some(1), Some(6)), "approving the plan is no help: {s}");
+    }
+
+    #[test]
+    fn results_without_runs_are_empty_and_never_a_division_by_zero() {
+        let s = Results::new("res-none").read();
+        for k in ["now", "before"] {
+            assert_eq!(s[k], json!({"perMerged": {"count": 0, "costUsd": null}, "estimated": false, "unpriced": 0, "merged": 0, "firstTime": 0,
+                                    "started": 0, "redone": 0, "ended": 0, "alone": 0}), "{k}");
+        }
+        let r = Results::new("res-nothing-merged");
+        r.run("run-1", "2026-12-10T10:00", &[cost(2.0), ev("run_failed")]);
+        assert_eq!(r.read()["now"]["perMerged"], json!({"count": 0, "costUsd": null}), "a cost, but nothing merged");
+    }
+
+    #[test]
+    fn a_damaged_record_is_skipped_in_the_results() {
+        let r = Results::new("res-damaged");
+        let space = r.run("run-1", "2026-12-10T10:00", &[cost(1.0), spawn("f1", 1), of("merged", "f1"), ev("run_done")]);
+        let file = space.join("sessions/orch/records.jsonl");
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, format!("{{\"event\":\"merged\",\"feat\n[]\n7\n{}\n{text}", json!({"event": "merged", "feature": 7, "cost_usd": "x"}))).unwrap();
+        let s = r.read();
+        assert_eq!((s["now"]["perMerged"].clone(), s["now"]["merged"].as_u64(), s["now"]["ended"].as_u64()), (json!({"count": 1, "costUsd": 1.0}), Some(1), Some(1)), "{s}");
+    }
+
+    #[test]
+    fn a_run_still_going_is_not_in_the_results() {
+        let r = Results::new("res-going");
+        let half = [cost(5.0), spawn("f1", 1), of("merged", "f1"), spawn("f2", 1)];
+        r.run("run-1", "2026-12-10T10:00", &[&half[..], &[ev("plan_ready")]].concat());   // waits for the plan's yes
+        #[cfg(unix)]
+        let mut engine = {
+            let space = r.run("run-2", "2026-12-10T10:00", &half);
+            let child = std::process::Command::new("sh").args(["-c", "sleep 30; : practorum.cli"]).spawn().unwrap();
+            fs::write(space.join("run.pid"), child.id().to_string()).unwrap();
+            child
+        };
+        let s = r.read();
+        #[cfg(unix)]
+        { engine.kill().unwrap(); engine.wait().unwrap(); }
+        assert_eq!((s["now"]["ended"].as_u64(), s["now"]["merged"].as_u64(), s["now"]["perMerged"]["count"].as_u64()), (Some(0), Some(0), Some(0)), "{s}");
+    }
+
+    #[test]
+    fn a_resumed_run_counts_once_in_the_period_it_ended_in() {
+        let r = Results::new("res-resumed");
+        let space = r.run("run-1", "2026-11-01T10:00", &[cost(1.0), spawn("f1", 1), of("merged", "f1"), spawn("f2", 1), of("feature_failed", "f2"), ev("run_failed")]);
+        let more: Vec<Value> = [ev("resume_start"), spawn("f2", 1), cost(1.0), of("merged", "f2"), ev("run_done")].into_iter().enumerate()
+            .map(|(i, mut e)| { e["ts"] = json!(format!("2026-12-10T10:00:{i:02}.000Z")); e }).collect();
+        fs::create_dir_all(space.join("sessions/orch2")).unwrap();
+        fs::write(space.join("sessions/orch2/records.jsonl"), lines(&more)).unwrap();
+        let s = r.read();
+        assert_eq!(s["now"], json!({"perMerged": {"count": 2, "costUsd": 1.0}, "estimated": false, "unpriced": 0, "merged": 2, "firstTime": 1,
+                                    "started": 2, "redone": 1, "ended": 1, "alone": 1}), "the attempt numbers start again on a resume, the redo stays a redo");
+        assert_eq!(s["before"]["ended"], 0, "{s}");
+    }
+
+    #[test]
+    fn a_deleted_run_stays_in_the_results() {
+        let r = Results::new("res-deleted");
+        let space = r.run("run-1", "2026-12-10T10:00", &[json!({"event": "usage", "cost_usd": 2.0, "cost_estimated": true}), spawn("f1", 1), of("merged", "f1"), ev("readiness_override"), ev("run_done")]);
+        let before = r.read();
+        remember_run(&r.state, &r.repo.to_string_lossy(), &space);
+        fs::remove_dir_all(&space).unwrap();
+        assert_eq!(r.read(), before);
+        assert_eq!(before["now"]["ended"], 1);
+        // a line from before the results were kept has none: it is not counted
+        fs::write(deleted_file(&r.state), json!({"kind": "run", "repo": r.repo.to_string_lossy(), "status": "done", "item": {"activeMs": 5, "days": [20_000]}}).to_string()).unwrap();
+        assert_eq!(r.read()["now"]["ended"], 0);
     }
 
     #[test]
