@@ -182,6 +182,8 @@ def _answer(file: Path, commit: str) -> tuple[dict | None, str]:
         return None, ""
     except (OSError, ValueError):
         got = None
+    if file.is_symlink() or file.parent.is_symlink():   # it may lead to where a sandboxed command can write
+        return None, "it is behind a link"
     if _tracked(file):   # a merge or a pull brought it: anybody who can commit could have written it
         return None, "git tracks the file, so a commit brought it and not you (take .practorum out of git)"
     if not (isinstance(got, dict) and isinstance(got.get("ok"), bool) and isinstance(got.get("note", ""), str)
@@ -193,11 +195,10 @@ def _answer(file: Path, commit: str) -> tuple[dict | None, str]:
 
 
 def _tracked(file: Path) -> bool:
-    """Does the repo around `file` track it, under any spelling of its name's letters? Asked from the file's real folder,
-    so one that a link stands for counts too."""
-    prefix = gitutil.run(file.parent, "rev-parse", "--show-prefix")
+    """Does the repo around `file` track it, under any spelling of its name's letters? Yes when git cannot say."""
+    prefix = gitutil.run(file.parent, "rev-parse", "--show-prefix", env={"LC_ALL": "C"})
     if prefix.returncode != 0:
-        return False   # a run folder outside every repo
+        return "not a git repository" not in prefix.stderr   # a run folder outside every repo
     listed = gitutil.run(file.parent, "ls-files", "-z", "--", f":(top,icase,literal){prefix.stdout.rstrip(chr(10))}{file.name}")
     return listed.returncode != 0 or bool(listed.stdout)
 
@@ -209,7 +210,7 @@ def _own_files(files: list[risk.Change], repo: Path, space) -> list[str]:
         here = str(space.root.resolve().relative_to(repo.resolve())).lower() + "/"
     except ValueError:
         here = ".practorum/"
-    return [p for c in files for p in (c.path, c.old) if p and not p.endswith(".practorum/qa.md")
+    return [p for c in files for p in (c.path, c.old) if p and p != ".practorum/qa.md"
             and (".practorum" in p.lower().split("/") or f"{p.lower()}/".startswith(here))]
 
 
@@ -537,7 +538,7 @@ class Practorum:
             if why:
                 space.append_record(orch, {"event": "warning", "feature": fid,
                                            "text": f"an answer to the merge of {fid} is ignored: {why}"})
-                file.unlink(missing_ok=True)
+                (file.parent if file.parent.is_symlink() else file).unlink(missing_ok=True)   # never in a link's folder
             elif got:
                 note = got.get("note", "").strip()
                 space.append_record(orch, {"event": "merge_answer", "feature": fid, "ok": got["ok"], "note": note})

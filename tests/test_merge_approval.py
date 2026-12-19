@@ -431,12 +431,31 @@ class PlantedAnswerTest(MergeCase):
             _git(self.repo, "worktree", "prune")
             _git(self.repo, "reset", "-q", "--hard", _git(self.repo, "rev-list", "--max-parents=0", "HEAD").strip())
 
+    def test_an_answer_behind_a_link_or_that_git_cannot_judge_does_not_count(self):
+        run, outside = self.repo / "runs" / "run-x", self.repo.parent / "outside"
+        for d in (run, outside):
+            d.mkdir(parents=True)
+        yes = json.dumps({"ok": True, "note": "", "commit": "c1"})
+        (outside / "f1.json").write_text(yes)
+        (run / "merge").symlink_to(outside)   # a pull brings the link; every sandboxed command may write a temp folder
+        self.assertIsNone(runner._answer(run / "merge" / "f1.json", "c1")[0])
+        (run / "merge").unlink()
+        (run / "merge").mkdir()
+        (run / "merge" / "f1.json").symlink_to(outside / "f1.json")
+        self.assertIsNone(runner._answer(run / "merge" / "f1.json", "c1")[0])
+        (run / "merge" / "f1.json").unlink()
+        (run / "merge" / "f1.json").write_text(yes)
+        self.assertTrue(runner._answer(run / "merge" / "f1.json", "c1")[0]["ok"])
+        (self.repo / ".git" / "config").write_text("[broken")
+        self.assertIsNone(runner._answer(run / "merge" / "f1.json", "c1")[0])
+
     def test_which_changed_paths_are_in_a_run_folder(self):
         def own(path, old="", out="runs/run-x"):
             space = types.SimpleNamespace(root=self.repo / out)
             return runner._own_files([risk.Change(path, old, False, 1)], self.repo, space)
         for path in (".practorum/run-y/merge/f1.json", ".Practorum/run-y/skip/f1", ".practorum", "sub/.practorum/run-y/space.json",
-                     "runs/run-x/merge/f1.json", "Runs/run-x/space.json"):
+                     "runs/run-x/merge/f1.json", "Runs/run-x/space.json",
+                     ".practorum/run-y/skip/f1/.practorum/qa.md", "runs/run-x/skip/f1/.practorum/qa.md"):
             self.assertEqual(own(path), [path])
         self.assertEqual(own("a.txt", old=".practorum/run-y/space.json"), [".practorum/run-y/space.json"])
         for path in (".practorum/qa.md", "practorum/a.py", "runs/run-xy/a.txt", "runs/b.txt", "docs/.practorum.md"):

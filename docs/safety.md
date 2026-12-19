@@ -335,7 +335,7 @@ emptied but not deleted. Use `always` when that is not enough. The words are in 
 [sandbox](#sandbox) cannot write it: not the build agent, a check, the worktree setup or a service. The setting is fixed
 when the run starts. It is also kept in `~/.practorum/own-runs.txt`, so a changed `space.json` does not turn it off.
 A commit cannot bring an answer either. A feature that changes files in a run folder (any `.practorum` but its `qa.md`)
-counts as failed and is not merged, whatever the setting says. An answer file that git tracks is ignored.
+counts as failed and is not merged, whatever the setting says. An answer file that git tracks, or that is behind a link, is ignored.
 Practorum cannot promise this:
 
 - With the sandbox off, or on a system without one: every command of the run can write the answer, or merge by itself.
