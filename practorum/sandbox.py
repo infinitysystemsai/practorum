@@ -265,11 +265,12 @@ def _on_the_way(p: str, roots: list[str], prefixes: list[str]) -> list[str]:
 
 def _as_saved(p) -> str:
     """An extra writable folder, "" when it is not there. The app saves where it really was, so one that leads elsewhere now
-    went through a link made since, maybe by a command: ValueError."""
+    goes through a link made since, maybe by a command: ValueError. The path that was compared is the one returned."""
     real = _user_folder(p, True)
-    to = os.path.realpath(p)
+    to = real or os.path.realpath(p)   # nothing is granted for one that is not there
     if to != os.path.normpath(p):
-        raise ValueError(f"{p}: it leads to {to}, not to the folder that was saved. If that is right, save that folder in Settings instead")
+        raise ValueError(f"the extra writable folder {p} leads to {to}, not to the folder that was saved: choose the folder again in Settings "
+                         f"› Advanced › Network in the sandbox (write {to} if that is the one you want, or take the line out)")
     return real
 
 

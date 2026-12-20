@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from practorum import cli, providers, sandbox
+from practorum import cli, gitutil, providers, sandbox
 from practorum.engine import cli_agent
 from practorum.contract import Check, Feature
 from practorum.engine.cli_agent import CliAgentEngine, CLAUDE_CODE, CODEX
@@ -699,10 +699,25 @@ class UserPathsTest(unittest.TestCase):
         for link, to in ((cache / "deep/new", other), (cache / "deep", other), (cache / "deep", self.home / "nowhere")):
             link.parent.mkdir(exist_ok=True)
             link.symlink_to(to)
-            with self.assertRaisesRegex(ValueError, "it leads to .*, not to the folder that was saved"):
+            with self.assertRaisesRegex(ValueError, "leads to .*, not to the folder that was saved.*choose the folder again in Settings"):
                 sandbox.settings()
             link.unlink()
             shutil.rmtree(cache / "deep", ignore_errors=True)
+
+    def test_what_was_checked_is_what_is_granted(self):
+        cache, other, real = self.home / "work/cache", self.home / "other", gitutil.real
+        other.mkdir()
+        self.save(writable=[str(cache)])
+        with mock.patch.object(gitutil, "real", lambda p: str(other) if str(p) == str(cache) else real(p)), self.assertRaises(ValueError):
+            sandbox.settings()   # a link that is there for one look only
+
+    @unittest.skipUnless(sys.platform == "darwin", "a disk that ignores letter case")
+    def test_another_spelling_of_the_same_folder_is_no_link(self):
+        accent = self.home / "work/caf\u00e9"
+        accent.mkdir()
+        for spelled in (str(self.home / "work/cache").replace("/work/cache", "/Work/CACHE"), str(self.home / "work/cafe\u0301"), f"{self.home}/work/cache/"):
+            self.save(writable=[spelled])
+            self.assertTrue(os.path.samefile(sandbox.settings()["writable"][0], spelled), spelled)
 
     def test_folders_that_would_weaken_the_sandbox_are_refused(self):
         for d in (".gradle", "bin", "Applications", "Library/Preferences"):
