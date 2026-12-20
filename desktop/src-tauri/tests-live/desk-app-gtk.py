@@ -63,6 +63,7 @@ def build(win) -> None:
         global presses
         presses += 1
         say(f"pressed name=Count {presses}")
+        told.set_text("The button was pressed" if presses % 2 else "The button was pressed again")
 
     button = put(box, Gtk.Button(label="Count"), "Count")
     button.connect("clicked", count)
@@ -101,6 +102,8 @@ def build(win) -> None:
 
     pad.set_draw_func(draw) if V == "4" else pad.connect("draw", draw)
     put(box, pad, "Pad")
+    told = Gtk.Label(label="Nothing was pressed")
+    box.append(told) if V == "4" else box.pack_start(told, False, False, 0)
 
 
 if V == "4":

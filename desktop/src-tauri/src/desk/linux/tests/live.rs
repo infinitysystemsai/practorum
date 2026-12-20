@@ -1,0 +1,297 @@
+// The driver in real apps, on a machine made for it: PRACTORUM_LIVE_DESK=1, which only CI sets (desk.yml). It starts its own
+// apps; another one has the focus all the time and must keep it.
+
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
+
+use crate::desk::linux::atspi::Atspi;
+use crate::desk::linux::*;
+use crate::desk::system::never;
+
+const SECRET: &str = "open-sesame-42";
+
+/// One at a time: they share the screen.
+static ONE: Mutex<()> = Mutex::new(());
+
+fn live() -> Option<MutexGuard<'static, ()>> {
+    std::env::var("PRACTORUM_LIVE_DESK").is_ok_and(|v| v == "1").then(|| lock(&ONE))
+}
+
+fn file(name: &str) -> String {
+    format!("{}/tests-live/{name}", env!("CARGO_MANIFEST_DIR"))
+}
+
+struct App {
+    child: Child,
+    said: Arc<Mutex<Vec<String>>>,
+}
+
+impl App {
+    fn start(cmd: &[&str]) -> App {
+        let mut child = Command::new(cmd[0]).args(&cmd[1..]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let said: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (out, to) = (child.stdout.take().unwrap(), said.clone());
+        std::thread::spawn(move || BufReader::new(out).lines().map_while(Result::ok).for_each(|l| lock(&to).push(l)));
+        App { child, said }
+    }
+    fn pid(&self) -> i32 {
+        self.child.id() as i32
+    }
+    fn has(&self, line: &str) -> bool {
+        lock(&self.said).iter().any(|l| l == line)
+    }
+    fn says(&self, line: &str) {
+        wait(line, || self.has(line).then_some(()));
+    }
+    fn signal(&self, n: i32) {
+        unsafe { libc::kill(self.pid(), n) };
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.signal(libc::SIGCONT);
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn wait<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    let at = Instant::now();
+    loop {
+        if let Some(t) = f() {
+            return t;
+        }
+        assert!(at.elapsed() < Duration::from_secs(30), "waited for: {what}");
+        sleep(Duration::from_millis(100));
+    }
+}
+
+fn system() -> System {
+    System::here()
+}
+
+fn driver() -> LinuxDriver {
+    let mut bus = Atspi::default();
+    bus.open = true;
+    LinuxDriver::new(system(), Arc::new(bus))
+}
+
+fn of(d: &LinuxDriver, pid: i32) -> AppId {
+    let p = d.bus.process(pid).unwrap();
+    app_id(&p, &d.bus.installed())
+}
+
+/// Look, find the control, and do it, as a session does.
+fn run(d: &LinuxDriver, app: &AppId, name: &str, act: impl Fn(String) -> Act) -> Result<Outcome, Fail> {
+    let seen = d.see(app)?;
+    let c = seen.controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no {name}: {:?}", seen.controls));
+    let act = act(c.id.clone());
+    let at = Instant::now();
+    let r = d.target(app, &act).and_then(|t| {
+        assert!(!format!("{t:?}").contains(SECRET));
+        d.act(app, &act, &t, false)
+    });
+    println!("  {name}: {r:?} in {} ms", at.elapsed().as_millis());
+    r
+}
+
+fn set(text: &str) -> impl Fn(String) -> Act {
+    move |id| Act::SetText(id, text.into())
+}
+
+fn works_in(kit: &str, cmd: &[&str]) {
+    println!("{kit}");
+    let d = driver();
+    let was = d.bus.switched();
+    let front = App::start(&["python3", &file("desk-app-gtk.py"), "3", "front"]);
+    front.says("focus Typing");
+    let fid = of(&d, front.pid());
+    d.see(&fid).unwrap();   // it switches the controls on, which Qt must know at its start
+    assert_eq!(d.bus.switched(), Some(true));
+    let test = App::start(cmd);
+    let app = of(&d, test.pid());
+    let title = wait("its window", || d.copies(&app.id).into_iter().find(|c| c.0.pid == app.pid).and_then(|c| c.1));
+    assert!(title.starts_with("Desk test"), "{title}");
+    if system() == System::X11 {
+        wait("the other app in front", || {
+            Command::new("wmctrl").args(["-a", "Desk front gtk3"]).status().unwrap();
+            sleep(Duration::from_millis(300));
+            (d.idle_in(&app).is_none() && d.idle_in(&fid) == Some(Duration::ZERO)).then_some(())
+        });
+    }
+    let (before, mine) = (lock(&front.said).len(), lock(&test.said).len());
+
+    let seen = d.see(&app).unwrap();
+    println!("  id {:?}, {} controls, left out: {}", app.id, seen.controls.len(), seen.left_out);
+    for c in &seen.controls[..seen.controls.len().min(12)] {
+        println!("  {c:?}");
+    }
+    assert!(!format!("{seen:?}").contains(SECRET));
+    assert!(seen.controls.iter().any(|c| c.name == "Password" && c.secure), "{:?}", seen.controls);
+    let frame = |name: &str| seen.controls.iter().find(|c| c.name == name).unwrap().frame;
+    assert!(frame("Count")[2] > 0.0 && frame("Count")[1] < frame("Ready")[1] && frame("Ready")[1] < frame("Report name")[1]);
+
+    assert_eq!(run(&d, &app, "Count", Act::Press), Ok(Outcome::Done));
+    test.says("pressed name=Count 1");
+    match run(&d, &app, "Ready", Act::Press) {
+        Err(Fail::NeedsMouse(_)) if kit == "gtk4" => assert!(!test.has("checked True")),
+        r => {
+            assert_eq!(r, Ok(Outcome::Done));
+            test.says("checked True");
+        }
+    }
+    let r = run(&d, &app, "Report name", set("hello there")).unwrap();
+    assert!(r == Outcome::Done || (kit == "gtk4" && matches!(r, Outcome::NotKnownBecause(_))), "{r:?}");
+    test.says("text Report name=hello there");
+    assert_eq!(run(&d, &app, "Password", set("other")), Ok(Outcome::NotKnown));
+    test.says("password has 5");
+    let list = seen.controls.iter().find(|c| c.role == "AXRow").map(|c| c.name.clone());
+    if let Some(name) = list {
+        match run(&d, &app, &name, Act::Press) {
+            Err(Fail::NeedsMouse(_)) if kit.starts_with("qt") => {}
+            r => {
+                assert_eq!(r, Ok(Outcome::Done), "{name}");
+                test.says(&format!("selected {name}"));
+            }
+        }
+    }
+
+    // the user noticed nothing
+    assert_eq!((d.idle_in(&app), d.idle_in(&fid)), (None, Some(Duration::ZERO)));
+    assert_eq!(lock(&front.said)[before..], [] as [String; 0]);
+    assert!(!lock(&test.said)[mine..].iter().any(|l| l.starts_with("focus") || l == "active True"), "{:?}", lock(&test.said));
+
+    // it hangs
+    let press = Act::Press(d.see(&app).unwrap().controls[0].id.clone());
+    let t = d.target(&app, &press).unwrap();
+    test.signal(libc::SIGSTOP);
+    for what in ["see", "act"] {
+        let at = Instant::now();
+        let r = if what == "see" { d.see(&app).map(drop) } else { d.act(&app, &press, &t, false).map(drop) };
+        println!("  asleep, {what}: {r:?} in {} ms", at.elapsed().as_millis());
+        assert!(matches!(r, Err(Fail::Other(_))) && at.elapsed() < Duration::from_secs(2));
+    }
+    test.signal(libc::SIGCONT);
+
+    d.release(&app);
+    assert_eq!(d.bus.switched(), Some(true));
+    d.release(&fid);
+    assert_eq!(d.bus.switched(), was);
+}
+
+#[test]
+fn it_works_in_gtk_3() {
+    let Some(_one) = live() else { return };
+    works_in("gtk3", &["python3", &file("desk-app-gtk.py"), "3"]);
+}
+
+#[test]
+fn it_works_in_gtk_4() {
+    let Some(_one) = live() else { return };
+    works_in("gtk4", &["python3", &file("desk-app-gtk.py"), "4"]);
+}
+
+#[test]
+fn it_works_in_qt() {
+    let Some(_one) = live() else { return };
+    let has = |v: &str| Command::new("python3").args(["-c", &format!("import PyQt{v}.QtWidgets")]).status().unwrap().success();
+    let all: Vec<&str> = ["5", "6"].into_iter().filter(|v| has(v)).collect();
+    assert!(!all.is_empty());
+    for v in all {
+        works_in(&format!("qt{v}"), &["python3", &file("desk-app-qt.py"), v]);
+    }
+}
+
+#[test]
+fn it_works_in_firefox() {
+    let Some(_one) = live() else { return };
+    let (d, temp) = (driver(), std::env::temp_dir().join("desk-live-fox"));
+    std::fs::create_dir_all(&temp).unwrap();
+    let _fox = App::start(&["firefox", "--no-remote", "--profile", temp.to_str().unwrap(), &format!("file://{}", file("page.html"))]);
+    let app = wait("Firefox", || d.resolve("firefox").filter(|a| a.pid > 0));
+    println!("firefox\n  {app:?}");
+    assert!(system().browser(&app.id) && !never(system(), &app.name, &app.id));
+    wait("its page", || d.see(&app).ok().filter(|s| s.controls.iter().any(|c| c.name == "Count")));
+    let front = App::start(&["python3", &file("desk-app-gtk.py"), "3", "front"]);
+    front.says("focus Typing");
+    wait("the other app in front", || d.idle_in(&app).is_none().then_some(()));
+    let before = lock(&front.said).len();
+    let seen = d.see(&app).unwrap();
+    assert!(!format!("{seen:?}").contains(SECRET) && seen.controls.iter().any(|c| c.secure));
+    let title = || d.copies(&app.id)[0].1.clone().unwrap_or_default();
+    assert_eq!(run(&d, &app, "Count", Act::Press), Ok(Outcome::Done));
+    wait("the title", || title().starts_with("pressed 1").then_some(()));
+    let r = run(&d, &app, "Report name", set("hello there")).unwrap();
+    println!("  its title after that: {}", title());
+    assert_eq!(r == Outcome::Done, title().starts_with("field: hello there"), "{r:?}");
+    let below = run(&d, &app, "Rows", |id| Act::Scroll(Some(id), crate::desk::driver::Dir::Down, 1));
+    assert!(matches!(below, Ok(_) | Err(Fail::NeedsMouse(_))));
+    assert_eq!(lock(&front.said)[before..], [] as [String; 0]);
+    d.release(&app);
+}
+
+#[test]
+fn chrome_says_what_it_needs_and_works_with_it() {
+    let Some(_one) = live() else { return };
+    for flag in [None, Some("--force-renderer-accessibility")] {
+        let (d, temp) = (driver(), std::env::temp_dir().join(format!("desk-live-chrome-{}", flag.is_some())));
+        let (dir, page) = (format!("--user-data-dir={}", temp.display()), format!("file://{}", file("page.html")));
+        let cmd: Vec<&str> = ["google-chrome", "--no-first-run", "--no-default-browser-check", "--password-store=basic", &dir].into_iter().chain(flag).chain([page.as_str()]).collect();
+        let chrome = App::start(&cmd);
+        let app = wait("Chrome", || d.resolve("chrome").filter(|a| a.pid > 0));
+        println!("chrome {flag:?}\n  {app:?}");
+        assert_eq!(app.pid, chrome.pid(), "the process that has the windows");
+        assert!(system().browser(&app.id) && !never(system(), &app.name, &app.id));
+        sleep(Duration::from_secs(5));
+        if flag.is_none() {
+            match d.see(&app) {
+                Err(Fail::Other(why)) => assert!(why.contains("--force-renderer-accessibility"), "{why}"),
+                r => panic!("{r:?}"),
+            }
+        } else {
+            let seen = d.see(&app).unwrap();
+            println!("  {} controls", seen.controls.len());
+            assert!(!format!("{seen:?}").contains(SECRET) && seen.controls.iter().any(|c| c.name == "Password" && c.secure));
+            let front = App::start(&["python3", &file("desk-app-gtk.py"), "3", "front"]);
+            front.says("focus Typing");
+            assert_eq!(d.idle_in(&app), Some(Duration::ZERO), "it never says that it is not in front");
+        }
+        d.release(&app);
+    }
+}
+
+#[test]
+fn the_ids_of_real_apps_are_those_of_the_lists() {
+    let Some(_one) = live() else { return };
+    let d = driver();
+    for (program, name) in [("gedit", "Text Editor"), ("gnome-text-editor", "Text Editor")] {
+        if !["/usr/bin", "/usr/local/bin"].iter().any(|p| std::path::Path::new(p).join(program).exists()) {
+            println!("{program}: not here");
+            continue;
+        }
+        assert_eq!(d.resolve(program).map(|a| a.pid), Some(0), "not started yet");
+        let _app = App::start(&[program]);
+        let app = wait(program, || d.resolve(program).filter(|a| a.pid > 0));
+        println!("{program}\n  {app:?}");
+        assert!(d.resolve(&app.name).is_some_and(|a| a.id == app.id));
+        assert_eq!((app.id.as_str(), app.name.as_str()), (program, name));
+        assert!(system().editor(&app.id) && !never(system(), &app.name, &app.id));
+        let seen = wait("its window", || d.see(&app).ok());
+        println!("  {} controls; {:?}", seen.controls.len(), d.copies(&app.id));
+        d.release(&app);
+    }
+    let shell = App::start(&["python3", &file("desk-app-gtk.py"), "3"]);
+    let id = of(&d, shell.pid()).id;
+    println!("a script of python3: {id:?}");
+    assert!(never(system(), "x", &id));
+    println!("every id of a running process: {:?}", d.running().into_iter().map(|p| p.id).collect::<std::collections::BTreeSet<_>>());
+}
+
+#[test]
+fn a_machine_without_a_login_session_counts_as_locked() {
+    let Some(_one) = live() else { return };
+    let at = Instant::now();
+    assert!(Atspi::default().locked());
+    println!("locked in {} ms", at.elapsed().as_millis());
+}

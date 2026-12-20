@@ -35,13 +35,10 @@ pub mod risk;
 pub mod session;
 pub mod system;
 // the drivers of the other systems; their pure rules are tested on every system
-#[cfg(target_os = "linux")]
+// (of the Linux driver everything but the calls to the system)
+#[cfg(any(test, target_os = "linux"))]
+#[allow(dead_code)]   // it is not switched on
 mod linux;
-#[cfg(all(test, not(target_os = "linux")))]
-#[allow(dead_code)]
-mod linux {
-    mod rules;
-}
 #[cfg(windows)]
 mod win;
 #[cfg(all(test, not(windows)))]

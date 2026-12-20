@@ -29,6 +29,7 @@ def count():
     global presses
     presses += 1
     say(f"pressed name=Count {presses}")
+    told.setText("The button was pressed" if presses % 2 else "The button was pressed again")
 
 
 app = QtWidgets.QApplication(sys.argv[:1])
@@ -64,5 +65,7 @@ page.verticalScrollBar().valueChanged.connect(lambda v: say(f"scrolled Long page
 pad = put(QtWidgets.QFrame(), "Pad")
 pad.setMinimumHeight(60)
 pad.setStyleSheet("background: #ff00ff")
+told = QtWidgets.QLabel("Nothing was pressed")
+column.addWidget(told)
 window.show()
 (app.exec_ if V == "5" else app.exec)()
