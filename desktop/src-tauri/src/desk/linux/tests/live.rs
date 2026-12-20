@@ -716,7 +716,7 @@ fn it_works_by_hand_after_a_yes() {
 
         // another window lies over the point: the user would hit that one
         sh("wmctrl", &["-r", "Desk front gtk3", "-b", "add,above"]);
-        put("Desk front gtk3", [40, 40, 560, 560], false);
+        put("Desk front gtk3", [40, 40, 1300, 560], false);   // also over one with two pixels for a point
         let before = lock(&p.front.said).len();
         assert!(matches!(click("Count"), Err(Fail::Other(_))));
         assert!(!test.has("pressed name=Count 2") && !lock(&p.front.said)[before..].iter().any(|l| l.starts_with("key")));
