@@ -657,7 +657,7 @@ impl LinuxDriver {
     /// lies on it.
     fn picture(&self, o: &Open, s: &Snap) -> Result<(Vec<u8>, f64, bool, View), String> {
         if let Some(w) = &self.windows {
-            let (jpeg, scale, view) = w.picture(&key_of(o.app), &s.win, s.size(), &o.clock(READ))?;
+            let (jpeg, scale, view) = w.picture(&key_of(o.app), &s.win, s.kit, s.size(), &o.clock(READ))?;
             return Ok((jpeg, scale, false, view));   // nobody tells what covers it
         }
         let screen = self.screen.as_deref().ok_or("this desktop gives none")?;
@@ -685,7 +685,7 @@ impl LinuxDriver {
             let kit = self.bus.kit(roots.first()?, &clock).ok()?;
             let size = |s: &Said| rules::place(kit, self.sys, s.place, s.place, [0, 0]).map(|p| [p[2], p[3]]);
             let all = tops(&*self.bus, &roots, kit, &clock).ok()?.there;
-            Some(all.into_iter().filter_map(|(o, s)| Some((key_of(&app), o, size(&s)?))).collect::<Vec<_>>())
+            Some(all.into_iter().filter_map(|(o, s)| Some((key_of(&app), o, (kit, size(&s)?)))).collect::<Vec<_>>())
         };
         self.copies(id).into_iter().filter_map(|c| of(c.0)).flatten().collect()
     }

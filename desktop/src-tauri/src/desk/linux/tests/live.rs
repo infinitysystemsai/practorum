@@ -825,8 +825,9 @@ fn no_key_goes_into_an_open_menu() {
 
         // a press over the bus opens none in Qt: there the user clicks
         let open = || if kit == "qt5" {
-            let [l, t, r, b] = in_picture(&d.see(app).unwrap(), menu).map(|v| v as i32);
-            sh("xdotool", &["search", "--onlyvisible", "--name", &p.title, "mousemove", "--window", "%1", &((l + r) / 2).to_string(), &((t + b) / 2).to_string(), "click", "1"]);
+            let s = d.read(&d.enter(app, true).unwrap(), true).unwrap();
+            let (x, y) = s.middle(s.nodes.iter().position(|n| n.name == menu).unwrap()).unwrap();
+            sh("xdotool", &["search", "--onlyvisible", "--name", &p.title, "mousemove", "--window", "%1", &(x as i32).to_string(), &(y as i32).to_string(), "click", "1"]);
             wait("the menu", || menu_open(d).then_some(()));
         } else {
             open_menu(d, app, menu);

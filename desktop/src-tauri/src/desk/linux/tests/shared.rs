@@ -100,6 +100,7 @@ struct Place {
 
 fn place(name: &str, says: Vec<Answer>) -> Place {
     let (bus, _, app) = desk();
+    bus.st().kit = Some(Kit::Gtk4);   // the one that says the size of what is seen
     let file = std::env::temp_dir().join(format!("practorum-shared-{name}-{}.json", std::process::id()));
     let _ = std::fs::remove_file(&file);
     let desktop = Arc::new(FakeDesktop(Mutex::new(Picker { says, ..Picker::default() })));

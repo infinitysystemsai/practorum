@@ -48,7 +48,15 @@ const AT: &str = "/org/freedesktop/portal/desktop";
 const SESSION: &str = "/org/freedesktop/portal/desktop/session/x/y";
 
 fn fake(says: Says) -> Fake {
-    let mut bus = Command::new("dbus-daemon").args(["--session", "--nofork", "--print-address"]).stdout(Stdio::piped()).spawn().unwrap();
+    // without the services of this computer, or it starts the real portal when nobody has the name
+    const RULES: &str = r#"<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>
+        <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow own="*"/></policy></busconfig>"#;
+    static RULES_FILE: std::sync::LazyLock<std::path::PathBuf> = std::sync::LazyLock::new(|| {
+        let file = std::env::temp_dir().join(format!("practorum-bus-{}.conf", std::process::id()));
+        std::fs::write(&file, RULES).unwrap();
+        file
+    });
+    let mut bus = Command::new("dbus-daemon").arg(format!("--config-file={}", RULES_FILE.display())).args(["--nofork", "--print-address"]).stdout(Stdio::piped()).spawn().unwrap();
     let mut at = String::new();
     BufReader::new(bus.stdout.take().unwrap()).read_line(&mut at).unwrap();
     let at = at.trim().to_string();
@@ -153,7 +161,7 @@ fn the_desktop_is_asked_for_one_window_and_gives_a_token() {
     let p = fake(SAYS);
     let (shared, token) = p.choose(None).ok().unwrap();
     assert_eq!((shared.there(), token.as_deref()), (true, Some("next")));
-    assert_eq!(*lock(&p.said), ["Register ", "CreateSession ", "SelectSources cursor_mode=1 multiple=false persist_mode=2 types=2", "Start "]);
+    assert_eq!(*lock(&p.said), ["Register ", "CreateSession ", "SelectSources cursor_mode=uint32 1 multiple=false persist_mode=uint32 2 types=uint32 2", "Start "]);
     drop(shared);
     assert!(p.has("Close Session"), "what nobody looks at any more is not shared");
     // the one of before

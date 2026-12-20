@@ -6,7 +6,7 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 use super::*;
 use crate::desk::linux::portal::{keys, Portal};
-use crate::desk::linux::wayland::{Desktop, Windows};
+use crate::desk::linux::wayland::Windows;
 
 const REMOTE: &str = "org.gnome.Mutter.RemoteDesktop";
 const SHELL: (&str, &str) = ("org.gnome.Shell", "/org/gnome/Shell");
@@ -16,6 +16,9 @@ const ESCAPE: u32 = 0xff1b;
 const DOWN: u32 = 0xff54;
 const ALT: u32 = 0xffe9;
 const SPACE: u32 = 0x20;
+
+/// GTK 4 leaves out the padding of a button, as on X11.
+const GTK4: f64 = 12.0;
 
 /// The user's keyboard. It stays for the whole run: without any, no window has the focus.
 struct Hand {
@@ -163,7 +166,7 @@ fn it_works_in_the_background_and_shows_the_window_the_user_chose() {
     let look = || { let t = Instant::now(); let s = d.see(&app).unwrap(); println!("  a look: {} ms", t.elapsed().as_millis()); s };
     let first = look();
     assert_eq!(first.no_picture, None);
-    fits(&first, 2.0);
+    fits(&first, GTK4);
     // acts change what a window shows that is behind another one
     let typed = || lock(&front.said).iter().filter(|l| l.starts_with("key ")).count();
     assert_eq!(run(&d, &app, "Count", Act::Press), Ok(Outcome::Done));
@@ -172,7 +175,7 @@ fn it_works_in_the_background_and_shows_the_window_the_user_chose() {
     test.says("text Report name=hello there");
     let second = look();
     assert!(second.jpeg != first.jpeg, "the picture is of now");
-    fits(&second, 2.0);
+    fits(&second, GTK4);
     let keys_before = typed();
     h.press(u32::from(b'x'));
     wait("the user's letter", || (typed() > keys_before).then_some(()));
@@ -195,7 +198,7 @@ fn it_works_in_the_background_and_shows_the_window_the_user_chose() {
     d.choose_window("c1", &app.id, 1.0).unwrap();
     println!("again by its token: {} ms", t.elapsed().as_millis());
     assert!(picker(&d).is_none_or(|p| p.1.nodes.iter().all(|n| !n.name.contains("Desk test"))), "no picker");
-    fits(&look(), 2.0);
+    fits(&look(), GTK4);
 
     // the window closes
     drop(test);
@@ -204,31 +207,23 @@ fn it_works_in_the_background_and_shows_the_window_the_user_chose() {
 }
 
 #[test]
-fn how_large_the_windows_of_each_kit_are_in_a_picture() {
-    let Some((_one, h, d, _)) = on_wayland() else { return };
+fn the_picture_of_each_kit_shows_its_controls_where_they_are() {
+    let Some((_one, h, d, tokens)) = on_wayland() else { return };
     for kit in ["gtk4", "gtk3", "qt6"] {
+        d.switch.on();   // Qt comes on the bus only then
         let test = start(kit);
         wait("its window", || d.bus.apps(&Clock::new(ASK, &NEVER)).ok()?.iter().any(|a| a.1 == test.pid()).then_some(()));
         h.bring(&d, test.pid());
         let app = of(&d, test.pid());
-        let s = wait("its controls", || { let o = d.enter(&app, true).unwrap(); d.read(&o, true).ok().filter(|s| s.nodes.iter().any(|n| n.name == "Pad")) });
-        let places = |when: &str| {
-            let s = d.read(&d.enter(&app, true).unwrap(), true).unwrap();
-            let at = |n: &Node| format!("{n:?}").split("place: ").nth(1).unwrap_or("").split(", states").next().unwrap_or("").to_string();
-            println!("{kit}, {when}: {:?}", s.nodes.iter().map(|n| format!("{} {:?} {}", n.role, n.name, at(n))).collect::<Vec<_>>());
-        };
-        places("active");
-        let shared = std::thread::scope(|t| {
+        wait("its controls", || d.see(&app).ok().filter(|s| s.controls.iter().any(|c| c.name == "Pad")));
+        let _ = std::fs::remove_file(&tokens);
+        std::thread::scope(|t| {
             t.spawn(|| pick(&d, &h, &format!("Desk test {kit}")));
-            Portal::default().choose(None, &NEVER).ok().unwrap().0
-        });
-        let shot = shared.shot(&Clock::new(Duration::from_secs(15), &NEVER)).unwrap();
-        places("after the picker");
-        let all: (Vec<[u8; 3]>, usize) = (shot.rgba.chunks_exact(4).map(|p| if p[3] == 255 { [p[0], p[1], p[2]] } else { [0; 3] }).collect(), shot.size[0]);
-        let any: Vec<usize> = (0..shot.size[0]).filter(|x| shot.rgba.chunks_exact(shot.size[0] * 4).any(|r| r[x * 4 + 3] > 0)).collect();
-        let top: Vec<_> = d.bus.ask(std::slice::from_ref(&s.win), s.kit, &Clock::new(ASK, &NEVER)).unwrap().into_iter().flatten().map(|s| s.place).collect();
-        println!("{kit}: the picture {:?}, not see-through {:?}, something from {:?} to {:?}; the app says {:?} {top:?}; Pad is at {:?} and says {:?}", shot.size, crate::desk::linux::wayland::solid(&shot),
-            any.first(), any.last(), s.size(), place_of(&all, |c| c[0] > 240 && c[1] < 20 && c[2] > 240), s.nodes.iter().find(|n| n.name == "Pad"));
+            d.choose_window("c1", &app.id, 1.0)
+        }).unwrap();
+        println!("{kit}");
+        fits(&d.see(&app).unwrap(), if kit == "gtk4" { GTK4 } else { 4.0 });
+        d.stop_sharing(None);
         d.release(&app);
     }
 }

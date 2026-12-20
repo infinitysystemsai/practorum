@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::read::{Clock, Obj};
+use super::rules::Kit;
 use super::screen::{Area, Fit};
 use super::{lock, Key, View};
 use crate::desk::files::Folder;
@@ -54,7 +55,7 @@ pub trait Shared: Send + Sync {
 }
 
 /// A window of an app: its element, and how large it says it is.
-pub type Top = (Key, Obj, [f64; 2]);
+pub type Top = (Key, Obj, (Kit, [f64; 2]));
 
 struct Chosen {
     chat: String,
@@ -80,7 +81,7 @@ pub struct Windows {
 }
 
 /// The part that is not see-through: the window without its shadow.
-pub fn solid(s: &Shot) -> Option<Area> {
+fn solid(s: &Shot) -> Option<Area> {
     let [w, _] = s.size;
     let rows = || s.rgba.chunks_exact(w * 4);
     let is = |row: &[u8], x: usize| row[x * 4 + 3] == 255;
@@ -92,13 +93,31 @@ pub fn solid(s: &Shot) -> Option<Area> {
     Some([left as i32, top as i32, (right - left + 1) as i32, (bottom - top + 1) as i32])
 }
 
-/// How the places of an app lie in the picture, when that shows a window of this size. `most`: see `Chosen`.
-fn fit(size: [f64; 2], [x, y, w, h]: Area, most: f64) -> Option<Fit> {
-    let (w, h) = (f64::from(w), f64::from(h));
-    // both ends are rounded, to a point and to a pixel
-    let is = |scale: f64| (size[0] * scale - w).abs() <= scale + 1.0 && (size[1] * scale - h).abs() <= scale + 1.0;
-    let scale = [1.0, w / size[0]].into_iter().find(|s| (1.0..=most + 0.01).contains(s) && is(*s))?;
-    Some(Fit { scale, corner: [f64::from(x), f64::from(y)] })
+/// How the places of an app lie in the picture, when that shows a window of this size. `most`: see `Chosen`. Two kits draw the frame
+/// themselves and count it in their own way (GNOME 46 and 50): GTK 3 says a size with the shadow, Qt one without the frame.
+fn fit(kit: Kit, size: [f64; 2], part: Area, most: f64) -> Option<Fit> {
+    const SHADOW: f64 = 64.0;
+    const SIDES: f64 = 16.0;
+    const TITLE: f64 = 64.0;
+    let [x, y, w, h] = part.map(f64::from);
+    // what the picture has more than that size, in points
+    let more = |scale: f64| [w / scale - size[0], h / scale - size[1]];
+    let is = |scale: f64| {
+        let ([wide, high], near) = (more(scale), 1.0 + 1.0 / scale);   // both ends are rounded, to a point and to a pixel
+        match kit {
+            Kit::Gtk3 => (wide - high).abs() <= near && wide <= near && wide >= -SHADOW,
+            Kit::Qt => (-near..=SIDES).contains(&wide) && (-near..=TITLE).contains(&(high - wide)),
+            _ => wide.abs() <= near && high.abs() <= near,
+        }
+    };
+    let other = if matches!(kit, Kit::Gtk3 | Kit::Qt) { most } else { w / size[0] };
+    let scale = [1.0, other].into_iter().find(|s| (1.0..=most + 0.01).contains(s) && is(*s))?;
+    let [side, above] = match (kit, more(scale)) {
+        // the same at the left, at the right and below
+        (Kit::Qt, [wide, high]) => [wide / 2.0, high - wide / 2.0].map(|v| v.max(0.0)),
+        _ => [0.0; 2],
+    };
+    Some(Fit { scale, corner: [x + side * scale, y + above * scale] })
 }
 
 fn cut_out(s: &Shot, [x, y, w, h]: Area) -> Vec<u8> {
@@ -138,7 +157,7 @@ impl Windows {
     }
 
     /// As `LinuxDriver::picture`, of the window `win` of this size.
-    pub fn picture(&self, app: &Key, win: &Obj, size: Option<[f64; 2]>, clock: &Clock) -> Result<(Vec<u8>, f64, View), String> {
+    pub fn picture(&self, app: &Key, win: &Obj, kit: Kit, size: Option<[f64; 2]>, clock: &Clock) -> Result<(Vec<u8>, f64, View), String> {
         const AGAIN: &str = "ask the user to press “Choose its window” beside the app in the computer use window of this chat";
         let (chosen, most, shared) = {
             let mut s = lock(&self.state);
@@ -151,7 +170,7 @@ impl Windows {
         }
         let shot = shared.shot(clock)?;
         let part = solid(&shot).ok_or("its window shows nothing")?;
-        let fit = size.and_then(|s| fit(s, part, most)).ok_or_else(|| format!("the window the user shares is not as large as this one, so {AGAIN}"))?;
+        let fit = size.and_then(|s| fit(kit, s, part, most)).ok_or_else(|| format!("the window the user shares is not as large as this one, so {AGAIN}"))?;
         self.made(&shot, part, fit)
     }
 
@@ -213,7 +232,7 @@ impl Windows {
         let (shared, next) = self.desktop.choose(token, over)?;
         let shot = shared.shot(&Clock::new(FIRST, over)).map_err(No::Other)?;
         let part = solid(&shot).ok_or("The window you chose shows nothing. Choose its window again.")?;
-        let fits: Vec<(Top, Fit)> = tops().into_iter().filter_map(|t| { let f = fit(t.2, part, most)?; Some((t, f)) }).collect();
+        let fits: Vec<(Top, Fit)> = tops().into_iter().filter_map(|t| { let f = fit(t.2.0, t.2.1, part, most)?; Some((t, f)) }).collect();
         let [((app, win, _), fit)] = &fits[..] else {
             let same = "This app has several windows of this size, and it is not sure which one you chose. Make one of them larger and choose its window again.";
             return Err(if fits.is_empty() { "The window you chose is not as large as a window of this app. Choose the window of this app.".into() } else { same.into() });
@@ -232,5 +251,29 @@ impl Windows {
         drop(s);
         drop(old);   // calls the desktop
         Ok(jpeg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_frame_a_kit_draws_is_taken_into_account() {
+        let corner = |kit, size, part, most| fit(kit, size, part, most).map(|f| (f.scale, f.corner));
+        // as GNOME 46 and 50 showed the windows of the test apps
+        assert_eq!(corner(Kit::Gtk4, [560.0, 565.0], [14, 12, 560, 565], 1.0), Some((1.0, [14.0, 12.0])));
+        assert_eq!(corner(Kit::Gtk3, [612.0, 649.0], [26, 23, 560, 597], 1.0), Some((1.0, [26.0, 23.0])));
+        assert_eq!(corner(Kit::Qt, [560.0, 560.0], [0, 0, 566, 593], 1.0), Some((1.0, [3.0, 30.0])));
+        assert_eq!(corner(Kit::Qt, [560.0, 560.0], [11, 10, 560, 599], 1.0), Some((1.0, [11.0, 49.0])));
+        // without a frame, and on a monitor with two pixels for a point
+        assert_eq!(corner(Kit::Qt, [560.0, 560.0], [0, 0, 560, 560], 1.0), Some((1.0, [0.0, 0.0])));
+        assert_eq!(corner(Kit::Qt, [560.0, 560.0], [0, 0, 1132, 1186], 2.0), Some((2.0, [6.0, 60.0])));
+        assert_eq!(corner(Kit::Gtk3, [612.0, 649.0], [52, 46, 1120, 1194], 2.0), Some((2.0, [52.0, 46.0])));
+        // another window
+        for (kit, size, part) in [(Kit::Gtk4, [560.0, 565.0], [14, 12, 566, 593]), (Kit::Gtk3, [612.0, 649.0], [26, 23, 560, 560]), (Kit::Gtk3, [612.0, 649.0], [0, 0, 640, 677]),
+                                  (Kit::Qt, [560.0, 560.0], [0, 0, 600, 633]), (Kit::Qt, [560.0, 560.0], [0, 0, 560, 660]), (Kit::Qt, [560.0, 560.0], [0, 0, 540, 560])] {
+            assert_eq!(corner(kit, size, part, 1.0), None, "{kit:?} {part:?}");
+        }
     }
 }
