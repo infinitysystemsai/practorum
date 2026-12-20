@@ -228,7 +228,7 @@ jobs:
 
   # what a build may show from inside the sandbox, and how a program outside sees whose it is
   built-mac:
-    if: github.ref_name == 'background-mode-3'
+    if: false   # answered; was: github.ref_name == 'background-mode-3'
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -278,7 +278,7 @@ jobs:
       - name: Fetch the tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends bubblewrap xvfb openbox wmctrl at-spi2-core dbus dbus-x11 dbus-user-session libglib2.0-bin \
+          sudo apt-get install -y -qq --no-install-recommends bubblewrap xvfb openbox wmctrl at-spi2-core dbus dbus-x11 dbus-user-session gnome-keyring libsecret-tools libglib2.0-bin \
             python3-gi gir1.2-gtk-3.0 gir1.2-gtk-4.0 gir1.2-atspi-2.0 python3-gi-cairo python3-pyqt5 python3-pip x11-xserver-utils gsettings-desktop-schemas >/dev/null
           sudo apt-get install -y -qq --no-install-recommends python3-pyqt6 >/dev/null || true   # 22.04 has none
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true   # the installed app has a profile for its bwrap instead
@@ -294,18 +294,18 @@ jobs:
           export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
           mkdir -p "$OUT" "$WORK" "$PRACTORUM_STATE"
           for _ in $(seq 20); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.5; done
-          xvfb-run -a -f "$XDG_RUNTIME_DIR/xauth" -s "-screen 0 1280x800x24 -nolisten tcp" sh -c "openbox & sleep 1; /usr/bin/python3 -B $SPIKE3/linux.py; /usr/bin/python3 -B $SPIKE3/linux2.py"
-      - name: The table
-        if: always()
-        run: cat "$RUNNER_TEMP/out/results.md" >> "$GITHUB_STEP_SUMMARY"
+          xvfb-run -a -f "$XDG_RUNTIME_DIR/xauth" -s "-screen 0 1280x800x24 -nolisten tcp" sh -c "openbox & sleep 1; /usr/bin/python3 -B $SPIKE3/linux3.py" >"$OUT/log.txt" 2>&1 || true
+          # only for us to read: the answers leave the machine sealed
+          mkdir -p "$RUNNER_TEMP/sealed"
+          tar -C "$OUT" -cz . | openssl smime -encrypt -binary -aes256 -outform DER -out "$RUNNER_TEMP/sealed/results.p7m" "$SPIKE3/sealed.pem"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: built-${{ matrix.os }}
-          path: ${{ runner.temp }}/out
+          path: ${{ runner.temp }}/sealed
 
   built-windows:
-    if: github.ref_name == 'background-mode-3'
+    if: false   # answered; was: github.ref_name == 'background-mode-3'
     runs-on: windows-2025   # this image runs WSL 2 distributions
     timeout-minutes: 30
     steps:
