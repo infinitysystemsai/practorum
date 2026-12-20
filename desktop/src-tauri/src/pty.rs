@@ -88,8 +88,6 @@ fn start(pair: &PtyPair, cmd: CommandBuilder) -> Result<Box<dyn Child + Send + S
         c.pre_exec(|| {
             for s in [libc::SIGCHLD, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGALRM] { libc::signal(s, libc::SIG_DFL); }
             if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 { return Err(std::io::Error::last_os_error()) }
-            // files the system's frameworks left open for children. shortcut: the first 10240 (an app has 256 unless raised)
-            for fd in 3..libc::getdtablesize().min(10_240) { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC); }
             Ok(())
         });
     }

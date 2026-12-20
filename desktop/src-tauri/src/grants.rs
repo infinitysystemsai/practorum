@@ -22,6 +22,27 @@ impl NoGrants for Command {
     fn no_grants(&mut self) -> &mut Self { give_up(self, None) }
 }
 
+/// The PATH of what the app starts, once `split_path` ran.
+#[cfg(unix)]
+static CHILD_PATH: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+
+/// Where the programs the app starts are looked for: the login shell's PATH.
+#[cfg(unix)]
+pub(crate) fn child_path() -> Option<std::ffi::OsString> { CHILD_PATH.get().cloned().or_else(|| std::env::var_os("PATH")) }
+
+/// The login shell's PATH (else the one the app was given) is for `no_grants` alone; the app's own becomes Apple's folders.
+/// So a program that a dependency starts by name, with the app's permissions, is Apple's: the updater ends with a `touch`.
+/// SAFETY: only at startup, before the app starts any other thread that reads the environment.
+#[cfg(target_os = "macos")]
+pub(crate) unsafe fn split_path(login: Option<std::ffi::OsString>) {
+    if let Some(p) = login.or_else(|| std::env::var_os("PATH")) { let _ = CHILD_PATH.set(p); }
+    unsafe { std::env::set_var("PATH", "/usr/bin:/bin:/usr/sbin:/sbin") }
+}
+
+/// Names, for `no_grants`, the one descriptor past 0, 1 and 2 that a program gets (lib.rs pass_providers).
+#[cfg(unix)]
+pub(crate) const HANDED_ON: &str = "PRACTORUM_PROVIDERS_FD";
+
 #[cfg(target_os = "macos")]
 pub(crate) use mac::give_up;
 
@@ -39,6 +60,12 @@ mod mac {
         argv: Vec<*mut libc::c_char>,
         env: Vec<*mut libc::c_char>,
         attr: libc::posix_spawnattr_t,
+        files: libc::posix_spawn_file_actions_t,
+    }
+
+    unsafe extern "C" {
+        // in <spawn.h>, not in the libc crate
+        fn posix_spawn_file_actions_addinherit_np(files: *mut libc::posix_spawn_file_actions_t, fd: libc::c_int) -> libc::c_int;
     }
 
     // SAFETY: the pointers are to memory the struct owns, and nothing writes to it after it is made
@@ -47,8 +74,9 @@ mod mac {
 
     impl Drop for Start {
         fn drop(&mut self) {
-            // SAFETY: made by posix_spawnattr_init, or null when that failed
+            // SAFETY: each made by its init, or null when that failed
             if !self.attr.is_null() { unsafe { libc::posix_spawnattr_destroy(&mut self.attr) }; }
+            if !self.files.is_null() { unsafe { libc::posix_spawn_file_actions_destroy(&mut self.files) }; }
         }
     }
 
@@ -60,6 +88,7 @@ mod mac {
         /// Err: the system's error number.
         fn of(cmd: &Command, argv0: Option<&OsStr>, disclaim: &CStr) -> Result<Start, i32> {
             let mut env: std::collections::BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+            env.extend(super::child_path().map(|p| ("PATH".into(), p)));
             for (k, v) in cmd.get_envs() {
                 match v { Some(v) => { env.insert(k.into(), v.into()); } None => { env.remove(k); } }
             }
@@ -68,7 +97,7 @@ mod mac {
                 .map(|a| text(a.as_bytes())).collect::<Result<Vec<_>, _>>()?;   // the program, then its argv
             let vars = env.iter().map(|(k, v)| text(&[k.as_bytes(), b"=", v.as_bytes()].concat())).collect::<Result<Vec<_>, _>>()?;
             let ptrs = |v: &[CString]| v.iter().map(|s| s.as_ptr().cast_mut()).chain([std::ptr::null_mut()]).collect::<Vec<_>>();
-            let mut s = Start { argv: ptrs(&args), env: ptrs(&vars), attr: std::ptr::null_mut(), _text: args.into_iter().chain(vars).collect() };
+            let mut s = Start { argv: ptrs(&args), env: ptrs(&vars), attr: std::ptr::null_mut(), files: std::ptr::null_mut(), _text: args.into_iter().chain(vars).collect() };
             let ok = |rc: i32| if rc == 0 { Ok(()) } else { Err(rc) };
             // SAFETY: plain calls on an attribute this struct owns; the symbol has had this signature since macOS 10.14
             unsafe {
@@ -76,8 +105,13 @@ mod mac {
                 if f.is_null() { return Err(libc::ENOSYS) }
                 let f: unsafe extern "C" fn(*mut libc::posix_spawnattr_t, libc::c_int) -> libc::c_int = std::mem::transmute(f);
                 ok(libc::posix_spawnattr_init(&mut s.attr))?;
-                ok(libc::posix_spawnattr_setflags(&mut s.attr, libc::POSIX_SPAWN_SETEXEC as libc::c_short))?;
+                // every open file of the app stays here but those named below: one that another start is just making (macOS
+                // marks a pipe to be closed only after it made it) would keep that start waiting for as long as this program runs
+                ok(libc::posix_spawnattr_setflags(&mut s.attr, (libc::POSIX_SPAWN_SETEXEC | libc::POSIX_SPAWN_CLOEXEC_DEFAULT) as libc::c_short))?;
                 ok(f(&mut s.attr, 1))?;
+                ok(libc::posix_spawn_file_actions_init(&mut s.files))?;
+                let handed = cmd.get_envs().find(|(k, _)| *k == super::HANDED_ON).and_then(|(_, v)| v?.to_str()?.parse().ok());
+                for fd in [0, 1, 2].into_iter().chain(handed) { ok(posix_spawn_file_actions_addinherit_np(&mut s.files, fd))?; }
             }
             Ok(s)
         }
@@ -87,7 +121,7 @@ mod mac {
             // SAFETY: in the forked child, the only thread; both lists end in null and live as long as `self`
             unsafe {
                 *libc::_NSGetEnviron() = self.env.as_ptr().cast_mut();   // the program is looked for in its own PATH
-                Error::from_raw_os_error(libc::posix_spawnp(std::ptr::null_mut(), self.argv[0], std::ptr::null(), &self.attr,
+                Error::from_raw_os_error(libc::posix_spawnp(std::ptr::null_mut(), self.argv[0], &self.files, &self.attr,
                                                             self.argv[1..].as_ptr(), self.env.as_ptr()))
             }
         }
@@ -136,53 +170,141 @@ pub(crate) mod probe {
 
 #[cfg(test)]
 mod tests {
-    /// Every place that starts a program says what it does about the permissions: a new one fails here until it does.
-    #[test]
-    fn every_start_gives_the_permissions_up_or_is_a_fixed_system_program() {
-        let mut files = vec![];
-        let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
-        while let Some(d) = dirs.pop() {
-            for e in std::fs::read_dir(d).unwrap() {
-                let p = e.unwrap().path();
-                if p.is_dir() { dirs.push(p) } else if p.extension().is_some_and(|e| e == "rs") && !p.components().any(|c| c.as_os_str() == "tests") && !p.ends_with("tests.rs") { files.push(p) }
+    /// `text` with its strings, characters and comments blanked, byte for byte, so that its brackets count.
+    fn mask(text: &str) -> String {
+        let raw = ["###", "##", "#", ""].map(|h| format!(r#"\bb?r{h}".*?"{h}"#)).join("|");
+        regex::Regex::new(&format!(r#"(?s)//[^\n]*|/\*.*?\*/|{raw}|"(?:\\.|[^"\\])*"|'(?:\\[^\n][^'\n]*|[^\\'\n])'"#)).unwrap()
+            .replace_all(text, |c: &regex::Captures| c[0].bytes().map(|b| if b == b'\n' { '\n' } else { ' ' }).collect::<String>()).into_owned()
+    }
+
+    /// Whether the chain of calls goes on after a block: `match x { … }.map(…)`.
+    fn goes_on(rest: &str) -> bool { [".", "?", ")", ";", ",", "else"].iter().any(|w| rest.trim_start().starts_with(w)) }
+
+    /// Where the statement or item that begins at `from` ends.
+    fn end_of(m: &str, from: usize) -> usize {
+        let mut depth = 0;
+        for (i, b) in m.bytes().enumerate().skip(from) {
+            match b {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if depth < 0 { return i }
+                    if depth == 0 && b == b'}' && !goes_on(&m[i + 1..]) { return i + 1 }
+                }
+                b';' if depth == 0 => return i + 1,
+                _ => {}
             }
         }
-        // Apple's own, at their fixed paths, that run nothing of a repo, an agent or the user; by their whole name, as a
-        // git, python3, env or shell is in these folders too
-        const APPLE: [&str; 12] = ["/usr/bin/open", "/usr/bin/osascript", "/usr/bin/afplay", "/usr/bin/ditto", "/usr/bin/textutil",
-            "/usr/bin/security", "/usr/bin/caffeinate", "/usr/bin/sips", "/usr/bin/du", "/usr/sbin/screencapture",
-            "/usr/sbin/system_profiler", "/bin/launchctl"];
-        // programs of the other systems, where nothing is given up, and the two a test passes a stand-in for
-        const OTHER: [&str; 10] = ["\"cmd\"", "\"taskkill\"", "\"tar\"", "\"wsl.exe\"", "\"systemd-inhibit\"", "\"secret-tool\"", "\"fc-list\"", "&bwrap", "launchctl", "systemctl"];
-        let apple = |p: &str| p.strip_prefix('"').and_then(|p| p.split('"').next()).is_some_and(|p| APPLE.contains(&p));
-        // functions given only such programs, and a `.status()` that is no start
-        const KNOWN: [&str; 4] = ["wsl::inside(du)", "fn run(program: &str, args: &[&str], limit: Duration, ended: &AtomicBool)", "wsl().args([\"--exec\", ", "DESK.as_ref()"];
-        let tests = regex::Regex::new(r"(?ms)^#\[cfg\((?:all\()?test\b[^\n]*\n(?:pub(?:\([a-z]+\))? )?(?:mod|fn) [^\n]*\{\n.*?^\}$").unwrap();
-        let (mut bad, mut seen) = (vec![], 0);
-        for f in files {
-            let text = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n");
-            let code = tests.replace_all(&text, "\n");
-            assert!(!code.contains(".env_clear("), "{}: no_grants cannot see that the environment was cleared", f.display());
-            for (i, w) in code.match_indices(" run(") {   // what KNOWN's `run` is given
-                let p = &code[i + w.len()..];
-                if p.starts_with("\"/") && !apple(p) { bad.push(format!("{}: {}", f.display(), p.lines().next().unwrap_or(""))) }
+        m.len()
+    }
+
+    /// Where the expression that ends at `at` begins, so that a start is matched with its own statement only.
+    fn start_of(m: &str, at: usize) -> usize {
+        let mut depth = 0;
+        for (i, b) in m.bytes().enumerate().take(at).collect::<Vec<_>>().into_iter().rev() {
+            match b {
+                b'}' if depth == 0 && !goes_on(&m[i + 1..]) => return i + 1,
+                b')' | b']' | b'}' => depth += 1,
+                b'(' | b'[' | b'{' if depth == 0 => return i + 1,
+                b'(' | b'[' | b'{' => depth -= 1,
+                b';' | b',' if depth == 0 => return i + 1,
+                _ => {}
             }
-            for at in [".spawn()", ".output()", ".status()"].iter().flat_map(|w| code.match_indices(w)).map(|(i, _)| i) {
-                seen += 1;
-                let before = code[..at].trim_end();
-                if before.ends_with(".no_grants()") || before.ends_with("give_up(&mut c, Some(&name))") { continue }
-                let mut from = before.len().saturating_sub(500);
-                while !code.is_char_boundary(from) { from += 1 }
-                let near = &before[from..];
-                let statement = [";\n", "{\n", "}\n"].iter().filter_map(|e| near.rfind(e)).max().map_or(near, |i| &near[i + 2..]);
-                let program = statement.rsplit_once("Command::new(").map_or("", |(_, p)| p);
-                if !apple(program) && !OTHER.iter().any(|p| program.starts_with(p)) && !KNOWN.iter().any(|k| near.contains(k)) {
-                    bad.push(format!("{}: {}", f.display(), near.lines().last().unwrap_or("").trim()));
-                }
+        }
+        0
+    }
+
+    /// The code that a macOS build of the app does not have.
+    const NOT_HERE: [&str; 6] = ["windows", "target_os = \"linux\"", "not(target_os = \"macos\")", "not(unix)", "any(windows, test)", "not(any(target_os = \"macos\", windows))"];
+
+    /// Apple's own, at their fixed paths, that run nothing of a repo, an agent or the user and read no file an agent may
+    /// have written; by their whole name, as a git, python3, env or shell is in these folders too.
+    const APPLE: [&str; 8] = ["/usr/bin/open", "/usr/bin/afplay", "/usr/bin/ditto", "/usr/bin/security", "/usr/bin/sips", "/usr/bin/du",
+        "/usr/sbin/screencapture", "/bin/launchctl"];
+
+    /// (file, its code): starts whose program another line names, checked by hand, and a `.status()` that is no start.
+    const KNOWN: [(&str, &str); 4] = [("worktrees.rs", "wsl::inside(du)"), ("desk/mac/mod.rs", "Command::new(program).args(args)"),
+        ("background.rs", "Command::new(launchctl)"), ("desk/mod.rs", "|d| d")];
+
+    /// The starts of a file: how many, and what is wrong with them.
+    /// Dependencies are not covered: a new one, or a new version, is read by hand. Read for starts on macOS: all that Cargo.lock
+    /// holds for it, 2026-12-20. Those that start something at run time: tauri (`/usr/bin/open`, the app itself), open
+    /// (`/usr/bin/open`), tauri-plugin-updater (`touch`, by name: `split_path`; an installer script as administrator, with macOS's
+    /// own PATH), portable-pty (a shell; not used for that on macOS), tokio (only what its user starts; nobody does).
+    fn unmarked(file: &str, text: &str) -> (usize, Vec<String>) {
+        let mut code = text.replace("\r\n", "\n");
+        let mut m = mask(&code);
+        let mut from = 0;
+        while let Some(i) = m[from..].find("#[cfg(").map(|i| from + i) {
+            let end = i + m[i..].find(")]").unwrap_or(0) + 2;
+            let cond = &code[i + 6..end - 2];
+            from = end;
+            if cond == "test" || cond.starts_with("all(test") || NOT_HERE.contains(&cond) {
+                let to = end_of(&m, end);
+                let blank = |s: &str| s.bytes().map(|b| if b == b'\n' { '\n' } else { ' ' }).collect::<String>();
+                (code, m) = (format!("{}{}{}", &code[..i], blank(&code[i..to]), &code[to..]), format!("{}{}{}", &m[..i], blank(&m[i..to]), &m[to..]));
+                from = to;
+            }
+        }
+        let apple = |i: usize| code[i..].strip_prefix('"').and_then(|p| p.split('"').next()).is_some_and(|p| APPLE.contains(&p));
+        let line = |i: usize| format!("{file}:{}: {}", code[..i].matches('\n').count() + 1, code[..i].rsplit('\n').next().unwrap_or("").trim());
+        let mut bad = vec![];
+        // other ways to start something, and an environment no_grants cannot see
+        let other = regex::Regex::new(r"\bCommand::(?:spawn|output|status|exec)\b|\.exec\(|\.spawn_command\(|\.env_clear\(|libc::(?:posix_spawn|exec|fork|vfork|system|popen)|\bNSTask\b").unwrap();
+        if file != "grants.rs" { bad.extend(other.find_iter(&m).map(|f| line(f.end()))) }
+        if file == "desk/mac/mod.rs" {   // what the `run` of KNOWN is given
+            bad.extend(m.match_indices(" run(").map(|(i, w)| i + w.len()).filter(|&i| !apple(i) && !code[i..].starts_with("program: &str")).map(line));
+        }
+        let starts = regex::Regex::new(r"\.(?:spawn|output|status)\(\)").unwrap();
+        let mut seen = 0;
+        for at in starts.find_iter(&m).map(|f| f.start()) {
+            seen += 1;
+            let from = start_of(&m, at);
+            let chain = m[from..at].trim_end();
+            if chain.ends_with(".no_grants()") || chain.ends_with("grants::give_up(&mut c, Some(&name))") { continue }
+            let fixed = chain.find("Command::new(").is_some_and(|i| apple(from + i + "Command::new(".len()));
+            if !fixed && !KNOWN.iter().any(|(f, w)| file == *f && chain.contains(w)) { bad.push(line(at)) }
+        }
+        (seen, bad)
+    }
+
+    /// Every place that starts a program gives the permissions up, or is named above: a new one fails here until it does.
+    #[test]
+    fn every_start_gives_the_permissions_up_or_is_a_fixed_system_program() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut dirs, mut bad, mut seen) = (vec![src.clone()], vec![], 0);
+        while let Some(d) = dirs.pop() {
+            for p in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
+                if p.is_dir() { if !p.ends_with("tests") { dirs.push(p) } continue }
+                if p.extension().is_none_or(|e| e != "rs") || p.ends_with("tests.rs") { continue }
+                let name = p.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+                let text = std::fs::read_to_string(&p).unwrap();
+                let m = mask(&text);
+                for b in ["()", "[]", "{}"] { assert_eq!(m.matches(&b[..1]).count(), m.matches(&b[1..]).count(), "{name} was not read right: {b}") }
+                let (n, b) = unmarked(&name, &text);
+                seen += n;
+                bad.extend(b);
             }
         }
         assert!(seen > 60, "the search found the starts: {seen}");
         assert!(bad.is_empty(), "these programs could use the app's Accessibility and Screen Recording permission (grants.rs):\n{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn the_search_tells_a_start_with_the_permissions_from_one_without() {
+        for ok in [
+            "let o = cmd.arg(\"}\").no_grants().output();", "Command::new(\"/usr/bin/open\").arg(x)\n    // why; not\n    .status();",
+            "#[cfg(windows)]\nfn f() { Command::new(\"cmd\").output(); }", "#[cfg(test)]\nmod tests { fn f() { c.spawn(); } }", "#[cfg(target_os = \"linux\")]\nlet a = c.status();",
+            "// c.spawn();\nlet s = \"c.spawn()\";", "let q = match x { A => 1 }.max(Command::new(\"/usr/bin/du\").status());",
+        ] { assert_eq!(unmarked("x.rs", ok).1, [""; 0], "{ok}") }
+        for no in [
+            "c.spawn();", "Command::new(\"/usr/bin/open\").status();\nlet o = c.output();", "Command::new(\"/usr/bin/open\").status();   // x\nif a { b }\nc.output()",
+            "a.no_grants(); c.spawn()", "Command::new(\"/usr/bin/git\").output()", "Command::new(\"cmd\").output()", "Command::new(\"open\").output()", "Command::new(launchctl).output()",
+            "#[cfg(windows)]\nfn f() {}\nfn g() { c.spawn(); }", "#[cfg(unix)]\nfn f() { c.spawn(); }", "let c = '\"'; d.spawn(); let e = '\"';",
+            "x.map(Command::output)", "Command::status(&mut c)", "c.exec()", "unsafe { libc::posix_spawnp(a) }", "pair.slave.spawn_command(cmd)", "c.env_clear()",
+            "f(c.no_grants(), d.spawn())",
+        ] { assert_eq!(unmarked("x.rs", no).1.len(), 1, "{no}") }
+        assert_eq!(unmarked("desk/mac/mod.rs", "let a = run(\"/usr/bin/env\", b);").1.len(), 1);
     }
 
     #[cfg(target_os = "macos")]
@@ -218,6 +340,47 @@ mod tests {
             assert_eq!(out.status.code(), Some(127));
             assert_eq!(out.stderr, b"err\n");
             assert_eq!(out.stdout, [b"in|", odd.as_bytes(), b"|none|", d.as_os_str().as_bytes(), b"|", odd.as_bytes()].concat());
+        }
+
+        #[test]
+        fn it_gets_no_open_file_of_the_app_but_the_one_handed_on() {
+            // descriptors as a framework, or another start just then, leaves them: not marked to be closed
+            let (read, write) = std::io::pipe().unwrap();
+            let stray = std::os::fd::AsRawFd::as_raw_fd(&write);
+            assert_eq!(unsafe { libc::fcntl(stray, libc::F_SETFD, 0) }, 0);
+            let seen = |c: &mut Command| {
+                let out = c.args(["-c", "import os,sys\nfor n in range(256):\n try: os.fstat(n); print(n, end=' ')\n except OSError: pass"]).no_grants().output().unwrap();
+                String::from_utf8(out.stdout).unwrap().trim().to_string()
+            };
+            assert_eq!(seen(&mut Command::new("/usr/bin/python3")), "0 1 2", "and not {stray}");
+            let mut engine = Command::new("/usr/bin/python3");
+            crate::pass_providers(&mut engine, Some("{}".into()));
+            assert_eq!(seen(&mut engine), "0 1 2 3", "the engine gets its keys on 3");
+            drop((read, write));
+        }
+
+        /// The app's own lookups by name (a dependency's too, such as the updater's `touch`) find Apple's programs only; what
+        /// `no_grants` starts is looked for, and looks, in the login shell's PATH. In a process of its own: it changes PATH.
+        #[test]
+        fn a_planted_program_is_found_by_what_the_app_starts_but_not_by_the_app() {
+            const OWN: &str = "PRACTORUM_TEST_OWN_PATH";
+            if let Some(d) = std::env::var_os(OWN) {
+                unsafe { super::super::split_path(Some(d.clone())) };
+                let ran = std::path::Path::new(&d).join("ran");
+                assert!(Command::new("touch").arg(std::path::Path::new(&d).join("x")).status().unwrap().success());
+                assert!(!ran.exists(), "the app ran a program planted in PATH");
+                assert!(Command::new("touch").arg("x").no_grants().status().unwrap().success());
+                assert_eq!(std::fs::read(&ran).unwrap(), [d.as_bytes(), b"\n"].concat(), "what the app starts has the login shell's PATH");
+                assert_eq!(super::super::child_path(), Some(d));
+                return;
+            }
+            let d = tmp("path");
+            std::fs::write(d.join("touch"), format!("#!/bin/sh\necho \"$PATH\" > '{}'\n", d.join("ran").display())).unwrap();
+            std::fs::set_permissions(d.join("touch"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let out = Command::new(std::env::current_exe().unwrap()).env(OWN, &d)
+                .args(["grants::tests::mac::a_planted_program_is_found_by_what_the_app_starts_but_not_by_the_app", "--exact", "--nocapture"]).output().unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
         }
 
         #[test]

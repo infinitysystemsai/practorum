@@ -138,21 +138,27 @@ that started it, even in the sandbox. So what Practorum starts gives them up fir
 goes without them too: they cannot click or type in other apps, or read their windows, because Practorum may. Their own
 permission, if you gave it one, still counts. If that cannot be set up, the program does not start.
 
-- **What gives them up**: the engine with all it starts (agent CLIs, checks, setup commands, services, a model source's key
-  helper, its own git with a trusted repo's filters and signing), the app's own git (Commit, push, pull, new worktrees, with
-  a trusted repo's hooks), `gh` and `glab`, the Terminal panel, a worktree's cleanup command, a connector's test, plugin and
-  skill commands and updates of the agent CLIs. This is also so in a chat with **computer use** on (below): there the app
-  itself acts, never the agent's programs.
+- **What gives them up**: the engine with all it starts (agent CLIs, checks, setup commands, services, a model source's
+  key helper, its own git with a trusted repo's filters and signing), the app's own git (Commit, push, pull, new
+  worktrees, with a trusted repo's hooks), `gh` and `glab`, the Terminal panel, a worktree's cleanup command, a
+  connector's test, plugin and skill commands, updates of the agent CLIs, and the macOS programs that read a PDF or an
+  office document for a preview, a search or an attachment. Those get a copy of the file. This is also so in a chat with
+  **computer use** on (below): there the app itself acts, never the agent's programs.
 - **A permission you give later** does not reach them either, nor a program that a hook or a cleanup command left running.
-- **What keeps them**: a few of Apple's own programs at their fixed places, with Practorum's own arguments (`screencapture`
-  for the pictures of computer use, `open`, `security` and the like).
+- **What keeps them**: eight of Apple's own programs at their fixed places, with Practorum's own arguments: `screencapture`
+  and `sips` for the pictures of computer use, `open`, `afplay`, `ditto`, `du`, `security` and `launchctl`. Practorum itself
+  looks for programs only in the folders of macOS, so a program of the same name in your own PATH never runs with its
+  permissions, also not during an update of Practorum.
 - **Closed-app loops** are started by macOS as Practorum itself, which may have its permissions; the engine it starts does not.
-  An automation that fires on its own is started by macOS as the engine's Python, so it does not go by Practorum's.
+  An automation that fires on its own is started by macOS too, as the engine's Python and not by Practorum, so it should
+  not have Practorum's permissions. That was read from the code, not tested in the installed app.
 
-The folder questions of macOS go by the same rule. If a project is in Documents, Desktop or Downloads, macOS can ask about
-the folder again in the name of git, `gh`, the engine's Python, the shell in the Terminal panel or an agent. Allow it, or that
-program cannot read the project. Other permissions (Full Disk Access, Automation, Local Network) probably follow the same
-rule; that was not tested.
+The folder questions of macOS go by the same rule. If a project is in Documents, Desktop, Downloads or iCloud Drive, or on
+an external or network disk, macOS can ask about the folder again in the name of git, `gh`, the engine's Python, the shell
+in the Terminal panel or an agent. Allow it, or that program cannot read the project. A preview works from a copy and does
+not ask again; only a file on another disk than your home folder is read where it is, so there macOS can ask for the
+preview too. Other permissions (Full Disk Access, Automation, Local Network) probably follow the same rule; that was not
+tested.
 
 ## Agent questions
 

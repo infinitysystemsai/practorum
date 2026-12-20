@@ -239,7 +239,7 @@ fn on_path(tool: &str) -> bool {
 fn on_path(tool: &str) -> bool {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| {
+    grants::child_path().is_some_and(|p| std::env::split_paths(&p).any(|d| {
         fs::metadata(d.join(tool)).is_ok_and(|m| {
             #[cfg(unix)]
             return m.is_file() && m.permissions().mode() & 0o111 != 0;
@@ -827,7 +827,7 @@ fn spawn_engine_with(mut cmd: Command, dir: &Path, pid_name: &str, input: Option
 /// Keep the computer from idle-sleeping while a run's engine lives (`caffeinate`, or `systemd-inhibit` on Linux, exits with it).
 fn keep_awake(pid: u32) {
     #[cfg(target_os = "macos")]
-    if let Ok(mut c) = Command::new("/usr/bin/caffeinate").arg("-i").arg("-w").arg(pid.to_string()).spawn() {
+    if let Ok(mut c) = Command::new("/usr/bin/caffeinate").arg("-i").arg("-w").arg(pid.to_string()).no_grants().spawn() {
         std::thread::spawn(move || { let _ = c.wait(); });   // reap it when it exits
     }
     // logind's idle and sleep lock, held by a `tail` that ends with the engine
@@ -1980,7 +1980,7 @@ fn pass_providers(cmd: &mut Command, sources: Option<String>) {
     // One line (JSON has no raw newline): the engine reads up to it, so a copy of the write end that another child got
     // while the pipe was being made (macOS sets close-on-exec after pipe()) cannot keep it waiting for an end of file
     std::thread::spawn(move || { let _ = write.write_all(format!("{text}\n").as_bytes()); });
-    cmd.env("PRACTORUM_PROVIDERS_FD", "3");
+    cmd.env(grants::HANDED_ON, "3");
     let fd = read.as_raw_fd();
     // SAFETY: only async-signal-safe calls (fcntl, dup2) between fork and exec
     unsafe {
@@ -2774,10 +2774,18 @@ fn shell_vars_in(shell: &str, names: &[&str], env: &[(&str, &str)], wait: std::t
         .collect()
 }
 
-/// The login shell's environment for the engines: PATH always (the GUI one is bare); a proxy setting only when the app
-/// was not given one.
+/// The login shell's environment for the engines: PATH always (the GUI one is bare; on macOS only for what the app
+/// starts, grants.rs); a proxy setting only when the app was not given one.
 fn use_login_env() {
-    for (k, v) in login_shell_env(&[]) {
+    #[allow(unused_mut)]
+    let mut vars = login_shell_env(&[]);
+    #[cfg(target_os = "macos")]
+    {
+        let path = vars.iter().position(|(k, _)| k == "PATH").map(|i| vars.remove(i).1.into());
+        // SAFETY: as below
+        unsafe { grants::split_path(path) };
+    }
+    for (k, v) in vars {
         if k == "PATH" || std::env::var_os(&k).is_none() {
             // SAFETY: runs once at startup, before the app starts any other thread that reads the environment.
             unsafe { std::env::set_var(&k, v) };
@@ -4766,7 +4774,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg("cat <&\"$PRACTORUM_PROVIDERS_FD\"; echo; env");
         pass_providers(&mut cmd, Some(r#"{"gw":{"key":"sk-SECRET"}}"#.into()));
-        let out = String::from_utf8(cmd.output().unwrap().stdout).unwrap();
+        let out = String::from_utf8(cmd.no_grants().output().unwrap().stdout).unwrap();   // as an engine starts
         let (first, env) = out.split_once('\n').unwrap();
         assert_eq!(first, r#"{"gw":{"key":"sk-SECRET"}}"#, "the engine reads them on descriptor 3");
         assert!(!env.contains("sk-SECRET"), "no key in the environment `ps eww` shows: {env}");
@@ -4779,7 +4787,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
             let mut py = Command::new("python3");
             py.env("PYTHONPATH", &home).args(["-B", "-c", "import os, practorum.providers as p; print(sorted(p.PROVIDERS), 'PRACTORUM_PROVIDERS_FD' in os.environ)"]);
             pass_providers(&mut py, Some(r#"{"gw":{"key":"sk-SECRET"}}"#.into()));
-            assert_eq!(String::from_utf8(py.output().unwrap().stdout).unwrap().trim(), "['gw'] False");
+            assert_eq!(String::from_utf8(py.no_grants().output().unwrap().stdout).unwrap().trim(), "['gw'] False");
         }
     }
 

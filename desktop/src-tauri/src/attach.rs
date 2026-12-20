@@ -8,6 +8,7 @@
 
 use std::fs;
 use std::path::Path;
+use crate::grants::NoGrants as _;
 
 /// Folders (under the home folder) that hold keys, tokens and sign-ins.
 const SENSITIVE_DIRS: [&str; 11] = [".ssh", ".aws", ".gnupg", "Library/Keychains", ".config/gcloud", ".kube", ".azure",
@@ -81,8 +82,9 @@ function run(argv) {
 fn pdf_text(path: &Path) -> Result<String, String> {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
-    let mut child = Command::new("/usr/bin/osascript").args(["-l", "JavaScript", "-e", PDF_TEXT]).arg(path)
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    let tmp = crate::files::TempDir::new()?;
+    let mut child = Command::new("/usr/bin/osascript").args(["-l", "JavaScript", "-e", PDF_TEXT]).arg(crate::files::cloned(&tmp.0, path))
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).no_grants().spawn().map_err(|e| e.to_string())?;
     let mut out = child.stdout.take().ok_or("no output")?;
     let reader = std::thread::spawn(move || { let mut b = Vec::new(); let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut out, 16 << 20), &mut b); b });
     let end = Instant::now() + Duration::from_secs(20);

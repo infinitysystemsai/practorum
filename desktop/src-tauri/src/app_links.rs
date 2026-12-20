@@ -4,6 +4,7 @@
 // System Settings, a password manager or Practorum itself.
 
 use std::process::{Command, Stdio};
+use crate::grants::NoGrants as _;
 
 /// Schemes never opened from a page: web and file addresses (they go elsewhere), and ones that run commands, change
 /// the system, install apps or reach other machines' files.
@@ -74,7 +75,7 @@ fn handler(url: &str) -> Result<(String, String), String> {
         const b = $.NSBundle.bundleWithURL(app); const name = $.NSFileManager.defaultManager.displayNameAtPath(app.path).js.replace(/\\.app$/, '');
         const fork = $.NSFileManager.defaultManager.fileExistsAtPath(app.path.js + '/Contents/Resources/app/product.json');
         return JSON.stringify({ id: b.isNil() ? '' : b.bundleIdentifier.js, name, fork }) }";
-    let out = Command::new("/usr/bin/osascript").args(["-l", "JavaScript", "-e", JXA, "--", url]).stdin(Stdio::null()).output()
+    let out = Command::new("/usr/bin/osascript").args(["-l", "JavaScript", "-e", JXA, "--", url]).stdin(Stdio::null()).no_grants().output()
         .map_err(|e| format!("could not ask macOS: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
     let (id, name) = parse_handler(&text)?;

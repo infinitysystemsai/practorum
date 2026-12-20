@@ -15,6 +15,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use crate::grants::NoGrants as _;
 
 const MAX_SPEC: u64 = 2 * 1024 * 1024;
 const MAX_BLOCKS: usize = 5000;
@@ -260,7 +261,7 @@ fn docx(d: &Doc) -> Result<Vec<u8>, String> {
     fs::write(&src, html(d)).map_err(|e| e.to_string())?;
     if cfg!(not(target_os = "macos")) { return Err("Word files are made on macOS only for now (textutil)".into()) }
     let r = Command::new("/usr/bin/textutil").args(["-convert", "docx", "-output"]).arg(&out).arg(&src)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).no_grants().status();
     if !matches!(r, Ok(s) if s.success()) || !fs::symlink_metadata(&out).is_ok_and(|m| m.is_file()) { return Err("could not make the Word file".into()) }
     fs::read(&out).map_err(|e| e.to_string())
 }
