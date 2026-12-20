@@ -287,16 +287,17 @@ pub struct MacDriver {
 /// No process has it.
 const STRANGER: i32 = -1;
 
-/// The processes of these windows, in the same order. One that is not among the `shown` is never skipped: what lies under it
-/// would count as the top.
-fn owners(windows: &[u32], shown: &[ax::CgWin]) -> Vec<i32> {
-    windows.iter().map(|n| shown.iter().find(|w| w.wid == *n).map_or(STRANGER, |w| w.pid)).collect()
+/// The processes of these windows, in the same order. One that is not among the `shown`, or that does not reach the point (a
+/// display that changes now), is never skipped: what lies under it would count as the top.
+fn owners(windows: &[u32], shown: &[ax::CgWin], (x, y): (f64, f64)) -> Vec<i32> {
+    let here = |w: &&ax::CgWin| x >= w.frame[0] && y >= w.frame[1] && x < w.frame[0] + w.frame[2] && y < w.frame[1] + w.frame[3];
+    windows.iter().map(|n| shown.iter().find(|w| w.wid == *n).filter(here).map_or(STRANGER, |w| w.pid)).collect()
 }
 
 /// The processes whose windows can take a click at this point of the screen, the top one first.
 fn pids_at(x: f64, y: f64) -> Vec<i32> {
     let shown = ax::windows();
-    owners(&ax::windows_at(x, y), &shown)
+    owners(&ax::windows_at(x, y), &shown, (x, y))
 }
 
 impl Open<'_> {

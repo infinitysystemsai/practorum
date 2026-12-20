@@ -319,12 +319,14 @@ fn every_event_asks_first_whether_the_screen_is_locked_and_the_user_took_over() 
 
 #[test]
 fn a_window_nobody_knows_is_not_skipped_at_a_point() {
-    let win = |wid: u32, pid: i32| ax::CgWin { title: String::new(), wid, pid, layer: 0, alpha: 1.0, frame: [0.0; 4] };
+    let win = |wid: u32, pid: i32| ax::CgWin { title: String::new(), wid, pid, layer: 0, alpha: 1.0, frame: [10.0, 10.0, 50.0, 50.0] };
     let shown = [win(30, 5), win(10, 5), win(20, 6)];
+    let owners = |n: &[u32], shown: &[ax::CgWin]| owners(n, shown, (20.0, 20.0));
     assert_eq!(owners(&[20, 10, 30], &shown), [6, 5, 5], "the order of the click, not of the list");
     assert_eq!(owners(&[99, 10], &shown), [STRANGER, 5]);
     assert_eq!(owners(&[10, 99], &shown), [5, STRANGER]);
     assert!(owners(&[], &shown).is_empty());
+    assert_eq!(super::owners(&[20, 10], &shown, (20.0, 60.0)), [STRANGER, STRANGER], "macOS looked at another point");
 }
 
 #[test]
