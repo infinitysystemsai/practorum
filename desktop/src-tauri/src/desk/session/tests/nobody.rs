@@ -655,3 +655,55 @@ fn a_question_is_over_when_the_agent_that_waits_on_it_is_gone() {
     assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
     assert!(r.d.acts().is_empty());
 }
+
+impl Rig {
+    /// The job looks at the app and the user lets it use the mouse there.
+    fn mouse_yes(&self, id: &str, name: &str) {
+        assert!(self.says(id, "see", json!({ "app": name })).ok);
+        let mut m = self.ask(id, "ask_for_mouse", json!({ "reason": "the list does not scroll" }));
+        assert_eq!(self.desk.step(&mut m), Step::Ask);
+        self.jsay(id, "do_it_once").unwrap();
+        assert!(self.reply(&mut m).ok);
+    }
+    fn front_mode(&self, id: &str, app: &AppId) -> bool {
+        self.desk.lock().sessions.get(&job(id)).is_some_and(|s| s.gate.in_front_mode(app))
+    }
+}
+
+#[test]
+fn front_mode_of_each_yes_ends_ten_minutes_after_it_also_for_two_apps_in_a_row() {
+    let r = rig_jobs(Nobody::Wait);
+    r.mouse_yes("j", "Notes");
+    r.later(Duration::from_secs(300));
+    r.mouse_yes("j", "Mail");
+    assert!(r.front_mode("j", &notes()) && r.front_mode("j", &app("Mail", 101)));
+    r.later(Duration::from_secs(301));
+    r.desk.tidy();
+    assert!(!r.front_mode("j", &notes()), "the first yes is over");
+    assert!(r.front_mode("j", &app("Mail", 101)), "the second is not yet");
+    r.later(Duration::from_secs(300));
+    r.desk.tidy();
+    assert!(!r.front_mode("j", &app("Mail", 101)));
+}
+
+#[test]
+fn front_mode_of_a_yes_ends_on_time_with_no_call_of_the_job() {
+    let r = rig_jobs(Nobody::Wait);
+    r.mouse_yes("j", "Notes");
+    r.later(Duration::from_secs(601));
+    // the next request of anybody finds it over
+    r.says("k", "see", json!({ "app": "Mail" }));
+    assert!(!r.front_mode("j", &notes()));
+}
+
+#[test]
+fn front_mode_of_a_yes_does_not_go_on_into_a_new_turn() {
+    let r = rig_jobs(Nobody::Wait);
+    r.mouse_yes("j", "Notes");
+    r.w.turns.lock().unwrap().retain(|t| t.0 != job("j"));
+    r.w.turns.lock().unwrap().push((job("j"), 13));
+    r.desk.tidy();
+    assert!(!r.front_mode("j", &notes()));
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    assert_eq!(r.step_job("j", "ask_for_mouse", json!({ "reason": "again" })), Step::Ask);
+}

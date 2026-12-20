@@ -590,8 +590,9 @@ struct Session {
     vain: Vec<Vain>,
     /// Front mode: where the user left the mouse to us. None after each answer, which they gave with it.
     pointer: Option<(f64, f64)>,
-    /// A job's front mode, which a "wait for me" yes gave while the user was there: it ends at this time.
-    front_until: Option<(AppId, Duration)>,
+    /// A job's front mode, which a "wait for me" yes gave while the user was there: each app's ends at its time. Kept with the
+    /// gate, and `tidy` ends it on time on any path.
+    front_until: Vec<(AppId, Duration)>,
 }
 
 impl Session {
@@ -610,13 +611,14 @@ impl Session {
     fn end_turn(&mut self) -> Vec<AppId> {
         let gone = self.let_go(|_| true);
         let old = std::mem::take(self);
-        (self.gate, self.forward) = (old.gate, old.forward);
+        (self.gate, self.forward, self.front_until) = (old.gate, old.forward, old.front_until);
         gone
     }
     /// Ends holds, and the right to the mouse with them.
     fn let_go(&mut self, which: impl Fn(&Duration) -> bool) -> Vec<AppId> {
         let gone: Vec<AppId> = self.holds.extract_if(.., |h| which(&h.1)).map(|h| h.0).collect();
         gone.iter().for_each(|a| self.gate.end_front_mode(a));
+        self.front_until.retain(|f| !gone.iter().any(|a| same(a, &f.0)));
         gone
     }
 }
@@ -730,6 +732,10 @@ impl Desk {
             }
             works = turns.iter().any(|t| st.sessions.contains_key(&t.0));
             for (chat, s) in &mut st.sessions {
+                // the user was there for a yes, not for the hours after it
+                for (app, _) in s.front_until.extract_if(.., |f| now >= f.1) {
+                    s.gate.end_front_mode(&app);
+                }
                 if s.turn != 0 && !turns.iter().any(|t| (&t.0, t.1) == (chat, s.turn)) {
                     // a question that waited ends with its job (Stop, a pause, the end of the run): the engine's clocks run again
                     if s.question.as_ref().is_some_and(|q| q.answers == WAIT_ANSWERS) {
@@ -792,9 +798,6 @@ impl Desk {
             let (now, wall) = (self.world.now(), self.world.wall());
             let mut st = self.lock();
             if let Some(s) = st.sessions.get_mut(&job.owner).filter(|s| s.turn == job.turn) {
-                if let Some((app, _)) = s.front_until.take_if(|(_, until)| now >= *until) {
-                    s.gate.end_front_mode(&app);   // the user was there for the yes, not for the hours after
-                }
                 // nothing else of this job while its question waits: the app stays free, the picture on the card stays true, and
                 // the clocks stand still only while the agent waits
                 if job.call != Call::Release && s.question.as_ref().is_some_and(|q| q.answers == WAIT_ANSWERS && q.open(now, wall)) {
@@ -1535,7 +1538,8 @@ impl Desk {
             // the mouse, or an act asked in front mode, which the question ended: the user is there now
             if front_mode {
                 s.gate.use_front_mode(&q.app);
-                s.front_until = Some((q.app.clone(), until));
+                s.front_until.retain(|f| !same(&f.0, &q.app));
+                s.front_until.push((q.app.clone(), until));
             }
             drop(st);
             self.world.note(&job.owner, &format!("{} You said yes.", q.kept));
