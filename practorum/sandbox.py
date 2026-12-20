@@ -264,9 +264,23 @@ def _on_the_way(p: str, roots: list[str], prefixes: list[str]) -> list[str]:
 
 
 def _through_a_link(p: str, folders: list[str]) -> bool:
-    """Does the path `p` go through a link that lies inside one of `folders`?"""
-    here = Path(os.path.abspath(p))
-    return any(os.path.islink(d) and any(_within(os.path.realpath(d.parent), f) for f in folders) for d in (here, *here.parents))
+    """Does the absolute path `p` go through a link that lies inside one of `folders` (resolved), also when another link leads
+    to that one? Walked as the system does, one name at a time; a path with too many links counts as one."""
+    folded = [f.casefold() for f in folders]   # as _user_folder: this Mac's disk takes another letter case
+    at, names, links = "/", p.split("/")[::-1], 0
+    while names:
+        name = names.pop()
+        step = os.path.dirname(at) if name == ".." else os.path.join(at, name) if name not in ("", ".") else at
+        if step == at or name == ".." or not os.path.islink(step):
+            at = step
+            continue
+        links += 1
+        if links > 40 or any(_within(at.casefold(), f) for f in folded):
+            return True
+        target = os.readlink(step)
+        at = "/" if target.startswith("/") else at
+        names += target.split("/")[::-1]
+    return False
 
 
 def settings() -> dict:
@@ -282,9 +296,10 @@ def settings() -> dict:
         if net not in ("open", "limited"):
             raise ValueError(f"network is {net!r}, not open or limited")
         named = [(x, f) for x in data.get("writable") or [] if (f := _user_folder(x, True))]
+        open_ = [f for _, f in named] + (_defaults(Path.home())[0] if named else [])
         return {"network": net, "hosts": [host_port(x) for x in data.get("hosts") or []],
-                # a link inside another of them may be a command's own work (the folder was not there before): not followed
-                "writable": [f for x, f in named if not _through_a_link(x, [g for _, g in named])],
+                # a link where a command may write may be its own work (the folder was not there before): not followed
+                "writable": [f for x, f in named if not _through_a_link(str(x), open_)],
                 "hidden": [_user_folder(x, False) for x in data.get("hidden") or []]}
     except (ValueError, AttributeError, TypeError, OSError) as e:
         raise ValueError(f"{p} is not valid: {e}") from None
@@ -672,14 +687,21 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
             out += ["--tmpfs", p] if p == "/mnt" or (os.path.isdir(p) and not _within(p, "/mnt")) else []
         out += ["--ro-bind", "/dev/null", "/init", "--unsetenv", "WSL_INTEROP"]
     # in a run with a hidden secret the temp folders are the run's own, with no socket of another program in them
-    temps = [t for t in _temps() if os.path.isdir(t)] if runsecrets.HIDING else []
+    temps = sorted(t for t in _temps() if os.path.isdir(t)) if runsecrets.HIDING else []
     for t in temps:
         out += ["--bind-try", run_temp(), t]
-    # Linux moves or removes no mount point: so the folders above are bound too, each before what is in it. Not those in a temp
-    # folder that was replaced: they are not there
-    for f in sorted({*folders, *(d for d in above if not any(_within(d, t) for t in temps))}):
-        if f != "/dev" and f not in temps:
-            out += ["--bind-try", f, f]   # a folder that does not exist is skipped
+    # what is in a temp folder that was replaced is not there, unless a folder that was bound back has it
+    back = [f for f in roots if f not in temps]
+    gone = lambda p: any(_within(p, t) for t in temps) and not any(_within(p, f) for f in back)   # noqa: E731
+    # Linux moves or removes no mount point: so the folders above are bound too, each before what is in it
+    for f in sorted({*folders, *above}):
+        if f == "/dev" or f in temps or not any(_within(b, f) or _within(f, b) for b in back):
+            continue
+        for t in temps:   # a command before this one may have left a link there, which the mount would follow
+            if _within(f, t):
+                gitutil.real(os.path.join(run_temp(), os.path.relpath(f, t)))
+        # one that does not exist is skipped; one that is there only for the folder in it is empty, not the computer's own
+        out += ["--tmpfs", f] if gone(f) else ["--bind-try", f, f]
     if opening and temps:   # it may be in one of them
         out += ["--ro-bind", opening.file, opening.file]
     # shortcut: a `.practorum` made after this start is not covered (bwrap binds only what exists); macOS denies by name
@@ -714,8 +736,6 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     run = f"/run/user/{os.getuid()}"
     if os.path.isdir("/run/user"):   # the folder above too: a session that starts while this runs mounts its own in it
         out += ["--tmpfs", "/run/user", "--dir", run, "--setenv", "XDG_RUNTIME_DIR", run]
-    # what is in a temp folder that was replaced is not there, unless a folder that was bound back has it
-    gone = lambda p: any(_within(p, t) for t in temps) and not any(_within(p, f) for f in roots if f not in temps)   # noqa: E731
     for p in hide + [p for p in _shut(_desktop(), roots) + terminals if not (os.path.islink(p) or _within(p, "/run/user") or gone(p))]:
         out += ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/dev/null", p] if os.path.exists(p) else []
     for n in ("TMUX_TMPDIR", "SCREENDIR"):   # where its own tmux and screen keep their sockets

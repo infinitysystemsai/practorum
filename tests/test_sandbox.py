@@ -706,6 +706,19 @@ class UserPathsTest(unittest.TestCase):
         (self.home / "mine").symlink_to(other)
         self.save(writable=[str(self.home / "mine")])
         self.assertEqual(sandbox.settings()["writable"], [str(other)], "a link of the user's own, where no command may write")
+        # the user's own link leads through a second one, which lies where a command may write
+        for at in (cache, self.home / ".cache"):
+            at.mkdir(exist_ok=True)
+            (at / "second").symlink_to(other)
+            (self.home / "mine").unlink()
+            (self.home / "mine").symlink_to(os.path.relpath(at / "second", self.home))
+            self.save(writable=[str(cache), str(self.home / "mine")])
+            self.assertEqual(sandbox.settings()["writable"], [str(cache)], at.name)
+        (self.home / "Case").symlink_to(str(cache / "second").replace("/work/", "/WORK/"))   # on a disk that ignores letter case
+        self.assertTrue(sandbox._through_a_link(str(self.home / "Case"), [str(cache)]) or not (self.home / "WORK").exists())
+        (self.home / "a").symlink_to(self.home / "b")
+        (self.home / "b").symlink_to(self.home / "a")
+        self.assertTrue(sandbox._through_a_link(str(self.home / "a"), [str(cache)]), "links in a circle")
 
     def test_folders_that_would_weaken_the_sandbox_are_refused(self):
         for d in (".gradle", "bin", "Applications", "Library/Preferences"):
