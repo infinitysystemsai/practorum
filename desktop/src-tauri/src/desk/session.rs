@@ -1121,7 +1121,7 @@ impl Desk {
         // before anybody is asked about it
         if self.lock().mine(job)?.vain.iter().any(|v| v.times >= VAIN_MAX && v.is(&app, act, &target, front_mode)) {
             let what = describe(self.sys, act, &target, effect, &app, true);
-            self.world.note(&job.chat, &format!("Tried to {what}: not done again, nothing visible changed {VAIN_MAX} times"));
+            self.world.note(&job.owner, &format!("Tried to {what}: not done again, nothing visible changed {VAIN_MAX} times"));
             let next = if !front_mode && self.driver.about().mouse { "ask the user for the mouse with ask_for_mouse, " } else { "" };
             return Err(no(format!("You did this {VAIN_MAX} times and nothing visible changed, so it was not done again. Look with see: if the window shows something new, you may go on. Else try another way, {next}or tell the user what does not work.")));
         }

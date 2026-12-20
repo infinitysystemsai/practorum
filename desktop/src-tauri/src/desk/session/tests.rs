@@ -846,7 +846,7 @@ fn the_count_keeps_no_text() {
     r.look("a", "Notes");
     in_vain(&r, "set_text", |_| json!({"id": "1-3", "text": "hunter2"}));
     let st = r.desk.lock();
-    let kept: Vec<String> = st.sessions["a"].vain.iter().map(|v| format!("{:?}", v.act)).collect();
+    let kept: Vec<String> = st.sessions[&"a".into()].vain.iter().map(|v| format!("{:?}", v.act)).collect();
     assert!(kept.len() == 1 && !kept[0].contains("hunter2"), "{kept:?}");
 }
 
@@ -1316,7 +1316,7 @@ fn a_click_is_refused_while_the_newest_look_has_no_picture() {
 #[test]
 fn a_point_of_a_smaller_picture_goes_to_its_place_in_the_window() {
     let r = rig();
-    let (click, shown) = (|x: f64, y: f64| json!({"app": "Notes", "x": x, "y": y}), |r: &Rig| r.desk.picture("a").unwrap().arrow.unwrap());
+    let (click, shown) = (|x: f64, y: f64| json!({"app": "Notes", "x": x, "y": y}), |r: &Rig| r.desk.picture(&"a".into()).unwrap().arrow.unwrap());
     let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6;
     r.d.set_target(Target { control: Some(ctl("1-1", "AXButton", "Bold")), ..Default::default() });
     for scale in [1.0, 0.5, 1456.0 / 2560.0] {

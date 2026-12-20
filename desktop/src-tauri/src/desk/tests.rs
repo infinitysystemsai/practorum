@@ -337,7 +337,7 @@ fn three_lists() -> (Place, Arc<FakeDriver>, Arc<Desk>) {
     let mut d = FakeDriver::default();
     for a in &apps {
         d = d.with_app(a.clone());
-        d.set_seen(a, Seen { jpeg: vec![1, 2, 3], controls: vec![], covered: false, left_out: false, no_page: false, no_picture: None });
+        d.set_seen(a, Seen { jpeg: vec![1, 2, 3], scale: 1.0, controls: vec![], covered: false, left_out: false, no_page: false, no_picture: None });
     }
     let d = Arc::new(d);
     let desk = Arc::new(Desk::new(System::Mac, d.clone(), p.app.clone()));

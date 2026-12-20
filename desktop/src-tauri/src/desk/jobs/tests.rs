@@ -88,7 +88,7 @@ fn place() -> Place {
     app.rules.with(|l| l.rules = rules(&repo));
     let d = Arc::new(FakeDriver::default().with_app(notes()).with_app(AppId { name: "Mail".into(), id: "com.apple.mail".into(), pid: 101, started: 7 }));
     let bold = Control { id: "1-1".into(), role: "AXButton".into(), name: "Bold".into(), secure: false, can_press: true, frame: [0.0, 0.0, 9.0, 9.0] };
-    d.set_seen(&notes(), Seen { jpeg: vec![1, 2, 3], controls: vec![bold], covered: false, left_out: false, no_page: false, no_picture: None });
+    d.set_seen(&notes(), Seen { jpeg: vec![1, 2, 3], scale: 1.0, controls: vec![bold], covered: false, left_out: false, no_page: false, no_picture: None });
     let desk = Arc::new(Desk::new(System::Mac, d.clone(), app.clone()));
     Place { app, d, desk, jobs, w: World_ { own: RefCell::new(Some(own(repo.to_str().unwrap()))), repo, ..Default::default() } }
 }
