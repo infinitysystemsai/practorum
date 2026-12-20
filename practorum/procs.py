@@ -15,6 +15,8 @@ import subprocess
 import sys
 import threading
 
+from . import gitutil
+
 stopping = threading.Event()   # set once the engine is stopped
 _live: set[int] = set()
 _lock = threading.RLock()   # stop_all runs in the signal handler, maybe while the thread it interrupted holds it
@@ -131,7 +133,10 @@ except (OSError, AttributeError, ImportError) as e:
 def spawn(argv: list[str], **kw) -> subprocess.Popen:
     """`Popen(argv, **kw)` in a session of its own, told to the watcher before `argv` runs: it waits in a gate until
     then, so an engine killed in between leaves nothing running. Raises FileNotFoundError as Popen does. On macOS the
-    command does not use the app's Accessibility and Screen Recording grants."""
+    command does not use the app's Accessibility and Screen Recording grants. Raises gitutil.Moved when its `cwd` is no
+    longer the folder the engine made."""
+    if kw.get("cwd"):
+        gitutil.real(kw["cwd"])
     watch()
     exe = argv[0]
     if os.sep not in exe:

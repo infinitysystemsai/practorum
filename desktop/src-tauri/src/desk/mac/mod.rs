@@ -24,7 +24,7 @@ use super::risk::{is_text, line_break, presses, returns};
 use super::system::System;
 use crate::computer::granted;
 use ax::{Ax, Frame, Layout, To};
-use read::{default_button, dialog, facts, hit, inside, out_of_secure, snap, stopped, sure_facts, ups, window, Clock, Facts, Open, Snap, Win};
+use read::{default_button, dialog, facts, hit, inside, out_of_secure, snap, stopped, sure_facts, ups, window, Clock, Facts, Node, Open, Snap, Win};
 
 pub(super) mod ax;
 mod read;
@@ -315,6 +315,26 @@ fn pids_at(x: f64, y: f64) -> Vec<i32> {
     owners(&ax::windows_at(x, y), &shown, (x, y))
 }
 
+/// An open menu takes every key, whatever control says that it has the focus: a letter goes to a line and Space or Return chooses
+/// it. Only Escape (`esc`) may go to a menu of this app: it closes it. `shown`: the windows on the screen.
+fn no_menu(shown: &[ax::CgWin], pid: i32, to: To, esc: bool) -> Result<(), Fail> {
+    if shown.is_empty() {
+        return Err(Fail::LookAgain);   // the list was not given: the window of this app is on the screen
+    }
+    let open = |own: bool| shown.iter().any(|w| w.layer == ax::MENU && (w.pid == pid) == own);
+    if to == To::System && open(false) {
+        return Err(Fail::Other("a menu of another app is open, and the keys would go to it".into()));
+    }
+    if !esc && open(true) {
+        return Err(Fail::Other("a menu is open: press its line, or close it with the key escape".into()));
+    }
+    Ok(())
+}
+
+fn is_esc(c: &Combo) -> bool {
+    c.key == "escape" && !(c.cmd || c.ctrl || c.alt || c.shift)
+}
+
 impl Open<'_> {
     /// Asked as late as possible before each thing that is done.
     fn alive(&self) -> Result<(), Fail> {
@@ -333,10 +353,13 @@ impl Open<'_> {
     fn in_front(&self) -> Result<(), Fail> {
         if ax::front_pid() == Some(self.app.pid) { Ok(()) } else { Err(Fail::Other(format!("{} is no longer in front", self.app.name))) }
     }
-    /// Before an event: in front mode it goes to whatever app is in front.
-    fn may_post(&self, to: To) -> Result<(), Fail> {
+    /// Before a key: in front mode it goes to whatever app is in front.
+    fn may_post(&self, to: To, esc: bool) -> Result<(), Fail> {
         self.may_act(to)?;
-        if to == To::System { self.in_front() } else { Ok(()) }
+        if to == To::System {
+            self.in_front()?;
+        }
+        no_menu(&ax::windows(), self.app.pid, to, esc)
     }
     /// Before the real pointer goes to a point, and when it is there (`pointer`): this app is what the user would hit there.
     fn may_point(&self, x: f64, y: f64, pointer: Option<(f64, f64)>) -> Result<(), Fail> {
@@ -374,8 +397,9 @@ fn set_text(o: &Open, el: &Ax, c: &Control, text: &str, clock: &Clock, to: To) -
 }
 
 /// `web`: a web engine in the background drops a character of more than one UTF-16 unit, and joins the units that come one
-/// by one. `button`: the one Return pressed when the act was judged.
-fn type_text(o: &Open, el: Option<&Ax>, text: &str, web: bool, button: Option<&(Ax, Control)>, to: To) -> Result<(), Fail> {
+/// by one.
+fn type_text(o: &Open, f: &Found, text: &str, web: bool, to: To) -> Result<(), Fail> {
+    let el = f.el.as_ref();
     let first = o.focus();
     if el.is_some() && first.as_ref() != el {
         return Err(Fail::LookAgain);
@@ -393,7 +417,7 @@ fn type_text(o: &Open, el: Option<&Ax>, text: &str, web: bool, button: Option<&(
             let clock = o.clock(READ);
             let chain = first.as_ref().map(|e| ups(e, &clock)).transpose()?.unwrap_or_default();
             let now = default_button(o, &chain, &clock)?;
-            let same = match (button, &now) {
+            let same = match (&f.default, &now) {
                 (Some((e, b)), Some((el, f))) => e == el && b.same(&f.control(b.id.clone(), [0.0; 4])),
                 (None, None) => true,
                 _ => false,
@@ -401,8 +425,9 @@ fn type_text(o: &Open, el: Option<&Ax>, text: &str, web: bool, button: Option<&(
             if !same {
                 return Err(Fail::Other("another button would take Return".into()));
             }
+            lists_closed(&f.lists, &clock)?;
         }
-        o.may_post(to)?;
+        o.may_post(to, false)?;
         let units: Vec<u16> = c.encode_utf16().collect();
         if matches!(c.as_str(), "\n" | "\r" | "\r\n") {
             ax::key(to, RETURN, 0, None);   // a web page takes no line break as a character
@@ -416,12 +441,26 @@ fn type_text(o: &Open, el: Option<&Ax>, text: &str, web: bool, button: Option<&(
     all.iter().enumerate().try_for_each(|(i, c)| one(i, c).map_err(|f| why(f).began(Some((i, all.len())))))
 }
 
+/// Before each Return: none of these combo boxes, which the focus is not in, has its list open. Letters go to the focus, but Return
+/// to that list.
+fn lists_closed(lists: &[Ax], clock: &Clock) -> Result<(), Fail> {
+    let odd = ax::odd();
+    let open = lists.iter().any(|e| e.flag("AXExpanded") == Some(true));
+    clock.check()?;
+    if odd != ax::odd() {
+        return Err(Fail::LookAgain);
+    }
+    if open { Err(Fail::Other("the list of another field is open, and Return would choose from it: close it with the key escape".into())) } else { Ok(()) }
+}
+
 /// What an act would hit, found in one reading.
 struct Found {
     el: Option<Ax>,
     target: Target,
     /// The element of `target.default`.
     default: Option<(Ax, Control)>,
+    /// For an act with Return: see `lists_closed`.
+    lists: Vec<Ax>,
     win: Win,
     /// The sheet or popover of that window what it hits is in.
     sheet: Option<Frame>,
@@ -539,14 +578,15 @@ fn perform(o: &Open, act: &Act, way: &Way, keys: Option<&Stroke>, f: &Found, web
         }
         Way::Type => {
             let Act::Type(text) = act else { return Err(Fail::LookAgain) };
-            type_text(o, el, text, web, f.default.as_ref(), to)?;
+            type_text(o, f, text, web, to)?;
         }
-        Way::Key(_) => {
+        Way::Key(combo) => {
             let k = keys.ok_or(Fail::LookAgain)?;
             if el.is_some() && o.focus().as_ref() != el {
                 return Err(Fail::LookAgain);
             }
-            o.may_post(to)?;
+            lists_closed(&f.lists, &clock)?;
+            o.may_post(to, is_esc(combo))?;
             k.still(ax::layout_changed_at())?;
             post(to, k);
         }
@@ -560,7 +600,7 @@ fn perform(o: &Open, act: &Act, way: &Way, keys: Option<&Stroke>, f: &Found, web
         Way::Show(el) => _ = el.perform("AXScrollToVisible"),
         Way::PageKeys(_) => for _ in 0..pages {
             clock.check()?;
-            o.may_post(to)?;
+            o.may_post(to, false)?;
             post(to, keys.ok_or(Fail::LookAgain)?);
         },
         Way::Wheel => {
@@ -736,6 +776,9 @@ impl MacDriver {
                 }
             }
             Act::Type(_) | Act::Key(_) => {
+                // here too, so the user is not asked about a key that will not be sent
+                let esc = matches!(act, Act::Key(k) if parse_combo(System::Mac, k).is_some_and(|c| is_esc(&c)));
+                no_menu(&ax::windows(), o.app.pid, To::Pid(o.app.pid), esc)?;
                 match o.sure_focus(clock)?.map(|el| ups(&el, clock)).transpose()?.and_then(|up| out_of_secure(up).into_iter().next()) {
                     Some(u) => {
                         let f = sure_facts(&u.el, clock)?;
@@ -754,6 +797,10 @@ impl MacDriver {
             Act::Scroll(None, ..) | Act::Open => (None, None, vec![]),
         };
         let chain = at.map(|e| ups(&e, clock)).transpose()?.unwrap_or_default();
+        // in a web page Return goes to the focus
+        let other = |n: &&Node| returns(act) && n.facts.role == "AXComboBox" && !n.web && !chain.iter().any(|u| u.el == n.el);
+        let lists: Vec<Ax> = s.nodes.iter().filter(other).map(|n| n.el.clone()).collect();
+        lists_closed(&lists, clock)?;
         let keys = matches!(act, Act::Type(_) | Act::Key(_));
         let default = if keys { default_button(o, &chain, clock)? } else { None };
         let mut pressed: Vec<One> = match act {
@@ -789,7 +836,7 @@ impl MacDriver {
             t
         })?;
         let default = default.map(|d| d.0).zip(target.default.clone());
-        Ok(Found { el: control.map(|c| c.0), target, default, win: w, sheet })
+        Ok(Found { el: control.map(|c| c.0), target, default, lists, win: w, sheet })
     }
 
     /// Directly before the real click: the point still hits what was judged.

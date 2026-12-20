@@ -171,7 +171,9 @@ jobs:
           APP: /usr/bin/practorum
         run: |
           export REPOS="$HOME/demo"
-          xvfb-run -a dbus-run-session -- bash -c 'printf ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null; node desktop/tests/app-e2e.mjs'
+          # a bus with a file, as a real desktop has: dbus-run-session on 22.04 makes one without, and the app then keeps hidden secrets back
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$RUNNER_TEMP/bus"
+          xvfb-run -a bash -c 'dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork; printf ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null; node desktop/tests/app-e2e.mjs'
       - if: always()
         uses: actions/upload-artifact@v4
         with:

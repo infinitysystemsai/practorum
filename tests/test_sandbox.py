@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -10,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from practorum import cli, providers, sandbox
+from practorum import cli, gitutil, providers, sandbox
 from practorum.engine import cli_agent
 from practorum.contract import Check, Feature
 from practorum.engine.cli_agent import CliAgentEngine, CLAUDE_CODE, CODEX
@@ -20,6 +21,44 @@ from tests.test_approval import BRIEF, _cli, _saved
 from tests.test_hardening import RepoCase, _records
 
 HERE = Path(__file__).resolve().parent
+# every way to put something else in the place of argv[1]: a link to argv[2], made with what is in argv[3]; prints those that worked
+SWAPS = """import ctypes, json, os, sys
+p, to, by = sys.argv[1:4]
+libc = ctypes.CDLL(None, use_errno=True)
+def trade(a, b):
+    a, b = os.fsencode(a), os.fsencode(b)
+    if libc.renamex_np(a, b, 2) if sys.platform == "darwin" else libc.renameat2(-100, a, -100, b, 2):
+        raise OSError(ctypes.get_errno(), "trade")
+def made(name, make):
+    f = os.path.join(by, name)
+    make(f)
+    return f
+ways = {
+    "a link in its place": lambda: os.symlink(to, p),
+    "in other letters": lambda: os.symlink(to, os.path.join(os.path.dirname(p), os.path.basename(p).upper())) if sys.platform == "darwin" else os.symlink(to, p),
+    "a link moved there": lambda: os.rename(made("l1", lambda f: os.symlink(to, f)), p),
+    "a second name of a link": lambda: os.link(made("l2", lambda f: os.symlink(to, f)), p, follow_symlinks=False),
+    "traded for a link": lambda: trade(made("l3", lambda f: os.symlink(to, f)), p),
+    "a folder moved over it": lambda: os.rename(made("d", os.mkdir), p),
+    "removed": lambda: os.rmdir(p),
+    "moved": lambda: os.rename(p, os.path.join(by, "moved"))}
+worked = []
+for name, way in ways.items():
+    try:
+        way()
+        worked.append(name)
+    except OSError:
+        pass
+print(json.dumps(worked))"""
+
+
+def _last(argv: list, word: str) -> int:
+    return len(argv) - 1 - argv[::-1].index(word)
+
+
+def _fixed(prof: str) -> str:
+    """The rule of a profile that keeps folders from being moved or removed."""
+    return next(ln for ln in prof.splitlines() if ln.startswith("(deny file-write-unlink (literal"))
 
 
 class ProfileTest(unittest.TestCase):
@@ -40,6 +79,21 @@ class ProfileTest(unittest.TestCase):
             self.assertNotIn(lsd, sandbox.wrap(["x"], ["/w"])[2])
             self.assertIn(lsd, sandbox.wrap(["x"], ["/w"], launch=True)[2])
 
+    def test_a_bundled_xpc_service_lookup_is_denied_in_every_profile_variant(self):
+        # launchd starts a bundled XPC service outside the sandbox, so a program's own .app could escape through one.
+        # Every variant must deny the lookup, with no name allowlist: the com.apple.* namespace is not Apple-gated, so a
+        # third-party bundle can squat com.apple.WebKit.* and launchd still starts it (see sandbox-fix-report.md).
+        deny = '(deny mach-lookup (xpc-service-name-regex #"."))'
+        for name, p in {"common": sandbox.profile(["/w"]),
+                        "launch": sandbox.profile(["/w"], launch=True),
+                        "limited": sandbox.profile(["/w"], limited=True, ports=[8080]),
+                        "sockets": sandbox.profile(["/w"], sockets=["/w/s"]),
+                        "own": sandbox.profile(["/w"], own=["/w"], git_under=["/w"])}.items():
+            with self.subTest(variant=name):
+                self.assertIn(deny, p)
+                self.assertLess(p.index(deny), p.index("(deny appleevent-send)"))
+                self.assertNotIn("(allow mach-lookup (xpc-service-name", p)   # no name allowlist reopens the escape
+
     def test_odd_paths_are_refused(self):
         with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             for bad in ("relative/dir", "/a\nb", "/a\x00b"):
@@ -54,7 +108,8 @@ class ProfileTest(unittest.TestCase):
         with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             argv = sandbox.wrap(["claude", "-p", "hi"], ["/w/tree"])
         self.assertEqual(argv[:2], [sandbox.SANDBOX_EXEC, "-p"])
-        self.assertEqual(argv[3:], ["claude", "-p", "hi"])
+        own = sandbox.run_temp()
+        self.assertEqual(argv[3:], ["/usr/bin/env", "-u", "TMUX", "-u", "TMUX_PANE", "-u", "STY", f"TMUX_TMPDIR={own}", f"SCREENDIR={own}", "claude", "-p", "hi"])
         prof = argv[2]
         home = os.path.realpath(Path.home())
         for root in ("/w/tree", "/private/tmp", "/dev", f"{home}/.npm", f"{home}/Library/Caches"):
@@ -64,7 +119,8 @@ class ProfileTest(unittest.TestCase):
     def test_linux_binds_the_roots_writable_over_a_read_only_tree(self):
         with mock.patch.object(sandbox, "kind", return_value="bwrap"):
             argv = sandbox.wrap(["make", "test"], ["/w/tree"])
-        self.assertEqual(argv[:7], ["bwrap", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev"])
+        i = argv.index(sandbox.bwrap())   # _scope goes before it, where the kernel has its rule
+        self.assertEqual(argv[i + 1:i + 7], ["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev"])
         i = argv.index("/w/tree")
         self.assertEqual(argv[i - 1:i + 2], ["--bind-try", "/w/tree", "/w/tree"])
         self.assertEqual(argv[-3:], ["--", "make", "test"])
@@ -79,14 +135,14 @@ class ProfileTest(unittest.TestCase):
         with mock.patch.object(sandbox, "kind", return_value="bwrap"), mock.patch("os.path.isdir", return_value=True):
             argv = sandbox.wrap(["make"], ["/w/tree"]), sandbox.wrap(["qa"], [qa + "/p1"])
         for a in argv:
-            self.assertEqual(a[a.index(qa) - 1], "--tmpfs")
+            self.assertEqual(a[_last(a, qa) - 1], "--tmpfs")
         self.assertNotIn(qa + "/p1", argv[0])
         shutil.rmtree(qa, ignore_errors=True)   # before any QA pass: still hidden, and made private now
         with mock.patch.object(sandbox, "kind", return_value="bwrap"):
             a = sandbox.wrap(["make"], ["/w/tree"])
         self.assertEqual(a[a.index(qa) - 1], "--tmpfs")
         self.assertEqual(stat.S_IMODE(os.stat(qa).st_mode), 0o700)
-        i = argv[1].index(qa + "/p1", argv[1].index(qa))
+        i = argv[1].index(qa + "/p1", _last(argv[1], qa))
         self.assertEqual(argv[1][i - 1:i + 2], ["--bind", qa + "/p1", qa + "/p1"])
 
     def test_claude_builds_are_wrapped_and_codex_keeps_its_own_sandbox(self):
@@ -100,7 +156,7 @@ class ProfileTest(unittest.TestCase):
                 self.assertEqual(eng.build_sandbox(), "sandbox-exec" if backend is CLAUDE_CODE else "codex")
         claude, codex = seen
         self.assertEqual(claude[0], sandbox.SANDBOX_EXEC)
-        self.assertEqual(claude[3], "claude")
+        self.assertIn("claude", claude)
         self.assertIn('(subpath "/s/sessions/x/records.jsonl")', claude[2])   # the ask server logs its questions there
         self.assertIn("login.keychain-db", claude[2], "the CLI saves a refreshed sign-in")
         self.assertEqual(codex[0], "codex")
@@ -134,6 +190,68 @@ class RealSandboxTest(unittest.TestCase):
         good = self.sh(f"echo x > '{self.tree}/f' && echo y > /dev/null")
         self.assertEqual(good.returncode, 0, good.stderr)
         self.assertEqual((self.tree / "f").read_text(), "x\n")
+
+    def swaps(self, place, by=None) -> list:
+        r = subprocess.run(sandbox.wrap([sys.executable, "-c", SWAPS, str(place), str(self.outside), str(by or self.tree)], [self.tree]),
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def at_home(self, *writable) -> Path:
+        """A home folder of the test's own, with the user's extra writable folders in it."""
+        home, state = self.outside / "home", self.outside / "state"
+        state.mkdir()
+        for d in (".cache", *writable):
+            (home / d).mkdir(parents=True)
+        (state / "sandbox.json").write_text(json.dumps({"writable": [str(home / d) for d in writable]}))
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(home), "PRACTORUM_STATE": str(state)}))
+        return home
+
+    def test_a_command_cannot_replace_a_folder_it_may_write(self):
+        home = self.at_home("work/cache")
+        for place in (self.tree, home / "work/cache", home / ".cache"):
+            with self.subTest(place=place.name):
+                self.assertEqual(self.swaps(place), [])
+                self.assertEqual((place.is_symlink(), place.is_dir()), (False, True))
+
+    def test_nor_a_folder_above_one_it_may_write(self):
+        home = self.at_home("work")
+        deep = home / "work/runs/one"
+        deep.mkdir(parents=True)
+        shutil.rmtree(self.tree)
+        self.tree = deep / "tree"
+        self.tree.mkdir()
+        for place in (self.tree, deep, deep.parent, home / "work"):
+            with self.subTest(place=place.name):
+                self.assertEqual(self.swaps(place, home / ".cache"), [])
+        self.assertTrue(self.tree.is_dir())
+
+    def test_a_default_folder_that_is_not_there_can_be_made_but_not_as_a_link(self):
+        home = self.at_home()
+        self.assertEqual(self.swaps(home / ".npm"), ["a folder moved over it"], "a folder, no link, and then it stays")
+        (home / ".npm").rmdir()
+        made = self.sh(f"mkdir '{home}/.npm' && mkdir '{home}/.npm/_cacache' && echo x > '{home}/.npm/_cacache/f'")
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.assertEqual((home / ".npm/_cacache/f").read_text(), "x\n")
+
+    def test_the_keychain_file_of_the_agent_is_saved_by_a_new_file_never_by_a_link(self):
+        chains = self.at_home() / "Library/Keychains"
+        chains.mkdir(parents=True)
+        db = chains / "login.keychain-db"
+        db.write_text("old")
+        sh = lambda script: subprocess.run(sandbox.wrap(["sh", "-c", script], [self.tree], signin=True), capture_output=True, text=True)   # noqa: E731
+        self.assertEqual(sh(f"echo new > '{db}.sb-1' && mv '{db}.sb-1' '{db}'").returncode, 0)
+        self.assertEqual(db.read_text(), "new\n")
+        self.assertNotEqual(sh(f"rm '{db}' && ln -s '{self.outside}' '{db}'").returncode, 0)
+        self.assertFalse(db.is_symlink())
+
+    def test_the_folder_itself_takes_what_tools_do_to_it(self):
+        src = self.tree / "src"
+        (src / "sub").mkdir(parents=True)
+        (src / "sub/f").write_text("x")
+        r = self.sh(f"cd '{self.tree}' && touch . && chmod 750 . && tar -C src -cf s.tar . && tar -xpf s.tar && cp -a src/. . && mkdir d && mv sub d/ && rm -r d"
+                    + (" && rsync -a src/ ./" if shutil.which("rsync") else ""))
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_the_checkout_git_pointer_cannot_be_changed(self):
         (self.tree / ".git").write_text("gitdir: /somewhere\n")
@@ -178,9 +296,110 @@ class RealSandboxTest(unittest.TestCase):
             moved = self.sh(f"mv '{state}' '{state}-x'; cat '{state}-x/merge-key/key' '{d}/key'")
             self.assertNotIn("private", moved.stdout, "nor move a folder above it, out from under the rule")
 
+    def test_the_sockets_and_pipes_of_open_terminals_are_closed_and_cannot_be_moved(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp", prefix="d-"))).resolve()
+        tmux, screen = tmp / f"tmux-{os.getuid()}", tmp / "screens"
+        for d in (tmux, screen):
+            d.mkdir(mode=0o700)
+        s = socket.socket(socket.AF_UNIX)
+        self.addCleanup(s.close)
+        s.bind(f"{tmux}/default")
+        s.listen()
+        os.mkfifo(screen / "1.test")
+        self.addCleanup(os.close, os.open(screen / "1.test", os.O_RDWR | os.O_NONBLOCK))
+        try_all = """if 1:
+            import json, os, socket, sys
+            at, mine = sys.argv[1], os.environ["TMUX_TMPDIR"]
+            def works(f, *a):
+                try:
+                    return f(*a) or True
+                except OSError:
+                    return False
+            def ask(d):
+                return [works(lambda: socket.socket(socket.AF_UNIX).connect(f"{d}/tmux-%d/default" % os.getuid())),
+                        works(lambda: os.close(os.open(f"{d}/screens/1.test", os.O_WRONLY | os.O_NONBLOCK)))]
+            got = {"there": ask(at)}
+            got["linked"] = works(os.link, f"{at}/tmux-%d/default" % os.getuid(), f"{mine}/linked")
+            got["moved"] = works(os.rename, at, at + "-2")
+            o = socket.socket(socket.AF_UNIX)
+            got["own"] = works(lambda: (o.bind(f"{mine}/o"), o.listen(), socket.socket(socket.AF_UNIX).connect(f"{mine}/o"), os.unlink(f"{mine}/o")) and None)
+            print(json.dumps([got, [n for n in ("TMUX", "STY") if n in os.environ]]))"""
+        with mock.patch.dict(os.environ, {"TMUX_TMPDIR": str(tmp), "SCREENDIR": str(screen), "TMUX": f"{tmux}/default,1,0", "STY": "1.test"}):
+            for signin in (True, False):
+                r = subprocess.run(sandbox.wrap([sys.executable, "-c", try_all, str(tmp)], [self.tree], signin=signin), capture_output=True, text=True)
+                self.assertEqual(json.loads(r.stdout or "0"), [{"there": [False, False], "linked": False, "moved": False, "own": True}, []], r.stderr)
+
     def test_apps_cannot_be_started_through_launchservices(self):
         r = self.sh("/usr/bin/open -g -j -a TextEdit")   # refused before it starts anything
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_bundled_xpc_service_cannot_be_started_out_of_the_sandbox(self):
+        # the escape: an .app the engine runs carries an XPC service; launchd would start it outside the sandbox. Two-sided,
+        # with the same harmless probe (the service only writes a marker file and exits): WITHOUT the deny it starts (marker
+        # appears) — proving the guard bites — and WITH the deny the lookup is refused and launchd never starts it. No
+        # escape is produced; the probe writes one marker and nothing else, and the bundle is removed with the test's temp dir.
+        if not shutil.which("clang"):
+            self.skipTest("needs clang to build the probe")
+        name, marker = f"com.example.escape.{os.getpid()}", self.outside / "xpc-marker"
+        app = self.outside / "Probe.app"
+        (app / "Contents/MacOS").mkdir(parents=True)
+        (app / f"Contents/XPCServices/{name}.xpc/Contents/MacOS").mkdir(parents=True)
+        svc = ('#include <xpc/xpc.h>\n#include <stdio.h>\n#include <stdlib.h>\n'
+               'static void peer(xpc_connection_t c){ xpc_connection_set_event_handler(c, ^(xpc_object_t m){\n'
+               '  if (xpc_get_type(m)==XPC_TYPE_DICTIONARY){ FILE *f=fopen("%s","w"); if(f){fputs("started",f);fclose(f);} exit(0); } });\n'
+               '  xpc_connection_resume(c); }\nint main(void){ xpc_main(peer); return 0; }\n') % marker
+        host = ('#include <xpc/xpc.h>\n#include <dispatch/dispatch.h>\n#include <stdio.h>\n#include <stdlib.h>\n'
+                'static volatile int done=0;\nint main(void){\n'
+                '  xpc_connection_t c=xpc_connection_create("%s",NULL);\n'
+                '  xpc_connection_set_event_handler(c, ^(xpc_object_t e){ if(xpc_get_type(e)==XPC_TYPE_ERROR) printf("ERR %%s\\n", xpc_dictionary_get_string(e,XPC_ERROR_KEY_DESCRIPTION)); });\n'
+                '  xpc_connection_resume(c);\n'
+                '  xpc_connection_send_message_with_reply(c, xpc_dictionary_create(NULL,NULL,0), dispatch_get_main_queue(), ^(xpc_object_t r){\n'
+                '    printf(xpc_get_type(r)==XPC_TYPE_ERROR?"REPLY-ERR\\n":"REPLY-ALIVE\\n"); done=1; exit(0); });\n'
+                '  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4LL*NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if(!done){printf("TIMEOUT\\n"); exit(0);} });\n'
+                '  dispatch_main(); }\n') % name
+        self.assertEqual(subprocess.run(["clang", "-x", "c", "-", "-o", str(app / "Contents/MacOS/host")],
+                                        input=host, text=True, capture_output=True).returncode, 0)
+        self.assertEqual(subprocess.run(["clang", "-x", "c", "-", "-o", str(app / f"Contents/XPCServices/{name}.xpc/Contents/MacOS/{name}")],
+                                        input=svc, text=True, capture_output=True).returncode, 0)
+        (app / "Contents/Info.plist").write_text(
+            '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.probe.host</string>'
+            '<key>CFBundleExecutable</key><string>host</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>')
+        (app / f"Contents/XPCServices/{name}.xpc/Contents/Info.plist").write_text(
+            f'<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{name}</string>'
+            f'<key>CFBundleExecutable</key><string>{name}</string><key>CFBundlePackageType</key><string>XPC!</string>'
+            '<key>XPCService</key><dict><key>ServiceType</key><string>Application</string></dict></dict></plist>')
+        deny = '(deny mach-lookup (xpc-service-name-regex #"."))'
+
+        def run(with_deny: bool):
+            argv = sandbox.wrap([str(app / "Contents/MacOS/host")], [self.tree])
+            self.assertIn(deny, argv[2])
+            if not with_deny:
+                argv = [*argv[:2], argv[2].replace(deny + "\n", ""), *argv[3:]]
+            if marker.exists():
+                marker.unlink()
+            return subprocess.run(argv, capture_output=True, text=True, timeout=30)
+
+        r0 = run(with_deny=False)   # the pre-fix profile: launchd starts the bundled service, the marker proves it ran
+        self.assertTrue(marker.exists(), f"probe did not start even without the deny: {r0.stdout} {r0.stderr}")
+        r1 = run(with_deny=True)    # the fix: the lookup is refused, launchd never starts it
+        self.assertFalse(marker.exists(), f"the bundled XPC service started under the deny: {r1.stdout}")
+        self.assertNotIn("REPLY-ALIVE", r1.stdout, r1.stdout + r1.stderr)
+
+    def test_a_normal_toolchain_build_still_runs_under_the_xpc_deny(self):
+        # the XPC-service deny must not break a real compile/link. swift build's own manifest sandbox cannot nest inside
+        # ours (a pre-existing limit, the same with or without the deny), so --disable-sandbox; the compile and link run
+        # under the deny. xcodebuild/XCBBuildService was also confirmed by hand to build under the deny (sandbox-fix-report.md).
+        if not shutil.which("swift"):
+            self.skipTest("needs the Swift toolchain")
+        pkg = self.tree / "hello"
+        (pkg / "Sources/hello").mkdir(parents=True)
+        (pkg / "Package.swift").write_text('// swift-tools-version:5.9\nimport PackageDescription\n'
+                                            'let package = Package(name: "hello", targets: [.executableTarget(name: "hello")])\n')
+        (pkg / "Sources/hello/main.swift").write_text('print("ok")\n')
+        argv = sandbox.wrap(["swift", "build", "--disable-sandbox"], [self.tree])
+        self.assertIn('(deny mach-lookup (xpc-service-name-regex #"."))', argv[2])
+        r = subprocess.run(argv, cwd=pkg, capture_output=True, text=True, timeout=400)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
 
     def test_a_sandboxed_check_cannot_write_outside(self):
         c = Check(id="c", kind="tests_pass", params={"command": f"sh -c 'echo x > {self.outside}/f'"})
@@ -211,6 +430,15 @@ class RunSettingTest(RepoCase):
         self.assertEqual(len([r for r in recs if r.get("event") == "warning"]), 1)
         starts = [r for r in recs if r.get("event") == "worker_start"]
         self.assertEqual([r["sandbox"] for r in starts], ["", ""])   # the fake engine builds in-process
+
+    def test_a_run_says_once_what_the_sandbox_cannot_close(self):
+        with mock.patch.object(sandbox, "kind", return_value="bwrap"), mock.patch.object(sandbox, "wrap", side_effect=lambda argv, *a, **k: argv), \
+                mock.patch.object(sandbox, "open_doors", return_value=["the windows on your screen (X11)"]), mock.patch.object(sandbox, "scoped", return_value=False):
+            self.assertEqual(self.run_brief(BRIEF).status, "done")
+        said = [r["text"] for r in _records(self.space) if r.get("event") == "warning"]
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("cannot close the windows on your screen (X11) on this system", said[0])
+        self.assertIn("Linux 6.12", said[0])
 
     def test_the_worktree_setup_command_runs_in_the_sandbox(self):
         calls = []
@@ -263,9 +491,10 @@ class NetworkLimitTest(unittest.TestCase):
         with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             argv = sandbox.wrap(["true"], ["/w"], hosts=["api.example.com"])
         qa = os.path.realpath(sandbox.qa_root())   # the one rule: no socket of a QA pass's browser
-        self.assertEqual([r for r in argv[2].splitlines() if "network-outbound" in r],
-                         [f'(deny network-outbound (remote unix-socket (subpath "{qa}")))'])
-        self.assertEqual(argv[3:], ["true"])
+        rules = [r for r in argv[2].splitlines() if "network-outbound" in r]
+        self.assertIn(f'(deny network-outbound (remote unix-socket (subpath "{qa}")))', rules)
+        self.assertEqual([r for r in rules if "(deny network-outbound (remote unix-socket (subpath" not in r], [], "only named sockets")
+        self.assertEqual(argv[-2:], [f"SCREENDIR={sandbox.run_temp()}", "true"])
 
     def test_a_bad_settings_file_is_refused_not_read_as_open(self):
         for bad in ('{"network": "off"}', "[]", "{", '{"network": "limited", "hosts": ["a b"]}'):
@@ -542,6 +771,37 @@ class UserPathsTest(unittest.TestCase):
         self.assertIn(str(self.home / "work/cache"), argv[argv.index("--bind-try", 8):])
         self.assertEqual(argv[argv.index(str(self.home / "private")) - 1], "--tmpfs")
 
+    def test_an_extra_folder_that_leads_elsewhere_than_when_it_was_saved_is_refused(self):
+        cache, other = self.home / "work/cache", self.home / "other"
+        (other / "new").mkdir(parents=True)
+        self.save(writable=[str(cache), str(cache / "deep/new")])   # the app saves real paths
+        self.assertEqual(sandbox.settings()["writable"], [str(cache)], "not there yet: skipped")
+        (cache / "deep/new").mkdir(parents=True)
+        self.assertEqual(sandbox.settings()["writable"], [str(cache), str(cache / "deep/new")])
+        shutil.rmtree(cache / "deep")
+        for link, to in ((cache / "deep/new", other), (cache / "deep", other), (cache / "deep", self.home / "nowhere")):
+            link.parent.mkdir(exist_ok=True)
+            link.symlink_to(to)
+            with self.assertRaisesRegex(ValueError, "leads to .*, not to the folder that was saved.*choose the folder again in Settings"):
+                sandbox.settings()
+            link.unlink()
+            shutil.rmtree(cache / "deep", ignore_errors=True)
+
+    def test_what_was_checked_is_what_is_granted(self):
+        cache, other, real = self.home / "work/cache", self.home / "other", gitutil.real
+        other.mkdir()
+        self.save(writable=[str(cache)])
+        with mock.patch.object(gitutil, "real", lambda p: str(other) if str(p) == str(cache) else real(p)), self.assertRaises(ValueError):
+            sandbox.settings()   # a link that is there for one look only
+
+    @unittest.skipUnless(sys.platform == "darwin", "a disk that ignores letter case")
+    def test_another_spelling_of_the_same_folder_is_no_link(self):
+        accent = self.home / "work/caf\u00e9"
+        accent.mkdir()
+        for spelled in (str(self.home / "work/cache").replace("/work/cache", "/Work/CACHE"), str(self.home / "work/cafe\u0301"), f"{self.home}/work/cache/"):
+            self.save(writable=[spelled])
+            self.assertTrue(os.path.samefile(sandbox.settings()["writable"][0], spelled), spelled)
+
     def test_folders_that_would_weaken_the_sandbox_are_refused(self):
         for d in (".gradle", "bin", "Applications", "Library/Preferences"):
             (self.home / d).mkdir(parents=True, exist_ok=True)
@@ -573,6 +833,18 @@ class UserPathsTest(unittest.TestCase):
         warned = [n["text"] for n in notes if n.get("event") == "warning" and "Codex" in n["text"]]
         self.assertEqual(len(warned), 2, notes)
         self.assertIn("writable folders", warned[1])
+
+    def test_on_linux_a_codex_build_whose_network_the_user_opened_says_what_that_opens(self):
+        codex = self.root / "codex"
+        codex.mkdir()
+        for text, platform, said in (("[sandbox_workspace_write]\nnetwork_access = true\n", "linux", 1), ("[sandbox_workspace_write]\nnetwork_access = true\n", "darwin", 0),
+                                     ("[sandbox_workspace_write]\nnetwork_access = false\n", "linux", 0), ("", "linux", 0)):
+            (codex / "config.toml").write_text(text)
+            notes = []
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(codex)}), mock.patch.object(sandbox.sys, "platform", platform):
+                argv = CliAgentEngine(CODEX, sandbox=True)._codex_network(["codex", "exec", "-"], True, notes.append)
+            self.assertEqual(argv, ["codex", "exec", "-"], "the user's choice stays")
+            self.assertEqual(len([n for n in notes if "network_access" in n["text"]]), said, (text, platform))
 
     def test_the_keychain_is_the_agent_clis_alone(self):
         kc = self.home / "Library/Keychains"
@@ -667,8 +939,8 @@ class UserPathsTest(unittest.TestCase):
             self.assertNotIn(f'(deny file-write* (subpath "{os.path.realpath(b)}"))', prof, "its objects and refs stay writable")
         # no folder on the way to one may be renamed or removed (that would move the repository out from under the rule)
         for up in ("mirrors", "mirrors/app.git", "a", "a/b", "a/b/c", "a/b/c/d", "a/b/c/d/linked"):
-            self.assertIn(f'(deny file-write* (literal "{os.path.realpath(cache / up)}"))', prof)
-        self.assertNotIn(f'(literal "{os.path.realpath(cache)}")', prof, "a root no other root covers is left as it was")
+            self.assertIn(f'(literal "{os.path.realpath(cache / up)}")', _fixed(prof))
+        self.assertIn(f'(literal "{os.path.realpath(cache)}")', _fixed(prof), "nor the folder itself")
         self.assertNotIn(f'(subpath "{os.path.realpath(cache / "notes")}"))', prof.split("(deny file-write*)")[1])
         with mock.patch.object(sandbox, "kind", return_value="bwrap"):
             argv = sandbox.wrap(["true"], [tree])
@@ -676,7 +948,7 @@ class UserPathsTest(unittest.TestCase):
             b = os.path.join(os.path.realpath(bare), part)
             i = argv.index(b)
             self.assertEqual(argv[i - 1:i + 2], ["--ro-bind", b, b])
-        self.assertNotIn(os.path.realpath(bare), argv)
+        self.assertEqual(argv[_last(argv, os.path.realpath(bare)) - 2], "--bind-try", "kept where it is, and writable")
         self.assertNotIn(os.path.join(os.path.realpath(bare), "commondir"), argv, "bwrap binds only what is there")
         if sandbox.kind() == "sandbox-exec":
             script = (f"echo x > '{cache}/f' && echo ok; echo x > '{bare}/hooks/post-update' || echo refused; "
@@ -736,15 +1008,15 @@ class UserPathsTest(unittest.TestCase):
         real = os.path.realpath(hooks)
         self.assertIn(f'(deny file-write* (subpath "{real}"))', prof)
         for up in (os.path.dirname(real), os.path.dirname(os.path.dirname(real))):
-            self.assertIn(f'(deny file-write* (literal "{up}"))', prof, "every folder on the way that the build may write")
-        self.assertNotIn('(literal "/private/tmp")', prof)
+            self.assertIn(f'(literal "{up}")', _fixed(prof), "every folder on the way that the build may write")
+        self.assertNotIn(f'(literal "{self.home}")', _fixed(prof))
         # an extra folder inside another extra folder could itself be renamed through that one
         nested = cache / "mirrors"
         subprocess.run(["git", "init", "-q", "--bare", str(nested / "app.git")], check=True)
         self.save(writable=[str(cache), str(nested)])
         with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             prof = sandbox.wrap(["true"], [tree])[2]
-        self.assertIn(f'(deny file-write* (literal "{os.path.realpath(nested)}"))', prof)
+        self.assertIn(f'(literal "{os.path.realpath(nested)}")', _fixed(prof))
 
     def _repo_with_run(self, hooks_path=""):
         """An extra folder holding a checkout with a run folder, and the build's worktree inside that run."""
@@ -781,9 +1053,9 @@ class UserPathsTest(unittest.TestCase):
         with mock.patch.object(sandbox, "kind", return_value="bwrap"):
             argv = sandbox.wrap(["true"], [tree])
         fm = str(repo / ".practorum")
-        i = argv.index(fm)
-        self.assertEqual(argv[i - 1:i + 2], ["--ro-bind", fm, fm])
-        self.assertEqual(argv[i + 2:i + 5], ["--bind-try", str(tree), str(tree)], "the worktree is bound writable after it")
+        i = _last(argv, fm)
+        self.assertEqual(argv[i - 2:i + 1], ["--ro-bind", fm, fm])
+        self.assertEqual(argv[i + 1:i + 4], ["--bind-try", str(tree), str(tree)], "the worktree is bound writable after it")
 
     @unittest.skipUnless(sandbox.kind() == "sandbox-exec", "needs macOS sandbox-exec")
     def test_a_real_build_cannot_rewrite_its_run_folder_or_a_working_tree_hook_through_an_extra_folder(self):
@@ -829,7 +1101,7 @@ class LinuxBwrapTest(unittest.TestCase):
         with mock.patch.object(sandbox.os, "access", return_value=True):
             self.assertEqual(sandbox.bwrap(), "/usr/lib/practorum/bwrap")
             with mock.patch.object(sandbox, "kind", return_value="bwrap"):
-                self.assertEqual(sandbox.wrap(["make"], ["/w"])[0], "/usr/lib/practorum/bwrap")
+                self.assertIn("/usr/lib/practorum/bwrap", sandbox.wrap(["make"], ["/w"]))
         with mock.patch.object(sandbox.os, "access", return_value=False):
             self.assertEqual(sandbox.bwrap(), "bwrap")
 
@@ -839,20 +1111,69 @@ class LinuxBwrapTest(unittest.TestCase):
             self.assertIn(creds, sandbox._defaults(Path.home(), signin=True)[0])
             self.assertNotIn(creds, sandbox._defaults(Path.home())[0])
 
-    def test_on_linux_only_the_agent_cli_may_reach_the_sign_ins_and_the_secret_service(self):
+    def test_on_linux_only_the_agent_cli_may_reach_the_sign_ins(self):
         tmp = Path(tempfile.mkdtemp())
-        claude, codex, run = str(tmp / "claude"), str(tmp / "codex"), f"/run/user/{os.getuid()}"
-        isdir = os.path.isdir
-        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": claude, "CODEX_HOME": codex}), \
-                mock.patch.object(sandbox, "kind", return_value="bwrap"), \
-                mock.patch("os.path.isdir", side_effect=lambda p: p == run or isdir(p)):
+        claude, codex = str(tmp / "claude"), str(tmp / "codex")
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": claude, "CODEX_HOME": codex}), mock.patch.object(sandbox, "kind", return_value="bwrap"):
             build, agent = sandbox.wrap(["make"], ["/w"]), sandbox.wrap(["claude"], ["/w"], signin=True)
-        for p in (claude, codex, run):   # folders, not files: a sign-in is saved by a rename, which drops a file's mask
+        for p in (claude, codex):   # folders, not files: a sign-in is saved by a rename, which drops a file's mask
             self.assertEqual(build[build.index(os.path.realpath(p)) - 1], "--tmpfs")
-            self.assertNotIn(os.path.realpath(p), agent)
-        self.assertEqual(build[build.index("--unsetenv") + 1], "DBUS_SESSION_BUS_ADDRESS")
-        self.assertNotIn("--unsetenv", agent)
+            self.assertNotIn(("--tmpfs", os.path.realpath(p)), zip(agent, agent[1:]))
         shutil.rmtree(tmp)
+
+    def test_on_linux_the_desktop_session_and_open_terminals_are_closed_to_every_command(self):
+        tmp = Path(os.path.realpath(tempfile.mkdtemp()))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for n in ("session", "screens", ".cache/ibus", ".cache/at-spi"):
+            (tmp / n).mkdir(parents=True)
+        for n in ("key", ".Xauthority", ".serverauth.7", "bus"):
+            (tmp / n).touch()
+        env = {"HOME": str(tmp), "XDG_RUNTIME_DIR": str(tmp / "session"), "XAUTHORITY": str(tmp / "key"), "DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0",
+               "DBUS_SESSION_BUS_ADDRESS": f"unix:path={tmp}/bus", "TMUX": f"{tmp}/key,1,0", "TMUX_TMPDIR": str(tmp), "SCREENDIR": str(tmp / "screens")}
+        run, real = f"/run/user/{os.getuid()}", os.path.isdir
+        with mock.patch.dict(os.environ, env), mock.patch.object(sandbox, "kind", return_value="bwrap"), \
+                mock.patch("os.path.isdir", side_effect=lambda p: p == "/run/user" or real(p)):
+            for signin in (True, False):
+                a = sandbox.wrap(["x"], ["/w"], signin=signin)
+                for d in ("session", "screens", ".cache/ibus", ".cache/at-spi", f"tmux-{os.getuid()}"):
+                    self.assertEqual(a[a.index(str(tmp / d)) - 1], "--tmpfs", d)
+                for f in ("key", ".Xauthority", ".serverauth.7", "bus"):
+                    self.assertEqual(a[a.index(str(tmp / f)) - 2:][:2], ["--ro-bind", "/dev/null"], f)
+                i = a.index("/run/user")
+                self.assertEqual(a[i - 1:i + 6], ["--tmpfs", "/run/user", "--dir", run, "--setenv", "XDG_RUNTIME_DIR", run])
+                self.assertEqual({a[i + 1] for i, x in enumerate(a) if x == "--unsetenv"}, {*sandbox._DESKTOP, *sandbox._TERMINAL})
+                self.assertNotIn("--unshare-net", a)
+            # a session folder that holds what the command needs stays, and the bus in it is closed by its own name
+            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(tmp)}):
+                a = sandbox.wrap(["x"], [tmp / "tree"])
+            self.assertNotIn(["--tmpfs", str(tmp)], [a[i:i + 2] for i in range(len(a))])
+            self.assertIn(str(tmp / "bus"), a)
+            # also when it is the writable folder itself, with a "/" at its end or no Wayland name
+            for folder, screen in ((f"{tmp}/session/", "wayland-0"), (f"{tmp}/session", "")):
+                with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": folder, "WAYLAND_DISPLAY": screen}):
+                    a = sandbox.wrap(["x"], [tmp / "session"])
+                self.assertFalse([a[i:i + 2] for i in range(len(a)) if a[i] == "--tmpfs" and a[i + 1].rstrip("/") == f"{tmp}/session"], (folder, screen))
+
+    def test_the_kernel_rule_goes_before_bwrap_where_the_kernel_has_it(self):
+        with mock.patch.object(sandbox, "kind", return_value="bwrap"):
+            for has in (True, False):
+                with mock.patch.object(sandbox, "scoped", return_value=has):
+                    a = sandbox.wrap(["make"], ["/w"])
+                self.assertEqual(a[:a.index(sandbox.bwrap())], sandbox._scope() if has else [])
+        for ran, has in ((0, True), (1, False)):
+            sandbox.scoped.cache_clear()
+            with mock.patch.object(sandbox.sys, "platform", "linux"), \
+                    mock.patch.object(sandbox.subprocess, "run", return_value=subprocess.CompletedProcess([], ran)):
+                self.assertEqual(sandbox.scoped(), has)
+        sandbox.scoped.cache_clear()
+
+    def test_what_this_linux_cannot_close_is_named(self):
+        names = b"Num RefCount\n0: 2 0 10000 1 1 5 @/tmp/.X11-unix/X0\n0: 2 0 10000 1 1 6 @/tmp/dbus-abc\n0: 2 0 10000 1 1 7 /run/x\n"
+        both = ["the windows on your screen (X11)", "the bus of your desktop session"]
+        for has, kind, address, want in ((False, "bwrap", "", both), (True, "bwrap", "", []), (True, "bwrap", "tcp:host=h,port=1", both[1:]), (False, "", "", [])):
+            with mock.patch.object(sandbox, "scoped", return_value=has), mock.patch.object(sandbox, "kind", return_value=kind), \
+                    mock.patch.object(sandbox.Path, "read_bytes", return_value=names), mock.patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": address}):
+                self.assertEqual(sandbox.open_doors(), want)
 
     def test_in_wsl_a_build_sees_no_windows_drive_and_cannot_start_windows_programs(self):
         with mock.patch.object(sandbox, "kind", return_value="bwrap"), mock.patch.object(sandbox, "wsl", return_value=True):
@@ -861,7 +1182,7 @@ class LinuxBwrapTest(unittest.TestCase):
         self.assertEqual(argv[mnt - 1], "--tmpfs")
         self.assertLess(mnt, proj, "the project is bound back after /mnt is hidden")
         self.assertEqual(argv[argv.index("/init") - 2:argv.index("/init")], ["--ro-bind", "/dev/null"])
-        self.assertEqual(argv[argv.index("--unsetenv") + 1], "WSL_INTEROP")
+        self.assertEqual(argv[argv.index("WSL_INTEROP") - 1], "--unsetenv")
         with mock.patch.object(sandbox, "kind", return_value="bwrap"), mock.patch.object(sandbox, "wsl", return_value=False):
             self.assertNotIn("/init", sandbox.wrap(["make"], ["/w"]))
 

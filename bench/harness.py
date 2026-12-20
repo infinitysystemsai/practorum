@@ -31,7 +31,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from practorum import sandbox  # noqa: E402
+from practorum import gitutil, sandbox  # noqa: E402
 from practorum.engine.cli_agent import BACKENDS  # noqa: E402
 from practorum.space import ContextSpace, remember_run  # noqa: E402
 
@@ -165,7 +165,7 @@ def eval_command(cmd: str, tree: Path, scratch: Path, unsafe: bool = False) -> t
     if k == "sandbox-exec":   # the profile's last rule wins: no outbound network at all, the tests run offline
         argv[2] += "(deny network-outbound)\n"
     else:
-        argv.insert(1, "--unshare-net")
+        argv.insert(argv.index("--unshare-pid"), "--unshare-net")
     return argv, env
 
 
@@ -178,6 +178,8 @@ def heldout(task: dict, repo: Path, commit: str, dest: Path, unsafe: bool = Fals
     dest.mkdir(parents=True)
     (scratch / "home").mkdir(parents=True)
     (scratch / "tmp").mkdir()
+    gitutil.keep(dest)
+    gitutil.keep(scratch)
     tar = subprocess.run(["git", "-C", str(repo), "archive", commit], capture_output=True, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
         tf.extractall(dest, filter="data")

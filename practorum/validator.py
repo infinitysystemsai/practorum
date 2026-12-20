@@ -12,7 +12,7 @@ import re
 import shlex
 from pathlib import Path
 
-from . import procs, runsecrets
+from . import gitutil, procs, runsecrets
 from . import sandbox as sandboxing
 from .contract import Feature, Check, test_files_error
 from .space import ContextSpace
@@ -23,7 +23,7 @@ EVIDENCE_MAX = 256_000   # characters of a check's output kept in its evidence f
 
 def _inside(checkout: Path, path: str) -> Path | None:
     """`path` inside the checkout, or None when it points outside it."""
-    root = checkout.resolve()
+    root = Path(gitutil.real(checkout))
     p = (root / path).resolve()
     return p if root in p.parents else None
 
@@ -94,12 +94,11 @@ def _copy_tests(repo: Path, commit: str, files: list[str], worktree: Path, git_d
     what will be merged, which no process the build left running can swap for a link. Git replaces a link on the way, it
     never writes through one. `git_dir` is the checkout's own, read before its setup ran: git never looks for a `.git`
     there, where the setup could have put one that names programs. Returns why not ("" when done)."""
-    from . import gitutil
     for f in files:
         r = gitutil.run(repo, "--literal-pathspecs", "ls-tree", "--full-tree", "-z", commit, "--", f)
         if r.returncode != 0 or not r.stdout.startswith("100"):   # 100644 or 100755: a file, not a folder or a link
             return f"fails_before: the build committed no plain file {f}"
-    r = gitutil.run(repo, f"--git-dir={git_dir}", f"--work-tree={worktree.resolve()}", "--literal-pathspecs", *gitutil.NO_HOOKS,
+    r = gitutil.run(repo, f"--git-dir={git_dir}", f"--work-tree={gitutil.real(worktree)}", "--literal-pathspecs", *gitutil.NO_HOOKS,
                     "checkout", commit, "--", *files)
     if r.returncode != 0:
         raise gitutil.GitError(r.stderr.strip())
@@ -118,7 +117,7 @@ def fails_before(repo: Path, base: str, commit: str, c: Check, *, worktree: Path
     own, and is removed again whatever happens. `at(worktree)` is the folder in it the command runs in; `lock` guards
     the repo's list of worktrees. An old code that cannot run the command proves nothing.
     """
-    from . import gitutil, services   # here: the worker imports this module
+    from . import services   # here: the worker imports this module
     from .worker import setup_worktree
     files, log = c.params["fails_before"], evidence_file(evidence, c, "-before")
     why = test_files_error(files)
@@ -263,7 +262,7 @@ def keep_screenshots(checkout: str | Path, evidence: Path) -> list[str]:
     Only plain image files (no links: the checkout is the agent's) of a sane size, at most SHOTS_MAX.
     """
     from .engine.cli_agent import SHOTS
-    folder = Path(checkout) / SHOTS
+    folder = Path(gitutil.real(checkout)) / SHOTS
     if folder.is_symlink() or not folder.is_dir():
         return []
     kept = []
