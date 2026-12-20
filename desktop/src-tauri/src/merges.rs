@@ -98,6 +98,20 @@ pub(crate) fn answer_in(state: &Path, space: &str, feature: &str, commit: &str, 
     permissions::write_json(&sp.join("merge").join(format!("{feature}.json")), &json!({ "ok": ok, "note": note.trim(), "commit": commit }))
 }
 
+fn set_default_in(state: &Path, value: &str) -> Result<(), String> {
+    if !matches!(value, "off" | "high" | "always") {
+        return Err("ask before a merge is off, high or always".into());
+    }
+    permissions::write_json(&state.join("merge-approval.json"), &json!({ "default": value }))
+}
+
+/// Keep the choice in Settings where the engine reads it (practorum/risk.py `default_approval`): an automation that a
+/// schedule starts asks as Settings say, also while the app is closed.
+#[tauri::command(async)]
+pub fn set_merge_default(value: String) -> Result<(), String> {
+    set_default_in(&state_dir(), &value)
+}
+
 /// Merge (`ok`) or Send back, with the note the builder gets.
 #[tauri::command(async)]
 pub fn answer_merge(space: String, feature: String, commit: String, ok: bool, note: Option<String>) -> Result<(), String> {
@@ -151,6 +165,27 @@ mod tests {
         assert_eq!(of(&[&a, ignored, yes]), [""; 0]);
         assert_eq!(of(&[&a, ignored, yes, moved, &a2]), ["a@c2 it asks again"], "the branch moved: the new commit, and why");
         assert_eq!(of(&[r#"{"event":"warning","feature":"a","text":"old"}"#, &a]), ["a@c1 -"], "a warning from before is not about the merge");
+    }
+
+    #[test]
+    fn the_engine_reads_the_choice_in_settings_from_the_state_folder() {
+        if !has("python3") {
+            return;
+        }
+        let (state, repo) = (tmp("merge-default"), tmp("merge-default-repo"));
+        let of_project = || {
+            let code = "import pathlib, sys; from practorum import risk; print(risk.default_approval(sys.argv[1], pathlib.Path(sys.argv[2])))";
+            let out = Command::new("python3").args(["-B", "-c", code]).arg(&repo).arg(&state).current_dir(engine_home()).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        permissions::write_json(&state.join("projects.json"), &json!({ "projects": [{ "name": "p", "repo": repo, "defaults": {} }] })).unwrap();
+        assert_eq!(of_project(), "off", "nothing was chosen");
+        set_default_in(&state, "high").unwrap();
+        assert_eq!(of_project(), "high");
+        assert!(set_default_in(&state, "sometimes").is_err());
+        assert_eq!(of_project(), "high", "a refused one changes nothing");
+        set_default_in(&state, "off").unwrap();
+        assert_eq!(of_project(), "off");
     }
 
     #[test]

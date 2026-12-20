@@ -49,6 +49,9 @@ export type Settings = {
 }
 /** When a run waits for the user's yes before a merge, as the pickers show it. */
 export const MERGE_ASK: [string, string][] = [["off", "Off"], ["high", "Risky changes"], ["always", "Always"]]
+/** What a run in `repo` asks when nobody picked: the project's own default, then Settings (as practorum/risk.py says). */
+export const mergeDefault = (repo: string, projects: { repo: string; defaults?: Record<string, unknown> }[]) =>
+  String(projects.find((p) => p.repo === repo)?.defaults?.mergeApproval || loadSettings().mergeApproval || "off")
 /** What each choice does, in one sentence. */
 export const MERGE_ASK_WHY: Record<string, string> = {
   off: "What passed its checks is merged at once.",

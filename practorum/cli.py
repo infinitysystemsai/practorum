@@ -18,7 +18,7 @@ from .engine import get_engine
 from .engine.cli_agent import ANY_EFFORT
 from .runner import Practorum
 from .space import ContextSpace, is_own_run, own_run, remember_run
-from .worker import project_repo
+from .worker import project_repo, state_dir
 
 
 # the settings of each role (plan, build, review); saved with the run so approve and resume keep them
@@ -87,6 +87,7 @@ def _cmd_run(a: argparse.Namespace) -> int:
     except ValueError:
         pass   # a profile gone since: the worktree setup says so when it builds
     out = a.out or _new_run_folder(Path(a.repo) / ".practorum")
+    merge_approval = a.merge_approval or risk.default_approval(a.repo, state_dir())
     budget = Budget(max_steps=a.budget_steps, max_seconds=a.budget_seconds, max_usd=a.budget_usd)
     config = {"repo": str(Path(a.repo).resolve()), **{k: getattr(a, k) for k in _ROLE_KEYS},
               "mcp_config": a.mcp_config or None, "max_attempts": a.max_attempts, "max_parallel": a.max_parallel,
@@ -96,7 +97,7 @@ def _cmd_run(a: argparse.Namespace) -> int:
               "automation": {"name": a.automation, "outside": a.outside_input} if a.automation else None,
               "block_tests": a.readiness_block_tests, "block_notes": not a.allow_notes, "workdir": a.workdir or "",
               "skip_user_tests": a.no_user_tests, "track": a.track, "approve_plan": a.approve_plan,
-              "merge_approval": a.merge_approval,
+              "merge_approval": merge_approval,
               **({"cohort": {"id": a.cohort, "side": a.side}} if a.cohort else {})}
     # approve and resume take these from the note, never from space.json, which a chat in the repo can rewrite;
     # the readiness report uses plans only from run folders the app made
@@ -113,7 +114,7 @@ def _cmd_run(a: argparse.Namespace) -> int:
                       questions=a.questions, readiness=a.readiness, require_e2e=not a.allow_no_e2e,
                       worktree_profile=a.worktree_profile, block_tests=a.readiness_block_tests,
                       block_notes=not a.allow_notes, workdir=a.workdir or "", skip_user_tests=a.no_user_tests,
-                      merge_approval=a.merge_approval)
+                      merge_approval=merge_approval)
     report = practorum.run(brief, approve=a.approve_plan)
     print(runsecrets.mask(json.dumps(asdict(report), indent=2)))
     return 0 if report.status in ("done", "awaiting_approval", "awaiting_ack") else 1
@@ -161,6 +162,7 @@ def _cmd_compare(a: argparse.Namespace) -> int:
             out = repo / ".practorum" / f"run-{cohort}-{side}"
             argv = [sys.executable, "-B", "-m", "practorum.cli", "run", "--repo", str(wt), "--brief", str(home / "brief.md"),
                     "--engine", engine, "--out", str(out), "--cohort", cohort, "--side", side,
+                    "--merge-approval", a.merge_approval or risk.default_approval(repo, state_dir()),   # a side's worktree is no project
                     "--budget-usd", str(a.budget_usd), "--idle-minutes", str(a.idle_minutes),
                     *(["--model", model] if model else []), *(["--validator-engine", a.validator_engine] if a.validator_engine else []),
                     *(["--approve-plan"] if a.approve_plan else []), *(["--no-sandbox"] if a.no_sandbox else []),
@@ -268,6 +270,8 @@ def _saved(space: Path) -> tuple[dict, dict | None]:
     if note is not None:
         cfg.update({k: note[k] for k in _NOTED if k in note})
         cfg["sandbox"] = note.get("sandbox", True) is not False
+    # a run from before the setting goes on as its project says now
+    cfg["merge_approval"] = (cfg if note is None else note).get("merge_approval") or risk.default_approval(cfg.get("repo") or "", state_dir())
     return cfg, note
 
 
@@ -311,7 +315,7 @@ def _saved_practorum(space: Path, verb: str, mcp_config: str | None = None, proc
                    require_e2e=cfg.get("allow_no_e2e") is False, worktree_profile=str(cfg.get("worktree_profile") or ""),
                    block_tests=cfg.get("block_tests") is True, block_notes=cfg.get("block_notes") is True,
                    proceed=proceed, workdir=str(cfg.get("workdir") or ""), skip_user_tests=cfg.get("skip_user_tests") is True,
-                   approve_plan=cfg.get("approve_plan") is True, merge_approval=cfg.get("merge_approval") or "off")
+                   approve_plan=cfg.get("approve_plan") is True, merge_approval=cfg["merge_approval"])
 
 
 def _ships_run_folders(repo: Path) -> bool:
@@ -428,7 +432,7 @@ def _cmd_resume(a: argparse.Namespace) -> int:
     budget = Budget(max_steps=a.budget_steps, max_seconds=a.budget_seconds, max_usd=a.budget_usd)
     practorum = Practorum(a.repo, engine, space_root=a.space, validator_engine=validator, planner_engine=planner,
                       budget=budget, max_attempts=a.max_attempts, max_parallel=a.max_parallel,
-                      sandbox=not a.no_sandbox, readiness=a.readiness, merge_approval=kept.get("merge_approval") or "off")
+                      sandbox=not a.no_sandbox, readiness=a.readiness, merge_approval=kept.get("merge_approval") or risk.default_approval(a.repo, state_dir()))
     report = practorum.resume(a.space)
     print(runsecrets.mask(json.dumps(asdict(report), indent=2)))
     return 0 if report.status == "done" else 1
@@ -697,6 +701,12 @@ def _sandbox_flag(p: argparse.ArgumentParser) -> None:
                    help="let the build agent, worktree setup and check commands write outside the worktree")
 
 
+def _merge_flag(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--merge-approval", default=None, choices=risk.APPROVALS,
+                   help="wait for your yes (`merge`) before a feature is merged: always, or only when its change is risky "
+                        "(default: as the project says in the app, else off)")
+
+
 def _readiness_flag(p: argparse.ArgumentParser) -> None:
     # warn by default, so an automation on a repo with work in progress still runs; the app passes its setting
     p.add_argument("--readiness", default="warn", choices=["block", "warn", "off"],
@@ -734,8 +744,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--mcp-config", default="", help="MCP connectors JSON file (passed to the agent CLI)")
     r.add_argument("--approve-plan", action="store_true",
                    help="stop after planning; build only after `approve --space <run dir>`")
-    r.add_argument("--merge-approval", default="off", choices=["off", "high", "always"],
-                   help="wait for your yes (`merge`) before a feature is merged: always, or only when its change is risky")
+    _merge_flag(r)
     r.add_argument("--max-attempts", type=int, default=3)
     r.add_argument("--max-parallel", type=int, default=4)
     r.add_argument("--budget-steps", type=int, default=50)
@@ -771,6 +780,7 @@ def main(argv: list[str] | None = None) -> int:
     cp.add_argument("--validator-engine", default=None, help="one judge for both sides (default: each side's own engine)")
     cp.add_argument("--approve-plan", action="store_true", help="both plans wait for approval")
     cp.add_argument("--allow-no-e2e", action="store_true", help="allow plans without an end-to-end check")
+    _merge_flag(cp)
     _limit_flags(cp)   # each side's own
     _sandbox_flag(cp)
     cp.set_defaults(fn=_cmd_compare)
@@ -881,8 +891,8 @@ def main(argv: list[str] | None = None) -> int:
     at.add_argument("--every-minutes", default=None, help="cron: run every N minutes instead (at least 5); github: poll interval")
     at.add_argument("--ask", choices=["on", "off"], default=None,
                     help="stop at the plan and wait for approval (default: on for a new automation, kept on edit)")
-    at.add_argument("--merge-approval", choices=["off", "high", "always"], default=None,
-                    help="its runs wait for your yes before a merge: always, or only for a risky change (default: off, kept on edit)")
+    at.add_argument("--merge-approval", choices=risk.APPROVALS, default=None,
+                    help="its runs wait for your yes before a merge: always, or only for a risky change (default: as the project says in the app; kept on edit)")
     at.add_argument("--after", default=None, help="after: the automation to follow")
     at.add_argument("--on", choices=list(_AU_ON), default="any", help="after: which finished runs to follow")
     at.add_argument("--body", choices=["on", "off"], default="off", help="webhook: append the request body to the brief")

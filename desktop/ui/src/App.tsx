@@ -15,6 +15,7 @@ import { CommandMenu } from "@/components/command-menu"
 import { useStopKey } from "@/components/computer-use"
 import { NavMode } from "@/components/nav-mode"
 import { NewRunDialog } from "@/components/new-run-dialog"
+import { mergeForKey } from "@/components/merge-card"
 import { ShortcutsDialog } from "@/components/shortcuts-dialog"
 import { Lessons } from "@/components/lessons"
 import { MacShell } from "@/components/mac-shell"
@@ -549,6 +550,7 @@ export default function App() {
     addEventListener("practorum:open-track", h); return () => removeEventListener("practorum:open-track", h)
   }, [setMode, loadTracks])
   const unread = inbox.filter((i) => !i.seen && !i.done).length
+  useEffect(() => { invoke("set_merge_default", { value: settings.mergeApproval || "off" }).catch((e) => toastError(e, t("Could not save it"))) }, [settings.mergeApproval])   // for automations a schedule starts
   useEffect(() => { invoke("set_badge", { count: unread }).catch(() => {}) }, [unread])   // the Dock icon; none at 0
   // a click on a notification opens what it was about
   useEffect(() => onEvent<Target>("notification-open", (t) => openItem(t)), [openItem])
@@ -717,10 +719,8 @@ export default function App() {
     if (mod && e.key === "Enter") {
       if (inField || e.repeat) return  // in the chat box ⌘↵ already sends; other fields must not approve
       // the button on screen, so its own guard and conditions apply
-      const sel = mode === "runs" ? "#run:not([hidden]) #approve-yes, #run:not([hidden]) .merge-yes" : mode === "chat" ? "#chat:not([hidden]) #spec-approve" : ""
-      const b = sel && document.querySelector<HTMLButtonElement>(sel)
-      // a merge is never answered from behind an open panel: it may show another change
-      if (b && b.matches(".merge-yes") && document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+      const sel = mode === "runs" ? "#run:not([hidden]) #approve-yes" : mode === "chat" ? "#chat:not([hidden]) #spec-approve" : ""
+      const b = (sel && document.querySelector<HTMLButtonElement>(sel)) || (mode === "runs" && mergeForKey())
       if (b) { e.preventDefault(); b.click() }
       return
     }
@@ -935,7 +935,7 @@ export default function App() {
               onOpenChat={(id) => { setMode("chat"); selectChat(id) }} onListChanged={() => { loadChats(); loadTracks() }} />}
             {mode === "wiki" && <WikiView repo={repo} engine={runSettings.engine || "claude-code"} home={home} />}
             {mode === "stats" && <StatsView onOpenRun={(sp) => { const r = repoOf(sp); if (r !== repoRef.current) setRepo(r); setMode("runs"); selectRun(sp) }} />}
-            {mode === "automations" && <AutomationsView repo={repo} engine={runSettings.engine || "claude-code"} home={home} adding={addingAuto} setAdding={setAddingAuto}
+            {mode === "automations" && <AutomationsView repo={repo} projects={projects} engine={runSettings.engine || "claude-code"} home={home} adding={addingAuto} setAdding={setAddingAuto}
               request={autoRequest} onRequestDone={() => setAutoRequest(null)}
               onNeedRepo={() => { toast.error(t("Choose a project first")); setMode("runs") }} onOpenRun={(sp) => { setMode("runs"); selectRun(sp) }} />}
             {mode === "settings" && <SettingsView tab={settingsTab} setTab={setSettingsTab} settings={settings} update={update}

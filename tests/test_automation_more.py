@@ -407,15 +407,38 @@ class OptionsTest(Case):
                 au._run_brief(au._load_registry(self.home)["n"], Path(self.home) / "log", "/tmp/s", self.home)
             return run.call_args.args[0]
         self.install("cron", "n", ask=False)
-        self.assertFalse([a for a in args() if "merge-approval" in a])
+        self.assertIn("--merge-approval=off", args())
         self.install("cron", "n", ask=False, options={"merge_approval": "high"})
         self.assertIn("--merge-approval=high", args())
         self.install("cron", "n", ask=False)   # not given: kept
         self.assertIn("--merge-approval=high", args())
         self.install("cron", "n", ask=False, options={"merge_approval": "off"})
-        self.assertFalse([a for a in args() if "merge-approval" in a])
+        self.assertIn("--merge-approval=off", args())
         with self.assertRaisesRegex(ValueError, "merge approval"):
             self.install("cron", "n", ask=False, options={"merge_approval": "sometimes"})
+
+    def test_the_stricter_of_the_track_and_the_automation_decides_about_a_merge(self):
+        track = Path(self.home) / "tracks" / "18f0da5"
+        track.mkdir(parents=True)
+        def given(of_track, own, project=None, everywhere=None) -> str:
+            (track / "meta.json").write_text(json.dumps({"merge_approval": of_track}))
+            (Path(self.home) / "projects.json").write_text(json.dumps({"projects": [
+                {"name": "other", "repo": "/elsewhere", "defaults": {"mergeApproval": "always"}},
+                {"name": "p", "repo": self.repo, "defaults": {"mergeApproval": project} if project else {}}]}))
+            (Path(self.home) / "merge-approval.json").write_text(json.dumps({"default": everywhere}))
+            au._save_registry(self.home, {})
+            self.install("cron", "n", ask=False, options={"track": "18f0da5"} | ({"merge_approval": own} if own else {}))
+            with mock.patch.object(au.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:   # as launchd starts it: no app
+                au._run_brief(au._load_registry(self.home)["n"], Path(self.home) / "log", "/tmp/s", self.home)
+            return next(a for a in run.call_args.args[0] if "merge-approval" in a).split("=")[1]
+        self.assertEqual([given(t, o) for t, o in (("always", "off"), ("high", "off"), ("off", "high"), ("high", "always"), ("always", None), ("off", "off"))],
+                         ["always", "high", "high", "always", "always", "off"])
+        # what was not said is as the project says, then Settings
+        self.assertEqual([given("", "off", "always"), given("", None, "high", "always"), given("", "off", None, "always"), given("off", None, "always")],
+                         ["always", "high", "always", "always"])
+        self.assertEqual(given("off", "off", "always", "always"), "off", "both said no")
+        (track / "meta.json").write_text("{")
+        self.assertEqual(au._merge_approval(au._load_registry(self.home)["n"], self.home), "always", "a damaged track file does not turn it off")
 
     def test_the_run_gets_model_effort_and_the_folder_in_its_brief(self):
         (Path(self.repo) / "web").mkdir()

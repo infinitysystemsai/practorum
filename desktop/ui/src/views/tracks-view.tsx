@@ -19,7 +19,7 @@ import { InsightsTab, type Insights } from "@/components/ws-insights"
 import { trustFolder } from "@/components/trust-dialog"
 import { diskWarning } from "@/components/disk-warning"
 import { base, clock } from "@/lib/format"
-import { chatDefaults, loadSettings, MERGE_ASK, MERGE_ASK_WHY, runLimits, type Settings } from "@/lib/settings"
+import { chatDefaults, MERGE_ASK, MERGE_ASK_WHY, mergeDefault, runLimits, type Settings } from "@/lib/settings"
 import { invoke, openUrl, pickFiles, type ChatData, type Project } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { SkeletonRows } from "@/components/ui/skeleton"
@@ -215,7 +215,7 @@ function NewTrack({ open, onOpenChange, projects, repo, engine, onCreated }: {
       if (plan && auto) {
         // the automation's name is a file name: letters, digits and dashes from the track's name
         const slug = (name.normalize("NFD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "track") + "-" + w.id.slice(-4)
-        const mergeAsk = loadSettings().mergeApproval || "off"
+        const mergeAsk = mergeDefault(where, projects)
         await invoke("create_automation", { kind: "cron", repo: where, brief: t(plan.brief), name: slug, engine: eng, at: plan.at, days: plan.days, ask: true,   // its plans wait for the user, as an automation's do by default
           extra: { track: w.id, description: t("Runs for the track {name}", { name: w.name }), ...(mergeAsk !== "off" ? { "merge-approval": mergeAsk } : {}) } })
           .catch((e) => toast.error(t("The track started, but its automation was not added: {error}", { error: errorText(e) })))
@@ -697,7 +697,7 @@ function SettingsTab({ data, onChange, onDeleted }: { data: WsData; onChange: ()
       )}
       <div className="flex items-start justify-between gap-4">
         <div><Label htmlFor="ws-merge-ask">{t("Ask before a merge")}</Label>
-          <p id="ws-merge-ask-why" className="mt-1 text-xs text-muted-foreground">{m.merge_approval ? t(MERGE_ASK_WHY[m.merge_approval] || "") : t("Its runs ask as Settings › General says.")}</p></div>
+          <p id="ws-merge-ask-why" className="mt-1 text-xs text-muted-foreground">{m.merge_approval ? t(MERGE_ASK_WHY[m.merge_approval] || "") : t("Its runs ask as the project says, else as Settings › General says.")} {t("Its automations follow this, unless their own setting is stricter.")}</p></div>
         <Select items={MERGE_ASKS.map(([value, l]) => ({ value, label: t(l) }))} value={m.merge_approval || "default"} onValueChange={(v) => save({ merge_approval: v === "default" ? "" : String(v) })}>
           <SelectTrigger id="ws-merge-ask" size="sm" className="w-40 shrink-0" aria-describedby="ws-merge-ask-why"><SelectValue /></SelectTrigger>
           <SelectContent>{MERGE_ASKS.map(([v, l]) => <SelectItem key={v} value={v}>{t(l)}</SelectItem>)}</SelectContent>

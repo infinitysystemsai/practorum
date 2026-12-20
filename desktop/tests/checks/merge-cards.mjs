@@ -60,18 +60,37 @@ export default ({ runA, axeScan, axeResult, startNew, DIFF, option, AUTOS, toAut
     const told = await __until(() => ${toast("changed since you looked at it")});
     return { ok: alert === why && told && again.querySelector(".merge-note").value === "smaller please", detail: JSON.stringify({ alert, told }) };` },
 
-  { name: "⌘↵ merges the one on screen, not from a field or behind the open change, and a second press does not hit the next one", cfg: run([merge("session", C1), low("profile", C2)], { diff: DIFF }), body: `
+  { name: "⌘↵ merges the only one in sight, not from a field or behind the open change, and a second press does not hit the next one", cfg: run([merge("session", C1)], { diff: DIFF }), body: `
     ${runA} const c = await __until(() => ${card("session")});
     __key(__q("#run-search"), "Enter", true); await __sleep(80); const fromField = ${answers}.length;
     c.querySelector(".merge-diff").click(); await __until(() => __q(".merge-sheet .diff-file"));
     const asked = __calls.filter((x) => x.cmd === "git_diff").pop().args;
     __key(document.body, "Enter", true); await __sleep(80); const behind = ${answers}.length;
-    __key(document.activeElement, "Escape"); await __until(() => !__q(".merge-sheet"));
-    __key(document.body, "Enter", true); __key(document.body, "Enter", true); await __until(() => __q(".merge-answered")); __key(document.body, "Enter", true); await __sleep(80);
-    const sent = ${answers}.map((a) => a.feature).join();
+    __key(document.activeElement, "Escape"); await __until(() => !__q(".merge-sheet")); document.activeElement.blur();
+    __key(document.body, "Enter", true); __key(document.body, "Enter", true); await __until(() => __q(".merge-answered"));
+    __cfg.runExtra.merges.push(${JSON.stringify(low("profile", C2))}); __cfg.runStatus = "merge_waiting"; await __until(() => ${card("profile")}, 6000);
+    __key(document.body, "Enter", true); await __sleep(80); const sent = ${answers}.map((a) => a.feature).join();
     await __until(() => !${card("profile")}.querySelector(".merge-yes").disabled); __key(document.body, "Enter", true); await __until(() => !${card("profile")});
     return { ok: fromField === 0 && asked.cwd === "/demo" && asked.from === "${"b0".repeat(20)}" && asked.to === "${C1}" && behind === 0 && sent === "session" && ${answers}.map((a) => a.feature).join() === "session,profile",
              detail: JSON.stringify({ fromField, asked, behind, sent, all: ${answers}.map((a) => a.feature) }) };` },
+
+  { name: "⌘↵ with two merges: the one that holds the focus, none without focus, none while a note is open", cfg: run([merge("session", C1), low("profile", C2)]), body: `
+    ${runA} const c = await __until(() => ${card("profile")}); document.activeElement.blur();
+    __key(document.body, "Enter", true); await __sleep(150); const none = ${answers}.length;
+    ${card("session")}.querySelector(".merge-back").click(); await __until(() => __q(".merge-note"));
+    c.querySelector(".merge-diff").focus(); __key(document.activeElement, "Enter", true); await __sleep(150); const noted = ${answers}.length;
+    __q(".merge-back-cancel").click(); await __until(() => !__q(".merge-note")); await __sleep(50);
+    c.querySelector(".merge-diff").focus(); __key(document.activeElement, "Enter", true); await __until(() => __q('.merge-answered[data-feature="profile"]'));
+    const sent = ${answers}.map((a) => a.feature + a.ok).join();
+    return { ok: none === 0 && noted === 0 && sent === "profiletrue", detail: JSON.stringify({ none, noted, sent }) };` },
+
+  { name: "⌘↵ does nothing while the only merge is out of sight", cfg: run([merge("session", C1)], { height: 500 }), body: `
+    ${runA} const c = await __until(() => ${card("session")}); document.activeElement.blur();
+    let box = c.parentElement; while (box && !/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+    const pad = document.createElement("div"); pad.style.height = "2000px"; pad.style.flexShrink = "0"; c.parentElement.append(pad); box.scrollTop = 1500; await __sleep(150);
+    const away = c.getBoundingClientRect().bottom < 0; __key(document.body, "Enter", true); await __sleep(150); const none = ${answers}.length;
+    box.scrollTop = 0; await __sleep(150); __key(document.body, "Enter", true); await __until(() => __q(".merge-answered"));
+    return { ok: away && none === 0 && ${answers}.length === 1, detail: JSON.stringify({ away, none }) };` },
 
   { name: "the card follows the run: a new commit asks anew with its reason, a paused run says when the answer counts, a run that ended has none", cfg: run([merge("session", C1)]), body: `
     ${runA} await __until(() => ${card("session")});
@@ -119,18 +138,38 @@ export default ({ runA, axeScan, axeResult, startNew, DIFF, option, AUTOS, toAut
     const kept = __calls.find((x) => x.cmd === "save_project").args.project.defaults.mergeApproval;
     return { ok: first.startsWith("Off") && kept === "always", detail: JSON.stringify({ first, kept }) };` },
 
-  { name: "an automation keeps its own Ask before a merge: from Settings when new, as saved when edited", cfg: { autos: AUTOS, settings: { mergeApproval: "high" } }, body: `
-    ${toAutos} __q('.auto-row[data-name="nightly"] .auto-open').click(); __q((await __until(() => __q('[data-tab="config"]'))) && '[data-tab="config"]').click();
-    const pick = await __until(() => __q("#auto-merge-ask")), old = pick.textContent;
-    pick.click(); ${option("Always")} const why = __q("#auto-merge-ask-why").textContent; __q("#auto-add").click(); await __until(() => __count("create_automation"));
+  { name: "an automation saved without one asks as Settings say; one that picked Off keeps it", cfg: { autos: [AUTOS[0], { ...AUTOS[0], name: "quiet", merge_approval: "off" }], settings: { mergeApproval: "high" } }, body: `
+    ${toAutos} const open = async (n) => { __q('.auto-row[data-name="' + n + '"] .auto-open').click(); const tab = await __until(() => __q('[data-tab="config"]')); await __until(() => document.body.textContent.includes("Plan review")); 
+      const line = document.body.textContent.includes("asks before a risky merge"); __q('[data-tab="config"]').click(); return [line, (await __until(() => __q("#auto-merge-ask"))).textContent]; };
+    const old = await open("nightly"); __q("#auto-merge-ask").click(); ${option("Always")} const why = __q("#auto-merge-ask-why").textContent; __q("#auto-add").click(); await __until(() => __count("create_automation"));
+    const sent = __calls.find((x) => x.cmd === "create_automation").args.extra["merge-approval"], told = __calls.filter((x) => x.cmd === "set_merge_default").pop().args.value;
+    await __sleep(200); __q('.mtab[data-mode="runs"]').click(); await __sleep(100); __q('.mtab[data-mode="automations"]').click(); await __until(() => __q('.auto-row[data-name="quiet"]')); const quiet = await open("quiet");
+    return { ok: old[0] && old[1].startsWith("Risky") && why.startsWith("Every change") && sent === "always" && told === "high" && !quiet[0] && quiet[1].startsWith("Off"), detail: JSON.stringify({ old, why, sent, told, quiet }) };` },
+
+  { name: "a new automation starts with its project's Ask before a merge, then Settings, and follows the project until one is picked", cfg: { autos: AUTOS, settings: { mergeApproval: "high" },
+      projects: [{ name: "demo", repo: "/demo", defaults: { mergeApproval: "always" } }, { name: "other", repo: "/other", defaults: {} }, { name: "free", repo: "/free", defaults: { mergeApproval: "off" } }] }, body: `
+    ${toAutos} __q("#auto-new").click(); const pick = await __until(() => __q("#auto-merge-ask")), seen = [pick.textContent];
+    for (const r of ["/other", "/free", "/demo"]) { practorum.setRepo(r); await __sleep(150); seen.push(__q("#auto-merge-ask").textContent); }
+    __q("#auto-merge-ask").click(); ${option("Off")} practorum.setRepo("/other"); await __sleep(150); seen.push(__q("#auto-merge-ask").textContent); practorum.setRepo("/demo"); await __sleep(150);
+    __set(__q("#auto-name"), "n2"); __set(__q("#auto-brief"), "Do it"); await __sleep(30); __q("#auto-add").click(); await __until(() => __count("create_automation"));
     const sent = __calls.find((x) => x.cmd === "create_automation").args.extra["merge-approval"];
-    return { ok: old.startsWith("Off") && why.startsWith("Every change") && sent === "always", detail: JSON.stringify({ old, why, sent }) };` },
+    return { ok: seen.map((x) => x.split(" ")[0].replace(/[^A-Za-z]/g, "")).join() === "Always,Risky,Off,Always,Off" && sent === "off", detail: JSON.stringify({ seen, sent }) };` },
+
+  { name: "the automation of a new track starts with the picked project's Ask before a merge", cfg: { ...WS_CFG, settings: { mergeApproval: "high" },
+      projects: [{ name: "demo", repo: "/demo", defaults: {} }, { name: "other", repo: "/other", defaults: { mergeApproval: "always" } }] }, body: `
+    practorum.setRepo("/demo"); __q('.mtab[data-mode="tracks"]').click(); const make = async (project) => {
+      (await __until(() => __q("#ws-add"))).click(); await __until(() => __q("#ws-new")); __q('.ws-template[data-template="ci"]').click(); await __until(() => __q("#ws-auto"));
+      if (project) { __q("#ws-project").click(); (await __until(() => [...document.querySelectorAll('[role="option"]')].find((o) => o.textContent.startsWith(project)))).click(); await __sleep(150); }
+      const n = __count("create_automation"); __q("#ws-create").click(); await __until(() => __count("create_automation") > n); await __until(() => !__q("#ws-new"));
+      const a = __calls.filter((x) => x.cmd === "create_automation").pop().args; return [a.repo, a.extra["merge-approval"]].join(":"); };
+    const got = [await make(), await make("other")].join();
+    return { ok: got === "/demo:high,/other:always", detail: got };` },
 
   { name: "a track has its own Ask before a merge, as in Settings until set", cfg: WS_CFG, body: `
     __q('.mtab[data-mode="tracks"]').click(); await __until(() => __q('.ws-row[data-id="w1"]'));
     (await __until(() => __q('[data-tab="ws-settings"]'))).click(); const pick = await __until(() => __q("#ws-merge-ask")), first = pick.textContent, why = __q("#ws-merge-ask-why").textContent;
     pick.click(); ${option("Risky changes")} const sent = __calls.filter((x) => x.cmd === "update_track").pop().args.patch;
-    return { ok: first.startsWith("From Settings") && why.includes("Settings") && JSON.stringify(sent) === '{"merge_approval":"high"}', detail: JSON.stringify({ first, why, sent }) };` },
+    return { ok: first.startsWith("From Settings") && why.includes("Settings") && why.includes("Its automations follow this") && JSON.stringify(sent) === '{"merge_approval":"high"}', detail: JSON.stringify({ first, why, sent }) };` },
 
   { name: "a run that a track starts asks as the track says, also Off over Settings, else as Settings say", cfg: { settings: { mergeApproval: "high" },
       wsRequests: ["always", "off", null].map((mergeApproval, i) => ({ ws: "w1", id: `r-00000000003${i}`, tool: "start_run", text: `Add ${i}`, title: "Add", repo: "/demo", name: "W", approvePlan: true, mergeApproval })) }, body: `

@@ -1117,8 +1117,8 @@ fn run_option_args(o: &RunOptions) -> Result<Vec<String>, String> {
         args.push(format!("--readiness={r}"));
     }
     match o.merge_approval.as_deref() {
-        None | Some("" | "off") => {}   // the engine's default
-        Some(m @ ("high" | "always")) => args.push(format!("--merge-approval={m}")),
+        None | Some("") => {}   // the engine asks as the project says
+        Some(m @ ("off" | "high" | "always")) => args.push(format!("--merge-approval={m}")),
         Some(_) => return Err("ask before a merge is off, high or always".into()),
     }
     for (flag, value, what) in [("--budget-usd", o.budget_usd, "the USD budget"), ("--idle-minutes", o.idle_minutes, "the idle limit")] {
@@ -2921,7 +2921,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            list_runs, read_run, start_run, approve_run, reject_run, stop_run, resume_run, ack_note, wake_run, pause_run, revise_run, skip_feature, merges::answer_merge,
+            list_runs, read_run, start_run, approve_run, reject_run, stop_run, resume_run, ack_note, wake_run, pause_run, revise_run, skip_feature, merges::answer_merge, merges::set_merge_default,
             intake::intake_keys, intake::set_intake_key, readiness::project_readiness, git_diff, git_commits, git_merge_base, git_commit, git_pr, open_pr, brief_from_issue,
             connectors::read_connectors, connectors::save_connector, connectors::remove_connector,
             connectors::set_connector_enabled, connectors::test_connector, connectors::scan_mcp_imports,
@@ -3575,7 +3575,8 @@ pub(crate) mod tests {
         assert!(run_option_args(&o).unwrap().is_empty(), "off is the engine's default");
         let ask = |m: &str| run_option_args(&RunOptions { merge_approval: Some(m.into()), ..Default::default() });
         assert_eq!((ask("high").unwrap(), ask("always").unwrap()), (vec!["--merge-approval=high".to_string()], vec!["--merge-approval=always".to_string()]));
-        assert!(ask("off").unwrap().is_empty() && ask("").unwrap().is_empty() && ask("--x").is_err());
+        assert_eq!(ask("off").unwrap(), ["--merge-approval=off"], "a picked Off is said: without it the engine asks as the project says");
+        assert!(ask("").unwrap().is_empty() && ask("--x").is_err());
         let o = RunOptions { track: Some("18f0da5".into()), ..Default::default() };
         assert_eq!(run_option_args(&o).unwrap(), ["--track=18f0da5"], "wave 4: its agents read the track's shared folder");
         assert!(run_option_args(&RunOptions { track: Some("../x".into()), ..Default::default() }).is_err());

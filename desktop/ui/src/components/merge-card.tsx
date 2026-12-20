@@ -30,6 +30,20 @@ function MergeDiff({ space, m }: { space: string; m: MergeWait }) {
     lines={(path, start, end) => invoke<string[]>("git_file_lines", { cwd, rev: m.commit, path, start, end })} /></Suspense>
 }
 
+/** The Merge button ⌘↵ presses in the open run: of the card that holds the focus, else of the only one, when its name and
+ *  its button are in sight. None behind a dialog or while a note is written: the user looks at something else then. */
+export function mergeForKey(): HTMLButtonElement | null {
+  if (document.querySelector('[role="dialog"], [role="alertdialog"], .merge-note')) return null
+  const cards = [...document.querySelectorAll<HTMLElement>("#run:not([hidden]) .merge-card")]
+  const inSight = (el: Element | null) => {   // not scrolled away, and nothing lies over it
+    const r = el?.getBoundingClientRect()
+    return !!r && el!.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+  }
+  const yes = (c?: HTMLElement) => c?.querySelector<HTMLButtonElement>(".merge-yes") ?? null
+  const held = cards.find((c) => c.contains(document.activeElement))
+  return held ? yes(held) : cards.length === 1 && inSight(cards[0].querySelector("p")) && inSight(yes(cards[0])) ? yes(cards[0]) : null
+}
+
 /** A change that waits for the user's yes before it is merged (src-tauri/src/merges.rs): why, what is in it, Merge or
  *  Send back. Answered, one line says so until the engine takes the answer; one it ignored brings the card back. */
 export function MergeCard({ space, m, paused, guard, onAnswered }: { space: string; m: MergeWait; paused?: boolean

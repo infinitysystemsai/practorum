@@ -105,7 +105,8 @@ Inspect, continue, or open a pull request for a run:
 
 ### Ask before merge
 
-With `--merge-approval high` a run waits for your yes before it merges a risky change, with `always` before each merge
+Without `--merge-approval` a run, and each side of a `compare`, asks as the project says in the app (its defaults, then
+Settings), and not at all in a repo that is no project there. With `--merge-approval high` a run waits for your yes before it merges a risky change, with `always` before each merge
 (what is risky, and who can say yes: [Ask before merge](safety.md#ask-before-merge)):
 
     python3 -m practorum.cli run --repo <repo> --brief brief.txt --engine claude-code --merge-approval high

@@ -237,7 +237,7 @@ Python (engines and their helpers) is stopped and waited for, so none reads a ha
   used on top), ⌘B hide or show the list, ⌘[ / ⌘] back and forward through the views you opened, ⌘+ / ⌘- / ⌘0
   zoom (50 to 200%, remembered), ⌘N new run or chat, ⌘1 / ⌘2 / ⌘3 Runs, Chat and
   Automations, ⌘, Settings, ⌥↑ / ⌥↓ previous or next item in the list, ⌘↵ approve the plan
-  or the first merge on screen, Esc stop what is on screen, ⌘J / ⌘⇧E / ⌘⇧B side panels, the Inbox keys (above); in a chat
+  (or the merge: the one whose card holds the focus, else the only one that waits, when it is in sight), Esc stop what is on screen, ⌘J / ⌘⇧E / ⌘⇧B side panels, the Inbox keys (above); in a chat
   ⇧Tab, ⌘⇧P and ⌘⇧M (above); ⌘. stops computer use in every chat (always on), and
   Control+Option+. does so from any app, while a chat has computer use on. ⌘/ shows them all. ⌘; starts keyboard navigation: R, S, M and P jump to the rail, the
   list, the main view and the side panel (badges show them; announced for screen readers), J / K move, H / L change

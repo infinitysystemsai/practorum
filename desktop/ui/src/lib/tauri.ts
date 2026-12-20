@@ -212,7 +212,7 @@ export type Automation = { name: string; kind: string; repo?: string; engine?: s
                            model?: string; effort?: string; cwd?: string; description?: string   // run options
                            notes?: string; dashboard?: boolean    // its memory between runs; whether a run published a dashboard
                            dashboards?: string[]; days?: Record<string, { done: number; noop: number; failed: number }>; visualization?: string   // runs that kept a dashboard, newest first; what it shows
-                           merge_approval?: "high" | "always"   // its runs wait for your yes before a merge (unset: they do not)
+                           merge_approval?: "off" | "high" | "always"   // its runs wait for your yes before a merge (unset: as the project says)
                            memory?: string; evolve?: number       // what runs keep in their notes; every N runs an agent proposes changes
                            running?: boolean; notes_sha?: string  // a run of it is working now; the notes' sha256 (an edit starts from it)
                            proposal?: { proposal: { brief?: string; description?: string; schedule?: string }; why: string; diff: string }

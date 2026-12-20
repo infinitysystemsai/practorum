@@ -5,14 +5,35 @@ dependency file changed; more than 400 changed lines or 20 files; a test file wa
 the run. The rule reads names and numbers only: what it cannot see is in docs/safety.md, Ask before merge.
 """
 from __future__ import annotations
+import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from . import gitutil
 from .contract import Feature
+from .wsl import to_wsl
 
 MAX_LINES, MAX_FILES = 400, 20
+APPROVALS = ("off", "high", "always")   # when a merge waits for the user's yes, the strictest last
+
+
+def default_approval(repo: str | Path, state: Path) -> str:
+    """What a run of `repo` asks when nobody said: the app's defaults of that project, then its Settings, which it keeps
+    in `state` (projects.json, merge-approval.json). "off" for a repo that is no project of the app."""
+    def kept(name: str) -> dict:
+        try:
+            got = json.loads((state / name).read_text())
+        except (OSError, ValueError):
+            return {}
+        return got if isinstance(got, dict) else {}
+    here = os.path.realpath(repo)
+    for p in kept("projects.json").get("projects") or []:
+        if isinstance(p, dict) and isinstance(p.get("repo"), str) and os.path.realpath(to_wsl(p["repo"])) == here:
+            said = (p.get("defaults") or {}).get("mergeApproval") or kept("merge-approval.json").get("default")
+            return said if said in APPROVALS else "off"
+    return "off"
 
 # whole words of a path (`author.py` is not about auth), two that follow each other in one name too (sign-in, SignIn)
 _WORDS = {

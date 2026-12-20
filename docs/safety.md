@@ -390,7 +390,8 @@ emptied but not deleted. Use `always` when that is not enough. The words are in 
   same files, from the same to the same content), the run asks again.
 - After a stop, a crash or another end, the finished work stays. A resume waits again without a new build. When the work is
   gone, the feature is built again and the log says why.
-- An automation asks too, when you set it (`automation install --merge-approval`). Nobody there means that it keeps waiting:
+- An automation asks too, when you set it (`automation install --merge-approval`), or when its track or, without a setting
+  of its own, the project or Settings say so. Nobody there means that it keeps waiting:
   it never merges by itself. While it waits, its next runs are skipped.
 - A feature that changes nothing is not asked about.
 
