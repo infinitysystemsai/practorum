@@ -157,6 +157,7 @@ What this stops inside a run, on purpose:
 - An ssh agent under `/run/user`, where GNOME and others have it. `git fetch` over ssh then says `Permission denied (publickey)`, or that the host is not
   known while the agent is also kept from your secret files (`~/.ssh`). The run does not need it: Practorum merges, pushes and opens the pull request outside the sandbox.
 - A window on your screen. A headless browser works, and so does a program on a screen of its own (`xvfb-run`).
+  A bus of its own (`dbus-run-session`) starts on Ubuntu 22.04 but not on 26.04, where it asks AppArmor in a way the read-only tree refuses.
 
 What stays open: the network with the ports on this computer, the Docker socket (but not in a run with a hidden secret), the services of the
 system itself, and a program of yours that takes commands on a socket somewhere else, such as an ssh agent in `/tmp`.

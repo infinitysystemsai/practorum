@@ -142,8 +142,11 @@ class LinuxSessionTest(unittest.TestCase):
 
     def test_what_a_command_needs_still_works(self):
         own = "import socket; s = socket.socket(socket.AF_UNIX); s.bind(chr(0) + 'own'); s.listen(); socket.socket(socket.AF_UNIX).connect(chr(0) + 'own')"
+        bus = ["dbus-run-session", "--", *ASK_BUS]
+        # the bus of newer systems asks AppArmor in a way that no read-only tree allows, so with bwrap alone too
+        plain = subprocess.run([sandbox.bwrap(), "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--bind", "/tmp", "/tmp", "--", *bus], capture_output=True)
         for signin in (True, False):
-            for argv in (["xvfb-run", "-a", "xset", "q"], ["dbus-run-session", "--", *ASK_BUS], [sys.executable, "-c", own],
+            for argv in (["xvfb-run", "-a", "xset", "q"], *([bus] if plain.returncode == 0 else []), [sys.executable, "-c", own],
                          ["/bin/sh", "-c", "tmux -f /dev/null new-session -d 'sleep 20' && tmux list-sessions && tmux kill-server"]):
                 with self.subTest(argv=argv[0], signin=signin):
                     r = self.sandboxed(argv, signin)

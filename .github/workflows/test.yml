@@ -90,9 +90,14 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo test --lib
 
-  # a kernel without the rule for sockets that are no files (before 6.12): what the sandbox closes there, and that it says the rest
-  linux-old-kernel:
-    runs-on: ubuntu-22.04
+  # 22.04: a kernel without the rule for sockets that are no files (before 6.12), what the sandbox closes there and that it says the
+  # rest; 24.04: the bwrap of the .deb with its AppArmor profile
+  linux-sandbox:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -105,6 +110,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends bubblewrap xvfb xauth x11-xserver-utils dbus tmux
           sudo loginctl enable-linger "$USER"
           git config --global user.name ci && git config --global user.email ci@example.test
+      - name: The bwrap of the .deb
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          sudo cp desktop/src-tauri/linux/practorum-bwrap.apparmor /etc/apparmor.d/practorum-bwrap
+          sudo sh desktop/src-tauri/linux/postinst.sh configure
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          /usr/lib/practorum/bwrap --ro-bind / / -- true
       - name: Sandbox tests
         run: uname -r && python3 -m unittest -v tests.test_linux_session tests.test_sandbox
 

@@ -113,7 +113,7 @@ os.execvp(sys.argv[1], sys.argv[1:])"""
 
 
 def _scope() -> list[str]:
-    return [sys.executable, "-I", "-S", "-c", _SCOPE]
+    return [sys.executable, "-I", "-S", "-B", "-c", _SCOPE]
 
 
 @functools.cache
