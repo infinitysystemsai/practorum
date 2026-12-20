@@ -70,7 +70,7 @@ fn controls() -> Vec<Control> {
     vec![ctl("1-1", "AXButton", "Bold"), ctl("1-2", "AXButton", "Send"), body(), ctl("1-4", "AXButton", "")]
 }
 fn seen(controls: Vec<Control>) -> Seen {
-    Seen { jpeg: vec![1, 2, 3], controls, covered: false, left_out: false, no_page: false, no_picture: None }
+    Seen { jpeg: vec![1, 2, 3], scale: 1.0, controls, covered: false, left_out: false, no_page: false, no_picture: None }
 }
 fn listed() -> Known {
     let apps = ["Notes", "Mail"].map(|n| (n.to_string(), format!("com.apple.{n}"))).to_vec();
@@ -1118,6 +1118,33 @@ fn a_click_is_refused_while_the_newest_look_has_no_picture() {
     let t = r.done("a", "click", click());
     assert!(!t.ok && t.text.contains("from this turn"), "{}", t.text);
     assert_eq!(r.d.acts().len(), 3);
+}
+
+#[test]
+fn a_point_of_a_smaller_picture_goes_to_its_place_in_the_window() {
+    let r = rig();
+    let (click, shown) = (|x: f64, y: f64| json!({"app": "Notes", "x": x, "y": y}), |r: &Rig| r.desk.picture("a").unwrap().arrow.unwrap());
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6;
+    r.d.set_target(Target { control: Some(ctl("1-1", "AXButton", "Bold")), ..Default::default() });
+    for scale in [1.0, 0.5, 1456.0 / 2560.0] {
+        r.d.set_seen(&notes(), Seen { scale, ..seen(controls()) });
+        r.look("a", "Notes");
+        assert!(r.done("a", "click", click(1455.0, 301.0)).ok);
+        let Some((_, Act::Click(x, y), _)) = r.d.acts().pop() else { panic!() };
+        assert!(near([x, y], [1455.0 / scale, 301.0 / scale]), "{scale}: {x} {y}");
+        // the arrow is for the picture the user sees: at the point the agent named, and on the control it pressed
+        assert!(near(shown(&r), [1455.0, 301.0]), "{scale}: {:?}", shown(&r));
+        assert!(r.done("a", "press", press("1-1")).ok);
+        assert!(near(shown(&r), [30.0 * scale, 25.0 * scale]), "{scale}: {:?}", shown(&r));
+    }
+    // after a question it is still the same place
+    let mut j = r.job("a", "click", click(100.0, 50.0));
+    r.d.set_target(Target::default());
+    assert_eq!(r.desk.step(&mut j), Step::Ask);
+    r.say("a", "allow_once").unwrap();
+    assert!(r.reply(&mut j).ok && near(shown(&r), [100.0, 50.0]));
+    let Some((_, Act::Click(x, y), _)) = r.d.acts().pop() else { panic!() };
+    assert!(near([x, y], [100.0 * 2560.0 / 1456.0, 50.0 * 2560.0 / 1456.0]), "{x} {y}");
 }
 
 #[test]
