@@ -168,7 +168,7 @@ pub struct Node {
     long: bool,
     /// GTK 4: it is in a tab that is not open, or scrolled away.
     hidden: bool,
-    /// It has a menu in it, open or not.
+    /// It has a menu or the lines of one in it, open or not.
     menu: bool,
 }
 
@@ -327,7 +327,7 @@ pub fn snap(bus: &dyn Bus, name: &str, roots: &[Obj], sys: System, noted: Option
         let some: Vec<_> = queue.drain(..queue.len().min(AT_ONCE)).collect();
         let objs: Vec<Obj> = some.iter().map(|s| s.0.clone()).collect();
         for (said, (o, up, web, page, in_field)) in bus.ask(&objs, kit, clock).map_err(miss)?.into_iter().zip(some) {
-            raw[up].menu |= said.as_ref().is_some_and(|s| matches!(s.role.as_str(), "menu" | "popup menu"));
+            raw[up].menu |= said.as_ref().is_some_and(|s| matches!(s.role.as_str(), "menu" | "popup menu") || s.role.ends_with("menu item"));
             match said {
                 None => cut = true,
                 Some(s) if shown(kit, s.states, page) => add(&mut raw, &mut queue, o, Some(up), s, (web, page, in_field)),

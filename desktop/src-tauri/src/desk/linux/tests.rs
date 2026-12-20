@@ -764,9 +764,9 @@ fn a_click_counts_only_in_a_window_of_the_same_size() {
 #[test]
 fn a_menu_is_not_opened_on_x11_where_it_takes_the_keys() {
     let (bus, d, app) = desk();
-    // GTK 3: a button does not say that it opens a menu, but has it in it
+    // GTK 3: a button does not say that it opens a menu, but has its lines in it
     bus.st().add("/box", "/list button", said("toggle button", "List", ON, [300, 10, 20, 20], &["click"], &["Action"]));
-    bus.st().add("/list button", "/its menu", said("menu", "", 0, [0; 4], &[], &[]));
+    bus.st().add("/list button", "/its line", said("menu item", "Open", 0, [0; 4], &[], &[]));
     is_mouse(run(&d, &app, "List", Act::Press));
     for (i, (role, states)) in [("combo box", ON), ("menu", ON), ("toggle button", ON | state::HAS_POPUP)].into_iter().enumerate() {
         bus.st().add("/box", &format!("/m{i}"), said(role, &format!("M{i}"), states, [300, 10, 20, 20], &["press"], &["Action"]));
