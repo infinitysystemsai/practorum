@@ -559,7 +559,12 @@ impl Snap {
     }
     /// What has the focus in the window: of those that say so the innermost one.
     pub fn focus(&self) -> Option<usize> {
-        (self.first + 1..self.nodes.len()).rev().find(|i| self.nodes[*i].states & state::FOCUSED != 0)
+        let has = |i: usize| self.nodes[i].states & state::FOCUSED != 0;
+        // Qt says it also of the current tab or row of a widget that has not the keyboard
+        let current = |i: usize| matches!(self.nodes[i].role, "AXTab" | "AXRow" | "AXCell")
+            && !std::iter::successors(self.nodes[i].up, |u| self.nodes[*u].up).any(|u| u > self.first && has(u));
+        let all = || (self.first + 1..self.nodes.len()).rev().filter(|i| has(*i));
+        all().find(|i| !current(*i)).or_else(|| all().next())
     }
     /// The button Return presses in the window.
     pub fn default(&self) -> Result<Option<usize>, Fail> {

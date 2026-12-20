@@ -579,6 +579,23 @@ fn space_presses_what_has_the_focus() {
 }
 
 #[test]
+fn a_current_tab_or_row_does_not_hide_the_field_that_has_the_keyboard() {
+    let (bus, _, d, app) = hands();
+    bus.st().add("/box", "/first", said("page tab", "First", ON | state::FOCUSED, [10, 300, 80, 20], &["click"], &["Action"]));
+    bus.st().el("/one").states |= state::FOCUSED;
+    bus.st().el("/secret").states |= state::FOCUSED;
+    d.see(&app).unwrap();
+    let goes_to = |act: Act| d.target(&app, &act).unwrap().control;
+    assert!(goes_to(Act::Type("a".into())).is_some_and(|c| c.secure));
+    // the tabs have the keyboard themselves, or nothing else says so
+    bus.st().el("/secret").states &= !state::FOCUSED;
+    assert_eq!(goes_to(Act::Key("tab".into())).map(|c| c.name), Some("First".into()));
+    bus.st().add("/box", "/tabs", said("page tab list", "", ON | state::FOCUSED, [10, 300, 200, 20], &[], &[]));
+    bus.st().add("/tabs", "/second", said("page tab", "Second", ON | state::FOCUSED, [100, 300, 80, 20], &["click"], &["Action"]));
+    assert_eq!(goes_to(Act::Key("tab".into())).map(|c| c.name), Some("Second".into()));
+}
+
+#[test]
 fn a_shortcut_is_done_when_the_field_shows_it() {
     let (bus, screen, d, app) = hands();
     types(&bus, &screen);
