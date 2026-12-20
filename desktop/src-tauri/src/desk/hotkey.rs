@@ -1,7 +1,7 @@
 // The keys that stop every agent in the user's apps, from any app. They are registered with the system only while a chat has
 // computer use on or an agent has an app. The choice comes from Settings → Shortcuts and is kept in the state folder, so it
-// counts before a window has loaded. macOS only: elsewhere no key is registered.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+// counts before a window has loaded. macOS and Windows: elsewhere no key is registered.
+#![cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -15,6 +15,8 @@ use crate::menu::accelerator;
 
 /// As the window names keys (shortcuts.ts).
 const DEFAULT: &str = "ctrl+alt+.";
+/// The default on Windows where the first one types a character, as ">" on a Serbian or Croatian keyboard.
+const SECOND: &str = "ctrl+alt+shift+.";
 /// While the user records a new shortcut the keys do nothing. The window says so again all the time; one that went away
 /// does not, and the keys come back.
 const PAUSE: Duration = Duration::from_secs(12);
@@ -32,6 +34,8 @@ enum Now {
     Works,
     /// Another app has these keys for itself alone.
     Taken,
+    /// They type a character on one of the user's keyboards, so they are left alone.
+    Types,
     Failed,
 }
 
@@ -42,16 +46,20 @@ struct Said {
     /// The keys as the user presses them on this keyboard, and the choice they stand for.
     shown: String,
     choice: String,
+    /// Shift was added to the default, which types a character.
+    shift: bool,
 }
 
 static CHOICE: Mutex<Option<Choice>> = Mutex::new(None);
 static PAUSED: Mutex<Option<Instant>> = Mutex::new(None);
-static SAID: Mutex<Said> = Mutex::new(Said { now: Now::Idle, shown: String::new(), choice: String::new() });
+static SAID: Mutex<Said> = Mutex::new(Said { now: Now::Idle, shown: String::new(), choice: String::new(), shift: false });
 static WAKE: OnceLock<Sender<()>> = OnceLock::new();
 
-/// Keys that can be registered for every app: with Control, Option or Command, and a key the system can name. The same rule
-/// as `clashOf` in shortcuts.ts; tests/stop-keys.json holds cases for both.
-fn fit(keys: &str) -> bool {
+const MAC: bool = cfg!(target_os = "macos");
+
+/// Keys that can be registered for every app: with Control, Option or Command (the Windows key elsewhere), and a key the system
+/// can name. The same rule as `refused` in stop-keys.ts; tests/stop-keys.json holds cases for both.
+fn fit(keys: &str, mac: bool) -> bool {
     let Some((mods, key)) = keys.rsplit_once('+') else { return false };
     let has = |m: &str| mods.split('+').any(|x| x == m);
     let (ctrl, alt, meta) = (has("ctrl"), has("alt"), has("meta"));
@@ -62,7 +70,11 @@ fn fit(keys: &str) -> bool {
     let moves = key.starts_with("Arrow") || matches!(key, "Backspace" | "Delete");
     let edits = !(ctrl && alt) && ((ctrl && !meta && letter) || ((meta || alt) && moves));
     let no_number = matches!(key, "F21" | "F22" | "F23" | "F24");
-    (ctrl || alt || meta) && !types && !edits && !no_number && accelerator(keys).is_some()
+    // elsewhere the system keeps every key with the Windows key, F12 (for debuggers), and the ones that switch or close windows
+    // or the input method, and Control does what Command and Option do on a Mac
+    let kept = meta || matches!(key, "F12" | "Tab" | "Escape") || (key == "F4" && alt && !ctrl) || (key == "Delete" && ctrl && alt)
+        || (!(ctrl && alt) && (moves || matches!(key, "Space" | "Home" | "End")));
+    (ctrl || alt || meta) && !types && !edits && !no_number && (mac || !kept) && accelerator(keys).is_some()
 }
 
 /// The characters of a US keyboard, each at the number of its key; "\0": a key with no character there.
@@ -120,6 +132,31 @@ fn place(keys: &str, types: impl Fn(u16, bool, bool) -> String) -> Option<Place>
     other.then(|| Place { keys: keys.into(), shown: keys.into() })
 }
 
+/// Where Control and Alt are AltGr, nobody may lose a character to the keys. Gives the place of the choice, or for the default
+/// that types one of the same with Shift, and whether that was so. `now`, `all`: the keyboard in use and each that the user has.
+/// `types` as for `place`; `altgr`: whether the key with this number types anything with AltGr, with Shift or not.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn free_place<L>(keys: &str, now: &L, all: &[L], types: impl Fn(&L, u16, bool) -> String, altgr: impl Fn(&L, u16, bool) -> bool) -> Result<(Place, bool), Now> {
+    let on = |keys: &str, l: &L| place(keys, |n, shift, _| types(l, n, shift));
+    let hurts = |l: &L, keys: &str| {
+        let Some((mods, key)) = keys.rsplit_once('+') else { return false };
+        let has = |m: &str| mods.split('+').any(|x| x == m);
+        let key = if key == "Space" { " " } else { key };
+        let n = US.find(key).filter(|_| key.len() == 1 && has("ctrl") && has("alt"));
+        n.is_some_and(|n| altgr(l, n as u16, has("shift")))
+    };
+    let mut why = Now::Failed;
+    for (i, keys) in [keys, SECOND].into_iter().take(if keys == DEFAULT { 2 } else { 1 }).enumerate() {
+        let Some(p) = on(keys, now) else { continue };
+        // the keys that are registered now stay for a moment when the user changes to another keyboard
+        if !all.iter().chain([now]).any(|l| hurts(l, &p.keys) || on(keys, l).is_some_and(|p| hurts(l, &p.keys))) {
+            return Ok((p, i > 0));
+        }
+        why = Now::Types;
+    }
+    Err(why)
+}
+
 /// The keys in the system; a fake in the tests.
 trait Keys {
     fn add(&mut self, keys: &str) -> Now;
@@ -140,10 +177,10 @@ fn settle(system: &mut impl Keys, has: &mut Option<String>, want: Option<String>
     now
 }
 
-/// One look at what is wanted now. `place`: the choice on this keyboard.
-fn look(system: &mut impl Keys, has: &mut Option<String>, c: &Choice, place: Option<&Place>, used: bool, paused: bool) -> Now {
-    let now = settle(system, has, place.filter(|_| c.on && used && !paused).map(|p| p.keys.clone()));
-    if c.on && place.is_none() { Now::Failed } else { now }
+/// One look at what is wanted now. `place`: the choice on this keyboard, or why there is none.
+fn look(system: &mut impl Keys, has: &mut Option<String>, c: &Choice, place: Result<&Place, Now>, used: bool, paused: bool) -> Now {
+    let now = settle(system, has, place.ok().filter(|_| c.on && used && !paused).map(|p| p.keys.clone()));
+    place.err().filter(|_| c.on).unwrap_or(now)
 }
 
 /// What the texts may say. `fresh`: the keyboard layout has just changed, and the app may still read the old one.
@@ -158,7 +195,7 @@ fn file() -> PathBuf {
 /// What is not a choice that works counts as the default: the keys are not lost to a broken file.
 fn load(file: &Path) -> Choice {
     let v = super::read_plain(file, 4096).unwrap_or_default();
-    let keys = v["keys"].as_str().filter(|k| fit(k)).unwrap_or(DEFAULT);
+    let keys = v["keys"].as_str().filter(|k| fit(k, MAC)).unwrap_or(DEFAULT);
     Choice { on: v["on"] != false, keys: keys.into() }
 }
 
@@ -178,8 +215,8 @@ pub(super) fn wake() {
 
 fn choose(file: &Path, on: bool, keys: Option<String>) -> Result<(), String> {
     let next = Choice { on, keys: keys.unwrap_or_else(|| DEFAULT.into()) };
-    if !fit(&next.keys) {
-        return Err("These keys cannot stop the agents from any app. Use Control, Option or Command with a key".into());
+    if !fit(&next.keys, MAC) {
+        return Err(format!("These keys cannot stop the agents from any app. Use {} with a key", if MAC { "Control, Option or Command" } else { "Ctrl or Alt" }));
     }
     if lock(&CHOICE).replace(next.clone()).as_ref() != Some(&next) {
         wake();
@@ -219,8 +256,8 @@ pub fn pause_stop_keys(on: bool, n: u64) {
     wake();
 }
 
-/// `{keys, now, choice}`: the keys as they are pressed on this keyboard, the choice they stand for, and whether they stop the
-/// agents from any app now: "works", "taken", "failed" or "idle".
+/// `{keys, now, choice, shift}`: the keys as they are pressed on this keyboard, the choice they stand for, whether they stop the
+/// agents from any app now ("works", "taken", "types", "failed" or "idle"), and whether Shift was added to the default.
 #[tauri::command(async)]
 pub fn stop_keys() -> Value {
     let said = lock(&SAID).clone();
@@ -228,23 +265,127 @@ pub fn stop_keys() -> Value {
         Now::Idle => "idle",
         Now::Works => "works",
         Now::Taken => "taken",
+        Now::Types => "types",
         Now::Failed => "failed",
     };
-    json!({ "keys": said.shown, "now": now, "choice": said.choice })
+    json!({ "keys": said.shown, "now": now, "choice": said.choice, "shift": said.shift })
 }
 
 // ---------- the system ----------
 
-#[cfg(target_os = "macos")]
-pub use system::start;
+#[cfg(any(target_os = "macos", windows))]
+pub use run::start;
+#[cfg(all(test, windows))]
+pub(super) use {run::begin, system::default_on};
 
-#[cfg(target_os = "macos")]
-mod system {
-    use std::ffi::c_void;
+#[cfg(any(target_os = "macos", windows))]
+mod run {
     use std::sync::mpsc::channel;
 
     use tauri::{AppHandle, Emitter as _, Listener as _, Manager as _, Wry};
     use tauri_plugin_global_shortcut::{Builder, GlobalShortcut, ShortcutState};
+
+    use super::*;
+
+    struct Main(AppHandle);
+
+    impl Main {
+        /// Waits for the main thread, with no lock held.
+        fn on_main<T: Send + 'static>(&self, f: impl FnOnce(&GlobalShortcut<Wry>) -> T + Send + 'static) -> Option<T> {
+            let (send, done) = channel();
+            let app = self.0.clone();
+            self.0.run_on_main_thread(move || _ = app.try_state::<GlobalShortcut<Wry>>().map(|g| send.send(f(&g)))).ok()?;
+            done.recv().ok()
+        }
+    }
+
+    impl Keys for Main {
+        fn add(&mut self, keys: &str) -> Now {
+            let Some(name) = accelerator(keys) else { return Now::Failed };
+            let keys = keys.to_string();
+            self.on_main(move |g| system::add(&keys, || g.register(name.as_str()))).unwrap_or(Now::Failed)
+        }
+        fn remove(&mut self, _: &str) {
+            self.on_main(|g| _ = g.unregister_all());
+        }
+    }
+
+    /// Called once, when the app starts.
+    pub fn start(app: &AppHandle) {
+        begin(app, crate::desk::in_use, |app| crate::shell::stop_agents(app, None, true));
+    }
+
+    /// `used`: whether there is something to stop.
+    pub(in crate::desk) fn begin(app: &AppHandle, used: fn() -> bool, stop: fn(&AppHandle)) {
+        // the event comes on the main thread, whatever the driver does
+        let plugin = Builder::new().with_handler(move |app: &AppHandle, _, e| {
+            if e.state == ShortcutState::Pressed && !paused() {
+                stop(app);
+            }
+        }).build();
+        let _ = app.plugin(plugin);   // without it `add` says that the keys do not work
+        let (send, woken) = channel();
+        let _ = WAKE.set(send.clone());
+        app.listen_any("desk-changed", move |_| _ = send.send(()));
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let (mut main, mut has) = (Main(app.clone()), None);
+            loop {
+                let (c, used) = (choice(), used());
+                let (place, fresh) = system::find(&c.keys);
+                let now = look(&mut main, &mut has, &c, place.as_ref().map(|p| &p.0).map_err(|why| *why), used, paused());
+                let (shown, shift) = place.map_or((c.keys.clone(), false), |(p, shift)| (p.shown, shift));
+                let said = Said { now: promised(now, fresh), shown, choice: c.keys, shift };
+                if std::mem::replace(&mut *lock(&SAID), said.clone()) != said {
+                    let _ = app.emit("stop-keys-changed", ());
+                }
+                // the end of a pause that nobody ended, keys another app had, a layout that was read too early, and on Windows, which
+                // tells nobody, another layout
+                let again = if fresh || paused() { 1 } else if now == Now::Taken || (cfg!(windows) && used) { 5 } else { 30 };
+                let _ = woken.recv_timeout(Duration::from_secs(again));
+                woken.try_iter().for_each(drop);
+            }
+        });
+    }
+}
+
+#[cfg(windows)]
+mod system {
+    use super::*;
+    use crate::desk::win::keyboard;
+
+    /// On the main thread. Windows itself says when another app has the keys.
+    pub(super) fn add<E: std::fmt::Display>(_: &str, register: impl FnOnce() -> Result<(), E>) -> Now {
+        match register() {
+            Ok(()) => Now::Works,
+            Err(e) if e.to_string().contains("already registered") => Now::Taken,   // the plugin keeps only the text
+            Err(_) => Now::Failed,
+        }
+    }
+
+    /// The choice on this keyboard, with whether Shift was added. Windows has no moment when this is not sure.
+    pub(super) fn find(keys: &str) -> (Result<(Place, bool), Now>, bool) {
+        let (now, all) = keyboard::all();
+        (on(keys, now, &all), false)
+    }
+
+    /// The default on this layout, and whether Shift was added.
+    #[cfg(test)]
+    pub(in crate::desk) fn default_on(layout: isize) -> Option<(String, bool)> {
+        on(DEFAULT, layout, &[]).ok().map(|(p, shift)| (p.shown, shift))
+    }
+
+    fn on(keys: &str, now: isize, all: &[isize]) -> Result<(Place, bool), Now> {
+        let key = |n: u16| US.chars().nth(n.into()).and_then(keyboard::key);
+        let out = |l: isize, n, shift, altgr| key(n).map_or(keyboard::Out::None, |k| keyboard::types(l, k, shift, altgr));
+        free_place(keys, &now, all, |l, n, shift| match out(*l, n, shift, false) { keyboard::Out::Text(t) => t, _ => String::new() },
+            |l, n, shift| out(*l, n, shift, true) != keyboard::Out::None)
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod system {
+    use std::ffi::c_void;
 
     use super::*;
     use crate::desk::mac::ax;
@@ -289,64 +430,21 @@ mod system {
         keys.split('+').map(|m| match m { "meta" => 256, "shift" => 512, "alt" => 2048, "ctrl" => 4096, _ => 0 }).sum()
     }
 
-    struct Mac(AppHandle);
-
-    impl Mac {
-        /// Waits for the main thread, with no lock held.
-        fn on_main<T: Send + 'static>(&self, f: impl FnOnce(&GlobalShortcut<Wry>) -> T + Send + 'static) -> Option<T> {
-            let (send, done) = channel();
-            let app = self.0.clone();
-            self.0.run_on_main_thread(move || _ = app.try_state::<GlobalShortcut<Wry>>().map(|g| send.send(f(&g)))).ok()?;
-            done.recv().ok()
+    /// On the main thread.
+    pub(super) fn add<E>(keys: &str, register: impl FnOnce() -> Result<(), E>) -> Now {
+        match keys.rsplit_once('+').and_then(|k| code(k.1)) {
+            None => Now::Failed,
+            Some(code) if !free(code, bits(keys)) => Now::Taken,
+            Some(_) if register().is_ok() => Now::Works,
+            Some(_) => Now::Failed,
         }
     }
 
-    impl Keys for Mac {
-        fn add(&mut self, keys: &str) -> Now {
-            let Some((code, name)) = keys.rsplit_once('+').and_then(|k| code(k.1)).zip(accelerator(keys)) else { return Now::Failed };
-            let mods = bits(keys);
-            self.on_main(move |g| match free(code, mods) {
-                false => Now::Taken,
-                true if g.register(name.as_str()).is_ok() => Now::Works,
-                true => Now::Failed,
-            }).unwrap_or(Now::Failed)
-        }
-        fn remove(&mut self, _: &str) {
-            self.on_main(|g| _ = g.unregister_all());
-        }
-    }
-
-    /// Called once, when the app starts.
-    pub fn start(app: &AppHandle) {
-        // the event comes on the main thread, whatever the driver does
-        let plugin = Builder::new().with_handler(|app: &AppHandle, _, e| {
-            if e.state == ShortcutState::Pressed && !paused() {
-                crate::shell::stop_agents(app, None, true);
-            }
-        }).build();
-        let _ = app.plugin(plugin);   // without it `add` says that the keys do not work
-        let (send, woken) = channel();
-        let _ = WAKE.set(send.clone());
-        app.listen_any("desk-changed", move |_| _ = send.send(()));
-        let app = app.clone();
-        std::thread::spawn(move || {
-            let (mut mac, mut has) = (Mac(app.clone()), None);
-            loop {
-                let c = choice();
-                let layout = ax::layout(Duration::MAX);   // a busy main thread is no reason to take the keys away
-                let place = place(&c.keys, |n, shift, cmd| layout.as_ref().map_or("", |l| l.types(n, shift, cmd)).into());
-                let fresh = ax::layout_changed();
-                let now = look(&mut mac, &mut has, &c, place.as_ref(), crate::desk::in_use(), paused());
-                let said = Said { now: promised(now, fresh), shown: place.map_or(c.keys.clone(), |p| p.shown), choice: c.keys };
-                if std::mem::replace(&mut *lock(&SAID), said.clone()) != said {
-                    let _ = app.emit("stop-keys-changed", ());
-                }
-                // the end of a pause that nobody ended, keys another app had, and a layout that was read too early
-                let again = if fresh || paused() { 1 } else if now == Now::Taken { 5 } else { 30 };
-                let _ = woken.recv_timeout(Duration::from_secs(again));
-                woken.try_iter().for_each(drop);
-            }
-        });
+    /// The choice on this keyboard, and whether the layout has just changed.
+    pub(super) fn find(keys: &str) -> (Result<(Place, bool), Now>, bool) {
+        let layout = ax::layout(Duration::MAX);   // a busy main thread is no reason to take the keys away
+        let place = place(keys, |n, shift, cmd| layout.as_ref().map_or("", |l| l.types(n, shift, cmd)).into());
+        (place.map(|p| (p, false)).ok_or(Now::Failed), ax::layout_changed())
     }
 }
 
@@ -363,13 +461,16 @@ mod tests {
     /// The same cases as in the window's check (tests/checks/desk-stop-keys.mjs): "" for keys that can be chosen.
     #[test]
     fn keys_are_refused_by_the_rule_the_window_has() {
-        let cases: Vec<(String, String)> = serde_json::from_str(include_str!("../../../tests/stop-keys.json")).unwrap();
-        for (keys, why) in &cases {
-            assert_eq!(fit(keys), why.is_empty(), "{keys}");
+        // the third one, if there is one, is the reason where the system is not macOS
+        let cases: Vec<Vec<String>> = serde_json::from_str(include_str!("../../../tests/stop-keys.json")).unwrap();
+        for c in &cases {
+            assert_eq!((fit(&c[0], true), fit(&c[0], false)), (c[1].is_empty(), c[c.len() - 1].is_empty()), "{}", c[0]);
         }
-        assert!(cases.len() > 20 && fit(DEFAULT));
-        for bad in ["", "ctrl+", "ctrl+alt++", "ctrl+Dead", "hyper+k", "ctrl+k+j", "ctrl+alt"] {
-            assert!(!fit(bad), "{bad}");
+        for mac in [true, false] {
+            assert!(cases.len() > 20 && fit(DEFAULT, mac) && fit(SECOND, mac));
+            for bad in ["", "ctrl+", "ctrl+alt++", "ctrl+Dead", "hyper+k", "ctrl+k+j", "ctrl+alt"] {
+                assert!(!fit(bad, mac), "{bad}");
+            }
         }
     }
 
@@ -393,7 +494,7 @@ mod tests {
     fn the_keys_are_registered_only_while_there_is_something_to_stop() {
         let (mut f, mut has) = (Fake::default(), None);
         let c = Choice { on: true, keys: DEFAULT.into() };
-        let mut step = |c: &Choice, used, paused| (look(&mut f, &mut has, c, place(&c.keys, types(ENGLISH)).as_ref(), used, paused), std::mem::take(&mut f.log));
+        let mut step = |c: &Choice, used, paused| (look(&mut f, &mut has, c, place(&c.keys, types(ENGLISH)).as_ref().ok_or(Now::Failed), used, paused), std::mem::take(&mut f.log));
         let no: Vec<String> = vec![];
         assert_eq!(step(&c, false, false), (Now::Idle, no.clone()));
         assert_eq!(step(&c, true, false), (Now::Works, vec!["+ctrl+alt+.".into()]));
@@ -491,7 +592,7 @@ mod tests {
     fn another_keyboard_layout_moves_the_keys() {
         let (mut f, mut has) = (Fake::default(), None);
         let c = Choice { on: true, keys: DEFAULT.into() };
-        let mut to = |k: Keyboard, c: &Choice, used| (look(&mut f, &mut has, c, place(&c.keys, types(k)).as_ref(), used, false), std::mem::take(&mut f.log));
+        let mut to = |k: Keyboard, c: &Choice, used| (look(&mut f, &mut has, c, place(&c.keys, types(k)).as_ref().ok_or(Now::Failed), used, false), std::mem::take(&mut f.log));
         let no: Vec<String> = vec![];
         assert_eq!(to(ENGLISH, &c, true), (Now::Works, vec!["+ctrl+alt+.".into()]));
         assert_eq!(to(GERMAN, &c, true), (Now::Works, no.clone()), "the same place");
@@ -503,6 +604,35 @@ mod tests {
         assert_eq!(to(ENGLISH, &sign, true), (Now::Works, vec!["+ctrl+alt+[".into()]));
         // just after a change it is not sure yet what the keyboard types
         assert_eq!((promised(Now::Works, true), promised(Now::Works, false), promised(Now::Taken, true)), (Now::Idle, Now::Works, Now::Taken));
+    }
+
+    /// What the keys of a US keyboard type with AltGr, plain and with Shift, as Windows has it: nothing on a US one and the Polish
+    /// "programmer's" for these, signs on others.
+    #[test]
+    fn where_the_default_types_a_character_it_has_shift_too() {
+        struct Board(Keyboard, [&'static str; 2]);   // the keys that type something with AltGr, also with Shift
+        let us = || Board(ENGLISH, ["", ""]);
+        let (polish, german) = (Board(ENGLISH, ["aceloszx", "ACELOSZX"]), Board(GERMAN, ["qe7890-]", ""]));
+        let serbian = || Board(SERBIAN_LATIN, ["1234567qwfgvbnm,.", ""]);
+        let of = |keys: &str, now: &Board, all: &[Board]| free_place(keys, now, all, |l, n, shift| types(l.0)(n, shift, false),
+            |l, n, shift| US.chars().nth(n.into()).is_some_and(|c| l.1[usize::from(shift)].contains(c))).map(|(p, shift)| (p.keys, p.shown, shift));
+        let is = |keys: &str, shown: &str, shift| Ok((keys.to_string(), shown.to_string(), shift));
+        for free in [us(), polish, german] {
+            assert_eq!(of(DEFAULT, &free, &[]), is(DEFAULT, DEFAULT, false));
+        }
+        assert_eq!(of(DEFAULT, &serbian(), &[]), is(SECOND, SECOND, true));
+        assert_eq!(of(DEFAULT, &us(), &[us(), serbian()]), is(SECOND, SECOND, true), "on one that the user also has");
+        assert_eq!(of(DEFAULT, &us(), &[Board(ENGLISH, [".", "."])]), Err(Now::Types), "and with Shift too: none is set");
+        // a choice of the user is never changed into another one
+        assert_eq!(of("ctrl+alt+q", &serbian(), &[]), Err(Now::Types));
+        assert_eq!(of("ctrl+alt+k", &serbian(), &[]), is("ctrl+alt+k", "ctrl+alt+k", false));
+        assert_eq!(of("ctrl+F6", &serbian(), &[]), is("ctrl+F6", "ctrl+F6", false));
+        assert_eq!(of("ctrl+alt+[", &Board(FRENCH, ["", ""]), &[]), Err(Now::Failed), "no key types it");
+        // the place counts: "." is Shift and another key on a French keyboard
+        assert_eq!(of(DEFAULT, &Board(FRENCH, [",", ""]), &[]), is("ctrl+alt+shift+,", "ctrl+alt+shift+.", false));
+        let (mut f, mut has) = (Fake::default(), Some(DEFAULT.to_string()));
+        assert_eq!(look(&mut f, &mut has, &Choice { on: true, keys: DEFAULT.into() }, Err(Now::Types), true, false), Now::Types);
+        assert_eq!((has, f.log), (None, vec![format!("-{DEFAULT}")]), "no key is left");
     }
 
     #[test]
@@ -551,7 +681,7 @@ mod tests {
         let names = ["Enter", "Escape", "Space", "Tab", "Backspace", "Delete", "Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
         for key in signs.chain(names.map(String::from)).chain((1..=20).map(|n| format!("F{n}"))) {
             let keys = format!("ctrl+alt+{key}");
-            assert!(fit(&keys) && code(&key).is_some(), "{keys}");
+            assert!(fit(&keys, true) && code(&key).is_some(), "{keys}");
             accelerator(&keys).unwrap().parse::<Shortcut>().unwrap_or_else(|e| panic!("{keys}: {e}"));
         }
         assert_eq!((code("F21"), code("ü")), (None, None));

@@ -25,6 +25,7 @@ use crate::desk::system::{never, System};
 
 mod acts;
 mod front;
+mod sign;
 
 const PLACE: [i32; 4] = [60, 60, 640, 560];
 const OVER: [i32; 4] = [40, 40, 690, 620];
@@ -114,6 +115,8 @@ fn live() {
     go("front::the_user_takes_over", 120);
     go("front::what_comes_to_the_front_is_put_back", 120);
     go("front::it_opens_an_app_from_the_start_menu", 120);
+    go("sign::the_arrow_is_only_a_sign", 60);
+    go("sign::the_keys_stop_an_agent_from_any_app", 120);
     go("it_knows_the_real_apps", 400);
     go("acts::the_user_keeps_everything_while_it_acts_in_real_apps", 400);
     set_scale(2);
@@ -235,18 +238,24 @@ fn click_to_front(h: isize) {
     }
 }
 
-/// What the user does, as another program than the one with the driver: "move 40 0", "key 65", "down 16", "up 16".
+/// What the user does, as another program than the one with the driver: "move 40 0", "click 100 50", "key 65", "key 17 18 190" (all
+/// at once), "down 16", "up 16".
 fn hands(what: &str) {
     let mut words = what.split(' ');
     let (what, n) = (words.next().unwrap(), words.map(|n| n.parse::<i32>().unwrap()).collect::<Vec<_>>());
     unsafe {
         match what {
             "move" => mouse_event(MOUSEEVENTF_MOVE, n[0], n[1], 0, 0),
+            "click" => {
+                let _ = SetCursorPos(n[0], n[1]);
+                mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+            }
             "down" => keybd_event(n[0] as u8, 0, KEYBD_EVENT_FLAGS(0), 0),
             "up" => keybd_event(n[0] as u8, 0, KEYEVENTF_KEYUP, 0),
             _ => {
-                keybd_event(n[0] as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
-                keybd_event(n[0] as u8, 0, KEYEVENTF_KEYUP, 0);
+                n.iter().for_each(|k| keybd_event(*k as u8, 0, KEYBD_EVENT_FLAGS(0), 0));
+                n.iter().rev().for_each(|k| keybd_event(*k as u8, 0, KEYEVENTF_KEYUP, 0));
             }
         }
     }

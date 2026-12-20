@@ -797,6 +797,47 @@ pub fn middle(f: Frame, win: Frame) -> Option<(f64, f64)> {
     (right - left >= 1.0 && bottom - top >= 1.0).then(|| (((left + right) / 2.0).floor(), ((top + bottom) / 2.0).floor()))
 }
 
+// ---------- the arrow ----------
+
+/// The arrow of the picture in the chat (desk-view.tsx), in a square of this side; the first corner is its tip.
+const ARROW: [(f64, f64); 4] = [(4.0, 4.0), (21.0, 10.8), (13.4, 13.4), (10.8, 21.0)];
+const ARROW_SIDE: f64 = 24.0;
+
+/// Where the square of the arrow stands so that its tip is at the point, and its side. All screens count in one set of numbers,
+/// also below 0; `scale` is the one of the screen with the point.
+pub fn arrow_place((x, y): (f64, f64), scale: f64) -> (i32, i32, i32) {
+    let tip = ARROW[0].0 * scale;
+    ((x - tip).round() as i32, (y - tip).round() as i32, (ARROW_SIDE * scale).round() as i32)
+}
+
+/// Its pixels: blue, green, red and how solid each is, with the colours already made weaker by that, as Windows wants them.
+pub fn arrow_picture(side: usize) -> Vec<[u8; 4]> {
+    const EDGE: f64 = 1.0;
+    const IN_ONE: usize = 4;   // points of a pixel each way
+    let colour = |x: f64, y: f64| {
+        let (mut inside, mut near) = (false, f64::MAX);
+        for (i, a) in ARROW.iter().enumerate() {
+            let b = ARROW[(i + 1) % ARROW.len()];
+            if (a.1 > y) != (b.1 > y) && x < (b.0 - a.0) * (y - a.1) / (b.1 - a.1) + a.0 {
+                inside = !inside;
+            }
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let along = (((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+            near = near.min((x - a.0 - along * dx).hypot(y - a.1 - along * dy));
+        }
+        if inside { [78.0, 121.0, 24.0, 255.0] } else if near <= EDGE { [255.0; 4] } else { [0.0; 4] }
+    };
+    let at = |i: usize| (i as f64 + 0.5) / IN_ONE as f64 * ARROW_SIDE / side as f64;
+    (0..side * side).map(|n| {
+        let mut sum = [0.0; 4];
+        for i in 0..IN_ONE * IN_ONE {
+            let c = colour(at(n % side * IN_ONE + i % IN_ONE), at(n / side * IN_ONE + i / IN_ONE));
+            sum.iter_mut().zip(c).for_each(|(s, c)| *s += c);
+        }
+        sum.map(|s| (s / (IN_ONE * IN_ONE) as f64).round() as u8)
+    }).collect()
+}
+
 // ---------- the Start menu ----------
 
 /// One app in the Start menu.
@@ -1277,6 +1318,26 @@ mod tests {
         off.minimized = true;
         assert_eq!(hwnd(&[away, off]), Err(Fail::Minimized));
         assert!(matches!(hwnd(&[]), Err(Fail::Other(_))));
+    }
+
+    #[test]
+    fn the_tip_of_the_arrow_is_at_the_point_on_every_screen() {
+        assert_eq!(arrow_place((100.0, 50.0), 1.0), (96, 46, 24));
+        assert_eq!(arrow_place((2000.0, 50.0), 1.5), (1994, 44, 36), "a second screen with another scale");
+        assert_eq!(arrow_place((-1900.0, -300.0), 2.0), (-1908, -308, 48), "to the left and over the first one");
+        assert_eq!(arrow_place((-1.0, 0.0), 1.25), (-6, -5, 30));
+    }
+
+    #[test]
+    fn the_arrow_is_green_with_a_white_edge_on_nothing() {
+        for side in [24, 30, 48] {
+            let px = arrow_picture(side);
+            let at = |x: f64, y: f64| px[(y * side as f64 / 24.0) as usize * side + (x * side as f64 / 24.0) as usize];
+            assert_eq!((px.len(), at(10.0, 10.0)), (side * side, [78, 121, 24, 255]));
+            assert_eq!((at(22.5, 3.0), at(3.0, 22.5), at(20.0, 20.0)), ([0; 4], [0; 4], [0; 4]), "nothing beside it");
+            assert!(px.iter().any(|p| *p == [255; 4] || (p[3] > 200 && p[0] > 150)), "its edge");
+            assert!(px.iter().all(|p| p[..3].iter().all(|c| *c <= p[3])), "no colour is stronger than the pixel is solid");
+        }
     }
 
     #[test]

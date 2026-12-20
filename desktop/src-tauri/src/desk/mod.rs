@@ -516,9 +516,9 @@ pub(crate) fn chat_title(chat: &str) -> String {
 }
 
 /// Whether Stop has something to stop: a chat with computer use on, or an agent that has an app.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn in_use() -> bool {
-    APP.confirmed().values().any(is_on) || !desk_status().is_empty()
+    DESK.is_some() && (APP.confirmed().values().any(is_on) || !desk_status().is_empty())
 }
 
 // ---------- commands ----------

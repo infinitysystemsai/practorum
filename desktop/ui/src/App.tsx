@@ -52,7 +52,7 @@ import { WikiView } from "@/views/wiki-view"
 import { validSetting } from "@/components/rich-card"
 import { Contained } from "@/components/error-boundary"
 import { toastError, errorText } from "@/lib/errors"
-import { MAC } from "@/lib/platform"
+import { COMPUTER } from "@/lib/platform"
 
 const sawRunning = new Set<string>(), autoPrFired = new Set<string>()  // auto-PR: only runs seen running, once each
 const POPUP = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'
@@ -685,7 +685,7 @@ export default function App() {
   }, [offKey])
   // and the core registers the keys that stop every agent from any app
   const { "stop-everywhere": stopKeys = null } = settings.shortcutKeys || {}, stopKeysOn = !settings.shortcutsOff?.includes("stop-everywhere")
-  useEffect(() => { if (MAC) tellStopKeys("set_stop_keys", { on: stopKeysOn, keys: stopKeys }).catch((e) => toastError(e, t("Could not change the keys that stop every agent"))) }, [stopKeysOn, stopKeys])
+  useEffect(() => { if (COMPUTER) tellStopKeys("set_stop_keys", { on: stopKeysOn, keys: stopKeys }).catch((e) => toastError(e, t("Could not change the keys that stop every agent"))) }, [stopKeysOn, stopKeys])
 
   // ---------- keyboard ----------
   useStopKey()

@@ -195,7 +195,7 @@ export type DeskRow = { chat: string; app: string; mode: "background" | "front";
 export type DeskPicture = { jpeg_base64: string; arrow: [number, number] | null; app: string }   // arrow: a pixel of the picture
 export type DeskKnown = { on: boolean; apps: string[]; open: string[]; more: number }   // open: apps in the chat's list that the user did not confirm; more: how many of them are not named
 // stop_keys (desk/hotkey.rs): the keys as they are pressed on this keyboard, and the choice they stand for; idle: not registered now
-export type StopKeys = { keys: string; now: "idle" | "works" | "taken" | "failed"; choice?: string }
+export type StopKeys = { keys: string; now: "idle" | "works" | "taken" | "types" | "failed"; choice?: string; shift?: boolean }
 export type ChatLoop = { prompt: string; every: number; max: number; until?: string; runs: number; next: number; pending?: boolean
                          paused?: boolean; left?: number }   // loops.rs (left: seconds still to wait when it was paused)
 export type ChatHit = { id: string; title: string; snippet: string; archived?: boolean }   // search_chats

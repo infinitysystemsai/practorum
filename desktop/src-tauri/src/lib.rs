@@ -2908,7 +2908,7 @@ pub fn run() {
             shell::setup(app)?;
             shell::restore_frame(app);
             tray::setup(app)?;
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             desk::hotkey::start(app.handle());   // after desk::start, which read what the user confirmed
             #[cfg(not(target_os = "macos"))]
             shell::listen_links(app);
@@ -3075,9 +3075,14 @@ pub fn run() {
             telemetry::telemetry_get, telemetry::telemetry_set,
             // end of paid features
         ])
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("error while running tauri application")
         .run(shell::on_run);
+}
+
+/// The app as tauri.conf.json has it. A test needs it too, and it may be made in one place only.
+pub(crate) fn context() -> tauri::Context {
+    tauri::generate_context!()
 }
 
 #[cfg(all(test, unix))]

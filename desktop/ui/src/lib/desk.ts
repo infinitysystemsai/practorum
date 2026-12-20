@@ -2,7 +2,7 @@
 // `desk-changed` and when the window gets the focus; every window reads it for itself, so an answer in one shows in all.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react"
 import { invoke, onEvent, type Computer, type DeskKnown, type DeskPicture, type DeskRow, type StopKeys } from "@/lib/tauri"
-import { here, MAC } from "@/lib/platform"
+import { COMPUTER, here, MAC } from "@/lib/platform"
 import { keyOf, keySigns, signsOf, type Shortcut } from "@/lib/shortcuts"
 
 let rows: DeskRow[] = [], failed = false, change = 0, reading: Promise<void> | null = null, again = false
@@ -48,7 +48,7 @@ function readStopKeys() {
 }
 function subscribeStopKeys(f: () => void) {
   stopSubs.add(f)
-  if (!asked && MAC) { onEvent("stop-keys-changed", readStopKeys); addEventListener("focus", readStopKeys); readStopKeys() }
+  if (!asked && COMPUTER) { onEvent("stop-keys-changed", readStopKeys); addEventListener("focus", readStopKeys); readStopKeys() }
   return () => { stopSubs.delete(f) }
 }
 let calls = 0
@@ -57,10 +57,11 @@ export const tellStopKeys = (cmd: "set_stop_keys" | "pause_stop_keys", args: Rec
   invoke(cmd, { ...args, n: calls = Math.max(calls + 1, Date.now()) })
 
 /** The keys that stop every agent from any app, as the core has them. `signs`: what to show, only while they work.
- *  `signsOf`: the keys of any entry; these as they are pressed on this keyboard, where "." may need ⇧. */
+ *  `signsOf`: the keys of any entry; these as they are pressed on this keyboard, where "." may need ⇧. `shift`: the core added ⇧
+ *  to the default, which types a character on one of the user's keyboards. */
 export function useStopKeys() {
-  const { now, keys, choice } = useSyncExternalStore(subscribeStopKeys, () => stop)
-  return { now, signs: now === "works" ? keySigns(keys).join("") : "",
+  const { now, keys, choice, shift } = useSyncExternalStore(subscribeStopKeys, () => stop)
+  return { now, shift: !!shift, signs: now === "works" ? MAC ? keySigns(keys).join("") : keySigns(keys).map(here).join("+") : "",
     signsOf: (s: Shortcut, all?: Record<string, string>) => s.everywhere && choice === keyOf(s, all) ? keySigns(keys).map(here) : signsOf(s, all) }
 }
 

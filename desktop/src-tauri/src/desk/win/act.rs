@@ -72,6 +72,14 @@ impl Way {
             Way::Wheel(i, ..) => *i,
         }
     }
+    /// Where the arrow shows it. None: keys have no place.
+    fn point(&self, r: &Read) -> Option<(f64, f64)> {
+        match self {
+            Way::Click(.., Some(p)) => Some(*p),
+            Way::Ask(i, _) | Way::Replace(i, ..) | Way::Button(i, _) | Way::Click(i, _, None) => middle(r.tree.nodes[*i].raw.frame, r.win.frame),
+            _ => None,
+        }
+    }
 }
 
 impl Acting<'_> {
@@ -339,6 +347,9 @@ impl Acting<'_> {
         if let Some(i) = way.at(r) {
             self.still(i, r)?;
         }
+        if let Some(p) = way.point(r).filter(|_| !self.front) {
+            arrow::show(r.win.hwnd, p, self.ended.clone());
+        }
         let later: Box<dyn FnOnce() -> Said + Send> = match way {
             Way::Ask(i, what) => {
                 let (el, what, go) = (uia::Moved::new(&r.els[*i]), what.clone(), self.go.clone());
@@ -491,7 +502,7 @@ impl Acting<'_> {
             _ => None,
         };
         let (was, focus) = (own(way), windows::focus(r.win.root));
-        let (mut said, mut later) = self.perform(act, way, target, r)?;
+        let (mut said, mut later) = self.perform(act, way, target, r).inspect_err(|_| arrow::hide())?;
 
         if secure && writes {
             return Ok(Outcome::NotKnown);   // what it changed is not readable

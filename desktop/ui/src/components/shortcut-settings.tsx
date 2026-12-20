@@ -5,15 +5,16 @@ import { Switch } from "@/components/ui/switch"
 import type { Settings } from "@/lib/settings"
 import { t } from "@/lib/i18n"
 import { tellStopKeys, useStopKeys } from "@/lib/desk"
-import { MAC } from "@/lib/platform"
+import { COMPUTER, MAC } from "@/lib/platform"
 import { clashOf, rebindable, SHORTCUTS, testOf, type Shortcut } from "@/lib/shortcuts"
 
 const WHY: Record<string, string> = {
   system: "The system or the app keeps this key. Press another one.",
-  modifier: "It works in every app, so it needs Control, Option or Command. Press another one.",
+  modifier: MAC ? "It works in every app, so it needs Control, Option or Command. Press another one." : "It works in every app, so it needs Ctrl or Alt. Press another one.",
   types: "These keys cannot stop the agents from any app. Press another one.",
 }
-const NOTE: Record<string, string> = { taken: "Another app uses these keys. Choose others, or quit that app.", failed: "These keys do not work on this keyboard. Choose other keys." }
+const NOTE: Record<string, string> = { taken: "Another app uses these keys. Choose others, or quit that app.",
+  types: "These keys type a character on one of your keyboards. Choose other keys.", failed: "These keys do not work on this keyboard. Choose other keys." }
 
 /** Settings → Shortcuts: every shortcut of the shared table, each with a switch where it can be turned off, and a
  *  Change button where it can get another key (a key another shortcut or the system uses is refused). */
@@ -28,7 +29,7 @@ export function ShortcutSettings({ s, set }: { s: Settings; set: (p: Partial<Set
     if (!rec) return
     const { keys, set } = now.current
     const root = document.documentElement
-    root.setAttribute("data-recording-key", "")
+    root.setAttribute("data-recording-key", rec.everywhere ? "pressed" : "")
     const down = (e: KeyboardEvent) => {
       if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) { setRec(null); return }   // Tab moves on, as anywhere
       e.preventDefault(); e.stopImmediatePropagation()
@@ -42,7 +43,7 @@ export function ShortcutSettings({ s, set }: { s: Settings; set: (p: Partial<Set
     const leave = () => setRec(null)
     addEventListener("keydown", down, true); addEventListener("blur", leave)
     // the keys that stop every agent do nothing meanwhile: the core forgets that by itself when it is not said again
-    const pause = (on: boolean) => { if (MAC) tellStopKeys("pause_stop_keys", { on }).catch(() => {}) }
+    const pause = (on: boolean) => { if (COMPUTER) tellStopKeys("pause_stop_keys", { on }).catch(() => {}) }
     pause(true)
     const id = setInterval(() => pause(true), 5000)
     return () => { clearInterval(id); pause(false); removeEventListener("blur", leave); removeEventListener("keydown", down, true); root.removeAttribute("data-recording-key"); setClash("") }
@@ -83,6 +84,7 @@ export function ShortcutSettings({ s, set }: { s: Settings; set: (p: Partial<Set
                   </div>
                 </div>
                 {k.everywhere && rec?.id !== k.id && !off.includes(k.id) && NOTE[stop.now] && <p id="stop-keys-note" role="status" className="mt-1.5 text-xs text-warning">{t(NOTE[stop.now])}</p>}
+                {k.everywhere && rec?.id !== k.id && !off.includes(k.id) && !keys[k.id] && stop.shift && <p id="stop-keys-shift" className="mt-1.5 text-xs text-muted-foreground">{t("Ctrl+Alt+. types a character on one of your keyboards, so Shift is added.")}</p>}
                 {rec?.id === k.id && clash && <p id="shortcut-clash" role="alert" className="mt-1.5 text-xs text-destructive">{clash}</p>}
               </div>
             ))}

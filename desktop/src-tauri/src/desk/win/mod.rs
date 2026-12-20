@@ -23,7 +23,9 @@ use rules::{above, again, entry, is_named, locked, pick, same_rights, switches, 
 use windows::{answers, app_of, bounds, draws_for, folders_of, has_stranger, owner_of, rights, screens, started, thread_and_pid};
 
 mod act;
+mod arrow;
 mod input;
+pub(super) mod keyboard;
 mod picture;
 mod rules;
 mod start_menu;
@@ -318,7 +320,9 @@ impl WinDriver {
 /// Starts an app, or opens a window of one that runs without any.
 fn open(app: &AppId, ended: &AtomicBool, go: &Go) -> Result<Outcome, Fail> {
     let windows = || {
-        let (all, folders) = (windows::list(), folders_of(&app.id));
+        let all = windows::list();
+        // also a window of Explorer that shows no folder: it is open, and a look says the rest
+        let folders = System::Windows.files(&app.id).then(|| all.iter().filter(|w| w.class == "CabinetWClass").map(|w| w.hwnd).collect());
         let pids: Vec<i32> = running(&all).into_iter().filter(|(a, _)| !a.id.is_empty() && a.id.eq_ignore_ascii_case(&app.id)).map(|(a, _)| a.pid).collect();
         (pids.iter().map(|p| windows_of(&all, *p, folders.as_ref()).len()).sum::<usize>(), !pids.is_empty())
     };
@@ -363,7 +367,13 @@ impl Driver for WinDriver {
     /// Apps that run, and those in the Start menu.
     fn resolve(&self, name: &str) -> Option<AppId> {
         let n = name.trim();
-        let all = running(&windows::list());
+        let windows = windows::list();
+        let mut all = running(&windows);
+        // Explorer runs several times, and the one with the desktop may show no folder
+        if all.iter().filter(|(a, _)| System::Windows.files(&a.id)).count() > 1 {
+            let folders = windows::folders();
+            all.sort_by_key(|(a, _)| System::Windows.files(&a.id) && windows_of(&windows, a.pid, Some(&folders)).is_empty());
+        }
         let by_id = all.iter().find(|(a, _)| !a.id.is_empty() && a.id.eq_ignore_ascii_case(n));
         by_id.or_else(|| all.iter().find(|(a, file)| is_named(n, &a.name, file))).map(|f| f.0.clone()).or_else(|| {
             let all = start_menu::all();
@@ -418,7 +428,12 @@ impl Driver for WinDriver {
         self.run(app, false, limit, move |user, app, ended, go| act::Acting { user, app, ended, go, since, front: front_mode, left }.act(&act, &target))
     }
 
+    fn asks(&self) {
+        arrow::hide();
+    }
+
     fn release(&self, app: &AppId) {
+        arrow::hide();
         if let Some(n) = self.0.notes().remove(&key_of(app)) {
             n.ended.store(true, Relaxed);
         }

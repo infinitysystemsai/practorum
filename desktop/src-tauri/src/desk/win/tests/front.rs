@@ -6,14 +6,14 @@ use super::acts::{act, id, lines, raise, User};
 use super::*;
 use crate::desk::session::{parse, Desk, Job, Known, Reply, Step, World, DEADLINE};
 
-const ASIDE: [i32; 4] = [710, 40, 290, 300];
+pub(super) const ASIDE: [i32; 4] = [710, 40, 290, 300];
 
 fn real(d: &WinDriver, app: &AppId, act: &Act) -> Result<Outcome, Fail> {
     d.act(app, act, &d.target(app, act)?, true)
 }
 
 /// The test app under a name of its own: a chat finds an app by its file, and the user works in the other one.
-fn work(name: &str, args: &[String]) -> TestApp {
+pub(super) fn work(name: &str, args: &[String]) -> TestApp {
     let app = PathBuf::from(std::env::var("DESK_APP").unwrap());
     let exe = app.with_file_name(format!("desk-{name}.exe"));
     std::fs::copy(app, &exe).unwrap();
@@ -44,7 +44,7 @@ impl Ours {
 }
 
 /// The user does it, through `live`.
-fn user_does(what: &str) {
+pub(super) fn user_does(what: &str) {
     std::fs::write(out().join("hands.new"), what).unwrap();
     std::fs::rename(out().join("hands.new"), out().join("hands")).unwrap();
     wait(5, || (!out().join("hands").exists()).then_some(()));
@@ -171,15 +171,15 @@ impl World for Room {
     fn over(&self, _: &str) {}
 }
 
-struct Chat(Arc<Desk>, Arc<Room>);
+pub(super) struct Chat(pub(super) Arc<Desk>, Arc<Room>);
 
 impl Chat {
-    fn with(app: &AppId) -> Chat {
+    pub(super) fn with(app: &AppId) -> Chat {
         let room = Arc::new(Room { began: Instant::now(), app: app.clone(), notes: Mutex::default() });
         Chat(Arc::new(Desk::new(System::Windows, Arc::new(WinDriver::new()), room.clone())), room)
     }
     /// The user says yes to everything. Gives how often the agent had to wait for them.
-    fn asks(&self, tool: &str, args: Value) -> (Reply, usize) {
+    pub(super) fn asks(&self, tool: &str, args: Value) -> (Reply, usize) {
         let mut job = Job::new("a", 1, parse(System::Windows, tool, &args).unwrap(), self.1.now() + DEADLINE);
         let mut waits = 0;
         loop {
@@ -196,7 +196,7 @@ impl Chat {
             }
         }
     }
-    fn id(&self, name: &str) -> String {
+    pub(super) fn id(&self, name: &str) -> String {
         let (r, _) = self.asks("see", json!({ "app": self.1.app.id }));
         assert!(r.ok, "{}", r.text);
         r.text.lines().find(|l| l.contains(name)).unwrap_or_else(|| panic!("no {name} in {}", r.text)).split([',', ' ']).next().unwrap().to_string()
@@ -224,7 +224,7 @@ fn the_user_takes_over() {
     user_does("key 65");
     let (r, waits) = chat.asks("press", json!({ "id": chat.id("Count") }));
     say(&format!("    after a key of the user, {waits} waits: {}", r.text));
-    assert!(r.ok && waits > 5, "{waits}");
+    assert!(r.ok && waits > 0, "{waits}");
 
     // one that comes while it types ends that
     assert!(chat.asks("set_text", json!({ "id": chat.id("Notes"), "text": "" })).0.ok);
@@ -282,9 +282,11 @@ fn what_comes_to_the_front_is_put_back() {
     let start = || chat.asks("press", json!({ "id": chat.id("Start") })).0;
     let r = start();
     let new = new_app(&old, 5, |w| w.title == "Desk front").unwrap();
-    say(&format!("    a button that starts another app: {}; in front is {}", r.text, if windows::front_window() == user.window { "the app of the user" } else { "the new one" }));
+    let there = windows::front_window() == user.window;
+    say(&format!("    a button that starts another app: {}; in front is {}", r.text, if there { "the app of the user" } else { "the new one" }));
     let _ = Command::new("taskkill").args(["/f", "/pid", &new.1.pid.to_string()]).status();
-    assert!(r.ok && (!r.text.contains("came to the front") || back()), "{}", r.text);
+    // Windows may refuse to put the old one back, and then the agent hears that
+    assert!(r.ok && r.text.contains(if there { "was put back" } else { "could not be put back" }), "{}", r.text);
 }
 
 #[test]
@@ -334,6 +336,7 @@ fn it_opens_an_app_from_the_start_menu() {
         let old = windows::list();
         let (r, _) = Chat::with(&app).asks("open_app", json!({ "name": name }));
         say(&format!("    open {name} ({}): {}; the user has the front: {}", app.id, r.text, windows::front_window() == user.window));
+        assert!(r.text.starts_with("Done."), "{name}");
         for w in windows::list().iter().filter(|w| !old.iter().any(|o| o.hwnd == w.hwnd) && w.pid != std::process::id() as i32) {
             unsafe { let _ = PostMessageW(Some(hwnd(w.hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)); }
         }

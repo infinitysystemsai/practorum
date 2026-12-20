@@ -1,5 +1,6 @@
 // the keys that stop every agent from any app: the entry in Settings → Shortcuts, and the texts that name the keys.
 import fs from "node:fs"
+import { asTable, refused } from "../../ui/src/lib/stop-keys.ts"
 
 // window.__stopKeys is what the core says: the keys, and whether they work now.
 
@@ -48,7 +49,7 @@ export default (h) => [
     ${KEYS} await toKeys(); const cases = ${JSON.stringify(CASES)}, wrong = [];
     const WHY = { system: "The system or the app keeps this key", modifier: "it needs Control, Option or Command", types: "cannot stop the agents from any app" };
     const saved = () => (JSON.parse(localStorage.getItem("practorum.settings") || "{}").shortcutKeys || {})["stop-everywhere"];
-    for (const [keys, why] of cases) {
+    for (const [keys, why] of cases) {   // the third one, if there is one, is the reason off the Mac
       const none = __q("#shortcut-reset-stop-everywhere"); if (none) { none.click(); await __until(() => !saved()); }
       await record(); press(keys); await __until(() => clash() || saved() || !recording(), 1500);
       const ok = why ? clash().includes(WHY[why]) && !saved() : !clash() && (saved() === keys || (keys === "ctrl+alt+." && !recording()));
@@ -56,6 +57,23 @@ export default (h) => [
       if (recording()) { press("Escape"); await __until(() => !recording()); }
     }
     return { ok: cases.length > 20 && !wrong.length, detail: wrong.join(" ; ") || cases.length + " cases" };` },
+  { name: "stop keys: the rule off the Mac has the same table, and Ctrl is what the other entries call ⌘", cfg: {}, body: (() => {
+    const wrong = CASES.filter((c) => refused(c[0], false) !== c.at(-1) || refused(c[0], true) !== c[1]).map((c) => c[0]);
+    const named = ["ctrl+F6", "ctrl+shift+F6", "ctrl+alt+.", "alt+F5"].map(asTable).join(" ");
+    return `return ${JSON.stringify({ ok: !wrong.length && named === "meta+F6 meta+shift+F6 ctrl+alt+. alt+F5", detail: wrong.join(" ; ") + " " + named })};` })() },
+  // says nothing until computer use is there on Windows (COMPUTER in platform.ts)
+  { name: "stop keys on Windows: they are kept as pressed, shown with their names, and the settings say why Shift is added", cfg: { platform: "Win32", axe: true }, body: `
+    ${h.desk} ${h.axeScan} ${KEYS} __q('.mtab[data-mode="settings"]').click(); await __until(() => __q('[data-tab="shortcuts"]')); __q('[data-tab="shortcuts"]').click(); await __until(() => __q("#shortcut-settings"));
+    if (!entry()) return { ok: true, detail: "no computer use here yet" };
+    const r = {}, names = () => [...entry().querySelectorAll('[data-slot="kbd"]')].map((k) => k.textContent).join(" "), note = () => __q("#stop-keys-shift")?.textContent || "";
+    r.names = names() === "Ctrl Alt ."; says("ctrl+alt+shift+.", "works", "ctrl+alt+."); window.__stopKeys.shift = true; __on["stop-keys-changed"]({ payload: null });
+    r.why = await __until(() => note().includes("so Shift is added") && names() === "Ctrl Alt Shift ."); await scan("shift");
+    const no = async (test, want) => { press(test); r[test] = await __until(() => clash().includes(want), 1500) || clash(); press("k"); await __until(() => clash().includes("needs Ctrl or Alt")); };
+    await record(); await no("meta+shift+u", "The system"); await no("ctrl+.", "The system"); await no("ctrl+1", "Runs"); await no("ctrl+alt+F12", "The system");
+    press("ctrl+F6"); r.change = await __until(() => last() === '{"on":true,"keys":"ctrl+F6"}') && names() === "Ctrl F6" && !note();
+    __q("#shortcut-change-inbox").click(); await __until(recording); press("ctrl+F6"); r.other = await __until(() => clash().includes(${JSON.stringify(LABEL)})); press("Escape");
+    says("ctrl+F6", "types"); r.types = await __until(() => text().includes("These keys type a character on one of your keyboards. Choose other keys."));
+    return { ok: Object.values(r).every((x) => x === true) && !found.length, detail: JSON.stringify({ ...r, found }) };` },
   { name: "stop keys: each call of the window has a higher number than the one before, so the core can ignore one that was overtaken", cfg: {}, body: `
     ${KEYS} await toKeys(); await record(); press("meta+shift+u"); await __until(() => told().length > 1); __q("#shortcut-stop-everywhere").click(); await __until(() => told().length > 2);
     const n = __calls.filter((x) => /^(set|pause)_stop_keys$/.test(x.cmd)).map((x) => x.args.n);
