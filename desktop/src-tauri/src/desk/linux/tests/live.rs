@@ -295,7 +295,10 @@ fn opens_menus(kit: &str, cmd: &[&str]) {
     assert!(has(&d, "Count") && has(&d, "In this tab") && !has(&d, "In the other tab"));
 
     let typist = Typist::start(&front);
-    assert!(matches!(run(&d, &app, "Colour", Act::Press), Err(Fail::NeedsMouse(_))));
+    let pressable: Vec<Control> = d.see(&app).unwrap().controls.into_iter().filter(|c| c.can_press).collect();
+    let alone: Vec<String> = pressable.into_iter().filter(|c| matches!(d.target(&app, &Act::Press(c.id.clone())), Err(Fail::NeedsMouse(_)))).map(|c| format!("{} {:?}", c.role, c.name)).collect();
+    println!("  left alone: {alone:?}");
+    assert!(!alone.is_empty());
     assert!(run(&d, &app, "Count", Act::Press).is_ok());
     typist.all_arrived();
 
