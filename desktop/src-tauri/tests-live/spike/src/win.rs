@@ -1,6 +1,7 @@
 //! The questions for Windows. The picture by Windows.Graphics.Capture and the posted messages follow Freefall 0.3.0
 //! (clients/windows/src/win/capture.rs, background.rs): MIT License, Copyright (c) 2026 Freefall contributors.
 use std::ffi::c_void;
+use std::os::windows::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -61,6 +62,13 @@ pub fn main() {
             // the part of "somebody else's input": another process, without our mark
             mouse(&[(MOUSEEVENTF_MOVE, 3, 3, 0)], 0);
         }
+        Some("type") => (b'A'..=b'E').for_each(|k| keys(&[(k as u16, false), (k as u16, true)])),
+        Some("click") => {
+            let at: Vec<i32> = std::env::args().skip(2).filter_map(|n| n.parse().ok()).collect();
+            click_at(at[0], at[1]);
+        }
+        Some("bring") => bring(&std::env::args().skip(2).collect::<Vec<_>>()),
+        Some("card") => card(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some(x) => panic!("what is {x}?"),
     }
 }
@@ -114,7 +122,8 @@ fn as_normal_app(what: &str, seconds: u32) -> Result<u32, String> {
     unsafe {
         let (mut mine, mut less) = (HANDLE::default(), HANDLE::default());
         OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut mine).map_err(e)?;
-        DuplicateTokenEx(mine, TOKEN_ALL_ACCESS, None, SecurityImpersonation, TokenPrimary, &mut less).map_err(e)?;
+        // as user account control makes it: no administrator in it, then medium integrity
+        CreateRestrictedToken(mine, LUA_TOKEN, None, None, None, &mut less).map_err(e)?;
         let mut sid = PSID::default();
         ConvertStringSidToSidW(w!("S-1-16-8192"), &mut sid).map_err(e)?;
         let label = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0x20 } };
@@ -220,6 +229,8 @@ fn rect(h: isize) -> RECT {
 // ---- who has the front, the focus and the pointer
 
 static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Every window that was really in front since the last look, as GetForegroundWindow said it about once a millisecond.
+static FRONTS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
 fn watch_events() {
     unsafe extern "system" fn seen(_: HWINEVENTHOOK, event: u32, h: HWND, _: i32, _: i32, _: u32, _: u32) {
@@ -227,6 +238,15 @@ fn watch_events() {
             EVENTS.lock().unwrap().push(name(h.0 as isize));
         }
     }
+    std::thread::spawn(|| loop {
+        let h = unsafe { GetForegroundWindow() }.0 as isize;
+        let mut all = FRONTS.lock().unwrap();
+        if all.last() != Some(&h) {
+            all.push(h);
+        }
+        drop(all);
+        nap(1);
+    });
     std::thread::spawn(|| unsafe {
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(seen), 0, 0, WINEVENT_OUTOFCONTEXT);
         let mut m = MSG::default();
@@ -270,11 +290,18 @@ fn moved(before: Now, after: Now) -> String {
     if before.pointer != after.pointer {
         all.push(format!("**THE POINTER MOVED** from {:?} to {:?}", before.pointer, after.pointer));
     }
-    let seen = std::mem::take(&mut *EVENTS.lock().unwrap());
+    let seen: Vec<String> = std::mem::take(&mut *FRONTS.lock().unwrap()).into_iter().filter(|h| *h != before.front && *h != after.front).map(name).collect();
     if !seen.is_empty() {
         all.push(format!("**IN FRONT FOR A MOMENT:** {}", seen.join(", ")));
     }
-    if all.is_empty() { "front, focus and pointer the same".into() } else { all.join("; ") }
+    if all.is_empty() {
+        all.push("front, focus and pointer the same".into());
+    }
+    let events = std::mem::take(&mut *EVENTS.lock().unwrap());
+    if !events.is_empty() && before.front == after.front {
+        all.push(format!("Windows told of a change of the front window to {}, GetForegroundWindow {}", events.join(", "), if seen.is_empty() { "never said so" } else { "said so too" }));
+    }
+    all.join("; ")
 }
 
 /// For the test only, never for the product: an Alt key lets a process in the background bring a window forward.
@@ -291,6 +318,7 @@ fn force_front(h: isize) {
     }
     nap(100);
     EVENTS.lock().unwrap().clear();
+    FRONTS.lock().unwrap().clear();
 }
 
 // ---- input
@@ -350,7 +378,10 @@ fn typed(sent: u32, from: usize) -> String {
     let want: String = (0..sent).map(|n| (b'a' + (n % 26) as u8) as char).collect();
     wait_for(1, || letters(from).len() >= want.len());
     let got = letters(from).to_lowercase();
-    if got == want { format!("all {sent} letters typed meanwhile reached the front app") } else { format!("**LETTERS LOST**: {sent} typed, {} reached the front app", got.len()) }
+    if got == want { format!("all {sent} letters typed meanwhile reached the front app") } else {
+        let same = want.bytes().zip(got.bytes()).take_while(|(a, b)| a == b).count();
+        format!("**LETTERS LOST**: {sent} typed, {} reached the front app, the same up to number {same}, then {:?} for {:?}", got.len(), got[same..].chars().take(6).collect::<String>(), want[same..].chars().take(6).collect::<String>())
+    }
 }
 
 // ---- UI Automation
@@ -509,6 +540,7 @@ fn by_uia(app: &App, auto_focus: bool, label: &str, pick: Pick, what: Do, proof:
         nap(150);
         let letters = typed(sent, typed_from);
         let own: Vec<String> = a.log().get(from..).unwrap_or("").lines().take(8).map(str::to_string).collect();
+        let letters = format!("{letters}; title {:?}{}", title(a.h), if a.name == "test" && own.is_empty() { "; **the app heard nothing**" } else { "" });
         Ok(format!("{}: call {} in {ms} ms; {}; {letters}{}", yes_no(ok), match r { Ok(()) => "ok".to_string(), Err(x) => format!("failed ({x})") },
             moved(before, now()), if own.is_empty() { String::new() } else { format!("; the app said: {}", own.join(", ")) }))
     });
@@ -572,6 +604,8 @@ fn inner_at(top: isize, x: i32, y: i32) -> isize {
 enum Post {
     Click,
     Text(&'static str),
+    /// to the window that a browser keeps for old screen readers
+    Inner(&'static str),
     Key(VIRTUAL_KEY),
     Wheel,
 }
@@ -586,12 +620,16 @@ fn by_post(app: &App, label: &str, pick: Pick, what: Post, proof: Proof) {
         let (x, y) = ((n.rect.left + n.rect.right) / 2, (n.rect.top + n.rect.bottom) / 2);
         let at = inner_at(a.h, x, y);
         let focus = gui(pid_of(at).0).hwndFocus.0 as isize;
-        let to = if matches!(what, Post::Text(_) | Post::Key(_)) && focus != 0 { focus } else { at };
+        let to = match what {
+            Post::Inner(_) => unsafe { FindWindowExW(Some(hwnd(a.h)), None, w!("Chrome_RenderWidgetHostHWND"), None) }.map_err(e)?.0 as isize,
+            Post::Text(_) | Post::Key(_) if focus != 0 => focus,
+            _ => at,
+        };
         let from = a.log().len();
         let before = now();
         match what {
             Post::Click => post_click(to, x, y)?,
-            Post::Text(t) => {
+            Post::Text(t) | Post::Inner(t) => {
                 for c in t.encode_utf16() {
                     post(to, WM_CHAR, c as usize, 1)?;
                 }
@@ -896,13 +934,20 @@ fn apps() {
     pictures(&test);
     border(&test);
     place(front, OVER);
+    ask_for(40, "How many letters get lost with no act at all, 10 times 1 s", move || {
+        Ok(format!("yes: {}", (0..10).map(|_| {
+            let (from, t) = (std::fs::read_to_string(log_of("front")).unwrap_or_default().len(), Typist::start());
+            nap(1000);
+            typed(t.stop(), from)
+        }).filter(|t| t.contains("LOST")).chain(["that is all".into()]).collect::<Vec<_>>().join("; ")))
+    });
     for auto in [false, true] {
         by_uia(&test, auto, "a button", |n| n.name == "Count", Do::Invoke, Proof::Log("pressed name=Count"));
         by_uia(&test, auto, "a field", |n| n.name == "Report name", Do::Set(if auto { "two" } else { "one" }), Proof::Log(if auto { "text Report name=two" } else { "text Report name=one" }));
-        by_uia(&test, auto, "a text area", |n| n.name == "Notes", Do::Set(if auto { "notes two" } else { "notes one" }), Proof::Log(if auto { "text Notes=notes two" } else { "text Notes=notes one" }));
+        by_uia(&test, auto, "a text area", |n| n.name == "Notes", Do::Set(if auto { "notes two" } else { "notes one" }), Proof::Value(if auto { "notes two" } else { "notes one" }));
         by_uia(&test, auto, "a check box", |n| n.name == "Ready", Do::Toggle, Proof::Log("checked"));
-        by_uia(&test, auto, "a list item", if auto { |n| n.name == "Blue" } else { |n| n.name == "Green" }, Do::Select, Proof::Log("selected"));
-        by_uia(&test, auto, "a list item far down", if auto { |n| n.name == "Line 20" } else { |n| n.name == "Line 150" }, Do::ScrollTo, Proof::Log("scrolled"));
+        by_uia(&test, auto, "a list item", if auto { |n| n.name == "Blue" } else { |n| n.name == "Green" }, Do::Select, Proof::Selected);
+        by_uia(&test, auto, "a list item", if auto { |n| n.name == "Blue" } else { |n| n.name == "Green" }, Do::Invoke, Proof::Log("selected"));
         by_uia(&test, auto, "a long list", |n| n.name == "Long page" && n.can.contains(&"Scroll"), Do::ScrollDown, Proof::Log("scrolled"));
         by_uia(&test, auto, "a button, the old default action", |n| n.name == "Count", Do::Legacy, Proof::Log("pressed name=Count"));
         by_uia(&test, auto, "a button that opens a message box", |n| n.name == "Message", Do::Invoke, Proof::Log("pressed name=Message"));
@@ -917,6 +962,7 @@ fn apps() {
     }
     follows(&test, |n| n.name == "Report name", "other words");
     by_post(&test, "click on a button", |n| n.name == "Count", Post::Click, Proof::Log("pressed name=Count"));
+    by_post(&test, "click on a list item", |n| n.name == "Red", Post::Click, Proof::Log("selected Red"));
     by_post(&test, "click on a drawn area", |n| n.name == "Pad", Post::Click, Proof::Log("click Pad"));
     by_post(&test, "click on a text area", |n| n.name == "Notes", Post::Click, Proof::Log("click Notes"));
     by_post(&test, "text", |n| n.name == "Notes", Post::Text("zq"), Proof::Log("zq"));
@@ -926,66 +972,96 @@ fn apps() {
     real_apps(front);
 }
 
+/// The user's input comes from a process of its own here, and so does the app that brings a window forward: who sent the
+/// last input counts for Windows.
+fn me() -> Result<Command, String> {
+    let mut c = Command::new(std::env::current_exe().map_err(e)?);
+    c.creation_flags(CREATE_NO_WINDOW.0);   // else each gets a console window, in front
+    Ok(c)
+}
+
+fn other(args: &[String]) -> Result<String, String> {
+    let o = me()?.args(args).output().map_err(e)?;
+    Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// "bring <window> [own input first] [then this window after a second]", in a process of its own that was never in front.
+fn bring(a: &[String]) {
+    let h = |i: usize| a.get(i).and_then(|t| t.parse::<isize>().ok()).unwrap_or(0);
+    nap(300);
+    match a.get(1).map(String::as_str) {
+        Some("move") => drop(mouse(&[(MOUSEEVENTF_MOVE, 2, 2, 0)], TAG)),
+        Some("click") => drop(click_at(OVER[0] + 300, OVER[1] + 300)),
+        _ => {}
+    }
+    let mut said = Vec::new();
+    for to in [h(0), h(2)].into_iter().filter(|h| *h != 0) {
+        let r = unsafe { SetForegroundWindow(hwnd(to)) }.as_bool();
+        nap(700);
+        said.push(format!("{}: the call said {r}", yes_no(now().front == to)));
+    }
+    println!("{}", said.join("; then back: "));
+}
+
 /// Bring the test app, our own window and the user's app forward, as the mouse mode would have to.
 fn who_is_in_front(test: &App) {
     let (t, f) = (test.h, test.front);
-    let bring = move |h: isize| unsafe {
-        let r = SetForegroundWindow(hwnd(h)).as_bool();
-        nap(500);
-        (r, now().front == h)
+    let s = |h: isize| h.to_string();
+    let user_types = || other(&["type".into()]).map(|_| nap(300));
+    let run = move |front: isize, args: Vec<String>, rest: u64| {
+        force_front(front);
+        user_types()?;
+        nap(rest);
+        let was = now().front == front;
+        other(&[vec!["bring".to_string()], args].concat()).map(|a| format!("{a} (the other window was in front before: {was})"))
     };
-    let say = |(r, there): (bool, bool)| format!("{}: the call said {r}", yes_no(there));
-    ask("A process in the background brings another app forward, the user typed just before", move || {
+    ask("A process in the background brings another app forward, the user typed a moment ago", move || run(f, vec![s(t)], 0));
+    ask_for(20, "The same, the user did nothing for 5 s", move || run(f, vec![s(t)], 5000));
+    ask("The same, after that process moved the pointer by SendInput", move || run(f, vec![s(t), "move".into()], 0));
+    ask("The same, after that process clicked by SendInput; then it puts the user's app back", move || run(f, vec![s(t), "click".into(), s(f)], 0));
+    ask_for(20, "Our own window was clicked by the user (as our card is): it brings the app forward, then puts the user's app back", move || {
         force_front(f);
-        keys(&[(VK_A.0, false), (VK_A.0, true)]);
-        nap(300);
-        Ok(say(bring(t)))
-    });
-    ask("The same right after our own SendInput moved the pointer and clicked in the user's app", move || {
-        force_front(f);
-        click_at(OVER[0] + 300, OVER[1] + 300);
-        Ok(say(bring(t)))
-    });
-    ask_for(20, "Our own window was clicked (as the user clicks our card): it brings the app forward; then we put the user's app back", move || {
-        force_front(f);
-        unsafe {
-            let h = CreateWindowExW(WS_EX_TOPMOST, w!("BUTTON"), w!("card"), WS_POPUP | WS_VISIBLE, 100, 100, 200, 80, None, None, None, None).map_err(e)?.0 as isize;
-            let pump = |ms: u64| {
-                let t = Instant::now();
-                let mut m = MSG::default();
-                while t.elapsed() < Duration::from_millis(ms) {
-                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                        DispatchMessageW(&m);
-                    }
-                    nap(5);
-                }
-            };
-            pump(200);
-            let clicker = std::thread::spawn(|| click_at(200, 140));
-            pump(600);
-            let _ = clicker.join();
-            let ours = now().front == h;
-            let first = SetForegroundWindow(hwnd(t)).as_bool();
-            pump(500);
-            let there = now().front == t;
-            let back = SetForegroundWindow(hwnd(f)).as_bool();
-            pump(500);
-            let returned = now().front == f;
-            let _ = DestroyWindow(hwnd(h));
-            Ok(format!("{}: our window came in front by the click: {ours}; the app came forward: {there} (call {first}); the user's app came back 0.5 s later: {returned} (call {back})", yes_no(there)))
-        }
-    });
-    ask("The agent's app is in front and got a click by our SendInput: we put the user's app back", move || {
-        force_front(t);
-        click_at(PLACE[0] + 300, PLACE[1] + 20);
-        Ok(say(bring(f)))
-    });
-    ask("The agent's app is in front and nobody did anything for 3 s: we put the user's app back", move || {
-        force_front(t);
-        nap(3000);
-        Ok(say(bring(f)))
+        user_types()?;
+        let mut card = me()?.args(["card", &s(t), &s(f)]).stdout(Stdio::piped()).spawn().map_err(e)?;
+        nap(1200);
+        other(&["click".into(), "200".into(), "140".into()])?;
+        let mut said = String::new();
+        std::io::Read::read_to_string(card.stdout.as_mut().ok_or("no answer")?, &mut said).map_err(e)?;
+        let _ = card.wait();
+        Ok(said.trim().to_string())
     });
     force_front(f);
+}
+
+/// Our own window: waits for a click, then brings the first window forward, and later the second.
+fn card(a: &[String]) {
+    let h = |i: usize| a.get(i).and_then(|t| t.parse::<isize>().ok()).unwrap_or(0);
+    unsafe {
+        let mine = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, w!("BUTTON"), w!("card"), WS_POPUP, 100, 100, 200, 80, None, None, None, None).expect("a window");
+        // it comes up without taking the front, as a note of ours would; a click then activates it
+        let _ = ShowWindow(mine, SW_SHOWNOACTIVATE);
+        SetWindowLongPtrW(mine, GWL_EXSTYLE, WS_EX_TOPMOST.0 as isize);
+        let pump = |ms: u64, until: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            let mut m = MSG::default();
+            while t.elapsed() < Duration::from_millis(ms) && !until() {
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+                nap(5);
+            }
+        };
+        let before = now().front == mine.0 as isize;
+        pump(4000, &|| now().front == mine.0 as isize);
+        let ours = now().front == mine.0 as isize;
+        pump(200, &|| false);
+        let r = SetForegroundWindow(hwnd(h(0))).as_bool();
+        pump(700, &|| false);
+        let there = now().front == h(0);
+        let back = SetForegroundWindow(hwnd(h(1))).as_bool();
+        pump(700, &|| false);
+        println!("{}: our window in front before the click: {before}, after it: {ours}; the app came forward: {there} (call {r}); the user's app back 0.7 s later: {} (call {back})", yes_no(there), now().front == h(1));
+    }
 }
 
 static RAW: Mutex<Vec<(isize, u32, i32, u16)>> = Mutex::new(Vec::new());
@@ -1021,7 +1097,7 @@ fn own_input(front: isize) {
                 ours = true;
             }
             if other.is_none() && t.elapsed() > Duration::from_secs(1) {
-                other = Some(Command::new(std::env::current_exe().map_err(e)?).arg("nudge").spawn().map_err(e)?);
+                other = Some(me()?.arg("nudge").spawn().map_err(e)?);
             }
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
                 if m.message == WM_INPUT {
@@ -1088,6 +1164,13 @@ fn hotkeys(front: isize) {
                 nap(100);
                 said.push(format!("{what}: {}, typed {:?}", came.map(|ms| format!("came in {ms} ms")).unwrap_or("did not come".into()), letters(from)));
             }
+            // with the Shift key set, the character can still be typed
+            let from = std::fs::read_to_string(log_of("front")).unwrap_or_default().len();
+            RegisterHotKey(None, 8, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, dot as u32).map_err(e)?;
+            keys(&[(VK_LCONTROL.0, false), (VK_RMENU.0, false), (dot, false), (dot, true), (VK_RMENU.0, true), (VK_LCONTROL.0, true)]);
+            nap(300);
+            let _ = UnregisterHotKey(None, 8);
+            said.push(format!("AltGr+. while only Ctrl+Alt+Shift+. is taken typed {:?}", letters(from)));
             Ok(format!("{}: Ctrl+Alt+. types {}, with Shift {}; VkKeyScanEx for '>' gives {greater:#06x}; layout set in the front app: {set}; {}",
                 yes_no(all_came), types(false), types(true), said.join("; ")))
         });
@@ -1114,7 +1197,6 @@ fn border(app: &App) {
                 nap(700);
                 if let Ok(p) = screen(around) {
                     during = p.count(yellow);
-                    p.save(if no_border { "screen-no-border" } else { "screen-border" });
                 }
             })?;
             let there = during > before + 300;
@@ -1149,8 +1231,11 @@ fn real_apps(front: isize) {
         place(front, OVER);
         for auto in [false, true] {
             by_uia(&app, auto, "a file", if auto { |n| n.name == "alpha" && n.can.contains(&"SelectionItem") } else { |n| n.name.starts_with("beta") && n.can.contains(&"SelectionItem") }, Do::Select, Proof::Selected);
-            by_uia(&app, auto, "the search field", |n| n.name.starts_with("Search") && n.can.contains(&"Value"), Do::Set(if auto { "two" } else { "one" }), Proof::Value(if auto { "two" } else { "one" }));
+            by_uia(&app, auto, "the search field", |n| n.name.trim().starts_with("Search") && n.class == "TextBox", Do::Set(if auto { "two" } else { "one" }), Proof::Value(if auto { "two" } else { "one" }));
+            by_uia(&app, auto, "the address bar", |n| n.name == "Address Bar", Do::Set(r"C:\"), Proof::Value(r"C:\"));
         }
+        by_uia(&app, false, "the button Up", |n| n.id == "upButton", Do::Invoke, Proof::Title("work"));
+        by_uia(&app, false, "the folder it came from (opens it)", |n| n.name == "files" && n.kind == UIA_ListItemControlTypeId.0, Do::Invoke, Proof::Title("files"));
         by_post(&app, "click on a file", |n| n.name == "alpha" && n.can.contains(&"SelectionItem"), Post::Click, Proof::Selected);
         by_uia(&app, false, "a folder (opens it)", |n| n.name == "alpha" && n.can.contains(&"Invoke"), Do::Invoke, Proof::Title("alpha"));
         let _ = post(app.h, WM_CLOSE, 0, 0);
@@ -1172,6 +1257,10 @@ fn real_apps(front: isize) {
         follows(&app, text, "other words");
         by_post(&app, "text", text, Post::Text("zq"), Proof::Value("zq"));
         by_post(&app, "Return", text, Post::Key(VK_RETURN), Proof::Value("\r"));
+        by_uia(&app, false, "the File menu, the old default action", |n| n.name == "File", Do::Legacy, Proof::Expanded);
+        let _ = post(app.h, WM_CANCELMODE, 0, 0);
+        by_uia(&app, false, "the File menu", |n| n.name == "File", Do::Invoke, Proof::Expanded);
+        let _ = post(app.h, WM_CANCELMODE, 0, 0);
         for auto in [false, true] {
             by_uia(&app, auto, "the File menu", |n| n.name == "File" && n.can.contains(&"ExpandCollapse"), Do::Expand, Proof::Expanded);
             let h = app.h;
@@ -1186,17 +1275,54 @@ fn real_apps(front: isize) {
         let _ = p.kill();
     }
 
+    // the page also says in its text whether the browser thinks that somebody sees it
+    let page = work.join("page.html");
+    let html = std::fs::read_to_string(std::env::var("DESK_PAGE").unwrap_or_default()).unwrap_or_default();
+    let _ = std::fs::write(&page, html.replace(r#"<p id="clock">clock</p>"#, r#"<p id="clock">clock</p><p id="seen">seen</p>"#)
+        .replace("</script>", "let frames = 0; const turn = () => { frames++; requestAnimationFrame(turn) }; turn(); setInterval(() => { $('#seen').textContent = `page is ${document.visibilityState}, frames ${frames}`; frames = 0 }, 1000)</script>"));
     heading("Windows: Edge");
     force_front(front);
     let t = Instant::now();
     let edge = Command::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
         .args(["--no-first-run", "--no-default-browser-check", "--window-position=60,60", "--window-size=640,560"])
         .arg(format!("--user-data-dir={}", std::env::temp_dir().join("desk-edge").display()))
-        .arg(format!("file:///{}", std::env::var("DESK_PAGE").unwrap_or_default().replace('\\', "/"))).spawn();
+        .arg(format!("file:///{}", page.display().to_string().replace('\\', "/"))).spawn();
     if let Some(app) = started("edge", front, t, |h| new(h, "Chrome_WidgetWin_1") && title(h).contains("ready")) {
         tree_after(&app, t, |n| n.name == "Count");
         dump(&app);
         pictures(&app);
+        for covered in [false, true] {
+            place(front, if covered { OVER } else { [720, 40, 280, 620] });
+            nap(3000);
+            let h = app.h;
+            ask(&format!("edge: {}, does the page think it is seen, and how often does it draw in a second", if covered { "covered" } else { "free" }), move || {
+                let n = Uia::new(false)?.find(h, |n| n.name.starts_with("page is"))?.name;
+                Ok(format!("{}: {n}", yes_no(n.contains("visible"))))
+            });
+        }
+        let a = app.clone();
+        for (what, label) in [(Do::Invoke, "Invoke on a button"), (Do::Set("again"), "SetValue on a field")] {
+            force_front(front);
+            let a = a.clone();
+            ask_for(60, &format!("edge: {label} 10 times while the user types, AutoSetFocus off"), move || {
+                let u = Uia::new(false)?;
+                let n = u.find(a.h, if matches!(what, Do::Invoke) { |n| n.name == "Nothing" } else { |n| n.name == "Report name" })?;
+                let (before, mut lost) = (now(), Vec::new());
+                for _ in 0..10 {
+                    let (from, t) = (std::fs::read_to_string(log_of("front")).unwrap_or_default().len(), Typist::start());
+                    nap(200);
+                    act(&n.el, what).map_err(e)?;
+                    nap(400);
+                    let sent = t.stop();
+                    nap(100);
+                    let said = typed(sent, from);
+                    if said.contains("LOST") {
+                        lost.push(said);
+                    }
+                }
+                Ok(format!("{}: {} of 10 without a lost letter; {}; {}", yes_no(lost.is_empty()), 10 - lost.len(), moved(before, now()), lost.join("; ")))
+            });
+        }
         place(front, OVER);
         nap(1500);
         for auto in [false, true] {
@@ -1210,6 +1336,7 @@ fn real_apps(front: isize) {
         by_post(&app, "click on a button of the page", |n| n.name == "Count", Post::Click, Proof::Title("pressed 3"));
         by_post(&app, "click on a field of the page", |n| n.name == "Notes", Post::Click, Proof::Title("never"));
         by_post(&app, "text", |n| n.name == "Notes", Post::Text("zq"), Proof::Title("zq"));
+        by_post(&app, "text to its inner window", |n| n.name == "Notes", Post::Inner("xw"), Proof::Title("xw"));
         by_post(&app, "Return", |n| n.name == "Notes", Post::Key(VK_RETURN), Proof::Title("|"));
         by_post(&app, "wheel", |n| n.name == "Notes", Post::Wheel, Proof::Title("scrolled"));
     }
@@ -1221,7 +1348,7 @@ fn real_apps(front: isize) {
     force_front(front);
     let home = std::env::temp_dir().join("desk-code");
     let _ = std::fs::create_dir_all(home.join("User"));
-    let _ = std::fs::write(home.join("User").join("settings.json"), r#"{"files.autoSave":"afterDelay","files.autoSaveDelay":100,"workbench.startupEditor":"none","security.workspace.trust.enabled":false,"telemetry.telemetryLevel":"off","update.mode":"none","window.restoreWindows":"none"}"#);
+    let _ = std::fs::write(home.join("User").join("settings.json"), r#"{"files.autoSave":"afterDelay","files.autoSaveDelay":100,"workbench.startupEditor":"none","security.workspace.trust.enabled":false,"workbench.secondarySideBar.defaultVisibility":"hidden","telemetry.telemetryLevel":"off","update.mode":"none","window.restoreWindows":"none"}"#);
     let (note, t) = (work.join("code.txt"), Instant::now());
     let _ = std::fs::write(&note, "first line\n");
     let code = Command::new(std::env::var("DESK_CODE").unwrap_or_default()).arg(format!("--user-data-dir={}", home.display())).arg(format!("--extensions-dir={}", home.join("ext").display()))
@@ -1232,15 +1359,16 @@ fn real_apps(front: isize) {
         pictures(&app);
         place(front, OVER);
         nap(1500);
+        by_uia(&app, false, "a button of the status bar (opens a list of VS Code)", |n| n.id == "status.editor.eol", Do::Invoke, Proof::Has("Select End of Line"));
         for auto in [false, true] {
             by_uia(&app, auto, "the Search tab at the side", |n| n.name.starts_with("Search (") && n.can.contains(&"SelectionItem"), Do::Select, Proof::Has("Search: Type"));
-            by_uia(&app, auto, "the Search tab at the side", |n| n.name.starts_with("Search (") && n.can.contains(&"Invoke"), Do::Invoke, Proof::Has("Search: Type"));
             by_uia(&app, auto, "the search field", |n| n.name.starts_with("Search: Type"), Do::Set(if auto { "two" } else { "one" }), Proof::Value(if auto { "two" } else { "one" }));
-            by_uia(&app, auto, "the text in the editor", |n| n.name.contains("code.txt") && n.kind == UIA_EditControlTypeId.0, Do::Set(if auto { "editor two" } else { "editor one" }), Proof::File(note.clone(), if auto { "editor two" } else { "editor one" }));
+            by_uia(&app, auto, "the text in the editor", |n| n.class == "native-edit-context" && n.rect.left < 450, Do::Set(if auto { "editor two" } else { "editor one" }), Proof::File(note.clone(), if auto { "editor two" } else { "editor one" }));
         }
         follows(&app, |n| n.name.starts_with("Search: Type"), "other words");
-        let editor: Pick = |n| n.name.contains("code.txt") && n.kind == UIA_EditControlTypeId.0;
+        let editor: Pick = |n| n.class == "native-edit-context" && n.rect.left < 450;
         by_post(&app, "click in the editor", editor, Post::Click, Proof::Has("never"));
+        by_post(&app, "text to its inner window", editor, Post::Inner("xw"), Proof::File(note.clone(), "xw"));
         by_post(&app, "text", editor, Post::Text("zq"), Proof::File(note.clone(), "zq"));
         by_post(&app, "Return", editor, Post::Key(VK_RETURN), Proof::File(note.clone(), "\n\n"));
         dump(&App { name: "code-later", ..app });

@@ -53,7 +53,11 @@ fn session() -> Result<Connection, String> {
 }
 
 fn switch(on: bool) -> Result<(), String> {
-    session()?.call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some(PROPS), "Set", &("org.a11y.Status", "IsEnabled", Value::from(on))).map(|_| ()).map_err(e)
+    status("IsEnabled", on)
+}
+
+fn status(what: &str, on: bool) -> Result<(), String> {
+    session()?.call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some(PROPS), "Set", &("org.a11y.Status", what, Value::from(on))).map(|_| ()).map_err(e)
 }
 
 #[derive(Clone)]
@@ -129,9 +133,11 @@ impl Bus {
     fn press(&self, n: &Node) -> Result<String, String> {
         let k = "org.a11y.atspi.Action";
         let all: Vec<(String, String, String)> = self.call(&n.bus, &n.path, k, "GetActions", &())?;
-        let names: Vec<String> = (0..all.len() as i32).map(|i| self.call(&n.bus, &n.path, k, "GetName", &(i,)).unwrap_or_default()).collect();
+        // Firefox gives an empty list but has the number
+        let many: i32 = self.call::<_, OwnedValue>(&n.bus, &n.path, PROPS, "Get", &(k, "NActions")).ok().and_then(|v| v.try_into().ok()).unwrap_or(0);
+        let names: Vec<String> = (0..many.max(all.len() as i32)).map(|i| self.call(&n.bus, &n.path, k, "GetName", &(i,)).unwrap_or_default()).collect();
         let known = ["click", "press", "activate", "toggle", "jump", "doDefault", "dodefault"];
-        let i = names.iter().position(|n| known.contains(&n.to_lowercase().as_str()) || known.contains(&n.as_str())).ok_or(format!("no press action, only {names:?}"))?;
+        let i = names.iter().position(|n| known.contains(&n.to_lowercase().as_str()) || known.contains(&n.as_str())).ok_or(format!("no press action, only {names:?} (GetActions gave {}, NActions {many})", all.len()))?;
         let ok: bool = self.call(&n.bus, &n.path, k, "DoAction", &(i as i32,))?;
         Ok(format!("action {:?} of {names:?} said {ok}", names[i]))
     }
@@ -360,7 +366,7 @@ fn act(app: &App, label: &str, pick: Pick, what: Do, proof: &'static str) {
         let bus = Bus::new()?;
         let all = a.read(&bus)?;
         let n = all.iter().find(|n| pick(n)).ok_or(format!("the control is not in the tree of {} nodes", all.len()))?.clone();
-        let from = log(a.name).len();
+        let (from, flog) = (log(a.name).len(), log("front").len());
         let x = if a.x11 { Some(X::new()?) } else { None };
         let before = x.as_ref().map(|x| x.front());
         let had = typing().len();
@@ -376,12 +382,12 @@ fn act(app: &App, label: &str, pick: Pick, what: Do, proof: &'static str) {
                 // the list selects its child, or the row can be pressed
                 let at: i32 = bus.call::<_, i32>(&n.bus, &n.path, ACCESSIBLE, "GetIndexInParent", &())?;
                 let (b, p): (String, OwnedObjectPath) = bus.call::<_, OwnedValue>(&n.bus, &n.path, PROPS, "Get", &(ACCESSIBLE, "Parent")).and_then(|v| v.try_into().map_err(|x: zbus::zvariant::Error| e(x)))?;
-                bus.call::<_, bool>(&b, p.as_str(), "org.a11y.atspi.Selection", "SelectChild", &(at,)).map(|b| format!("SelectChild said {b}")).or_else(|x| bus.press(&n).map_err(|y| format!("{x}; {y}")))
+                bus.call::<_, bool>(&b, p.as_str(), "org.a11y.atspi.Selection", "SelectChild", &(at,)).map(|b| format!("SelectChild said {b}")).or_else(|x| bus.press(&n).map(|y| format!("{x}; then {y}")).map_err(|y| format!("{x}; {y}")))
             }
         };
         let ms = t.elapsed().as_millis();
         let title = || x.as_ref().map(|x| x.windows().iter().map(|w| x.title(*w)).collect::<Vec<_>>().join(" ")).unwrap_or_default()
-            + &a.read(&bus).unwrap_or_default().iter().filter(|n| n.role == "frame" || n.role == "window").map(|n| n.name.clone()).collect::<Vec<_>>().join(" ");
+            + &a.read(&bus).unwrap_or_default().iter().filter(|n| n.depth == 1).map(|n| n.name.clone()).collect::<Vec<_>>().join(" ");
         let ok = wait_for(2, || log(a.name).get(from..).unwrap_or("").contains(proof) || (log(a.name).is_empty() || a.hint != "") && title().contains(proof)).is_some() || r.as_ref().is_ok_and(|r| r.contains(&format!("reads {proof:?}")));
         let mut said = vec![match &r { Ok(s) => format!("{s} in {ms} ms"), Err(x) => format!("failed in {ms} ms: {x}") }];
         if let Some(t) = typist {
@@ -393,6 +399,10 @@ fn act(app: &App, label: &str, pick: Pick, what: Do, proof: &'static str) {
         if let (Some(x), Some(b)) = (&x, before) {
             let f = x.front();
             said.push(if f == b { "front, focus and pointer the same".into() } else { format!("**CHANGED**: front, focus, pointer from {b:?} to {f:?} ({})", x.title(f.0)) });
+        }
+        if !a.x11 {
+            let more = log("front").get(flog..).unwrap_or("").replace('\n', ", ");
+            said.push(if more.is_empty() { "the front app noticed nothing".into() } else { format!("**the front app said**: {more}") });
         }
         let own: Vec<String> = log(a.name).get(from..).unwrap_or("").lines().take(6).map(str::to_string).collect();
         if !own.is_empty() && a.hint.is_empty() {
@@ -409,11 +419,11 @@ fn acts(app: &App) {
         act(app, "a button", button, Do::Press, if own { "pressed name=Count" } else { "pressed 1" });
         act(app, "a field", |n| n.name == "Report name" && n.kinds.iter().any(|k| k == "EditableText"), Do::Set("one"), if own { "text Report name=one" } else { "field: one" });
         act(app, "a text area", |n| n.name == "Notes" && n.kinds.iter().any(|k| k == "EditableText"), Do::Set("notes one"), if own { "text Notes=notes one" } else { "notes: notes one" });
-        act(app, "to the end of the page", if own { |n| n.name == "Line 150" } else { |n| n.name == "The end" || n.name.starts_with("Load again") }, Do::ScrollTo, "scrolled");
+        act(app, "to the end of the page", if own { |n| n.name == "Line 150" } else { |n| n.name == "The end" }, Do::ScrollTo, "scrolled");
     }
     if own {
         act(app, "a check box", |n| n.name == "Ready", Do::Press, "checked");
-        act(app, "a list item", |n| n.name == "Green" || n.role == "list item", Do::Select, "selected");
+        act(app, "a list item", |n| n.role == "list item" || n.name == "Green" && n.role != "label", Do::Select, "selected");
         act(app, "a field", |n| n.name == "Report name", Do::Focus, "focus Report name");
     }
     if app.name == "vscode" {
@@ -431,8 +441,11 @@ fn tree(app: &App) {
         let all = a.read(&bus)?;
         save_tree(a.name, &all);
         let secret = all.iter().find(|n| n.role == "password text");
+        let plain: Vec<String> = all.iter().filter(|n| n.kinds.iter().any(|k| k == "Text"))
+            .filter(|n| bus.call::<_, String>(&n.bus, &n.path, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32)).is_ok_and(|t| t.contains("open-sesame"))).map(|n| format!("{} {:?}", n.role, n.name)).collect();
         Ok(format!("{}: {} nodes in {} ms, one call after the other; password field {}", yes_no(all.len() > 5), all.len(), t.elapsed().as_millis(),
-            secret.map(|n| format!("has the role password text, its text reads {:?}", bus.call::<_, String>(&n.bus, &n.path, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32)))).unwrap_or("not found by its role".into())))
+            secret.map(|n| format!("has the role password text, its text reads {:?}", bus.call::<_, String>(&n.bus, &n.path, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32)))).unwrap_or("not found by its role".into()))
+            + &if plain.is_empty() { "; the password is in no text".to_string() } else { format!("; **THE PASSWORD CAN BE READ** in {plain:?}") })
     });
 }
 
@@ -441,7 +454,7 @@ fn extents(app: &App) {
     ask(&format!("{}: where a control is, by the tree and in the window's picture", app.name), move || {
         let bus = Bus::new()?;
         let all = a.read(&bus)?;
-        let frame = all.iter().find(|n| n.role == "frame" || n.role == "window").ok_or("no frame")?;
+        let frame = all.iter().find(|n| n.depth == 1).ok_or("no window in the tree")?;
         let n = all.iter().find(|n| n.name == "Pad" || n.name == "Count").ok_or("no control")?;
         let mut said = format!("{:?}: in the window {:?}, on the screen {:?}; the frame: {:?} and {:?}", n.name, bus.extents(n, 1), bus.extents(n, 0), bus.extents(frame, 1), bus.extents(frame, 0));
         if a.x11 {
@@ -486,6 +499,23 @@ fn composite(app: &App) {
     });
 }
 
+/// Does the tree say which of the two apps has the window in front.
+fn active(app: &App, front: u32, wanted: bool) {
+    let a = app.clone();
+    ask_for(20, &format!("{}: its active state tells that {} is in front", a.name, if wanted { "it" } else { "another window" }), move || {
+        let bus = Bus::new()?;
+        let state = |pid| app_of(&bus, pid, if pid == a.pid { a.hint } else { "" }).map(|(b, r)| bus.children(&b, &r).unwrap_or_default().into_iter().map(|(b, p)| {
+            let s: Vec<u32> = bus.call(&b, p.as_str(), ACCESSIBLE, "GetState", &()).unwrap_or_default();
+            let s = s.first().copied().unwrap_or(0) as u64;
+            (bus.name(&b, p.as_str()), s & ACTIVE != 0, s & SHOWING != 0)
+        }).collect::<Vec<_>>()).unwrap_or_default();
+        let (mine, other) = (state(a.pid), if front == 0 { Vec::new() } else { state(front) });
+        let said = |n: &str| log(n).lines().filter(|l| l.starts_with("active")).map(str::to_string).collect::<Vec<_>>();
+        Ok(format!("{}: the app (name, active, showing) {mine:?}, the front app {other:?}; the app said {:?}, the front app {:?}",
+            yes_no(!mine.is_empty() && mine.iter().any(|w| w.1) == wanted && (front == 0 || other.iter().any(|w| w.1))), said(a.name), if front == 0 { Vec::new() } else { said("front") }))
+    });
+}
+
 fn environment() {
     ask("Is accessibility on before anybody asks (org.a11y.Status IsEnabled)", || {
         let v: OwnedValue = session()?.call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some(PROPS), "Get", &("org.a11y.Status", "IsEnabled")).map_err(e)?.body().deserialize().map_err(e)?;
@@ -515,11 +545,15 @@ fn x11() {
         nap(300);
         Ok(format!("{}: {sent} typed, {} arrived", yes_no(x.front().0 == w), typing().len()))
     });
-    for k in kits() {
+    for mut k in kits() {
         heading(&format!("X11: {}", k.name));
         let app = |pid| App { name: k.name, title: k.title, pid, hint: k.hint, x11: true };
         // before: off at its start, then on
         ask(&format!("{}: accessibility off for its start", k.name), || switch(false).map(|_| "yes".into()));
+        if k.name.starts_with("qt") && !Command::new("/usr/bin/python3").args(["-c", &format!("import PyQt{}", &k.name[2..])]).status().is_ok_and(|s| s.success()) {
+            line(&format!("| {}: not answered | this system has no package of it |", k.name));
+            continue;
+        }
         match start(k.name, &k.cmd) {
             Err(x) => {
                 line(&format!("| {}: started | error: {x} |", k.name));
@@ -534,13 +568,40 @@ fn x11() {
                     let off = count(pid, hint)?;
                     switch(true)?;
                     let mut on = 0;
-                    let after = wait_for(12, || {
+                    let after = wait_for(20, || {
                         on = count(pid, hint).unwrap_or(0);
                         on > 12
                     });
-                    Ok(format!("{}: {off} nodes while off, {on} after it was switched on ({}); window after {} ms", yes_no(on > 12), after.map(|d| format!("{} ms", d.as_millis())).unwrap_or("12 s".into()), there.as_millis()))
+                    Ok(format!("{}: {off} nodes while off, {on} after it was switched on ({}); window after {} ms", yes_no(on > 12), after.map(|d| format!("{} ms", d.as_millis())).unwrap_or("20 s".into()), there.as_millis()))
                 });
                 stop(&mut c);
+            }
+        }
+        // what else makes these two show their tree
+        if k.name == "chrome" || k.name == "vscode" {
+            for (what, reader, flag) in [("IsEnabled only", false, ""), ("ScreenReaderEnabled too", true, ""), ("the flag --force-renderer-accessibility", false, "--force-renderer-accessibility")] {
+                let _ = status("ScreenReaderEnabled", reader);
+                let mut cmd = k.cmd.clone();
+                if !flag.is_empty() {
+                    cmd.insert(1, flag.into());
+                }
+                let Ok(mut c) = start(k.name, &cmd) else { continue };
+                let (pid, title, hint) = (c.id(), k.title, k.hint);
+                ask_for(60, &format!("{}: nodes when started with {what}", k.name), move || {
+                    let x = X::new()?;
+                    wait_for(30, || x.find(title).is_some()).ok_or("no window")?;
+                    let mut n = 0;
+                    let t = wait_for(12, || {
+                        n = count(pid, hint).unwrap_or(0);
+                        n > 12
+                    });
+                    Ok(format!("{}: {n} nodes, {:?} ms after its window", yes_no(n > 12), t.map(|t| t.as_millis())))
+                });
+                let _ = status("ScreenReaderEnabled", false);
+                stop(&mut c);
+                if count(pid, hint).unwrap_or(0) == 0 && !flag.is_empty() {
+                    k.cmd = cmd;
+                }
             }
         }
         let Ok(mut c) = start(k.name, &k.cmd) else { continue };
@@ -562,6 +623,19 @@ fn x11() {
             }
             let bus = Bus::new()?;
             Ok(format!("{}: {n} nodes, {} ms after its window; on the bus: {:?}; in front now: {}", yes_no(n > 12), t.map(|d| d.as_millis()).unwrap_or(15_000), bus.apps().iter().map(|a| format!("{} ({})", a.3, a.2)).collect::<Vec<_>>(), x.title(x.front().0)))
+        });
+        let (name, b, f) = (k.title, a.clone(), front.id());
+        active(&b, f, false);
+        ask(&format!("{}: brought in front", k.name), move || {
+            let x = X::new()?;
+            x.raise(x.find(name).ok_or("no window")?);
+            Ok(format!("yes: {}", x.title(x.front().0)))
+        });
+        active(&b, 0, true);
+        ask("The front app is in front again", move || {
+            let x = X::new()?;
+            x.raise(x.find("Desk front").ok_or("no window")?);
+            Ok(format!("yes: {}", x.title(x.front().0)))
         });
         tree(&a);
         extents(&a);
@@ -625,6 +699,13 @@ fn gnome() {
         Ok(format!("yes: version {v:?} after {} ms, WAYLAND_DISPLAY {:?}", t.as_millis(), std::env::var("WAYLAND_DISPLAY")))
     });
     environment();
+    ask("The overview that GNOME starts with can be left", || {
+        let s = session()?;
+        s.call_method(Some("org.gnome.Shell"), "/org/gnome/Shell", Some(PROPS), "Set", &("org.gnome.Shell", "OverviewActive", Value::from(false))).map_err(e)?;
+        nap(1500);
+        let on = bool::try_from(get(&s, "org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell", "OverviewActive")?).map_err(e)?;
+        Ok(format!("{}: active {on}", yes_no(!on)))
+    });
     for (what, kind, prop) in [("ScreenCast", "org.freedesktop.portal.ScreenCast", "AvailableSourceTypes"), ("ScreenCast version", "org.freedesktop.portal.ScreenCast", "version"), ("GlobalShortcuts", "org.freedesktop.portal.GlobalShortcuts", "version"), ("RemoteDesktop", "org.freedesktop.portal.RemoteDesktop", "version")] {
         ask_for(30, &format!("The portal answers: {what}"), move || Ok(format!("yes: {prop} {:?}", get(&zbus::blocking::connection::Builder::session().map_err(e)?.method_timeout(Duration::from_secs(25)).build().map_err(e)?, PORTAL, DESKTOP, kind, prop)?)));
     }
@@ -639,6 +720,10 @@ fn gnome() {
         let b: bool = session()?.call_method(Some("org.gnome.ScreenSaver"), "/org/gnome/ScreenSaver", Some("org.gnome.ScreenSaver"), "GetActive", &()).map_err(e)?.body().deserialize().map_err(e)?;
         Ok(format!("yes: locked {b}"))
     });
+    ask("The same from the login service (LockedHint of the session)", || {
+        let s = zbus::blocking::Connection::system().map_err(e)?;
+        Ok(format!("yes: {:?}", get(&s, "org.freedesktop.login1", "/org/freedesktop/login1/session/auto", "org.freedesktop.login1.Session", "LockedHint")?))
+    });
     let _ = switch(true);
     let here = std::env::var("DESK_APPS").expect("DESK_APPS");
     let mut all = Vec::new();
@@ -650,17 +735,11 @@ fn gnome() {
                 let a = App { name: k.name, title: k.title, pid: c.id(), hint: "", x11: false };
                 all.push(c);
                 nap(3000);
+                active(&a, 0, true);
                 // another window over it, which then has the focus
                 let mut front = start("front", &["/usr/bin/python3".into(), format!("{here}/desk-app-gtk.py"), "4".into(), "front".into()]).expect("the front app");
                 nap(3000);
-                let (b, fpid) = (a.clone(), front.id());
-                ask_for(20, &format!("{}: its active state tells that another window is in front", k.name), move || {
-                    let bus = Bus::new()?;
-                    let state = |pid| app_of(&bus, pid, "").map(|(b, r)| bus.tree(&b, &r, 4).iter().filter(|n| n.role == "frame" || n.role == "window").map(|n| (n.name.clone(), n.states & ACTIVE != 0, n.states & SHOWING != 0)).collect::<Vec<_>>());
-                    let (mine, front) = (state(b.pid), state(fpid));
-                    Ok(format!("{}: the app (name, active, showing) {mine:?}, the front app {front:?}; the app said {:?}, the front app {:?}", yes_no(mine.as_ref().is_some_and(|v| v.iter().all(|w| !w.1)) && front.as_ref().is_some_and(|v| v.iter().any(|w| w.1))),
-                        log(b.name).lines().filter(|l| l.starts_with("active")).collect::<Vec<_>>(), log("front").lines().filter(|l| l.starts_with("active")).collect::<Vec<_>>()))
-                });
+                active(&a, front.id(), false);
                 tree(&a);
                 extents(&a);
                 acts(&a);
@@ -690,6 +769,7 @@ fn request<B: serde::Serialize + zbus::zvariant::DynamicType>(c: &Connection, me
     m.body().deserialize().map_err(e)
 }
 
+static SAID: Mutex<String> = Mutex::new(String::new());
 static SAW: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn portal() {
@@ -716,8 +796,9 @@ fn pick(token: Option<String>) -> Result<String, String> {
     let (code, r) = request(&c, "Start", "t3", &(&s, "", Options::from([("handle_token", Value::from("t3"))])), 30, || {
         if !again {
             answered = answer_picker().unwrap_or_else(|x| format!("not answered: {x}"));
+            SAID.lock().unwrap().clone_from(&answered);
         }
-    })?;
+    }).map_err(|x| format!("{x}; picker: {}", SAID.lock().unwrap()))?;
     if code != 0 {
         return Err(format!("the portal said {code}; picker: {answered}"));
     }
@@ -741,23 +822,19 @@ fn answer_picker() -> Result<String, String> {
     let mut all = Vec::new();
     wait_for(15, || {
         all = bus.apps().into_iter().filter(|a| a.3.contains("portal")).flat_map(|a| bus.tree(&a.0, &a.1, 800)).collect();
-        all.iter().any(|n| n.name.contains("Desk test"))
+        all.iter().any(|n| n.name.contains("Desk test gtk4"))
     });
     save_tree("picker", &all);
     *SAW.lock().unwrap() = all.iter().filter(|n| !n.name.is_empty()).map(|n| format!("{} {:?}", n.role, n.name)).take(40).collect();
     let i = all.iter().position(|n| n.name.contains("Desk test gtk4")).ok_or(format!("the picker does not show the window; {} nodes", all.len()))?;
     let mut said = Vec::new();
-    // the row itself, or what is around it
-    for n in all[..=i].iter().rev().take(6) {
-        let r = bus.press(n);
-        let ok = r.is_ok();
-        said.push(format!("{} {:?}: {r:?}", n.role, n.name));
-        if ok {
-            break;
-        }
-    }
+    let list = all[..i].iter().rev().find(|n| n.role == "list").ok_or("no list")?;
+    let at = all[..i].iter().filter(|n| n.role == "list item").count() as i32;
+    said.push(format!("SelectChild {at}: {:?}", bus.call::<_, bool>(&list.bus, &list.path, "org.a11y.atspi.Selection", "SelectChild", &(at,))));
     nap(700);
     let share = all.iter().find(|n| n.name == "Share" && n.role.contains("button")).ok_or("no Share button")?;
+    let on: Vec<u32> = bus.call(&share.bus, &share.path, ACCESSIBLE, "GetState", &())?;
+    said.push(format!("Share can be pressed: {}", on.first().is_some_and(|s| s & 1 << 24 != 0)));
     said.push(format!("Share: {:?}", bus.press(share)));
     Ok(said.join(", "))
 }

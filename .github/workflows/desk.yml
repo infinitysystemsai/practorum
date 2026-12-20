@@ -108,7 +108,8 @@ jobs:
           cargo build --locked --manifest-path $SPIKE/Cargo.toml
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends xvfb openbox wmctrl xdotool at-spi2-core dbus dbus-x11 python3-gi \
-            gir1.2-gtk-3.0 gir1.2-gtk-4.0 python3-gi-cairo python3-pyqt5 python3-pyqt6 gsettings-desktop-schemas >/dev/null
+            gir1.2-gtk-3.0 gir1.2-gtk-4.0 python3-gi-cairo python3-pyqt5 gsettings-desktop-schemas >/dev/null
+          sudo apt-get install -y -qq --no-install-recommends python3-pyqt6 >/dev/null || true   # 22.04 has none
           curl -sSL --retry 3 -o "$RUNNER_TEMP/code.tar.gz" https://update.code.visualstudio.com/latest/linux-x64/stable
           tar -xzf "$RUNNER_TEMP/code.tar.gz" -C "$RUNNER_TEMP"
       - name: Ask
@@ -143,9 +144,13 @@ jobs:
           sudo snap install gnome-calculator || true
       - name: Ask
         run: |
+          # a Snap wants the login session of the user: its services and its bus
+          sudo loginctl enable-linger "$USER"
           export OUT=$RUNNER_TEMP/out XDG_RUNTIME_DIR=/run/user/$(id -u)
+          export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
           mkdir -p "$OUT"
-          xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" dbus-run-session -- sh -c "openbox & sleep 1; $SPIKE/target/debug/desk-spike packages"
+          for _ in $(seq 20); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.5; done
+          xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" systemd-run --user --scope -q sh -c "openbox & sleep 1; $SPIKE/target/debug/desk-spike packages"
       - name: The table
         if: always()
         run: cat "$RUNNER_TEMP/out/results.md" >> "$GITHUB_STEP_SUMMARY"
