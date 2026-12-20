@@ -1,4 +1,4 @@
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { CircleAlert, CircleCheck, Plus, TriangleAlert, X } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -8,7 +8,7 @@ import { NEVER, Permissions } from "@/components/computer-use"
 import { useDeskRules } from "@/lib/desk"
 import { rawError, toastError } from "@/lib/errors"
 import { t } from "@/lib/i18n"
-import { invoke, type DeskChange, type DeskKind, type DeskLists, type DeskProject, type DeskRules } from "@/lib/tauri"
+import { invoke, type DeskApp, type DeskChange, type DeskKind, type DeskLists, type DeskProject, type DeskRules } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { Row, Section } from "@/views/settings-view"
 
@@ -47,17 +47,17 @@ function Warning({ children, className }: { children: React.ReactNode; className
 }
 
 /** A list of apps: `label` says whose. A new app waits for a yes in a dialog of the system. */
-function Apps({ id, label, apps, project, save }: { id: string; label: string; apps: string[]; project?: string; save: Save }) {
+function Apps({ id, label, apps, project, save }: { id: string; label: string; apps: DeskApp[]; project?: string; save: Save }) {
   const [app, setApp] = useState(""), field = useRef<HTMLInputElement>(null)
   return (
     <div id={id} className="desk-apps flex flex-col gap-2.5 px-4 py-3.5">
       <p id={id + "-label"} className="text-sm">{label}</p>
       <ul aria-labelledby={id + "-label"} className="flex flex-wrap gap-1.5">
         {apps.map((a) => (
-          <li key={a} className="desk-app flex min-w-0 items-center gap-1 rounded-md border bg-muted/50 py-0.5 pr-0.5 pl-2 text-xs">
-            <span className="min-w-0 wrap-anywhere">{a}</span>
-            <Button size="icon-xs" variant="ghost" aria-label={t("Remove {name}", { name: a })}
-              onClick={() => save({ remove: { project, app: a } }).then((ok) => { if (ok) field.current?.focus() })}><X /></Button>
+          <li key={a.name} title={a.id} className="desk-app flex min-w-0 items-center gap-1 rounded-md border bg-muted/50 py-0.5 pr-0.5 pl-2 text-xs">
+            <span className="min-w-0 wrap-anywhere">{a.name}{a.real && <span className="text-muted-foreground"> ({a.real}, {a.id})</span>}</span>
+            <Button size="icon-xs" variant="ghost" aria-label={t("Remove {name}", { name: a.name })}
+              onClick={() => save({ remove: { project, app: a.name } }).then((ok) => { if (ok) field.current?.focus() })}><X /></Button>
           </li>
         ))}
         {!apps.length && <li className="text-xs text-muted-foreground">{t("No apps yet.")}</li>}
@@ -78,7 +78,14 @@ function ProjectCard({ p, n, rules, save }: { p: DeskProject; n: number; rules: 
         <h3 id={id} className="text-sm font-medium wrap-anywhere">{p.name}</h3>
         <span className="truncate font-mono text-meta text-muted-foreground" title={p.repo}>{p.repo}</span>
       </div>
+      {p.gone && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
+          <Warning className="min-w-0 flex-1 basis-32">{t("This folder is gone, or it is no git repository any more.")}</Warning>
+          <Button size="xs" variant="outline" className="desk-forget" onClick={() => { save({ forget: { project: p.repo } }) }}>{t("Remove its settings")}</Button>
+        </div>
+      )}
       <Row label="Testers may use apps on this Mac" htmlFor={id + "-testers"} hint={rules.system.linux ? "The tester of a run works in the listed apps. On Linux it cannot try an app that the run built in its window."
+        : rules.system.windows && !p.windows_programs ? "The tester of a run works in the listed apps."
         : "The tester of a run works in the listed apps and tries the app that the run built."}>
         <Switch id={id + "-testers"} checked={p.testers} onCheckedChange={(on) => { save({ testers: { project: p.repo, on } }) }} />
       </Row>
@@ -121,14 +128,20 @@ function Works({ rules }: { rules: DeskRules }) {
 /** Settings › Computer use: which apps agents may use and what happens when nobody is there. The core keeps it, and what gives
  *  an agent more waits for a yes in a dialog of the system (desktop/src-tauri/src/desk/rules.rs). */
 export function ComputerSettings() {
-  const read = useDeskRules(true), [saved, setSaved] = useState<{ after: typeof read; rules: DeskRules } | null>(null), busy = useRef(false), [asks, setAsks] = useState(false)
+  const read = useDeskRules(true), [saved, setSaved] = useState<{ after: typeof read; rules: DeskRules } | null>(null), busy = useRef(false), [asks, setAsks] = useState(false), at = useRef<string>(undefined)
+  // what had the focus may be gone with the change of a project: its first switch gets it, or the list of projects
+  useEffect(() => {
+    if (!at.current || document.activeElement !== document.body) return
+    const card = [...document.querySelectorAll<HTMLElement>(".desk-project")].find((p) => p.dataset.repo === at.current)
+    ;(card?.querySelector<HTMLElement>("[role=switch]") ?? document.getElementById("desk-projects"))?.focus({ preventScroll: true })
+  }, [saved])
   const rules = saved && saved.after === read ? saved.rules : read   // the answer of a save counts until the next read
   if (rules === undefined) return null
   if (!rules) return <p id="desk-unread" role="alert" className="rounded-lg border border-warning/40 bg-warning/5 p-3 text-sm">{t("Practorum could not read these settings. Open this page again.")}</p>
   // one change at a time: the dialog of the system is open meanwhile
   const save: Save = async (change) => {
     if (busy.current) return false
-    busy.current = true; setAsks(true)
+    busy.current = true; setAsks(true); at.current = (Object.values(change)[0] as { project?: string }).project
     try { const r = await invoke<DeskRules | null>("set_desk_rules", { change }); if (r) setSaved({ after: read, rules: r }); return true }
     catch (e) { if (/did not agree/.test(rawError(e))) toast(t("Nothing changed.")); else toastError(e, t("Could not save it")); return false }
     finally { busy.current = false; setAsks(false) }
@@ -138,12 +151,16 @@ export function ComputerSettings() {
     <div className="flex flex-col gap-10">
       <span role="status" className="sr-only">{asks ? t("Saving. If this gives agents more, a dialog of the system asks you first.") : ""}</span>
       <div className="flex flex-col gap-3">
-        {rules.problem && <p id="desk-problem" role="alert" className="rounded-lg border border-warning/40 bg-warning/5 p-3 text-xs">{rules.problem === "new"
-          ? t("A newer Practorum saved these settings, and this one cannot read them. So nothing is allowed now. The old file stays until you change something here.")
-          : t("The saved settings are damaged. So nothing is allowed now. The old file stays until you change something here.")}</p>}
+        {rules.problem && (
+          <div id="desk-problem" role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/40 bg-warning/5 p-3 text-xs">
+            <p className="min-w-0 flex-1 basis-32">{rules.problem === "new" ? t("A newer Practorum saved these settings, and this one cannot read them.") : t("The saved settings are damaged.")}
+              {" "}{t("So no agent may use another app now. Choose again here, or confirm computer use again in a chat. The old file is kept.")}</p>
+            <Button size="xs" variant="outline" onClick={() => save({ lists: rules.lists }).then((ok) => { if (ok) document.querySelector<HTMLElement>('#desk-lists [aria-pressed="true"]')?.focus({ preventScroll: true }) })}>{t("Use the settings shown here")}</Button>
+          </div>
+        )}
         <Works rules={rules} />
       </div>
-      <Section title="App lists" description="An agent uses only apps on its list. When you add one, the system asks you first.">
+      <Section title="App lists" description="An agent uses only apps on its list. When you add one on this page, the system asks you first.">
         <Choices id="desk-lists" label="App lists" value={rules.lists} options={LISTS} onPick={(lists) => save({ lists })} />
         {rules.lists === "all" && <div className="rounded-lg border bg-card"><Apps id="desk-all" label={t("Apps for everything")} apps={rules.all} save={save} /></div>}
         <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">
@@ -169,8 +186,10 @@ export function ComputerSettings() {
         )}
       </Section>
       <Section title="Projects" description="Off at the start: no run uses another app until you turn it on for its project.">
-        {rules.projects.length ? rules.projects.map((p, n) => <ProjectCard key={p.repo} p={p} n={n} rules={rules} save={save} />)
-          : <p id="desk-no-projects" className="rounded-lg border border-dashed px-6 py-6 text-center text-sm text-muted-foreground">{t("No projects yet. A project you add shows here.")}</p>}
+        <div id="desk-projects" role="group" aria-label={t("Projects")} tabIndex={-1} className="flex flex-col gap-4 outline-none">
+          {rules.projects.length ? rules.projects.map((p, n) => <ProjectCard key={p.repo} p={p} n={n} rules={rules} save={save} />)
+            : <p id="desk-no-projects" className="rounded-lg border border-dashed px-6 py-6 text-center text-sm text-muted-foreground">{t("No projects yet. A project you add shows here.")}</p>}
+        </div>
       </Section>
     </div>
   )

@@ -77,7 +77,10 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><ShieldAlert className="size-4 text-warning" />{t("Computer use")}</DialogTitle>
           <DialogDescription>
-            {t("The agent works in the apps you list here, in the background: you keep your mouse and keyboard. Off by default, only in this chat, and never in a folder you do not trust.")}
+            {!shared ? t("The agent works in the apps you list here, in the background: you keep your mouse and keyboard. Off by default, only in this chat, and never in a folder you do not trust.")
+              : [shared.project ? t("The agent works in the apps of the project “{name}”, in the background: you keep your mouse and keyboard.", { name: base(shared.project) })
+                : t("The agent works in the apps of the list for everything, in the background: you keep your mouse and keyboard."),
+              t("The switch is for this chat only. It is off by default, and stays off in a folder you do not trust.")].join(" ")}
           </DialogDescription>
         </DialogHeader>
         {unconfirmed && (
