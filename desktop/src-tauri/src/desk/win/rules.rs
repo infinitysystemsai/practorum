@@ -760,13 +760,11 @@ pub struct Takes {
     pub click: bool,
     /// It is a button that tells the window around it when it is pressed, or a drop-down, and that can be posted.
     pub button: bool,
-    /// Keys do something there only while no other window of its app has the focus.
-    pub focused: bool,
 }
 
-/// Only what was tried, see `tests.rs`. Never a window of a web engine, where a click takes the front, and never a console.
-/// `files`: the app is the one for files.
-pub fn takes(class: &str, files: bool) -> Takes {
+/// Only what was tried, see `tests.rs`. Never a window of a web engine, where a click takes the front, never a console, and never
+/// the list of files of Explorer: its window has no focus in the background, and a Return there does nothing.
+pub fn takes(class: &str) -> Takes {
     let no = Takes::default();
     let (class, forms) = plain(class);
     match class.as_str() {
@@ -776,7 +774,6 @@ pub fn takes(class: &str, files: bool) -> Takes {
         "listbox" | "combolbox" => Takes { keys: true, click: true, ..no },
         "systabcontrol32" => Takes { click: true, ..no },
         "button" | "combobox" => Takes { button: true, ..no },
-        "directuihwnd" if files => Takes { keys: true, focused: true, ..no },
         _ => no,
     }
 }
@@ -843,7 +840,7 @@ pub fn press(n: &Node, class: &str, files: bool) -> Result<Option<Ask>, Fail> {
     }
     Ok(Some(match () {
         _ if (item || n.raw.kind == TAB_ITEM) && can.select => {
-            if takes(class, files).click { return Ok(None) }
+            if takes(class).click { return Ok(None) }
             Ask::Select
         }
         // nobody was asked whether it may be opened
@@ -1393,7 +1390,7 @@ mod tests {
 
     #[test]
     fn only_windows_that_were_tried_get_posted_input() {
-        let t = |class: &str| { let t = takes(class, false); (t.text, t.keys, t.click) };
+        let t = |class: &str| { let t = takes(class); (t.text, t.keys, t.click) };
         for class in ["Edit", "RichEditD2DPT", "WindowsForms10.RichEdit20W.app.0.1", "WindowsForms10.EDIT.app.0.34f5582_r6_ad1", "WindowsForms10.Window.8.app.0.34f5582_r6_ad1"] {
             assert_eq!(t(class), (true, true, true), "{class}");
         }
@@ -1405,10 +1402,8 @@ mod tests {
             assert_eq!(t(class), (false, false, false), "{class}");
         }
         assert_eq!(t("WindowsForms10.SysTabControl32.app.0.1"), (false, false, true));
-        assert!(takes("Button", false).button && takes("WindowsForms10.BUTTON.app.0.1", false).button && !takes("Edit", false).button);
+        assert!(takes("Button").button && takes("WindowsForms10.BUTTON.app.0.1").button && !takes("Edit").button);
         assert!(is_edit("Edit") && is_edit("WindowsForms10.EDIT.app.0.1") && !is_edit("WindowsForms10.RichEdit20W.app.0.1"));
-        assert_eq!(takes("DirectUIHWND", true), Takes { keys: true, focused: true, ..Takes::default() }, "the files of Explorer");
-        assert_eq!(takes("Chrome_WidgetWin_1", true), Takes::default());
     }
 
     #[test]
@@ -1456,7 +1451,7 @@ mod tests {
         assert_eq!(how(COMBO_BOX, Can { expand: true, ..old }, "x", false), Ok(Some(Ask::Expand)));
         assert_eq!(how(BUTTON, old, "x", false), Ok(Some(Ask::Default)));
         let drop = Node::new(Raw { class: "WindowsForms10.COMBOBOX.app.0.1".into(), ..raw(COMBO_BOX, "Size") }, None);
-        assert!(drop.press() && !drop.is_text() && takes(&drop.raw.class, false).button, "it does not say that it opens");
+        assert!(drop.press() && !drop.is_text() && takes(&drop.raw.class).button, "it does not say that it opens");
         assert!(matches!(how(TEXT, old, "x", false), Err(Fail::NeedsMouse(_))));
         assert!(matches!(press(&Node::new(Raw { can: all, enabled: false, ..raw(BUTTON, "x") }, None), "x", false), Err(Fail::NeedsMouse(_))));
     }

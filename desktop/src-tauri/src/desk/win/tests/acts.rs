@@ -318,6 +318,7 @@ fn a_stop_ends_an_act() {
     assert_eq!(test.log(), log);
 
     // a button whose app does not answer for long
+    let user = User::over([700, 40, 300, 300]);
     let test = TestApp::start("slow", &["more".into()]);
     let app = test.app();
     let slow = Act::Press(id(&d, &app, "Slow"));
@@ -351,6 +352,7 @@ fn a_stop_ends_an_act() {
         ok.unwrap().id
     };
     let ok = free();
+    user.in_front();
     assert_eq!(act(&d, &app, &Act::Press(ok)), Ok(Outcome::Done));
     wait(5, || test.log().contains("question closed").then_some(())).unwrap();
     menu("Question");
@@ -363,6 +365,7 @@ fn a_stop_ends_an_act() {
         say(&format!("    the same by a posted click: {sent:?}, {:?}", lines(&test.log(), "menu Question")));
         if lines(&test.log(), "menu Question").len() == 2 {
             let ok = free();
+            user.in_front();
             assert_eq!(act(&d, &app, &Act::Press(ok)), Ok(Outcome::Done));
             wait(5, || (lines(&test.log(), "question closed").len() == 2).then_some(())).unwrap();
         }
@@ -547,7 +550,6 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
         (r, now != there)
     };
     let opened = opens("Explorer, Return");
-    go("Explorer, Back", &explorer.1, &|s| s.controls.iter().find(|c| c.name.starts_with("Back")).map(|c| Act::Press(c.id.clone())));
     go("Explorer, Sort", &explorer.1, &named("", "Sort"));
     go("Explorer, by name", &explorer.1, &named("AXMenuItem", "Name"));
     go("Explorer, View", &explorer.1, &named("", "View"));
@@ -602,7 +604,7 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
         let _ = c.kill();
     }
     assert!(stayed, "two presses on an item opened it");
-    assert!(opened.iter().all(|o| matches!(o, (Some(Ok(Outcome::Done)), true) | (Some(Err(Fail::NeedsMouse(_))), false))), "Return in Explorer: {opened:?}");
+    assert!(opened.iter().all(|o| matches!(o, (Some(Err(Fail::NeedsMouse(_))), false))), "Return in Explorer: {opened:?}");
     assert_eq!((count, field), (Some(Ok(Outcome::Done)), Some(Ok(Outcome::Done))));
     assert_eq!((covered, hidden), (Some(Ok(Outcome::Done)), Some(Ok(Outcome::Done))));
     assert_ne!(nothing, Some(Ok(Outcome::Done)), "what the press before it did");
