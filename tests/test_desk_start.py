@@ -307,10 +307,10 @@ class RealTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual((got.count("not permitted"), "another" in got, place.exists()), (2, False, False), got)
 
-    def test_it_cannot_read_the_users_real_library_but_reads_its_caches_and_its_own_home(self):
+    def test_it_cannot_read_the_users_real_library_nor_another_apps_cache_but_reads_its_own_home(self):
         lib = Path.home() / "Library"
         secret = lib / "Application Support" / f"practorum-test-{self.mark}"   # stands for another app's data
-        cache = lib / "Caches" / f"practorum-test-{self.mark}"
+        cache = lib / "Caches" / f"practorum-test-{self.mark}"   # another app's cache: a browser's, say
         self.addCleanup(secret.unlink, True)
         self.addCleanup(cache.unlink, True)
         secret.write_text("another app's data")
@@ -332,7 +332,7 @@ class RealTest(unittest.TestCase):
             time.sleep(0.05)
         out = json.loads((self.wt / "said.json").read_text())
         self.assertTrue(out["users"].startswith("error"), out)   # the user's real ~/Library is denied
-        self.assertEqual(out["caches"], "a cache")               # its own Caches is allowed back
+        self.assertTrue(out["caches"].startswith("error"), out)  # so is every cache there: its own go to its own home
         self.assertEqual(out["own"], "its own data")             # and its own data folder
         self.assertIsNone(p.poll())
 

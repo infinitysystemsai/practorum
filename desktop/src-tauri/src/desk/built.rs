@@ -44,6 +44,8 @@ pub trait Files {
     fn id_of(&self, app: &Path) -> Option<String>;
     /// A program on the user's PATH.
     fn which(&self, name: &str) -> Option<PathBuf>;
+    /// The real path of the user's own Library, which a started program may not read; None: there is none.
+    fn library(&self) -> Option<PathBuf>;
 }
 
 /// Programs that run the file named first in their arguments, without the endings and versions a name may have.
@@ -99,6 +101,9 @@ pub fn plan(sys: System, a: &Ask, worktree: &Path, f: &dyn Files) -> Result<Plan
             return Err(format!("{} is not a file that can be run.", a.program));
         }
         return Ok(Plan { program, script: None, folder, args: a.args.clone() });
+    }
+    if sys == System::Mac && f.library().is_some_and(|l| real.starts_with(l)) {
+        return Err(format!("{} is in your Library folder ({}), which a program started for the tester may not read. Use one from outside it, such as the system's or Homebrew's.", a.program, real.display()));
     }
     if !takes_a_script(&real) {
         return Err(format!("{} is not in the worktree of this run. Start a program that was built there, or python, node, java or the like with a file that is there.", a.program));

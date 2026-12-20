@@ -213,6 +213,22 @@ fn a_program_started_again_finds_its_data_and_the_next_start_of_the_app_clears_i
 }
 
 #[test]
+fn a_jobs_data_folder_that_is_a_link_is_refused() {
+    let w = Work::new();
+    fs::create_dir_all(homes(&w.state)).unwrap();
+    std::os::unix::fs::symlink(&w.wt, homes(&w.state).join("0a1b")).unwrap();
+    assert!(home(&w.state, "0a1b").is_err(), "a link there would lead the program's data anywhere");
+    fs::create_dir(homes(&w.state).join("0a1c")).unwrap();
+    assert_eq!(home(&w.state, "0a1c").unwrap(), homes(&w.state).join("0a1c"));   // a folder made before is used again
+}
+
+#[test]
+fn the_library_that_plan_keeps_out_is_the_one_of_the_account() {
+    let home = PathBuf::from(std::env::var("HOME").unwrap());   // here the same as the account's
+    assert_eq!(Disk.library(), home.join("Library").canonicalize().ok());
+}
+
+#[test]
 fn an_interpreter_is_own_by_the_script_it_runs() {
     let w = Work::new();
     fs::write(w.wt.join("a.py"), "import time\ntime.sleep(60)\n").unwrap();
@@ -490,55 +506,73 @@ fn live_a_program_gives_the_system_no_job() {
     assert_eq!((marked, outside), (false, true), "without the sandbox it does start: so the test asks something");
 }
 
-/// A built program must not leave a login or background item (Service Management) that outlives the job. The marked sandbox
-/// refuses the Service-Management daemon, so register() fails and nothing stays in launchd. The same program run without the
-/// sandbox is shown beside it, to see that it reaches the daemon there.
+/// A built program must not leave a login or background item that outlives the job: not a Service-Management agent
+/// (SMAppService), nor a login item of the older call (SMLoginItemSetEnabled). In the marked sandbox each is refused and nothing
+/// is in launchd, during the job or after it. The same program without the sandbox does register each, so the test asks something;
+/// then all it made is taken away again, and seen to be gone.
 #[test]
 fn live_a_program_cannot_leave_a_background_item_behind() {
     let Some((w, _alone)) = live() else { return };
     let label = format!("com.practorum.smtest{}", std::process::id());
-    let app = w.wt.join("SM.app/Contents");
-    fs::create_dir_all(app.join("MacOS")).unwrap();
-    fs::create_dir_all(app.join("Library/LaunchAgents")).unwrap();
+    let (app, helper) = (w.wt.join("SM.app/Contents"), w.wt.join("SM.app/Contents/Library/LoginItems/Helper.app/Contents"));
+    for d in [app.join("MacOS"), app.join("Library/LaunchAgents"), helper.join("MacOS")] {
+        fs::create_dir_all(d).unwrap();
+    }
     assert!(Command::new("/usr/bin/swiftc").arg("-o").arg(app.join("MacOS/sm"))
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-live/sm-register.swift")).status().unwrap().success());
-    fs::write(app.join("Info.plist"), format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{label}.app</string><key>CFBundleExecutable</key><string>sm</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>")).unwrap();
+    fs::copy(app.join("MacOS/sm"), helper.join("MacOS/sm")).unwrap();
+    let info = |id: &str| format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{id}</string><key>CFBundleExecutable</key><string>sm</string><key>CFBundlePackageType</key><string>APPL</string><key>LSBackgroundOnly</key><true/></dict></plist>");
+    fs::write(app.join("Info.plist"), info(&format!("{label}.app"))).unwrap();
+    fs::write(helper.join("Info.plist"), info(&format!("{label}.login"))).unwrap();
     fs::write(app.join(format!("Library/LaunchAgents/{label}.plist")),
         format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>BundleProgram</key><string>Contents/MacOS/sm</string></dict></plist>")).unwrap();
-    assert!(Command::new("/usr/bin/codesign").args(["-s", "-", "-f"]).arg(w.wt.join("SM.app")).status().unwrap().success());
+    for bundle in [helper.parent().unwrap(), app.parent().unwrap()] {   // the one inside first
+        assert!(Command::new("/usr/bin/codesign").args(["-s", "-", "-f"]).arg(bundle).status().unwrap().success());
+    }
 
     let uid = unsafe { libc::getuid() };
-    let plist = format!("{label}.plist");
-    let sm = w.wt.join("SM.app/Contents/MacOS/sm");
+    let sm = app.join("MacOS/sm");
     let said = w.wt.join("sm-said");
     let said_s = said.to_string_lossy().into_owned();
-    let registered = || Command::new("/bin/launchctl").arg("print").arg(format!("gui/{uid}/{label}")).output().unwrap().status.success();
-    let undo = || {   // leave nothing behind, whatever came of it
-        let _ = Command::new(&sm).args([plist.as_str(), "/dev/null", "unregister"]).status();
-        let _ = Command::new("/bin/launchctl").arg("bootout").arg(format!("gui/{uid}/{label}")).status();
+    // how it asks, what it names, the label of the launchd job it would leave
+    let cases = [("agent", format!("{label}.plist"), label.clone()), ("login", format!("{label}.login"), format!("{label}.login"))];
+    let registered = |job: &str| Command::new("/bin/launchctl").arg("print").arg(format!("gui/{uid}/{job}")).output().unwrap().status.success();
+    let undo = |how: &str, name: &str, job: &str| {   // leave nothing behind, whatever came of it
+        let _ = Command::new(&sm).args([how, name, "/dev/null", "unregister"]).status();
+        let _ = Command::new("/bin/launchctl").arg("bootout").arg(format!("gui/{uid}/{job}")).status();
     };
     struct Undo<F: Fn()>(F);
     impl<F: Fn()> Drop for Undo<F> { fn drop(&mut self) { (self.0)() } }
-    let _undo = Undo(undo);
+    let _undo = Undo(|| cases.iter().for_each(|(how, name, job)| undo(how, name, job)));
 
     let runs = Runs::default();
-    w.start(&runs, "0a1b", "SM.app", &[plist.as_str(), said_s.as_str()]);
-    until(15.0, "it tries to register", || said.exists());
-    let marked = fs::read_to_string(&said).unwrap_or_default();
-    let while_job = registered();
-    all_end(&runs, "0a1b", "one that registers a Service-Management agent");
-    let after = registered();
-    // the same program, no sandbox: it reaches the daemon there (for a comparison; it may still be refused for want of a real signature)
-    let _ = fs::remove_file(&said);
-    let mut free = Command::new(&sm).args([plist.as_str(), said_s.as_str()]).current_dir(&w.wt).spawn().unwrap();
-    until(15.0, "the free one tries too", || said.exists());
-    let free_said = fs::read_to_string(&said).unwrap_or_default();
-    let free_reg = registered();
-    undo();
-    unsafe { libc::kill(free.id() as i32, libc::SIGKILL) };
-    free.wait().unwrap();
-    println!("marked: {marked:?} (launchd while the job {while_job}, after {after}); free: {free_said:?} (launchd {free_reg})");
-    assert!(!marked.contains("registered") && !while_job && !after, "the marked sandbox let a Service-Management item persist: {marked:?}");
+    for (how, name, job) in &cases {
+        let _ = fs::remove_file(&said);
+        w.start(&runs, "0a1b", "SM.app", &[how, name.as_str(), said_s.as_str()]);
+        until(15.0, "it tries to register", || said.exists());
+        let marked = fs::read_to_string(&said).unwrap_or_default();
+        let while_job = registered(job);
+        all_end(&runs, "0a1b", "one that registers an item that outlives it");
+        let after = registered(job);
+        // the same program, no sandbox: it does register, so the marked case asks something
+        let _ = fs::remove_file(&said);
+        let mut free = Command::new(&sm).args([how, name.as_str(), said_s.as_str()]).current_dir(&w.wt).spawn().unwrap();
+        until(15.0, "the free one tries too", || said.exists());
+        let free_said = fs::read_to_string(&said).unwrap_or_default();
+        let free_reg = registered(job);
+        undo(how, name, job);
+        unsafe { libc::kill(free.id() as i32, libc::SIGKILL) };
+        free.wait().unwrap();
+        let t = Instant::now();
+        while registered(job) && t.elapsed() < Duration::from_secs(10) {
+            sleep(Duration::from_millis(200));
+        }
+        let gone = !registered(job);
+        println!("{how}: marked {marked:?} (launchd while the job {while_job}, after {after}); free {free_said:?} (launchd {free_reg}); gone after: {gone}");
+        assert!(!marked.starts_with("registered") && !while_job && !after, "{how}: the marked sandbox let an item persist: {marked:?}");
+        assert!(free_said.starts_with("registered") && free_reg, "{how}: without the sandbox it did not register either ({free_said:?}), so the test asks nothing");
+        assert!(gone, "{how}: the test left its item in launchd");
+    }
 }
 
 /// Its window shows and it ends; the page in it stays empty in this sandbox (macOS 15 and 26), which is said and not asked for.

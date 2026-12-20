@@ -1,6 +1,7 @@
 """Sandbox: the profile, the wrapped argv, and (on macOS) a real write that is refused."""
 import json
 import os
+import pwd
 import shutil
 import socket
 import stat
@@ -86,10 +87,16 @@ class ProfileTest(unittest.TestCase):
             self.assertIn('(deny mach-lookup (global-name "com.practorum.job.0a1b-2"))\n', p)
             # the Service-Management daemon: no login or background item that outlives the job
             self.assertIn('(deny mach-lookup (global-name "com.apple.xpc.smd"))\n', p)
-            # a built app may not read the user's real ~/Library, with Caches cut out of the one deny (no allow that could win over hide)
-            home = os.path.realpath(Path.home())
-            self.assertIn(f'(deny file-read* (require-all (subpath "{home}/Library") (require-not (subpath "{home}/Library/Caches"))))\n', p)
-            self.assertNotIn(f'(allow file-read* (subpath "{home}/Library/Caches"))', p)   # no allow that could win over an earlier hide
+            # nor through the older calls (SMLoginItemSetEnabled) and Background Task Management, which keeps such items
+            self.assertIn('(deny mach-lookup (global-name "com.apple.xpc.loginitemregisterd"))\n', p)
+            self.assertIn('(deny mach-lookup (global-name-prefix "com.apple.backgroundtaskmanagement"))\n', p)
+            self.assertIn('(deny mach-lookup (global-name "com.apple.sysextd"))\n', p)   # nor a system extension, which outlives it
+            # a built app may not read the user's real ~/Library, nor other apps' caches in it
+            home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+            self.assertIn(f'(deny file-read* (require-all (subpath "{home}/Library")))\n', p)
+            self.assertNotIn("Library/Caches", p.removeprefix(sandbox.wrap(["x"], ["/w"], launch=True)[2]))
+            with mock.patch.dict(os.environ, {"HOME": "/elsewhere"}):   # the home of the account, whatever HOME says
+                self.assertIn(f'(subpath "{home}/Library")', sandbox.wrap(["x"], ["/w"], launch=True, mark="0a1b-2")[2])
             self.assertNotIn("nojob", p)
             # all else is as without it
             extra = sandbox._marked("0a1b-2", home, [sandbox._real("/w")])
@@ -187,6 +194,10 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(eng.build_sandbox(), "")
 
 
+LOOK_UP = ("import ctypes, sys\nlib = ctypes.CDLL(None)\nport = ctypes.c_uint(0)\n"
+           "print(lib.bootstrap_look_up(ctypes.c_uint.in_dll(lib, 'bootstrap_port'), sys.argv[1].encode(), ctypes.byref(port)))\n")
+
+
 @unittest.skipUnless(sandbox.kind() == "sandbox-exec", "needs macOS sandbox-exec")
 class RealSandboxTest(unittest.TestCase):
     """Outside folders are made beside this file: the temp folders are writable on purpose."""
@@ -198,6 +209,18 @@ class RealSandboxTest(unittest.TestCase):
 
     def sh(self, script: str) -> subprocess.CompletedProcess:
         return subprocess.run(sandbox.wrap(["sh", "-c", script], [self.tree]), capture_output=True, text=True)
+
+    def test_a_marked_program_cannot_reach_a_service_that_keeps_a_login_or_background_item(self):
+        names = ["com.apple.xpc.smd", "com.apple.xpc.loginitemregisterd", "com.apple.backgroundtaskmanagement",
+                 "com.apple.backgroundtaskmanagement.registrar", "com.apple.backgroundtaskmanagement.sfl",
+                 "com.apple.backgroundtaskmanagement.responses", "com.apple.backgroundtaskmanagementagent", "com.apple.sysextd",
+                 "com.apple.coreservices.sharedfilelistd.xpc"]
+        prof = sandbox.profile([str(self.tree)], launch=True, mark="t-1")
+        def found(name: str, *jail: str) -> str:   # bootstrap_look_up only finds the service: nothing is started or sent
+            return subprocess.run([*jail, sys.executable, "-c", LOOK_UP, name], capture_output=True, text=True).stdout.strip()
+        self.assertEqual([found(n) for n in names], ["0"] * len(names), "without the sandbox each is there: so the test asks something")
+        self.assertNotIn("0", [found(n, sandbox.SANDBOX_EXEC, "-p", prof) for n in names])
+        self.assertEqual(found("com.apple.windowserver.active", sandbox.SANDBOX_EXEC, "-p", prof), "0")   # what a window needs still is
 
     def test_the_marked_library_deny_keeps_out_a_hidden_or_private_folder_under_its_exceptions(self):
         home = Path(os.path.realpath(self.outside)) / "home"
@@ -215,7 +238,7 @@ class RealSandboxTest(unittest.TestCase):
         def read(p: Path) -> bool:
             r = subprocess.run([sandbox.SANDBOX_EXEC, "-p", prof, "/bin/cat", str(p)], capture_output=True, text=True)
             return r.returncode == 0
-        self.assertTrue(read(lib / "Caches" / "normal"), "a normal cache read still works")
+        self.assertFalse(read(lib / "Caches" / "normal"), "another app's cache is denied")
         self.assertTrue(read(own / "open" / "f"), "its own data folder still reads")
         self.assertFalse(read(lib / "Application Support" / "other"), "another app's data under ~/Library is denied")
         self.assertFalse(read(hidden / "f"), "a hidden folder under Caches stays unreadable")   # fails on the allow-based code

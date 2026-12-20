@@ -561,21 +561,31 @@ def mark_names(mark: str) -> tuple[str, str]:
 def _marked(mark: str, home: str = "", own: list[str] = ()) -> str:
     """The rules of a marked sandbox: a program a run built, that the tester only clicks around in. Whoever started it ends all
     that has the mark, so the program may not end that one first, nor have the system start something for it: no signals to others,
-    no helper services, nor leave behind a login or background item of Service Management (smd), which would outlive the job
-    (writing a launchd plist to the user's Library and launchctl are already refused by file-write and job-creation).
+    no helper services, nor leave behind a login or background item, which would outlive the job: not through Service Management
+    (smd), the older login-item calls (loginitemregisterd), Background Task Management, which keeps them all, nor a system
+    extension (sysextd); writing a launchd plist to the user's Library and launchctl are already refused by file-write and
+    job-creation, and the legacy login-item list (sharedfilelistd) by the common com.apple.coreservices. deny.
     `home`: the real user home. The base profile reads everywhere by default, so it also denies reads of the user's `~/Library`
-    (another app's data, Mail, Messages, Safari): a built app has no business there. The exceptions — `~/Library/Caches` and the
-    program's own data folder under `~/Library` (CFFIXED_USER_HOME, in `own`) — are cut out of this one deny rather than allowed
-    back, so a folder the `hide`/`private` rules before this still closed stays closed. System paths (/System, /Library) are untouched."""
+    (another app's data and caches, Mail, Messages, Safari): a built app has no business there; its own data and caches go to its
+    own home (CFFIXED_USER_HOME), the system's caches are in /var/folders. That home, if under `~/Library` (in `own`), is cut out
+    of this one deny rather than allowed back, so a folder the `hide`/`private` rules before this still closed stays closed.
+    System paths (/System, /Library) are untouched."""
     reads = ""
     if home:
         lib = os.path.join(home, "Library")
-        keep = [os.path.join(lib, "Caches"), *(o for o in own if _within(o, lib))]
+        keep = [o for o in own if _within(o, lib)]
         nots = "".join(f" (require-not (subpath {_quote(k)}))" for k in keep)
         reads = f"(deny file-read* (require-all (subpath {_quote(lib)}){nots}))\n"
     return ('(deny signal)\n(allow signal (target same-sandbox))\n(deny mach-lookup (xpc-service-name-regex #"."))\n'
-            '(deny mach-lookup (global-name "com.apple.xpc.smd"))\n'
+            '(deny mach-lookup (global-name "com.apple.xpc.smd"))\n(deny mach-lookup (global-name "com.apple.xpc.loginitemregisterd"))\n'
+            '(deny mach-lookup (global-name-prefix "com.apple.backgroundtaskmanagement"))\n(deny mach-lookup (global-name "com.apple.sysextd"))\n'
             f"(deny mach-lookup (global-name {_quote(mark_names(mark)[0])}))\n" + reads)
+
+
+def _account_home() -> str:
+    """The user's home from the account record, not $HOME: the ~/Library deny must guard the real one whatever HOME says."""
+    import pwd   # not on Windows, where there is no marked sandbox
+    return os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
 
 
 def _quote(s: str) -> str:
@@ -713,7 +723,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
         return [SANDBOX_EXEC, "-p", profile(folders, prefixes, protect + net["hidden"] + closed, hide, limited, net["writable"], own, ports,
                                             [*(f for f in roots if f != "/dev"), run_temp(), *above],
                                             [] if signin else [SECURITY], launch, private,
-                                            [*own, run_temp()] if runsecrets.HIDING else [], terminals, mark, os.path.realpath(Path.home())),
+                                            [*own, run_temp()] if runsecrets.HIDING else [], terminals, mark, _account_home() if mark else ""),
                 # its own tmux and screen keep their sockets elsewhere
                 "/usr/bin/env", *(x for n in _TERMINAL for x in ("-u", n)), f"TMUX_TMPDIR={run_temp()}", f"SCREENDIR={run_temp()}", *via, *argv]
     inside = [p for f in net["writable"] for p in _git_inside(f, names=(".git", ".practorum"))]

@@ -86,7 +86,8 @@ fn home(state: &Path, job: &str) -> std::io::Result<PathBuf> {
     dir.recursive(true).mode(0o700).create(homes(state))?;
     match dir.recursive(false).create(&home) {
         Ok(()) => dir.recursive(true).create(home.join("Library/Application Support"))?,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        // a link there, which only someone outside the sandbox could put, would lead the program's data anywhere
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && fs::symlink_metadata(&home)?.is_dir() => {}
         Err(e) => return Err(e),
     }
     Ok(home)
@@ -370,6 +371,18 @@ impl Files for Disk {
     fn which(&self, name: &str) -> Option<PathBuf> {
         std::env::split_paths(&crate::grants::child_path()?).filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|p| self.can_run(p))
     }
+    fn library(&self) -> Option<PathBuf> {
+        account_home()?.join("Library").canonicalize().ok()
+    }
+}
+
+/// The user's home from the account record, not $HOME: the one whose Library the marked sandbox denies (sandbox.py).
+fn account_home() -> Option<PathBuf> {
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    // SAFETY: the documented reentrant call, given a buffer and its size; what `pw` points to lives in `buf`, read before it goes
+    let (mut pw, mut found) = (unsafe { std::mem::zeroed::<libc::passwd>() }, std::ptr::null_mut());
+    let ok = unsafe { libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut found) } == 0 && !found.is_null() && !pw.pw_dir.is_null();
+    ok.then(|| PathBuf::from(std::ffi::OsStr::from_bytes(unsafe { std::ffi::CStr::from_ptr(pw.pw_dir) }.to_bytes())))
 }
 
 /// A text in the `Info.plist` of an `.app` folder. An agent may have put it there: it must not keep the app waiting.

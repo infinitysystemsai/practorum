@@ -33,6 +33,8 @@ fn disk() -> Disk {
         ("/Applications/Code.app/Contents/MacOS/Electron", "/Applications/Code.app/Contents/MacOS/Electron*"),
         ("/store/node_modules/electron/dist/Electron.app/Contents/MacOS", "/store/node_modules/electron/dist/Electron.app/Contents/MacOS/"),
         (ELECTRON, "/store/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron*"),
+        ("/u/Library/Python/3.9/bin", "/u/Library/Python/3.9/bin/"), ("/u/Library/Python/3.9/bin/python3", "/u/Library/Python/3.9/bin/python3*"),
+        ("/r/.practorum/run-1/wt/.venv-user/bin", "/r/.practorum/run-1/wt/.venv-user/bin/"), ("/r/.practorum/run-1/wt/.venv-user/bin/python", "/u/Library/Python/3.9/bin/python3*"),
     ])
 }
 
@@ -58,6 +60,7 @@ impl Files for Disk {
     fn which(&self, name: &str) -> Option<PathBuf> {
         ["python3", "java", "node", "open"].contains(&name).then(|| Path::new("/usr/bin").join(name))
     }
+    fn library(&self) -> Option<PathBuf> { Some("/u/Library".into()) }
 }
 
 fn ask(program: &str, folder: &str, args: &[&str]) -> Result<Plan, String> {
@@ -69,6 +72,14 @@ fn ask(program: &str, folder: &str, args: &[&str]) -> Result<Plan, String> {
 fn refused(program: &str, folder: &str, args: &[&str], why: &str) {
     let e = ask(program, folder, args).expect_err(program);
     assert!(e.contains(why), "{program} {folder} {args:?}: {e}");
+}
+
+#[test]
+fn an_interpreter_in_the_users_library_is_refused_with_why() {
+    // a --user Python, an IDE's JDK, node of fnm: the started program may not read the user's Library, so it would not run
+    refused("/u/Library/Python/3.9/bin/python3", "", &["main.py"], "is in your Library folder");
+    refused(".venv-user/bin/python", "", &["main.py"], "is in your Library folder");
+    assert!(ask("/usr/bin/python3", "", &["main.py"]).is_ok());
 }
 
 #[test]
@@ -278,6 +289,7 @@ impl Files for Says {
         self.0.lock().unwrap().remove(0).map(Into::into)   // a third time: it panics
     }
     fn which(&self, _: &str) -> Option<PathBuf> { None }
+    fn library(&self) -> Option<PathBuf> { None }
 }
 
 #[test]
