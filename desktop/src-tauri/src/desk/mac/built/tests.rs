@@ -154,12 +154,13 @@ fn what_the_app_started_is_own_and_the_same_program_started_by_somebody_else_is_
     let says = |job: &str, pid: i32| own(&proc_of(pid, &|p| runs.mine(job, p)).unwrap(), &w.wt, &copies(&w.state, job), &Ids::new(None, "com.example.my"), &none);
     assert_eq!((says("0a1b", pid), says("0a1b", other), says("0a1c", other)), (Own::Yes, Own::No, Own::Yes));
     assert_eq!(says("0a1b", outside.id() as i32), Own::No);
-    assert_eq!(proc_of(pid, &|_| true).unwrap().program.as_deref(), Some(file.as_path()));
-    // replaced while it runs: another file is at its path
+    // it runs from its copy; replaced while it runs (only this app could, as no sandbox may write there): another file is at its path
+    let copy = w.copies("0a1b")[0].join("waits");
+    assert_eq!(proc_of(pid, &|_| true).unwrap().program.as_deref(), Some(copy.as_path()));
     w.waits("new");
-    fs::rename(w.wt.join("new"), &file).unwrap();
+    fs::rename(w.wt.join("new"), &copy).unwrap();
     assert_eq!(says("0a1b", pid), Own::No);
-    fs::remove_file(&file).unwrap();
+    fs::remove_file(&copy).unwrap();
     assert_eq!(says("0a1b", pid), Own::No);
     assert_eq!(w.notes(), 2);
     assert_eq!(runs.end("0a1b"), End::Gone);
@@ -397,12 +398,7 @@ fn an_app_bundle_runs_from_a_checked_copy_that_goes_with_its_end() {
     assert!(!copies[0].join("B.app/Contents/PlugIns").exists());
     assert_eq!(runs.end("0a1b"), End::Gone);
     assert!(w.copies("0a1b").is_empty() && w.notes() == 0, "{:?}", w.copies("0a1b"));
-    // a bare program is no bundle: it runs where it is, with no copy
-    let bare = w.waits("bare");
-    let pid = w.start(&runs, "0a1c", "bare", &[]);
-    assert_eq!(proc_of(pid, &|_| true).unwrap().program, Some(bare));
-    assert!(w.copies("0a1c").is_empty());
-    assert_eq!(runs.end("0a1c"), End::Gone);
+
 }
 
 #[test]
@@ -457,6 +453,63 @@ fn a_copy_counts_only_when_the_disk_finds_the_same_bundle_in_it_with_no_link_on_
     assert_eq!(fresh(&|app| fs::rename(app.join("Contents"), app.join("Other")).unwrap()), Err(None), "no bundle in the copy");
     assert_eq!(fresh(&|app| fs::create_dir_all(app.join("Contents/Library/LoginItems")).unwrap()), Err(Some("B.app/Contents/Library/LoginItems".into())));
     assert_eq!(checked_copy(&copy.join("B.app"), Path::new("../../waits"), &copy), Err(None), "a path out of the copy");
+}
+
+#[test]
+fn a_program_or_script_swapped_for_a_way_into_a_bundle_after_plan_does_not_start() {
+    let w = Work::new();
+    let app = bundle(&w, "Contents", "");
+    fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+    fs::write(app.join("Contents/Resources/a.py"), "import time\ntime.sleep(60)\n").unwrap();
+    fs::create_dir(w.wt.join("bin")).unwrap();
+    fs::copy(w.dir.join("waits"), w.wt.join("bin/b")).unwrap();
+    fs::write(w.wt.join("run.sh"), "#!/bin/sh\nsleep 60\n").unwrap();
+    fs::set_permissions(w.wt.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(w.wt.join("a.py"), "import time\ntime.sleep(60)\n").unwrap();
+    let runs = Runs::default();
+    let swapped = |program: &str, args: &[&str], at: &str, to: PathBuf| {
+        let p = w.plan(program, args).unwrap();
+        let at = w.wt.join(at);
+        if at.is_dir() { fs::remove_dir_all(&at).unwrap() } else { fs::remove_file(&at).unwrap() }
+        std::os::unix::fs::symlink(to, &at).unwrap();
+        let e = runs.start("0a1b", p, &Disk, |p| start(w.job("0a1b"), p)).err().unwrap_or_else(|| panic!("{program}: it started"));
+        assert!(e.contains("changed since it was checked"), "{program}: {e}");
+        fs::remove_file(&at).unwrap();
+    };
+    // the program file, and a folder on its way, now lead into the bundle's Contents/MacOS
+    swapped("bin/b", &[], "bin/b", app.join("Contents/MacOS/b"));
+    fs::copy(w.dir.join("waits"), w.wt.join("bin/b")).unwrap();
+    swapped("bin/b", &[], "bin", app.join("Contents/MacOS"));
+    // a script that runs by its #! line
+    swapped("run.sh", &[], "run.sh", app.join("Contents/MacOS/b"));
+    // what an interpreter runs now lies in the bundle
+    swapped("python3", &["a.py"], "a.py", app.join("Contents/Resources/a.py"));
+    assert!(w.copies("0a1b").is_empty() && w.notes() == 0);
+}
+
+#[test]
+fn a_native_program_runs_from_a_copy_and_a_script_by_its_interpreter() {
+    let w = Work::new();
+    fs::write(w.wt.join("run.sh"), "#!/bin/sh\nsleep 60\n").unwrap();
+    fs::set_permissions(w.wt.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    w.waits("bare");
+    let runs = Runs::default();
+    let pid = w.start(&runs, "0a1b", "bare", &[]);
+    let copies = w.copies("0a1b");
+    assert_eq!(proc_of(pid, &|_| true).unwrap().program, Some(copies[0].join("bare")));
+    let pid = w.start(&runs, "0a1c", "run.sh", &[]);
+    let shell = proc_of(pid, &|_| true).unwrap().program.unwrap();
+    assert!(!shell.starts_with(&w.wt) && !shell.starts_with(&w.state), "its interpreter runs, from where it is: {shell:?}");
+    assert!(w.copies("0a1c").is_empty(), "a script is read where it is");
+    fs::write(w.wt.join("text"), "plain text\n").unwrap();
+    fs::set_permissions(w.wt.join("text"), fs::Permissions::from_mode(0o755)).unwrap();
+    let e = runs.start("0a1d", w.plan("text", &[]).unwrap(), &Disk, |p| start(w.job("0a1d"), p)).err().expect("it started");
+    assert!(e.contains("names its interpreter"), "{e}");
+    fs::write(w.wt.join("text"), format!("#!{}\n", w.wt.join("bare").display())).unwrap();
+    let e = runs.start("0a1d", w.plan("text", &[]).unwrap(), &Disk, |p| start(w.job("0a1d"), p)).err().expect("it started");
+    assert!(e.contains("interpreter"), "an interpreter of the worktree: {e}");
+    assert_eq!(runs.end_every(), End::Gone);
+    assert!(w.copies("0a1b").is_empty());
 }
 
 #[test]
@@ -531,7 +584,7 @@ fn after_a_killed_helper_all_still_ends_by_the_job_or_at_the_next_start_of_the_a
     std::mem::forget(p);
     kill(&w.plan("waits", &[]).unwrap());
     assert!(runs_now(pid));
-    let note = fs::read_dir(notes(&w.state)).unwrap().next().unwrap().unwrap().path();
+    let note = fs::read_dir(notes(&w.state)).unwrap().flatten().find(|e| e.file_type().is_ok_and(|t| t.is_file())).unwrap().path();
     let me = fs::read_to_string(&note).unwrap();
     fs::write(&note, format!("{} {}", 1, ax::started(1).unwrap_or(0))).unwrap();   // another app that runs: not touched
     sweep(&w.state);

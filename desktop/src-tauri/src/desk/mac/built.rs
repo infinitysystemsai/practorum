@@ -154,30 +154,16 @@ fn from(f: For, plan: &Plan, copied: bool) -> Result<Box<dyn Started>, String> {
         let _ = fs::remove_file(&note);
         why
     };
-    let changed = || gone(format!("{} has changed since it was checked: start it again.", plan.program.display()));
-    // a program planned in a bundle runs only from a checked copy of it, and one planned without one only where there is none
-    let program = match (&plan.bundle, bundle_root(&plan.program, &wt)) {
-        _ if !copied => plan.program.clone(),
-        (None, None) => plan.program.clone(),
-        (Some(app), Some(now)) if app == now => {
-            let inside = plan.program.strip_prefix(app).map_err(|_| changed())?;
-            let to = copy_bundle(app, &copy).map_err(gone)?;
-            checked_copy(&to, inside, &copy).map_err(|kept| match kept {
-                Some(what) => gone(crate::desk::built::kept_why(&plan.program.display().to_string(), &what)),
-                None => changed(),
-            })?
-        }
-        _ => return Err(changed()),
-    };
+    let mut head = if copied { what_runs(plan, &wt, &copy).map_err(gone)? } else { vec![plan.program.clone()] };
     let mut cmd = helper(f.state);
     cmd.arg("--worktree").arg(f.worktree).arg("--folder").arg(&plan.folder).args(["--mark", &mark, "--hidden", hidden, "--home"]).arg(home);
     for (name, port) in f.ports {
         cmd.arg("--port").arg(format!("{name}={port}"));
     }
-    cmd.arg("--").arg(&program).args(&plan.args).stdin(Stdio::piped()).stderr(f.log);
+    cmd.arg("--").args(&head).args(&plan.args).stdin(Stdio::piped()).stderr(f.log);
     let mut child = cmd.no_grants().spawn().map_err(|e| gone(format!("The helper that starts the program did not start: {e}")))?;
     let said = lines(&mut child);
-    let mut p = Program { child, said, state: f.state.into(), mark, copy, program, pid: 0, started: 0, gone: false };
+    let mut p = Program { child, said, state: f.state.into(), mark, copy, program: head.swap_remove(0), pid: 0, started: 0, gone: false };
     let said = p.said.recv_timeout(STARTS).unwrap_or_default();
     if let (Some(pid), Some(started)) = (said["pid"].as_i64().and_then(|p| i32::try_from(p).ok()), said["started"].as_u64()) {
         (p.pid, p.started) = (pid, started);
@@ -186,6 +172,55 @@ fn from(f: For, plan: &Plan, copied: bool) -> Result<Box<dyn Started>, String> {
     let why = said["error"].as_str().unwrap_or("The helper that starts the program gave no answer.").to_string();
     p.settle(&said);
     Err(why)   // dropping `p` ends what there may be
+}
+
+/// What the helper starts, looked at again now, as the worktree may have changed since `plan`: the arguments before the program's own.
+/// A program planned in a bundle runs from a checked copy of the bundle and a native program from a checked copy of its file, both
+/// in `copy`; a script by the interpreter its #! line names, which only reads it; an interpreter's script only from the worktree and
+/// outside any bundle. What no longer agrees with the plan is refused.
+fn what_runs(plan: &Plan, wt: &Path, copy: &Path) -> Result<Vec<PathBuf>, String> {
+    let changed = || format!("{} has changed since it was checked: start it again.", plan.program.display());
+    let real = |p: &Path| p.canonicalize().ok();
+    let plain = |p: &Path| real(p).as_deref() == Some(p);   // no link on the way to it
+    if let Some(script) = &plan.script {
+        let ok = real(&plan.program).is_some_and(|r| !r.starts_with(wt)) && plain(script) && script.starts_with(wt) && bundle_root(script, wt).is_none();
+        return if ok { Ok(vec![plan.program.clone()]) } else { Err(changed()) };
+    }
+    match (&plan.bundle, bundle_root(&plan.program, wt)) {
+        (Some(app), Some(now)) if app == now => {
+            let inside = plan.program.strip_prefix(app).map_err(|_| changed())?;
+            let to = copy_into(app, copy)?;
+            checked_copy(&to, inside, copy).map(|p| vec![p]).map_err(|kept| match kept {
+                Some(what) => crate::desk::built::kept_why(&plan.program.display().to_string(), &what),
+                None => changed(),
+            })
+        }
+        (None, None) if plain(&plan.program) && plan.program.starts_with(wt) => {
+            if mach_o(&plan.program) {
+                let to = copy_into(&plan.program, copy)?;
+                let inside = real(copy).is_some_and(|c| to.starts_with(c));
+                return if inside && plain(&to) && fs::symlink_metadata(&to).is_ok_and(|m| m.is_file()) && mach_o(&to) { Ok(vec![to]) } else { Err(changed()) };
+            }
+            let mut head = shebang(&plan.program).ok_or_else(|| format!(
+                "{} is neither a program nor a script whose first line names its interpreter (#!).", plan.program.display()))?;
+            let of_wt = |p: &Path| p.starts_with(wt) || real(p).is_none_or(|r| r.starts_with(wt));
+            if !head[0].is_absolute() || of_wt(&head[0]) {
+                return Err(format!("The interpreter that {} names is not one from outside the worktree.", plan.program.display()));
+            }
+            head.push(plan.program.clone());
+            Ok(head)
+        }
+        _ => Err(changed()),
+    }
+}
+
+/// The interpreter and its arguments on the #! line of a script, split as macOS splits them. None: no such line.
+fn shebang(script: &Path) -> Option<Vec<PathBuf>> {
+    let mut b = [0u8; 512];
+    let n = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(script).and_then(|mut f| f.read(&mut b)).ok()?;
+    let line = b[..n].strip_prefix(b"#!")?.split(|c| *c == b'\n').next()?;
+    let words: Vec<PathBuf> = line.split(|c| matches!(c, b' ' | b'\t')).filter(|w| !w.is_empty()).map(|w| std::ffi::OsStr::from_bytes(w).into()).collect();
+    (!words.is_empty()).then_some(words)
 }
 
 /// The app bundle that `program` (its real path) is in: the outermost folder in `wt` whose next step towards it is its Contents
@@ -198,8 +233,8 @@ fn bundle_root<'a>(program: &'a Path, wt: &Path) -> Option<&'a Path> {
     program.ancestors().skip(1).take_while(|d| d.starts_with(wt)).filter(|d| next_is_contents(d)).last()
 }
 
-/// Copies the bundle `app` into the new folder `into`: APFS clones it at once, else it is copied, links as links. Its path.
-fn copy_bundle(app: &Path, into: &Path) -> Result<PathBuf, String> {
+/// Copies `app`, a bundle or a file, into the new folder `into`: APFS clones it at once, else it is copied, links as links. Its path.
+fn copy_into(app: &Path, into: &Path) -> Result<PathBuf, String> {
     const CLONE_NOFOLLOW: u32 = 1;
     let failed = |e: std::io::Error| format!("The app could not be copied to start it from there: {e}");
     fs::DirBuilder::new().recursive(true).mode(0o700).create(into.parent().unwrap_or(into)).map_err(failed)?;
