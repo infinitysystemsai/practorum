@@ -13,6 +13,8 @@ struct Picker {
     asked: Vec<Option<String>>,
     /// Happens while the picker is open.
     meanwhile: Option<Box<dyn FnOnce() + Send>>,
+    /// Happens while the first picture is fetched.
+    looking: Option<Box<dyn FnOnce() + Send>>,
     /// How large each picture was that was made, how many pixels a point of it is, and its first pixel.
     made: Vec<([i32; 2], f64, [u8; 3])>,
     shared: Vec<Arc<One>>,
@@ -22,6 +24,7 @@ struct One {
     shot: Mutex<Shot>,
     over: AtomicBool,
     looks: AtomicU64,
+    looking: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// What is shared stops when this is dropped.
@@ -40,6 +43,8 @@ impl Shared for Held {
     fn shot(&self, clock: &Clock) -> Result<Shot, String> {
         self.0.looks.fetch_add(1, Relaxed);
         assert!(clock.left() > Duration::ZERO);
+        let f = lock(&self.0.looking).take();
+        if let Some(f) = f { f() }
         let s = lock(&self.0.shot);
         Ok(Shot { size: s.size, rgba: s.rgba.clone() })
     }
@@ -57,7 +62,8 @@ impl Desktop for FakeDesktop {
         if let Some(f) = f { f() }
         assert!(answer.is_ok() || !over.load(Relaxed));
         let (shot, next) = answer?;
-        let one = Arc::new(One { shot: Mutex::new(shot), over: AtomicBool::new(false), looks: AtomicU64::new(0) });
+        let looking = Mutex::new(lock(&self.0).looking.take());
+        let one = Arc::new(One { looking, shot: Mutex::new(shot), over: AtomicBool::new(false), looks: AtomicU64::new(0) });
         lock(&self.0).shared.push(one.clone());
         Ok((Arc::new(Held(one)), next))
     }
@@ -232,6 +238,41 @@ fn a_token_opens_no_picker_and_is_replaced_each_time() {
     p.d.stop_sharing(None);
     assert_eq!(p.choose(), Err("No window was chosen.".into()));
     assert_eq!(p.asked().len(), 7);
+}
+
+#[test]
+fn only_a_window_that_was_accepted_leaves_a_token() {
+    // a first choice that does not fit, and one that was stopped while it was looked at
+    let p = place("small", vec![yes(300, 300, "t1")]);
+    assert!(p.choose().is_err());
+    assert!(!p.tokens().contains("notes"), "{}", p.tokens());
+    let p = Arc::new(place("stopped", vec![yes(400, 400, "t1")]));
+    let q = Arc::downgrade(&p);
+    lock(&p.desktop.0).looking = Some(Box::new(move || q.upgrade().unwrap().d.stop_sharing(Some("c1"))));
+    assert!(p.choose().unwrap_err().contains("stopped"));
+    assert!(!p.tokens().contains("notes"), "{}", p.tokens());
+    // the window of before does not fit any more, and the user closes the picker that opens then
+    let p = place("closed", vec![yes(400, 400, "t1"), yes(300, 300, "t2"), Err(No::Closed), yes(400, 400, "t3")]);
+    p.choose().unwrap();
+    p.d.stop_sharing(None);
+    assert!(p.choose().is_err());
+    assert_eq!((p.asked(), p.tokens().as_str()), (vec![None, Some("t1".into()), None], "{}"));
+    p.choose().unwrap();
+    assert_eq!((p.asked()[3].clone(), p.tokens().as_str()), (None, r#"{"notes":"t3"}"#));
+    // another window was wanted, and none was chosen
+    lock(&p.desktop.0).says = vec![Err(No::Closed)];
+    assert!(p.choose().is_err());
+    assert_eq!((p.asked()[4].clone(), p.tokens().as_str()), (None, "{}"));
+}
+
+#[test]
+fn the_tokens_are_for_this_user_only_and_a_broken_file_has_none() {
+    let p = place("broken", vec![yes(400, 400, "t1")]);
+    std::fs::write(&p.file, r#"{"notes": "t0"#).unwrap();
+    p.choose().unwrap();
+    assert_eq!((p.asked(), p.tokens().as_str()), (vec![None], r#"{"notes":"t1"}"#));
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&p.file).unwrap().permissions()) & 0o777, 0o600);
 }
 
 #[test]

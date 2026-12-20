@@ -141,7 +141,9 @@ impl Desktop for Portal {
     fn choose(&self, before: Option<&str>, over: &AtomicBool) -> Result<(Arc<dyn Shared>, Option<String>), No> {
         let over = || over.load(Relaxed);
         let link = Link::new(self.at.as_deref()).map_err(failed)?;
-        let sources: u32 = Proxy::new(&link.0, PORTAL, AT, SCREEN_CAST).and_then(|p| p.get_property("AvailableSourceTypes")).map_err(failed)?;
+        // not with a proxy: that asks for all properties first and may wait for them without an end
+        let m = link.0.call_method(Some(PORTAL), AT, Some("org.freedesktop.DBus.Properties"), "Get", &(SCREEN_CAST, "AvailableSourceTypes")).map_err(failed)?;
+        let sources = m.body().deserialize::<Value>().ok().and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
         if sources & WINDOW == 0 {
             return Err("This desktop shares only whole screens, so there are no pictures of an app here.".into());
         }

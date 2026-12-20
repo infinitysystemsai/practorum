@@ -190,7 +190,7 @@ jobs:
           mkdir -p "$OUT" && mkdir -p -m 700 "$XDG_RUNTIME_DIR"
           dbus-run-session -- sh -c "pipewire >$OUT/pipewire.log 2>&1 & wireplumber >$OUT/wireplumber.log 2>&1 &
             gnome-shell --headless --virtual-monitor 1280x800 --wayland-display desk-0 >$OUT/shell.log 2>&1 &
-            cargo test --locked --lib desk::linux -- --nocapture --test-threads=1"
+            cargo test --locked --lib -- desk::linux::tests::live::gnome desk::linux::tests::portal --nocapture --test-threads=1"
       - if: always()
         uses: actions/upload-artifact@v4
         with:

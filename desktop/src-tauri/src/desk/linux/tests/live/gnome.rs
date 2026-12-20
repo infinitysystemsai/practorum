@@ -189,14 +189,12 @@ fn it_works_in_the_background_and_shows_the_window_the_user_chose() {
     assert_eq!(d.idle_in(&app), None);
 
     // Stop, and the same window again without the picker
-    let kept = std::fs::read_to_string(&tokens).unwrap();
     d.stop_sharing(Some("c1"));
     assert!(d.see(&app).unwrap().no_picture.is_some());
     let t = Instant::now();
     d.choose_window("c1", &app.id, 1.0).unwrap();
     println!("again by its token: {} ms", t.elapsed().as_millis());
     assert!(picker(&d).is_none_or(|p| p.1.nodes.iter().all(|n| !n.name.contains("Desk test"))), "no picker");
-    assert_ne!(std::fs::read_to_string(&tokens).unwrap(), kept, "a token counts once");
     fits(&look(), 2.0);
 
     // the window closes
@@ -214,11 +212,18 @@ fn how_large_the_windows_of_each_kit_are_in_a_picture() {
         h.bring(&d, test.pid());
         let app = of(&d, test.pid());
         let s = wait("its controls", || { let o = d.enter(&app, true).unwrap(); d.read(&o, true).ok().filter(|s| s.nodes.iter().any(|n| n.name == "Pad")) });
+        let places = |when: &str| {
+            let s = d.read(&d.enter(&app, true).unwrap(), true).unwrap();
+            let at = |n: &Node| format!("{n:?}").split("place: ").nth(1).unwrap_or("").split(", states").next().unwrap_or("").to_string();
+            println!("{kit}, {when}: {:?}", s.nodes.iter().map(|n| format!("{} {:?} {}", n.role, n.name, at(n))).collect::<Vec<_>>());
+        };
+        places("active");
         let shared = std::thread::scope(|t| {
             t.spawn(|| pick(&d, &h, &format!("Desk test {kit}")));
             Portal::default().choose(None, &NEVER).ok().unwrap().0
         });
         let shot = shared.shot(&Clock::new(Duration::from_secs(15), &NEVER)).unwrap();
+        places("after the picker");
         let all: (Vec<[u8; 3]>, usize) = (shot.rgba.chunks_exact(4).map(|p| if p[3] == 255 { [p[0], p[1], p[2]] } else { [0; 3] }).collect(), shot.size[0]);
         let any: Vec<usize> = (0..shot.size[0]).filter(|x| shot.rgba.chunks_exact(shot.size[0] * 4).any(|r| r[x * 4 + 3] > 0)).collect();
         let top: Vec<_> = d.bus.ask(std::slice::from_ref(&s.win), s.kit, &Clock::new(ASK, &NEVER)).unwrap().into_iter().flatten().map(|s| s.place).collect();

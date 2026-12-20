@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use super::read::{Clock, Obj};
 use super::screen::{Area, Fit};
 use super::{lock, Key, View};
+use crate::desk::files::Folder;
 
 /// The desktop puts its picture together, and the program that fetches it starts for the first time.
 const FIRST: Duration = Duration::from_secs(15);
@@ -165,15 +166,15 @@ impl Windows {
         crate::desk::read_plain(&self.file, 1 << 20).and_then(|v| v.as_object().cloned()).unwrap_or_default()
     }
 
-    /// A token counts once: the next one takes its place, or nothing.
-    fn keep(&self, id: &str, token: Option<String>) {
+    /// Keeps the token of an app, or removes it. Whether the file says so now.
+    fn keep(&self, id: &str, token: Option<String>) -> bool {
         let mut all = self.tokens();
         match token {
             Some(t) => _ = all.insert(id.into(), json!(t)),
-            None if all.remove(id).is_none() => return,
-            None => {}
+            None => _ = all.remove(id),
         }
-        let _ = crate::permissions::write_json(&self.file, &Value::Object(all));
+        let (Some(dir), Some(name)) = (self.file.parent().and_then(Folder::open), self.file.file_name().and_then(|n| n.to_str())) else { return false };
+        dir.write(name, Value::Object(all).to_string().as_bytes()).is_ok()
     }
 
     /// Lets the user choose the window of an app for a chat, and gives its picture. `tops`: the windows that app has. Waits for the user.
@@ -194,8 +195,9 @@ impl Windows {
         }
         let _asked = Asked(self);
         let id = &id.to_lowercase();
-        // who chooses again wants another window than the one of before
-        let token = if self.has(id) { None } else { self.tokens().get(id).and_then(|t| t.as_str().map(String::from)) };
+        // a token counts once, so it goes before it is used; who chooses again wants another window than the one of before
+        let token = self.tokens().get(id).and_then(|t| t.as_str().map(String::from));
+        let token = token.filter(|_| self.keep(id, None) && !self.has(id));
         let mut r = self.ask(chat, id, token.as_deref(), most, &tops, &over);
         if token.is_some() && matches!(r, Err(No::Other(_))) && !over.load(Relaxed) {
             r = self.ask(chat, id, None, most, &tops, &over);
@@ -209,7 +211,6 @@ impl Windows {
 
     fn ask(&self, chat: &str, id: &str, token: Option<&str>, most: f64, tops: &impl Fn() -> Vec<Top>, over: &Arc<AtomicBool>) -> Result<Vec<u8>, No> {
         let (shared, next) = self.desktop.choose(token, over)?;
-        self.keep(id, next);
         let shot = shared.shot(&Clock::new(FIRST, over)).map_err(No::Other)?;
         let part = solid(&shot).ok_or("The window you chose shows nothing. Choose its window again.")?;
         let fits: Vec<(Top, Fit)> = tops().into_iter().filter_map(|t| { let f = fit(t.2, part, most)?; Some((t, f)) }).collect();
@@ -224,6 +225,10 @@ impl Windows {
         }
         let old: Vec<Chosen> = s.chosen.extract_if(.., |c| c.app.0 == app.0).collect();
         s.chosen.push(Chosen { chat: chat.into(), app: app.clone(), win: win.clone(), most, shared });
+        // only now: the next time it opens this window without the picker
+        if next.is_some() {
+            self.keep(id, next);
+        }
         drop(s);
         drop(old);   // calls the desktop
         Ok(jpeg)

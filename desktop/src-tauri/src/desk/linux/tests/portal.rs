@@ -191,8 +191,9 @@ fn a_picker_nobody_answers_closes_after_a_stop() {
     let t = Instant::now();
     std::thread::scope(|s| {
         s.spawn(|| {
-            assert!(p.has("Start "));
+            let asked = p.has("Start ");
             over.store(true, Relaxed);
+            assert!(asked, "{:?}", lock(&p.said));
         });
         assert!(why(Portal { at: Some(p.at.clone()) }.choose(None, &over)).contains("not answered"));
     });

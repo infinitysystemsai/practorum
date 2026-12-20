@@ -779,8 +779,7 @@ fn it_works_by_hand_after_a_yes() {
 fn open_menu(d: &LinuxDriver, app: &AppId, name: &str) {
     let clock = Clock::new(READ, &NEVER);
     let s = d.read(&d.enter(app, true).unwrap(), true).unwrap();
-    // Qt calls it "ShowMenu", which is no press
-    let el = s.nodes.iter().find(|n| n.name == name && (n.press || n.role.ends_with("Button"))).unwrap_or_else(|| panic!("no {name}: {:?}", s.nodes)).obj.clone();
+    let el = s.nodes.iter().find(|n| n.press && n.name == name).unwrap_or_else(|| panic!("no {name}")).obj.clone();
     d.bus.press(&el, 0, &clock).ok();
     wait("the menu", || menu_open(d).then_some(()));
     sleep(Duration::from_millis(300));
@@ -824,7 +823,15 @@ fn no_key_goes_into_an_open_menu() {
         p.test.says("text Report name=x");
         assert!(!menu_open(d), "nothing that is always there counts as one");
 
-        open_menu(d, app, menu);
+        // a press over the bus opens none in Qt: there the user clicks
+        let open = || if kit == "qt5" {
+            let [l, t, r, b] = in_picture(&d.see(app).unwrap(), menu).map(|v| v as i32);
+            sh("xdotool", &["search", "--onlyvisible", "--name", &p.title, "mousemove", "--window", "%1", &((l + r) / 2).to_string(), &((t + b) / 2).to_string(), "click", "1"]);
+            wait("the menu", || menu_open(d).then_some(()));
+        } else {
+            open_menu(d, app, menu);
+        };
+        open();
         sleep(Duration::from_millis(1500));
         no(act(Act::Type("d".into())), "a menu is open");
         no(act(Act::Key("enter".into())), "a menu is open");
@@ -834,7 +841,7 @@ fn no_key_goes_into_an_open_menu() {
         wait("it is closed", || (!menu_open(d)).then_some(()));
         assert!(!lock(&p.test.said).iter().any(|l| l.starts_with("chosen")));
         if chooses {
-            open_menu(d, app, menu);
+            open();
             sh("xdotool", &["key", "d"]);
             p.test.says("chosen Delete");
         }
