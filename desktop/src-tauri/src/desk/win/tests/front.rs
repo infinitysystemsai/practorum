@@ -382,7 +382,7 @@ fn it_opens_an_app_from_the_start_menu() {
         let old = windows::list();
         let (r, _) = Chat::with(&app).asks("open_app", json!({ "name": name }));
         say(&format!("    open {name} ({}): {}; the user has the front: {}", app.id, r.text, windows::front_window() == user.window));
-        if r.text.contains("shows no window") {
+        if r.text.contains("shows no window") || r.text.contains("Nothing visible changed") {
             // a slow start, or a window that was not known as the app's
             say(&no_window(file, &app.id));
             sleep(Duration::from_secs(20));
