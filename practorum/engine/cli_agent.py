@@ -504,11 +504,11 @@ def _codex_events(obj: dict) -> list[dict]:
             out.append({"event": "tool_call", "id": it.get("id", ""), "name": "Edit", "status": "done",
                         "detail": ", ".join(files)[:300] or "files", "ok": it.get("status") != "failed"})
         elif itt == "todo_list" and isinstance(it.get("items"), list):
-            out.append({"event": "tool_call", "id": it.get("id", ""), "name": "TodoWrite", "status": "done",
+            out.append({"event": "tool_call", "id": it.get("id", ""), "name": "TodoWrite", "status": "done", "ok": True,
                         "todos": [{"text": str(i.get("text") or ""), "status": "completed" if i.get("completed") else "pending"}
                                   for i in it["items"] if isinstance(i, dict)][:30]})
         elif itt in ("mcp_tool_call", "web_search", "tool_call", "function_call", "patch"):
-            out.append({"event": "tool_call", "id": it.get("id", ""), "status": "done",
+            out.append({"event": "tool_call", "id": it.get("id", ""), "status": "done", "ok": it.get("status") != "failed",
                         "name": it.get("tool") or it.get("name") or itt,
                         "detail": _cut(it.get("query") or it.get("server") or "", 300)})
     return out

@@ -405,7 +405,9 @@ class RecordTest(unittest.TestCase):
                 "result": {"content": [{"type": "text", "text": LOOK}, {"type": "image", "data": PIC, "mimeType": "image/jpeg"}]}, "status": "completed"}
         lines = [{"type": "item.started", "item": item}, {"type": "item.updated", "item": item}, {"type": "item.completed", "item": item}]
         msgs = self.kept(self.turn(CODEX, lines + [{"type": "turn.completed", "usage": {}}]))
-        self.assertEqual([(m["name"], m["detail"]) for m in msgs if m["event"] == "tool_call"], [("type", MAC)])
+        self.assertEqual([(m["name"], m["detail"], m["ok"]) for m in msgs if m["event"] == "tool_call"], [("type", MAC, True)])
+        bad = self.kept(self.turn(CODEX, [{"type": "item.completed", "item": {**item, "status": "failed"}}, {"type": "turn.completed", "usage": {}}]))
+        self.assertEqual([m["ok"] for m in bad if m["event"] == "tool_call"], [False])
         self.kept(self.turn(CODEX, lines, code=3))
         # the app server's own shape, before codex_app.py prints it
         from practorum.engine.codex_app import exec_item
