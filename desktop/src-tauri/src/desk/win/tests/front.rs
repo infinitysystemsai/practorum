@@ -454,7 +454,7 @@ fn the_keyboard_is_heard_only_while_it_types() {
         user_does("key 135");
         sleep(Duration::from_millis(100));
     };
-    for slow in [0, 800] {
+    let bad: Vec<u64> = [0, 800].into_iter().filter(|&slow| {
         user::SLOW.store(slow, Relaxed);
         let t = Instant::now();
         let heard = user::hearing_keys(|| { key(); user::KEY.load(Relaxed) != 0 });
@@ -464,9 +464,10 @@ fn the_keyboard_is_heard_only_while_it_types() {
         key();
         let off = user::KEY.load(Relaxed) == 0;
         say(&format!("    the listener {slow} ms slow: heard {heard}, in {took:?}, Windows refused it {}; after: what it heard is gone {cleared}, it hears nothing more {off}", user::unheard()));
-        assert!(heard && cleared && off, "{slow}");
-    }
+        !(heard && cleared && off)
+    }).collect();
     user::SLOW.store(0, Relaxed);
+    assert!(bad.is_empty(), "slow by {bad:?} ms");
 }
 
 /// What Windows goes by when it lets a program bring a window to the front, for the report.
