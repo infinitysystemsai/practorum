@@ -49,16 +49,11 @@ def text_of(buffer) -> str:
     return buffer.get_text(*buffer.get_bounds(), False).replace("\n", "|")
 
 
-def coloured(box, name: str, *colour, fill: bool = False) -> None:
+def coloured(box, name: str, colour: str, fill: bool = False) -> None:
     # its colour is nowhere else, so a picture can be measured by it
-    pad = Gtk.DrawingArea(accessible_role=Gtk.AccessibleRole.IMG) if V == "4" else Gtk.DrawingArea()
-    pad.set_size_request(-1, 60)
-
-    def draw(_w, cr, *_size):
-        cr.set_source_rgb(*colour)
-        cr.paint()
-
-    pad.set_draw_func(draw) if V == "4" else pad.connect("draw", draw)
+    css, pad = Gtk.CssProvider(), Gtk.Button()
+    css.load_from_data(f"button {{ background: {colour}; border: none; border-radius: 0; box-shadow: none; min-height: 60px }}".encode())
+    pad.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     put(box, pad, name, fill)
 
 
@@ -112,7 +107,7 @@ def build(win) -> None:
     area.get_buffer().connect("changed", lambda b: say(f"text {'Typing' if FRONT else 'Notes'}={text_of(b)}"))
     if FRONT:
         put(box, area, "Typing")
-        coloured(box, "Green", 0, 1, 0, fill=True)
+        coloured(box, "Green", "#0f0", fill=True)
         return
 
     def count(_b):
@@ -148,7 +143,7 @@ def build(win) -> None:
     page = scrolled(lines, "Long page")
     page.set_size_request(-1, 100)
     put(box, page, "Long page")
-    coloured(box, "Pad", 1, 0, 1)
+    coloured(box, "Pad", "#f0f")
     edge = put(box, Gtk.Button(label="Edge", halign=Gtk.Align.END), "Edge")
     edge.connect("clicked", lambda _b: say("pressed Edge"))
     told = Gtk.Label(label="Nothing was pressed")

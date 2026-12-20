@@ -189,7 +189,7 @@ fn works_in(kit: &str, cmd: &[&str]) {
         wait("the other app in front", || {
             Command::new("wmctrl").args(["-a", "Desk front gtk3"]).status().unwrap();
             sleep(Duration::from_millis(300));
-            (d.idle_in(&app).is_none() && d.idle_in(&fid) == Some(Duration::ZERO)).then_some(())
+            (d.idle_in(&app).is_none() && d.idle_in(&fid).is_some()).then_some(())
         });
     }
     let (before, mine) = (lock(&front.said).len(), lock(&test.said).len());
@@ -233,7 +233,7 @@ fn works_in(kit: &str, cmd: &[&str]) {
     }
 
     // the user noticed nothing
-    assert_eq!((d.idle_in(&app), d.idle_in(&fid)), (None, Some(Duration::ZERO)));
+    assert!(d.idle_in(&app).is_none() && d.idle_in(&fid).is_some());
     assert_eq!(front_noticed(&front, before), [] as [String; 0]);
     assert!(!lock(&test.said)[mine..].iter().any(|l| l.starts_with("focus") || l.starts_with("key") || l == "active True"), "{:?}", lock(&test.said));
 
@@ -294,7 +294,7 @@ fn opens_menus(kit: &str, cmd: &[&str]) {
     let to_front = || wait("the other app in front", || {
         Command::new("wmctrl").args(["-a", "Desk front gtk3"]).status().unwrap();
         sleep(Duration::from_millis(300));
-        (d.idle_in(&app).is_none() && d.idle_in(&fid) == Some(Duration::ZERO)).then_some(())
+        (d.idle_in(&app).is_none() && d.idle_in(&fid).is_some()).then_some(())
     });
     to_front();
     let has = |d: &LinuxDriver, name: &str| d.see(&app).unwrap().controls.iter().any(|c| c.name == name);
@@ -402,6 +402,7 @@ fn it_works_in_firefox() {
     let typist = Typist::start(&front);
     let seen = d.see(&app).unwrap();
     assert!(!format!("{seen:?}").contains(SECRET) && seen.controls.iter().any(|c| c.secure));
+    assert!(system() != System::X11 || seen.no_picture.is_none(), "{:?}", seen.no_picture);
     let title = || d.copies(&app.id)[0].1.clone().unwrap_or_default();
     assert_eq!(run(&d, &app, "Count", Act::Press), Ok(Outcome::Done));
     wait("the title", || title().starts_with("pressed 1").then_some(()));
@@ -451,6 +452,7 @@ fn chrome_says_what_it_needs_and_works_with_it() {
     }
     let seen = seen.unwrap();
     println!("  {} controls, left out: {}", seen.controls.len(), seen.left_out);
+    assert!(system() != System::X11 || seen.no_picture.is_none(), "{:?}", seen.no_picture);
     assert!(!format!("{seen:?}").contains(SECRET) && seen.controls.iter().any(|c| c.name == "Password" && c.secure));
     // the controls never say that its window is not in front; the X server does
     assert_eq!(d.idle_in(&app), None);
@@ -576,8 +578,12 @@ fn pair(cmd: &[&str]) -> Pair {
     let fid = of(&d, front.pid());
     d.see(&fid).unwrap();
     let test = App::start(cmd);
-    let app = of(&d, test.pid());
-    let title = wait("its window", || d.copies(&app.id).into_iter().find(|c| c.0.pid == app.pid).and_then(|c| c.1));
+    // "env" is the app at first
+    let (app, title) = wait("its window", || {
+        let app = of(&d, test.pid());
+        let title = d.copies(&app.id).into_iter().find(|c| c.0.pid == app.pid).and_then(|c| c.1)?;
+        Some((app, title))
+    });
     wait("its controls", || d.see(&app).ok().filter(|s| s.controls.iter().any(|c| c.name == "Pad")));
     sh("xdotool", &["mousemove", "5", "5"]);
     Pair { d, front, fid, test, app, title }

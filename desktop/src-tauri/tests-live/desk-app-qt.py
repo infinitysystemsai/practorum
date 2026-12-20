@@ -80,9 +80,9 @@ def everything():
     page.addItems([f"Line {i}" for i in range(1, 201)])
     page.verticalScrollBar().valueChanged.connect(lambda v: say(f"scrolled Long page to {v}"))
     # its colour is nowhere else, so a picture can be measured by it
-    pad = put(QtWidgets.QFrame(), "Pad")
+    pad = put(QtWidgets.QPushButton(), "Pad")
     pad.setMinimumHeight(60)
-    pad.setStyleSheet("background: #ff00ff")
+    pad.setStyleSheet("background: #ff00ff; border: none")
     told = QtWidgets.QLabel("Nothing was pressed")
     column.addWidget(told)
 
