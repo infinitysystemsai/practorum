@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::desk::driver::{parse_combo, Act, Control, Dir, Fail, Outcome, Target, NO_DIALOG_TEXT};
+use crate::desk::driver::{parse_combo, Act, Combo, Control, Dir, Fail, Outcome, Target, NO_DIALOG_TEXT};
 use crate::desk::evidence::{Lines, VALUE};
 use crate::desk::look::{is_holder, said, words, Frame};
 use crate::desk::risk::{presses, returns};
@@ -701,6 +701,134 @@ impl Tree {
                               dialog: self.dialog(), partial: self.partial, unsaid };
         Ok((control, target))
     }
+}
+
+// ---------- the user's hands ----------
+
+/// When the user last used the mouse or the keyboard, by the clock of Windows in ms, which starts again after 49 days. Windows
+/// tells only of the newest input, also when that is ours: so the one before ours is kept, and the mouse is heard on its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hands {
+    ours: Option<u32>,
+    user: Option<u32>,
+}
+
+impl Hands {
+    pub const NONE: Hands = Hands { ours: None, user: None };
+    /// `last`: the newest input Windows knows of now.
+    pub fn user(&self, last: u32) -> u32 {
+        if self.ours == Some(last) { self.user.unwrap_or(last) } else { last }
+    }
+    /// Right before and right after input of our own.
+    pub fn sends(&mut self, last: u32) {
+        self.user = Some(self.user(last));
+    }
+    pub fn sent(&mut self, last: u32) {
+        self.ours = Some(last);
+    }
+    /// The mouse did something that has no mark of ours.
+    pub fn mouse(&mut self, at: u32) {
+        if self.user.is_none_or(|u| at.wrapping_sub(u) as i32 > 0) {
+            self.user = Some(at);
+        }
+    }
+}
+
+/// Whether a click there is how a user goes to another app, so whatever came to the front then is what they want.
+pub fn switches(class: &str) -> bool {
+    matches!(class, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "TaskListThumbnailWnd" | "XamlExplorerHostIslandWindow")
+}
+
+/// What speaks against real input for the window `win`. `front`: the window in front now; `hit`: the one that a click would go to.
+pub fn astray(win: isize, front: isize, hit: Option<isize>) -> Option<&'static str> {
+    if front != win {
+        Some("its window is not in front any more")
+    } else if hit.is_some_and(|h| h != win) {
+        Some("another window is over it there")
+    } else {
+        None
+    }
+}
+
+pub const SHIFT: u16 = 0x10;
+pub const CONTROL: u16 = 0x11;
+pub const ALT: u16 = 0x12;
+
+/// A key for the window in front.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Chord {
+    /// All of them at once, the last one first up. With each: whether it is one of those between the letters and the numbers.
+    Keys(Vec<(u16, bool)>),
+    /// The keyboard of the user has no key for it.
+    Char(char),
+}
+
+/// `find`: the key that types this letter on the keyboard of the app, and what is held for it: 1 Shift, 2 Ctrl, 4 Alt.
+pub fn chord(k: &str, find: impl Fn(char) -> Option<(u16, u8)>) -> Result<Chord, Fail> {
+    let c = parse_combo(System::Windows, k).ok_or_else(|| Fail::Other(format!("{k:?} is not a key")))?;
+    let (cmd, mut shift) = (c.cmd || c.ctrl, c.shift);
+    if (c.key == "escape" && (cmd || c.alt)) || (c.key == "tab" && c.alt) {
+        return Err(Fail::Other("Windows takes this key for itself, not for the app".into()));
+    }
+    let mut one = c.key.chars();
+    let key = match (one.next(), one.next()) {
+        (Some(letter), None) => match find(letter) {
+            Some((key, held)) if held & 6 == 0 => {
+                shift |= held & 1 != 0;
+                (key, false)
+            }
+            // with Alt Gr, or not at all
+            _ if !cmd && !c.alt && !c.shift => return Ok(Chord::Char(letter)),
+            _ => return Err(Fail::Other("the keyboard of the user has no key for that".into())),
+        },
+        _ => match stroke(&Combo { cmd: false, alt: false, shift: false, ..c.clone() }.written(System::Windows))? {
+            Stroke::Key(key, far) => (key, far),
+            Stroke::Char(c) => return Ok(Chord::Char(c)),
+        },
+    };
+    let held = [(cmd, CONTROL), (c.alt, ALT), (shift, SHIFT)];
+    Ok(Chord::Keys(held.into_iter().filter(|h| h.0).map(|h| (h.1, false)).chain([key]).collect()))
+}
+
+/// The part of a control that is inside its window, and the middle of that.
+pub fn middle(f: Frame, win: Frame) -> Option<(f64, f64)> {
+    let side = |i: usize| (f[i].max(win[i]), (f[i] + f[i + 2]).min(win[i] + win[i + 2]));
+    let ((left, right), (top, bottom)) = (side(0), side(1));
+    (right - left >= 1.0 && bottom - top >= 1.0).then(|| (((left + right) / 2.0).floor(), ((top + bottom) / 2.0).floor()))
+}
+
+// ---------- the Start menu ----------
+
+/// One app in the Start menu.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub name: String,
+    pub id: String,
+    /// What the list of all apps calls it.
+    pub place: String,
+}
+
+/// The id the app will have when it runs. `target`: the file an entry points to, with what it is started with. None: an entry
+/// that starts something with a text of its own, or no program on a disk of this computer.
+pub fn start_id(place: &str, target: Option<(&str, &str)>) -> Option<String> {
+    match target {
+        Some((path, with)) => {
+            let (drive, rest) = path.split_at_checked(2)?;
+            let disk = drive.ends_with(':') && drive.starts_with(|c: char| c.is_ascii_alphabetic()) && rest.starts_with('\\');
+            let file = rest.rsplit('\\').next()?.to_lowercase();
+            (disk && with.trim().is_empty() && file.len() > 4 && file.ends_with(".exe")).then_some(file)
+        }
+        None if place.eq_ignore_ascii_case("Microsoft.Windows.Explorer") => Some("explorer.exe".into()),
+        None => place.split_once('!').map(|p| p.0.to_string()).filter(|family| family.contains('_') && !family.contains(['\\', '/', ':'])),
+    }
+}
+
+/// The app a user means with `wanted`, a name or an id. Nothing but what is in the list can be started, so a path, a document or
+/// an address is nothing. Two apps with the same name: none.
+pub fn entry<'a>(wanted: &str, all: &'a [Entry]) -> Option<&'a Entry> {
+    let mut fits = all.iter().filter(|e| e.id.eq_ignore_ascii_case(wanted.trim())).chain(all.iter().filter(|e| is_named(wanted.trim(), &e.name, &e.id)));
+    let first = fits.next()?;
+    fits.all(|e| e.id == first.id).then_some(first)
 }
 
 // ---------- acts ----------
@@ -1591,5 +1719,95 @@ mod tests {
         all.extend((0..3).map(|_| (1, Raw { can: INVOKE, ..raw(BUTTON, "b") })));
         let t = tree(all);
         assert!(t.has_page() && !t.wakes() && t.nodes[2].web && !t.nodes[1].web);
+    }
+
+    #[test]
+    fn our_own_input_is_not_the_users() {
+        let mut h = Hands::default();
+        assert_eq!(h.user(100), 100, "nothing of ours yet");
+        h.sends(100);
+        h.sent(500);
+        assert_eq!(h.user(500), 100, "what came after is ours");
+        assert_eq!(h.user(516), 516, "somebody else did something since");
+        // a key of the user between two of ours
+        h.sends(516);
+        h.sent(530);
+        assert_eq!(h.user(530), 516);
+        // the mouse in the same moment as ours, and an older word of it that comes late
+        h.mouse(530);
+        h.mouse(400);
+        assert_eq!(h.user(530), 530);
+        // the clock begins again
+        let mut h = Hands::default();
+        h.sends(u32::MAX - 10);
+        h.sent(5);
+        h.mouse(3);
+        assert_eq!(h.user(5), 3);
+    }
+
+    #[test]
+    fn real_input_goes_only_to_the_window_in_front_and_only_where_nothing_is_over_it() {
+        assert_eq!(astray(7, 7, Some(7)), None);
+        assert_eq!(astray(7, 7, None), None, "a key has no place");
+        assert!(astray(7, 8, Some(7)).unwrap().contains("not in front"));
+        for other in [8, 0] {   // another app, the taskbar, what covers it; nothing
+            assert!(astray(7, 7, Some(other)).unwrap().contains("another window"));
+        }
+        assert!(switches("Shell_TrayWnd") && !switches("CabinetWClass"));
+    }
+
+    #[test]
+    fn a_key_for_the_window_in_front_is_one_of_its_keyboard() {
+        // a German keyboard, as far as it goes: "@" is Alt Gr and Q
+        let find = |c: char| match c {
+            'a'..='z' => Some((c.to_ascii_uppercase() as u16, 0)),
+            '?' => Some((0xdb, 1)),
+            '.' => Some((0xbe, 0)),
+            '@' => Some((b'Q'.into(), 6)),
+            _ => None,
+        };
+        let key = |k: &str| chord(k, find);
+        let keys = |all: &[u16]| Ok(Chord::Keys(all.iter().map(|k| (*k, false)).collect()));
+        assert_eq!(key("ctrl+a"), keys(&[CONTROL, 0x41]));
+        assert_eq!(key("ctrl+shift+alt+T"), keys(&[CONTROL, ALT, SHIFT, 0x54]));
+        assert_eq!((key("k"), key("?"), key("shift+k")), (keys(&[0x4b]), keys(&[SHIFT, 0xdb]), keys(&[SHIFT, 0x4b])));
+        assert_eq!((key("@"), key("ж")), (Ok(Chord::Char('@')), Ok(Chord::Char('ж'))));
+        assert!(matches!(key("ctrl+@"), Err(Fail::Other(_))) && matches!(key("ctrl+ж"), Err(Fail::Other(_))));
+        assert_eq!((key("shift+enter"), key("backspace")), (keys(&[SHIFT, 0x0d]), keys(&[0x08])));
+        assert_eq!((key("delete"), key("shift+End")), (Ok(Chord::Keys(vec![(0x2e, true)])), Ok(Chord::Keys(vec![(SHIFT, false), (0x23, true)]))));
+        for k in ["alt+tab", "alt+esc", "ctrl+esc", "ctrl+shift+esc", "win+r", "a+b", ""] {
+            assert!(matches!(key(k), Err(Fail::Other(_))), "{k:?}");
+        }
+        assert_eq!(key("alt+f4"), keys(&[ALT, 0x73]));
+    }
+
+    #[test]
+    fn a_click_goes_to_the_middle_of_what_is_in_sight() {
+        let win = [-500.0, 100.0, 400.0, 300.0];
+        assert_eq!(middle([-480.0, 120.0, 41.0, 20.0], win), Some((-460.0, 130.0)));
+        assert_eq!(middle([-600.0, 380.0, 140.0, 100.0], win), Some((-480.0, 390.0)), "half of it is outside");
+        assert_eq!(middle([0.0, 120.0, 40.0, 20.0], win), None);
+    }
+
+    #[test]
+    fn only_an_app_of_the_start_menu_is_opened() {
+        let of = |path: &str, with: &str| start_id("x", Some((path, with)));
+        assert_eq!(of(r"C:\Windows\System32\Notepad.exe", ""), Some("notepad.exe".into()));
+        for (path, with) in [(r"C:\a\calc.exe", "/x"), (r"\\server\a.exe", ""), (r"C:\a\letter.docx", ""), ("ms-settings:", ""), ("https://a.example/a.exe", ""), (r"C:\.exe", ""), ("", "")] {
+            assert_eq!(of(path, with), None, "{path} {with}");
+        }
+        assert_eq!(start_id("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", None), Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe".into()));
+        assert_eq!(start_id("Microsoft.Windows.Explorer", None), Some("explorer.exe".into()));
+        assert_eq!(start_id("Microsoft.Windows.ControlPanel", None), None);
+
+        let e = |name: &str, id: &str| Entry { name: name.into(), id: id.into(), place: "x".into() };
+        let all = [e("Notepad", "notepad.exe"), e("Calculator", "Microsoft.WindowsCalculator_8wekyb3d8bbwe"), e("Viewer", "a.exe"), e("Viewer", "b.exe"), e("Notes", "notes.exe"), e("Notes again", "notes.exe")];
+        let id = |wanted: &str| entry(wanted, &all).map(|e| e.id.as_str());
+        assert_eq!((id("Notepad"), id(" notepad "), id("NOTEPAD.EXE"), id("calculator")), (Some("notepad.exe"), Some("notepad.exe"), Some("notepad.exe"), Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe")));
+        assert_eq!((id("Notes"), id("notes.exe")), (Some("notes.exe"), Some("notes.exe")));
+        assert_eq!(id("Viewer"), None, "which one?");
+        for wanted in [r"C:\Windows\notepad.exe", r"\\server\a.exe", "notepad.exe /x", "notepad.exe a.txt", "ms-settings:", "https://a.example", "", " "] {
+            assert_eq!(id(wanted), None, "{wanted}");
+        }
     }
 }

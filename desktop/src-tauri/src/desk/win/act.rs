@@ -4,8 +4,9 @@
 
 use std::sync::mpsc::Receiver;
 
-use super::input;
-use super::rules::{against, has_caret, is_edit, kind, letters, masked, needs_mouse, pages, press, stroke, takes, verdict, Ask, Go, Node, Said, Stroke, NO_KEYS, NO_PRESS, NO_SET, RETURN};
+use super::input::{self, Hand};
+use super::rules::{against, astray, chord, has_caret, is_edit, kind, letters, masked, middle, needs_mouse, pages, press, stroke, takes, verdict, Ask, Chord, Go, Node, Said, Stroke, NO_KEYS, NO_PRESS, NO_SET,
+    RETURN};
 use super::*;
 use crate::desk::driver::{undisturbed, Control};
 use crate::desk::evidence::{at_rest, bare, evidence, one_break, renamed, set_changed, shows, typed_changed, Lines};
@@ -22,6 +23,9 @@ const ANSWER: Duration = Duration::from_millis(300);
 const ARRIVE: Duration = Duration::from_millis(50);
 /// Between two letters, so that the app can keep up.
 const PACE: Duration = Duration::from_millis(5);
+/// The same for real letters. Windows counts the time of input in steps of 16 ms and tells only of the newest, so a key that the user
+/// presses shows only in a step without one of ours.
+const TOGETHER: Duration = Duration::from_millis(35);
 
 /// The act of a session.
 pub struct Acting<'a> {
@@ -30,6 +34,10 @@ pub struct Acting<'a> {
     pub ended: &'a Arc<AtomicBool>,
     pub go: &'a Arc<Go>,
     pub since: Instant,
+    /// With the user's own mouse and keyboard, in front; else in the background.
+    pub front: bool,
+    /// Where the pointer was when the act began.
+    pub left: Option<(f64, f64)>,
 }
 
 /// How an act is done, settled before the app is touched. The numbers are the place in the reading and the window of Windows.
@@ -42,6 +50,10 @@ enum Way {
     Click(usize, isize, Option<(f64, f64)>),
     Type(isize, Vec<char>),
     Key(isize, Stroke),
+    /// A key for the window in front.
+    Chord(isize, Chord),
+    /// The area that scrolls, when it is known, and the wheel at a point of the screen.
+    Wheel(Option<usize>, (f64, f64), Hand),
 }
 
 impl Way {
@@ -50,13 +62,14 @@ impl Way {
         match self {
             Way::Ask(i, Ask::Select | Ask::Set(_)) => r.tree.window_of(*i),
             Way::Replace(_, h, _) | Way::Click(_, h, _) | Way::Type(h, _) | Way::Key(h, _) => *h,
-            Way::Ask(..) | Way::Button(..) => 0,
+            Way::Ask(..) | Way::Button(..) | Way::Chord(..) | Way::Wheel(..) => 0,
         }
     }
     fn at(&self, r: &Read) -> Option<usize> {
         match self {
             Way::Ask(i, _) | Way::Replace(i, ..) | Way::Button(i, _) | Way::Click(i, ..) => Some(*i),
-            Way::Type(..) | Way::Key(..) => r.tree.focus,
+            Way::Type(..) | Way::Key(..) | Way::Chord(..) => r.tree.focus,
+            Way::Wheel(i, ..) => *i,
         }
     }
 }
@@ -74,13 +87,52 @@ impl Acting<'_> {
 
     /// Asked as late as possible before each thing that is done.
     fn may(&self, r: &Read) -> Result<(), Fail> {
+        self.there(r)?;
+        self.alone(self.left)
+    }
+
+    fn there(&self, r: &Read) -> Result<(), Fail> {
         if self.ended.load(Relaxed) {
             return Err(stopped());
         }
         if started(self.app.pid) != Some(self.app.started) || owner_of(r.win.hwnd, &windows::class(r.win.hwnd)) != (self.app.pid, r.win.root) {
             return Err(Fail::LookAgain);
         }
-        undisturbed(self.user, self.app, false, None, self.since)
+        Ok(())
+    }
+
+    /// The user is not there. `pointer`: where it must be, when it is ours.
+    fn alone(&self, pointer: Option<(f64, f64)>) -> Result<(), Fail> {
+        undisturbed(self.user, self.app, self.front, pointer, self.since)?;
+        // what we send is known here, so a key of the user shows too. The clock of input has steps of 16 ms
+        if self.front && user::idle() + Duration::from_millis(20) < self.since.elapsed() { Err(Fail::Other("the user used the mouse or the keyboard".into())) } else { Ok(()) }
+    }
+
+    /// The same before real input, which Windows gives to whatever is there. `at`: the point of a click.
+    fn may_touch(&self, r: &Read, at: Option<(f64, f64)>, pointer: Option<(f64, f64)>) -> Result<(), Fail> {
+        self.there(r)?;
+        self.alone(pointer)?;
+        // for an app with more rights Windows drops it and says nothing
+        same_rights(rights(std::process::id() as i32), rights(self.app.pid), &self.app.name)?;
+        if let Some(why) = astray(r.win.hwnd, windows::front_window(), at.map(windows::hit)) {
+            return Err(Fail::Other(why.into()));
+        }
+        if user::holds() {
+            return Err(Fail::Other("the user holds a key or a mouse button".into()));
+        }
+        if !windows::is_on(r.win.hwnd) || stranger(self.app, r.win.hwnd) {
+            return Err(Fail::Other("its window takes no input now, or another app shows something in it".into()));
+        }
+        if answers(r.win.root) { Ok(()) } else { Err(no_answer(self.app)) }
+    }
+
+    /// The same before a letter or a key: they go to what has the focus.
+    fn may_type(&self, r: &Read, h: isize) -> Result<(), Fail> {
+        if !self.front {
+            return self.may_post(r, h, |t| t.text);
+        }
+        self.may_touch(r, None, self.left)?;
+        if windows::focus(r.win.root) == h { Ok(()) } else { Err(Fail::Other("the focus moved".into())) }
     }
 
     /// The same before something is posted to a window: whose it is says Windows and not the app.
@@ -160,17 +212,84 @@ impl Acting<'_> {
         }
     }
 
+    /// With the mouse and the keyboard. What works without them stays so where they cannot reach.
+    fn real(&self, act: &Act, at: Option<usize>, r: &Read) -> Result<Way, Fail> {
+        let t = &r.tree;
+        let middle = |i: usize| middle(t.nodes[i].raw.frame, r.win.frame).filter(|_| !t.nodes[i].raw.offscreen);
+        match act {
+            Act::Press(_) | Act::Click(..) => {
+                // one click may open a file, as the user has set it
+                let quiet = self.files() && at.is_some_and(|i| matches!(t.nodes[i].raw.kind, kind::LIST_ITEM | kind::TREE_ITEM | kind::DATA_ITEM));
+                let spot = match act {
+                    Act::Click(x, y) => Some(t.spot(*x, *y).ok_or(Fail::LookAgain)?),
+                    _ => at.and_then(|i| Some((i, middle(i)?))),
+                };
+                match spot.filter(|_| !quiet) {
+                    Some((i, p)) => Ok(Way::Click(i, t.window_of(i), Some(p))),
+                    None => self.way(act, at, None, r),
+                }
+            }
+            Act::SetText(..) => self.way(act, at, None, r).map_err(|f| match f {
+                Fail::NeedsMouse(why) => Fail::Other(format!("{why}: click into it, press ctrl+a and type the text")),
+                f => f,
+            }),
+            Act::Type(_) | Act::Key(_) if t.keys == 0 => Err(Fail::Other("nothing in this window has the keys: click into a field first".into())),
+            Act::Type(text) => Ok(Way::Type(t.keys, letters(text))),
+            Act::Key(k) => Ok(Way::Chord(t.keys, chord(k, |c| input::find(t.keys, c))?)),
+            Act::Scroll(id, dir, n) => {
+                let Ask::Pages { across, back, n } = pages(*dir, *n) else { return Err(Fail::LookAgain) };
+                let at = at.or(t.focus.filter(|_| id.is_none()));
+                let area = t.area(at, across).or_else(|| t.area(None, across).filter(|_| id.is_none()));
+                let Some(p) = at.or(area).map_or_else(|| super::rules::middle(r.win.frame, r.win.frame), middle) else { return self.way(act, at, None, r) };
+                // three lines each, as Windows comes
+                Ok(Way::Wheel(area, p, Hand::Wheel { across, by: i32::from(n) * if back { 3 } else { -3 } }))
+            }
+            Act::Open => Err(Fail::LookAgain),
+        }
+    }
+
     pub fn act(&self, act: &Act, judged: &Target) -> Result<Outcome, Fail> {
-        let key = if let Act::Key(k) = act { Some(stroke(k)?) } else { None };
+        if !self.front {
+            return self.once(act, judged);
+        }
+        // a refusal before that leaves everything where it is
+        let mut r = self.me().read(self.app, self.ended, true)?;
+        if !judged.holds(&self.me().find(self.app, self.ended, act, &mut r)?.1) {
+            return Err(Fail::LookAgain);
+        }
+        let (win, old) = (r.win.hwnd, windows::front_window());
+        if old == win {
+            return self.once(act, judged);
+        }
+        self.may(&r)?;
+        if !windows::bring(win) {
+            return Err(not_in_front(self.app));
+        }
+        sleep(Duration::from_millis(50));
+        let done = self.once(act, judged);
+        // an app that was not in front may not have said where its keys go, so this one stays there for the next look
+        let keys = matches!((act, &done), (Act::Type(_) | Act::Key(_), Err(Fail::LookAgain)));
+        // not when the user went on to a third app
+        if done.is_err() && !keys && old != 0 && windows::front_window() == win {
+            windows::bring(old);
+        }
+        done
+    }
+
+    fn once(&self, act: &Act, judged: &Target) -> Result<Outcome, Fail> {
+        let key = match act {
+            Act::Key(k) if !self.front => Some(stroke(k)?),
+            _ => None,
+        };
         let mut r = self.me().read(self.app, self.ended, true)?;
         let (at, target) = self.me().find(self.app, self.ended, act, &mut r)?;
         if !judged.holds(&target) {
             return Err(Fail::LookAgain);
         }
-        let way = self.way(act, at, key, &r)?;
+        let way = if self.front { self.real(act, at, &r)? } else { self.way(act, at, key, &r)? };
         let keys = way.keys(&r);
         let done = self.finish(act, &way, &target, &r);
-        if keys != 0 && done.is_ok() && takes(&windows::class(keys)).keys {
+        if !self.front && keys != 0 && done.is_ok() && takes(&windows::class(keys)).keys {
             // it ends with the session, and when the app gives the keys to something else itself
             let _ = self.me().note(self.app, self.ended, |n| n.keys = Some((keys, windows::focus(r.win.root))));
         }
@@ -212,7 +331,7 @@ impl Acting<'_> {
         let more = !judged.under.is_empty() || !judged.dialog.is_empty() || judged.default.is_some();   // than the control itself was judged
         match way {
             Way::Click(..) => (),   // asks with its point
-            Way::Key(h, _) => self.same_keys(act, judged, r, *h)?,
+            Way::Key(h, _) | Way::Chord(h, _) => self.same_keys(act, judged, r, *h)?,
             Way::Type(h, _) if more => self.same_keys(act, judged, r, *h)?,
             _ if more => self.same(act, judged, r).map(|_| ())?,
             _ => (),
@@ -234,6 +353,9 @@ impl Acting<'_> {
                 let [x, y, w, hh] = r.tree.nodes[*i].raw.frame;
                 let p = p.unwrap_or((x + w / 2.0, y + hh / 2.0));
                 self.same_spot(act, judged, r, *i, p)?;
+                if self.front {
+                    return self.hand(r, p, Hand::Click);
+                }
                 self.may_post(r, *h, |t| t.click)?;
                 return if self.go.send(None, || input::click(*h, p))? { Ok((Said::Yes, None)) } else { Err(refused()) };
             }
@@ -253,6 +375,11 @@ impl Acting<'_> {
                     _ => Err(refused().began(None)),
                 };
             }
+            Way::Chord(h, keys) => {
+                self.may_type(r, *h)?;
+                return if self.go.send(None, || input::chord(keys))? { Ok((Said::Yes, None)) } else { Err(refused()) };
+            }
+            Way::Wheel(_, p, hand) => return self.hand(r, *p, *hand),
             Way::Type(h, text) => return self.type_text(act, *h, text, judged, r).map(|()| (Said::Yes, None)),
         };
         self.may(r)?;
@@ -265,6 +392,14 @@ impl Acting<'_> {
         }
     }
 
+    /// The real mouse at a point of the window in front.
+    fn hand(&self, r: &Read, p: (f64, f64), what: Hand) -> Result<(Said, Option<Receiver<Said>>), Fail> {
+        self.may_touch(r, Some(p), self.left)?;
+        // the same again when the pointer has come there
+        let done = self.go.send(None, || input::at(p, what, || self.may_touch(r, Some(p), Some(p))))??;
+        if done { Ok((Said::Yes, None)) } else { Err(Fail::Other("Windows did not let the app have it".into())) }
+    }
+
     fn type_text(&self, act: &Act, h: isize, text: &[char], judged: &Target, r: &Read) -> Result<(), Fail> {
         let (n, focus) = (text.len(), windows::focus(r.win.root));
         let (stays, in_field) = (input::keeps_return(h), judged.control.as_ref().is_some_and(is_text));
@@ -273,14 +408,15 @@ impl Acting<'_> {
         // since the last Return that did not stay: which letter was the first, and what the field held before it
         let mut line: Option<(usize, _)> = None;
         let mut one = |i: usize, c: char| {
-            self.may_post(r, h, |t| t.text)?;
+            self.may_type(r, h)?;
             if i > 0 && windows::focus(r.win.root) != focus {
                 return Err(other("the focus moved"));
             }
             if line.is_none() {
                 line = Some((i, if i > 0 { self.took(held)? } else { held() }));
             }
-            if c != '\n' && !input::takes_letters(h) {
+            // the keyboard itself asks that too, but a window that was not tried may not know the question
+            if c != '\n' && (!self.front || takes(&windows::class(h)).text) && !input::takes_letters(h) {
                 return Err(if i > 0 { other(NO_KEYS) } else { needs_mouse(NO_KEYS) });
             }
             // what was typed so far may have opened something, switched a button on, or been made into something else
@@ -293,12 +429,17 @@ impl Acting<'_> {
                     }
                 }
                 self.same_keys(act, judged, r, h)?;
-                self.may_post(r, h, |t| t.text)?;
+                self.may_type(r, h)?;
             }
             if sends {
                 line = None;
             }
-            match self.go.send(Some((i + 1, n)), || input::key(h, if c == '\n' { RETURN } else { Stroke::Char(c) }))? {
+            let key = if c == '\n' { RETURN } else { Stroke::Char(c) };
+            let real = || match key {
+                Stroke::Key(k, far) => input::chord(&Chord::Keys(vec![(k, far)])),
+                Stroke::Char(c) => input::chord(&Chord::Char(c)),
+            };
+            match self.go.send(Some((i + 1, n)), || if !self.front { input::key(h, key) } else if real() { Said::Yes } else { Said::No })? {
                 Said::Yes => Ok(()),
                 Said::No => Err(other("Windows did not let the app have it")),
                 _ => Err(other("Windows let the app have only half of a letter").began(Some((i, n)))),
@@ -306,7 +447,7 @@ impl Acting<'_> {
         };
         text.iter().enumerate().try_for_each(|(i, c)| {
             one(i, *c).map_err(|f| if i > 0 { f.began(Some((i, n))) } else { f })?;
-            sleep(PACE);
+            sleep(if self.front { TOGETHER } else { PACE });
             Ok(())
         })
     }
@@ -346,6 +487,7 @@ impl Acting<'_> {
         let own = |way: &Way| match way {
             Way::Ask(i, what) => own(*i, what),
             Way::Click(i, _, None) => own(*i, &Ask::Select),
+            Way::Wheel(Some(i), ..) => uia::scrolled(&r.els[*i]),
             _ => None,
         };
         let (was, focus) = (own(way), windows::focus(r.win.root));
@@ -358,7 +500,7 @@ impl Acting<'_> {
         let before = r.tree.lines();
         let then: Vec<_> = then.into_iter().map(|t| renamed(&before, t)).collect();
         let (then_bare, before_bare) = (then.iter().map(bare).collect::<Vec<_>>(), bare(&before));
-        let focus_counts = matches!(way, Way::Click(..) | Way::Key(..));
+        let focus_counts = matches!(way, Way::Click(..) | Way::Key(..) | Way::Chord(..));
         let opens = returns(act) && self.files();
         let t = Instant::now();
         // since when only numbers differ, and how they stood a moment later, when a scroll has come to its end

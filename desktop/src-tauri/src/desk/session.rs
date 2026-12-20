@@ -1089,7 +1089,8 @@ impl Desk {
 
     /// Front mode: whether the mouse is ours. After an answer it is so once the user left it alone, at the place where it is then.
     fn settled(&self, job: &Job) -> Result<bool, Reply> {
-        if self.lock().mine(job)?.pointer.is_some() {
+        // on Windows what we send ourselves is no input of the user, so a key they press counts after that too
+        if self.lock().mine(job)?.pointer.is_some() && (self.sys != System::Windows || self.driver.idle() >= SETTLED) {
             return Ok(true);
         }
         // in this order: a move after the place was read shows as not idle
@@ -1175,14 +1176,12 @@ impl Desk {
         if old.as_ref().is_some_and(|o| same(o, app)) {
             return None;
         }
-        let forward = || self.driver.front().is_some_and(|f| same(&f, app));
-        if !forward() {
-            self.world.sleep(LATE);
-            if !forward() {
-                return None;
-            }
-        }
-        if self.driver.clicked(app, old.as_ref()).is_some_and(|ago| ago <= self.world.now().saturating_sub(began)) {
+        // an act may also bring a third app, as a link does. Only where the driver is sure that the user touched nothing meanwhile:
+        // they go from app to app themselves all the time
+        let alone = || self.sys == System::Windows && self.driver.idle() > self.world.now().saturating_sub(began);
+        let forward = || self.driver.front().filter(|f| same(f, app) || (old.as_ref().is_some_and(|o| !same(o, f)) && alone()));
+        let Some(now) = forward().or_else(|| { self.world.sleep(LATE); forward() }) else { return None };
+        if self.driver.clicked(&now, old.as_ref()).is_some_and(|ago| ago <= self.world.now().saturating_sub(began)) {
             return None;   // the user brought it
         }
         let back = old.is_some_and(|o| self.driver.activate(&o).is_ok());
@@ -1199,7 +1198,8 @@ impl Desk {
         };
         let done = if back { "the app of the user was put back" } else { "the app of the user could not be put back" };
         let next = if times < 2 { String::new() } else { format!(" {}", self.needs_mouse(app, "it comes to the front")) };
-        Some(format!(" {} came to the front, and {done}.{next}", quoted(&app.name)))
+        let who = if same(&now, app) { quoted(&app.name) } else { "Another app".into() };
+        Some(format!(" {who} came to the front, and {done}.{next}"))
     }
 }
 

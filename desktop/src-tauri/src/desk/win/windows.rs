@@ -465,9 +465,34 @@ pub fn answers(h: isize) -> bool {
     }
 }
 
+/// The window in front; 0: none, or one that is just on its way.
+pub fn front_window() -> isize {
+    unsafe { GetForegroundWindow() }.0 as isize
+}
+
 pub fn front() -> Option<i32> {
-    let h = unsafe { GetForegroundWindow() }.0 as isize;
+    let h = front_window();
     (h != 0).then(|| owner_of(h, &class(h)).0)
+}
+
+/// Asks Windows to put this window in front, and looks whether it did. Windows may refuse, and nothing here gets around that.
+pub fn bring(h: isize) -> bool {
+    let until = Instant::now() + Duration::from_secs(1);
+    let _ = apart_once("front", h, CALL, move || unsafe { SetForegroundWindow(hwnd(h)) }.as_bool());
+    while front_window() != h && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    front_window() == h
+}
+
+/// The top window that a click at this point of the screen would go to. 0: none.
+pub fn hit((x, y): (f64, f64)) -> isize {
+    unsafe { GetAncestor(WindowFromPoint(POINT { x: x as i32, y: y as i32 }), GA_ROOT) }.0 as isize
+}
+
+/// The windows at this point that can take a click, the top one first.
+pub fn at((x, y): (f64, f64)) -> Vec<Win> {
+    list().into_iter().filter(|w| w.on_screen() && !w.see_through && (0.0..w.frame[2]).contains(&(x - w.frame[0])) && (0.0..w.frame[3]).contains(&(y - w.frame[1]))).collect()
 }
 
 pub fn pointer() -> Option<(f64, f64)> {

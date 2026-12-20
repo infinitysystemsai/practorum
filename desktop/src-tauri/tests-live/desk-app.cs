@@ -140,6 +140,7 @@ class DeskApp : Form
             chat.AccessibleName = chat.Text.EndsWith("+") ? "Chat with everyone" : "Chat";
             if (chat.Text.EndsWith("*")) chat.Text = "Everyone";
         };
+        Add(new Button { Text = "Start" }, "Start", 380, 370, 80, 24).Click += delegate { Say("starts"); System.Diagnostics.Process.Start(Application.ExecutablePath, "front 700 400 300 200"); };
         Add(new Area(false), "Plain", 20, 370, 100, 60);
         Add(new Area(true), "Board", 130, 370, 100, 60);
         Add(new Button { Text = "&Delete" }, "Delete", 290, 370, 80, 24).Click += delegate { Say("deleted"); };

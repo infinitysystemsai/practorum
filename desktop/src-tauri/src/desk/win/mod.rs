@@ -1,5 +1,6 @@
 // The Windows driver: looks at and acts in one app through UI Automation, window pictures and messages to its windows, so the user
-// keeps the mouse, the keyboard and the app in front. It has no mouse yet, so `driver` gives none and computer use stays off here.
+// keeps the mouse, the keyboard and the app in front; with the mouse only after the user said yes. `driver` gives none yet, so
+// computer use stays off here.
 // Each slow call runs on a thread of its own and is left behind when an app does not answer, so a hanging app delays nobody else;
 // the lock guards only this driver's notes and is never held across a call to an app.
 #![cfg_attr(not(test), allow(dead_code))]   // until `driver` gives it
@@ -12,22 +13,24 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use super::driver::{About, Act, AppId, Driver, Fail, Outcome, Seen, Target};
+use super::driver::{went_to, About, Act, AppId, Driver, Fail, Outcome, Seen, Target};
 use super::evidence::Lines;
 use super::look::{covered, Frame};
 use super::risk::{line_break, returns};
 use super::session::PICTURE_MAX;
 use super::system::System;
-use rules::{above, again, is_named, locked, pick, same_rights, windows_of, Go, Looked, Tree, Win};
+use rules::{above, again, entry, is_named, locked, pick, same_rights, switches, windows_of, Go, Looked, Tree, Win};
 use windows::{answers, app_of, bounds, draws_for, folders_of, has_stranger, owner_of, rights, screens, started, thread_and_pid};
 
 mod act;
 mod input;
 mod picture;
 mod rules;
+mod start_menu;
 #[cfg(test)]
 mod tests;
 mod uia;
+mod user;
 mod windows;
 
 /// All reading of controls in one call; how long a web engine gets for its first ones, and for what changed while nobody saw it; a
@@ -38,9 +41,12 @@ const SHOWN: Duration = Duration::from_millis(200);
 const WHOLE: Duration = Duration::from_secs(12);
 /// An act with what it reads before and after, and more for each character that is typed; before a Return all is read again.
 const ACT: Duration = Duration::from_secs(18);
-const CHARACTER: Duration = Duration::from_millis(20);
+const CHARACTER: Duration = Duration::from_millis(50);
 const LINE: Duration = Duration::from_millis(500);
 const ACT_MAX: Duration = Duration::from_secs(120);
+/// For an app to start, and for the window of one that runs.
+const START: Duration = Duration::from_secs(10);
+const WINDOW: Duration = Duration::from_secs(3);
 const MAX_NODES: usize = 4000;
 const MAX_CONTROLS: usize = 500;
 
@@ -104,6 +110,8 @@ fn key_of(app: &AppId) -> Key {
 struct Inner {
     apps: Mutex<HashMap<Key, Notes>>,
     next: AtomicU64,
+    /// The window that was in front when somebody asked last, and its process: an app may have several.
+    front: Mutex<Option<(i32, isize)>>,
 }
 
 #[derive(Default)]
@@ -243,9 +251,6 @@ impl Inner {
     }
 
     fn aim(&self, app: &AppId, act: &Act, ended: &Arc<AtomicBool>) -> Result<Target, Fail> {
-        if *act == Act::Open {
-            return Ok(Target::default());
-        }
         let mut r = self.read(app, ended, false)?;
         let target = self.find(app, ended, act, &mut r)?.1;
         self.note(app, ended, |n| {
@@ -278,14 +283,22 @@ fn stranger(app: &AppId, h: isize) -> bool {
     has_stranger(h, |pid| pid == app.pid || pid == host || draws_for(app, pid))
 }
 
+fn not_in_front(app: &AppId) -> Fail {
+    Fail::Other(format!("Windows did not bring {} to the front. Click it yourself.", app.name))
+}
+
 impl WinDriver {
     pub fn new() -> Self {
+        user::listen();
         Self::default()
     }
 
     /// On a thread of its own, which is left behind when the app does not answer or the session ends. `new`: see `enter`.
     fn run<T: Send + 'static>(&self, app: &AppId, new: bool, limit: Duration, f: impl FnOnce(&WinDriver, &AppId, &Arc<AtomicBool>, &Arc<Go>) -> Result<T, Fail> + Send + 'static) -> Result<T, Fail> {
-        let ended = self.0.enter(app, new)?;
+        self.run_in(app, self.0.enter(app, new)?, limit, f)
+    }
+
+    fn run_in<T: Send + 'static>(&self, app: &AppId, ended: Arc<AtomicBool>, limit: Duration, f: impl FnOnce(&WinDriver, &AppId, &Arc<AtomicBool>, &Arc<Go>) -> Result<T, Fail> + Send + 'static) -> Result<T, Fail> {
         let go = Arc::new(Go::default());
         let (me, a, e, g) = (WinDriver(self.0.clone()), app.clone(), ended.clone(), go.clone());
         let until = Instant::now() + limit;
@@ -302,6 +315,36 @@ impl WinDriver {
     }
 }
 
+/// Starts an app, or opens a window of one that runs without any.
+fn open(app: &AppId, ended: &AtomicBool, go: &Go) -> Result<Outcome, Fail> {
+    let windows = || {
+        let (all, folders) = (windows::list(), folders_of(&app.id));
+        let pids: Vec<i32> = running(&all).into_iter().filter(|(a, _)| !a.id.is_empty() && a.id.eq_ignore_ascii_case(&app.id)).map(|(a, _)| a.pid).collect();
+        (pids.iter().map(|p| windows_of(&all, *p, folders.as_ref()).len()).sum::<usize>(), !pids.is_empty())
+    };
+    let (n, runs) = windows();
+    if n > 0 {
+        return Ok(Outcome::AlreadyOpen);
+    }
+    let all = start_menu::all();
+    let e = entry(&app.id, &all).ok_or_else(|| Fail::Other(format!("{} is not in the Start menu. Ask the user to open it", app.name)))?;
+    go.send(None, || ())?;
+    if !start_menu::open(e) {
+        return Err(Fail::Other(format!("Windows did not start {}", app.name)).began(None));
+    }
+    let until = Instant::now() + if runs { WINDOW } else { START };
+    while Instant::now() < until {
+        if ended.load(Relaxed) {
+            return Err(stopped().began(None));
+        }
+        if windows().0 > 0 {
+            return Ok(Outcome::Done);
+        }
+        sleep(Duration::from_millis(100));
+    }
+    if runs { Ok(Outcome::NoVisibleChange) } else { Err(Fail::Other(format!("{} shows no window", app.name)).began(None)) }
+}
+
 /// The apps that have a window, the top one first, each with its file. Explorer also runs while it only draws the desktop.
 fn running(all: &[Win]) -> Vec<(AppId, String)> {
     let mut pids: Vec<i32> = vec![];
@@ -316,12 +359,17 @@ fn running(all: &[Win]) -> Vec<(AppId, String)> {
 }
 
 impl Driver for WinDriver {
-    /// Only apps that run.
+    /// Apps that run, and those in the Start menu.
     fn resolve(&self, name: &str) -> Option<AppId> {
         let n = name.trim();
         let all = running(&windows::list());
         let by_id = all.iter().find(|(a, _)| !a.id.is_empty() && a.id.eq_ignore_ascii_case(n));
-        by_id.or_else(|| all.iter().find(|(a, file)| is_named(n, &a.name, file))).map(|f| f.0.clone())
+        by_id.or_else(|| all.iter().find(|(a, file)| is_named(n, &a.name, file))).map(|f| f.0.clone()).or_else(|| {
+            let all = start_menu::all();
+            let e = entry(n, &all)?;
+            // it may run under another name than the one it has there
+            self.copies(&e.id).into_iter().next().map(|c| c.0).or_else(|| Some(AppId { name: e.name.clone(), id: e.id.clone(), pid: 0, started: 0 }))
+        })
     }
 
     fn copies(&self, id: &str) -> Vec<(AppId, Option<String>)> {
@@ -335,7 +383,10 @@ impl Driver for WinDriver {
     }
 
     fn front(&self) -> Option<AppId> {
-        app_of(windows::front()?, &windows::list()).map(|a| a.0)
+        let h = windows::front_window();
+        let pid = Some(owner_of(h, &windows::class(h)).0).filter(|_| h != 0)?;
+        *self.0.front.lock().unwrap_or_else(|e| e.into_inner()) = Some((pid, h));
+        app_of(pid, &windows::list()).map(|a| a.0)
     }
 
     fn see(&self, app: &AppId) -> Result<Seen, Fail> {
@@ -343,21 +394,27 @@ impl Driver for WinDriver {
     }
 
     fn target(&self, app: &AppId, act: &Act) -> Result<Target, Fail> {
+        if *act == Act::Open {
+            self.0.notes().entry(key_of(app)).or_default();   // `release` takes it away, and `act` goes by it
+            return Ok(Target::default());
+        }
         let act = act.clone();
         self.run(app, true, WHOLE, move |me, app, ended, _| me.0.aim(app, &act, ended))
     }
 
     fn act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail> {
-        if front_mode {
-            return Err(Fail::Other("Practorum cannot use the mouse on Windows yet".into()));
-        }
         if *act == Act::Open {
-            return Err(Fail::Other("Practorum cannot open an app on Windows yet".into()));
+            let ended = self.0.notes().get(&key_of(app)).ok_or_else(stopped)?.ended.clone();
+            let r = self.run_in(app, ended, START * 2, |_, app, ended, go| open(app, ended, go));
+            if app.pid <= 0 {
+                self.0.notes().remove(&key_of(app));   // what runs now has another key
+            }
+            return r;
         }
         let typed = if let Act::Type(t) = act { t.as_str() } else { "" };
         let limit = ACT + typed.chars().map(|c| if line_break(c) { LINE } else { CHARACTER }).sum::<Duration>().min(ACT_MAX);
-        let (act, target, since) = (act.clone(), target.clone(), Instant::now());
-        self.run(app, false, limit, move |user, app, ended, go| act::Acting { user, app, ended, go, since }.act(&act, &target))
+        let (act, target, since, left) = (act.clone(), target.clone(), Instant::now(), windows::pointer().filter(|_| front_mode));
+        self.run(app, false, limit, move |user, app, ended, go| act::Acting { user, app, ended, go, since, front: front_mode, left }.act(&act, &target))
     }
 
     fn release(&self, app: &AppId) {
@@ -366,8 +423,15 @@ impl Driver for WinDriver {
         }
     }
 
-    fn activate(&self, _: &AppId) -> Result<(), Fail> {
-        Err(Fail::Other("Practorum cannot bring an app to the front on Windows yet".into()))
+    fn activate(&self, app: &AppId) -> Result<(), Fail> {
+        if started(app.pid) != Some(app.started) {
+            return Err(Fail::LookAgain);
+        }
+        // the one the user had, when it is this app that they had
+        let last = *self.0.front.lock().unwrap_or_else(|e| e.into_inner());
+        let last = last.filter(|(pid, h)| *pid == app.pid && owner_of(*h, &windows::class(*h)).0 == *pid).map(|l| l.1);
+        let h = last.map_or_else(|| self.0.window(app).map(|w| w.1.hwnd), Ok)?;
+        if windows::bring(h) { Ok(()) } else { Err(not_in_front(app)) }
     }
 
     fn idle_in(&self, app: &AppId) -> Option<Duration> {
@@ -375,13 +439,16 @@ impl Driver for WinDriver {
         windows::front().is_none_or(|pid| pid == app.pid).then(|| self.idle())
     }
 
-    /// Not known yet.
+    /// Without what we sent ourselves.
     fn idle(&self) -> Duration {
-        Duration::ZERO
+        user::idle()
     }
 
-    fn clicked(&self, _: &AppId, _: Option<&AppId>) -> Option<Duration> {
-        None
+    fn clicked(&self, app: &AppId, before: Option<&AppId>) -> Option<Duration> {
+        let (ago, at) = user::click()?;
+        let there = windows::at(at);
+        let pids: Vec<i32> = there.iter().map(|w| w.pid).collect();
+        (there.first().is_some_and(|w| switches(&w.class)) || went_to(System::Windows, &pids, app, before)).then_some(ago)
     }
 
     fn pointer(&self) -> Option<(f64, f64)> {
@@ -394,7 +461,7 @@ impl Driver for WinDriver {
     }
 
     fn about(&self) -> About {
-        About { look: true, act: true, mouse: false, missing: vec![] }
+        About { look: true, act: true, mouse: true, missing: vec![] }
     }
 
     fn is_web(&self, app: &AppId) -> bool {

@@ -14,7 +14,7 @@ use ::windows::Win32::Security::*;
 use ::windows::Win32::Storage::FileSystem::GetShortPathNameW;
 use ::windows::Win32::System::Threading::*;
 use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use ::windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, mouse_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_ESCAPE};
+use ::windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, mouse_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, VK_ESCAPE};
 use ::windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::windows::{apart, drawn_scale, hwnd, program_of, thread_and_pid};
@@ -24,6 +24,7 @@ use crate::desk::risk::{risk, Risk};
 use crate::desk::system::{never, System};
 
 mod acts;
+mod front;
 
 const PLACE: [i32; 4] = [60, 60, 640, 560];
 const OVER: [i32; 4] = [40, 40, 690, 620];
@@ -83,6 +84,10 @@ fn live() {
             click_to_front(h);
             let _ = std::fs::remove_file(out().join("front"));
         }
+        if let Ok(what) = std::fs::read_to_string(out().join("hands")) {
+            hands(&what);
+            let _ = std::fs::remove_file(out().join("hands"));
+        }
     });
     let high = TestApp::start("high", &[]);
     let mut bad = vec![];
@@ -104,6 +109,11 @@ fn live() {
     go("acts::a_stop_ends_an_act", 90);
     go("acts::it_posts_nothing_once_another_app_is_in_the_window", 60);
     go("acts::a_point_or_a_return_that_changed_gets_nothing", 90);
+    go("front::it_works_with_the_mouse_and_the_keyboard", 120);
+    go("front::real_input_goes_nowhere_else", 120);
+    go("front::the_user_takes_over", 120);
+    go("front::what_comes_to_the_front_is_put_back", 120);
+    go("front::it_opens_an_app_from_the_start_menu", 120);
     go("it_knows_the_real_apps", 400);
     go("acts::the_user_keeps_everything_while_it_acts_in_real_apps", 400);
     set_scale(2);
@@ -222,6 +232,23 @@ fn click_to_front(h: isize) {
         mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
         sleep(Duration::from_millis(600));   // two fast ones would make it large
         let _ = SetWindowPos(hwnd(h), Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+/// What the user does, as another program than the one with the driver: "move 40 0", "key 65", "down 16", "up 16".
+fn hands(what: &str) {
+    let mut words = what.split(' ');
+    let (what, n) = (words.next().unwrap(), words.map(|n| n.parse::<i32>().unwrap()).collect::<Vec<_>>());
+    unsafe {
+        match what {
+            "move" => mouse_event(MOUSEEVENTF_MOVE, n[0], n[1], 0, 0),
+            "down" => keybd_event(n[0] as u8, 0, KEYBD_EVENT_FLAGS(0), 0),
+            "up" => keybd_event(n[0] as u8, 0, KEYEVENTF_KEYUP, 0),
+            _ => {
+                keybd_event(n[0] as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
+                keybd_event(n[0] as u8, 0, KEYEVENTF_KEYUP, 0);
+            }
+        }
     }
 }
 

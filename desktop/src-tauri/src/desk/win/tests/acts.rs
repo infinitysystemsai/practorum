@@ -3,13 +3,13 @@
 use super::*;
 
 /// The user, who works in an app of ours that is in front.
-struct User {
-    app: TestApp,
-    window: isize,
+pub(super) struct User {
+    pub(super) app: TestApp,
+    pub(super) window: isize,
 }
 
 /// What the user would have noticed of an act.
-struct Noticed {
+pub(super) struct Noticed {
     letters: usize,
     /// Letters that did not arrive there, or None: they came in another order, or something else came too.
     lost: Option<usize>,
@@ -31,14 +31,14 @@ impl std::fmt::Display for Noticed {
 }
 
 impl User {
-    fn over(place: [i32; 4]) -> User {
+    pub(super) fn over(place: [i32; 4]) -> User {
         let app = TestApp::start("front", &["front".to_string()].into_iter().chain(place.map(|n| n.to_string())).collect::<Vec<_>>());
         let window = window_of(&app.app());
         force_front(window);
         User { app, window }
     }
     /// What an app printed from there on, once it prints no more.
-    fn heard(test: &TestApp, from: usize) -> String {
+    pub(super) fn heard(test: &TestApp, from: usize) -> String {
         let mut was = test.log().len();
         wait(3, || { sleep(Duration::from_millis(400)); let now = test.log().len(); (std::mem::replace(&mut was, now) == now).then_some(()) });
         test.log()[from..].to_string()
@@ -46,7 +46,7 @@ impl User {
     fn letters(&self, from: usize) -> String {
         self.app.log().get(from..).unwrap_or("").lines().filter_map(|l| l.strip_prefix("char ")?.split(' ').next()?.parse::<u8>().ok()).map(|c| char::from(c).to_ascii_lowercase()).collect()
     }
-    fn in_front(&self) {
+    pub(super) fn in_front(&self) {
         if unsafe { GetForegroundWindow() } != hwnd(self.window) {
             let f = unsafe { GetForegroundWindow() }.0 as isize;
             say(&format!("    before that {:?} {:?} was in front", windows::class(f), windows::list().into_iter().find(|w| w.hwnd == f).map(|w| w.title)));
@@ -54,7 +54,7 @@ impl User {
         }
     }
     /// Types and watches for as long as `f` takes, and a little before and after.
-    fn types<T>(&self, f: impl FnOnce() -> T) -> (T, Noticed) {
+    pub(super) fn types<T>(&self, f: impl FnOnce() -> T) -> (T, Noticed) {
         self.in_front();
         let (from, before, on) = (self.app.log().len(), user(), AtomicBool::new(true));
         std::thread::scope(|s| {
@@ -96,7 +96,7 @@ impl User {
     }
 }
 
-fn act(d: &WinDriver, app: &AppId, act: &Act) -> Result<Outcome, Fail> {
+pub(super) fn act(d: &WinDriver, app: &AppId, act: &Act) -> Result<Outcome, Fail> {
     d.act(app, act, &d.target(app, act)?, false)
 }
 
@@ -108,16 +108,16 @@ fn act_timed(d: &WinDriver, app: &AppId, act: &Act) -> (Result<Outcome, Fail>, u
     }
 }
 
-fn id(d: &WinDriver, app: &AppId, name: &str) -> String {
+pub(super) fn id(d: &WinDriver, app: &AppId, name: &str) -> String {
     control(&d.see(app).unwrap(), name).id.clone()
 }
 
-fn lines<'a>(log: &'a str, start: &str) -> Vec<&'a str> {
+pub(super) fn lines<'a>(log: &'a str, start: &str) -> Vec<&'a str> {
     log.lines().filter(|l| l.starts_with(start)).collect()
 }
 
 /// Over the others, without the front or the focus.
-fn raise(h: isize) {
+pub(super) fn raise(h: isize) {
     unsafe { let _ = SetWindowPos(hwnd(h), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
     sleep(Duration::from_millis(300));
 }
@@ -192,7 +192,7 @@ fn it_acts_in_a_covered_app_while_the_user_types() {
     same("text", lines(&log, "text "), &["text Notes=one|two 3|four|"]);
     let (log, _) = go("list item", &done, press("Green"));
     same("list item", lines(&log, "selected "), &["selected Green"]);
-    let (log, _) = go("an arrow in the list", &done, Act::Key("down".into()));
+    let (log, _) = go("an arrow in the list", &|r| matches!(r, Ok(Outcome::Done | Outcome::NotKnown)), Act::Key("down".into()));
     same("arrow", lines(&log, "selected "), &["selected Blue"]);
     let (log, _) = go("scroll", &done, Act::Scroll(Some(id(&d, &app, "Long page")), crate::desk::driver::Dir::Down, 2));
     same("scroll", vec![if lines(&log, "scrolled ").is_empty() { "" } else { "heard" }], &["heard"]);

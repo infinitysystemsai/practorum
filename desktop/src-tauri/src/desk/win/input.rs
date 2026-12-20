@@ -1,4 +1,4 @@
-// Input for one window that is not in front, as messages that are posted to it. Windows gives them to any window of an app with no
+// Input for one window. For one that is not in front: messages that are posted to it. Windows gives them to any window of an app with no
 // more rights than ours, so who calls these asks first whose window it is and whether its class takes them. Typing and keys by messages
 // are ported from win/background.rs of the Windows client of Freefall 0.3.0, MIT, Copyright (c) 2026 Freefall contributors; the licence
 // text is in THIRD-PARTY-NOTICES.
@@ -10,13 +10,15 @@ use windows::core::HSTRING;
 use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Controls::{EM_GETSEL, EM_REPLACESEL, EM_SETSEL};
-use windows::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_VSC};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::rules::{plain, Said, Stroke};
-use super::windows::{class, hwnd};
+use super::rules::{plain, Chord, Said, Stroke};
+use super::windows::{class, hwnd, pointer, thread_and_pid};
+use super::{user, Fail};
+use crate::desk::driver::stayed;
 
-/// Between the two halves of a key or a click.
+/// Between the two halves of a key or a click, and before a click where the pointer has just come.
 const HELD: Duration = Duration::from_millis(30);
 
 fn post(h: isize, message: u32, w: usize, l: isize) -> bool {
@@ -118,4 +120,71 @@ pub fn is_only_list(h: isize) -> bool {
 /// Return stays in this field, and presses no button.
 pub fn keeps_return(h: isize) -> bool {
     has_lines(h) && style(h) & ES_WANTRETURN != 0
+}
+
+// ---------- the window in front: the user's own mouse and keyboard ----------
+
+/// The app must have taken it before the pointer leaves.
+const TAKEN: Duration = Duration::from_millis(80);
+
+fn mouse(flags: MOUSE_EVENT_FLAGS, data: i32) -> INPUT {
+    INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, mouseData: data as u32, dwExtraInfo: user::MARK, ..Default::default() } } }
+}
+
+fn keyboard(key: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(key), wScan: scan, dwFlags: flags, dwExtraInfo: user::MARK, ..Default::default() } } }
+}
+
+/// What the mouse does at a point.
+#[derive(Clone, Copy, Debug)]
+pub enum Hand {
+    Click,
+    /// So many steps of the wheel; up and left are positive.
+    Wheel { across: bool, by: i32 },
+}
+
+/// Moves the pointer there, does it, and puts the pointer back. `may`: asked when the pointer is there, right before.
+pub fn at((x, y): (f64, f64), what: Hand, may: impl Fn() -> Result<(), Fail>) -> Result<bool, Fail> {
+    let place = |(x, y): (f64, f64)| unsafe { SetCursorPos(x as i32, y as i32) }.is_ok();
+    let old = pointer().filter(|_| place((x, y))).ok_or(Fail::LookAgain)?;
+    sleep(HELD);
+    let r = may().map(|()| user::send(&match what {
+        Hand::Click => {
+            // the user may have changed the buttons, and Windows counts them as they are on the mouse
+            let left = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } == 0;
+            let (down, up) = if left { (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) } else { (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) };
+            vec![mouse(down, 0), mouse(up, 0)]
+        }
+        // Windows counts to the right
+        Hand::Wheel { across, by } => vec![if across { mouse(MOUSEEVENTF_HWHEEL, -by * WHEEL_DELTA as i32) } else { mouse(MOUSEEVENTF_WHEEL, by * WHEEL_DELTA as i32) }],
+    }));
+    if r.is_ok() {
+        sleep(TAKEN);
+    }
+    // moved from there by the user: it stays where they have it, and the caller sees that
+    if stayed(Some((x, y)), pointer()) {
+        place(old);
+    }
+    r
+}
+
+/// The key that types this letter on the keyboard of that window, and what is held for it.
+pub fn find(h: isize, c: char) -> Option<(u16, u8)> {
+    let unit = u16::try_from(u32::from(c)).ok()?;
+    let found = unsafe { VkKeyScanExW(unit, GetKeyboardLayout(thread_and_pid(h).0)) };
+    (found != -1).then_some((found as u16 & 0xff, (found >> 8) as u8))
+}
+
+pub fn chord(c: &Chord) -> bool {
+    let all: Vec<INPUT> = match c {
+        Chord::Keys(keys) => {
+            let one = |(key, far): &(u16, bool), up: bool| {
+                let flags = [(*far, KEYEVENTF_EXTENDEDKEY), (up, KEYEVENTF_KEYUP)].into_iter().filter(|f| f.0).fold(KEYBD_EVENT_FLAGS(0), |a, f| a | f.1);
+                keyboard(*key, unsafe { MapVirtualKeyW((*key).into(), MAPVK_VK_TO_VSC) } as u16, flags)
+            };
+            keys.iter().map(|k| one(k, false)).chain(keys.iter().rev().map(|k| one(k, true))).collect()
+        }
+        Chord::Char(c) => c.encode_utf16(&mut [0; 2]).iter().flat_map(|u| [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP].map(|f| keyboard(0, *u, f))).collect(),
+    };
+    user::send(&all)
 }

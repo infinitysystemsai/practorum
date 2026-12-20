@@ -675,6 +675,43 @@ fn an_app_that_comes_forward_is_put_back_and_the_second_time_needs_the_mouse() {
 }
 
 #[test]
+fn on_windows_a_third_app_that_an_act_brings_is_put_back_only_when_the_user_touched_nothing() {
+    let after = |sys: System, idle: Option<Duration>, clicked: bool| {
+        let r = rig_on(sys);
+        r.look("a", "Notes");
+        r.d.on("act", move |d| {
+            d.set_front(Some(app("Photos", 102)));
+            d.set_idle(idle);
+            if clicked {
+                d.set_clicked(Duration::ZERO, &[app("Photos", 102)]);
+            }
+        });
+        let t = r.done("a", "press", press("1-1")).text;
+        (r.d.front() == Some(editor()), t)
+    };
+    let (back, t) = after(System::Windows, None, false);
+    assert!(back && t.contains("Another app came to the front, and the app of the user was put back"), "{t}");
+    assert!(!t.contains("Photos"), "the agent may not use it: {t}");
+    for (sys, idle, clicked) in [(System::Windows, Some(Duration::ZERO), false), (System::Windows, None, true), (System::Mac, None, false)] {
+        assert_eq!(after(sys, idle, clicked), (false, "Done.".into()), "{sys:?} {idle:?} {clicked}");
+    }
+}
+
+#[test]
+fn on_windows_the_mouse_is_ours_only_while_the_user_presses_nothing() {
+    for (sys, waits) in [(System::Windows, true), (System::Mac, false)] {
+        let r = rig_on(sys);
+        mouse(&r);
+        assert!(r.done("a", "press", press("1-1")).ok);
+        r.d.set_idle(Some(S));
+        let step = r.step("a", "press", press("1-1"));
+        assert_eq!((step == Step::Wait, r.d.acts().len()), (waits, if waits { 1 } else { 2 }), "{sys:?}");
+        r.d.set_idle(Some(4 * S));
+        assert!(r.done("a", "press", press("1-1")).ok, "once they are through");
+    }
+}
+
+#[test]
 fn an_app_the_user_brought_forward_stays() {
     let r = rig();
     r.look("a", "Notes");
