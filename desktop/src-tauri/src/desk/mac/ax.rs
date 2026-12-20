@@ -379,6 +379,10 @@ pub struct CgWin {
     pub frame: Frame,
 }
 
+/// The layer of every menu that is open: of a button, of a right click, of the menu bar. The list of a combo box and of word
+/// completion is on another one: there the letters still go to the field.
+pub const MENU: i64 = 101;
+
 /// The windows on the screen, front to back, without our own arrow.
 pub fn windows() -> Vec<CgWin> {
     crate::desk::arrow::left_out(all_windows())
@@ -442,7 +446,7 @@ pub fn front_pid() -> Option<i32> {
     (ok && pid > 0).then_some(pid)
 }
 
-fn since(event: u32) -> Option<Duration> {
+pub fn since(event: u32) -> Option<Duration> {
     const HID: i32 = 1;
     Duration::try_from_secs_f64(unsafe { CGEventSourceSecondsSinceLastEventType(HID, event) }).ok()
 }
