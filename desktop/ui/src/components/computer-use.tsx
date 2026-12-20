@@ -112,13 +112,14 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
             <Input id="computer-app" value={app} onChange={(e) => setApp(e.target.value)} placeholder={t("App name")} aria-label={t("App name")} spellCheck={false} className="h-8" disabled={known === null || unconfirmed} />
             <Button type="submit" size="sm" variant="outline" disabled={held || !app.trim()}><Plus />{t("Add")}</Button>
           </form>
+          <p id="computer-editors" className="text-xs">{t("A code editor has a terminal inside: an agent that may use it can run commands there, outside its sandbox.")}</p>
           <p className="text-xs text-muted-foreground">{t("Never, whatever this list says: {list}.", { list: t(NEVER) })}</p>
         </div>
         <div className="flex flex-col gap-1.5 rounded-lg border bg-muted/40 p-3 text-xs">
           <p className="font-medium">{t("It asks you")}</p>
           <ul className="flex list-disc flex-col gap-0.5 pl-4 text-muted-foreground">
             <li>{t("the first time it uses each app")}</li>
-            <li>{t("each time before it sends, deletes or pays, or writes into a password field")}</li>
+            <li>{t("each time before it sends, deletes or pays, or writes into a field for a password or a key")}</li>
             <li>{t("when it is not sure what a click or key does, until you allow that for the app; Return or Space that may press or send something asks each time")}</li>
             <li>{t("before it uses your mouse; moving the mouse then stops it")}</li>
           </ul>

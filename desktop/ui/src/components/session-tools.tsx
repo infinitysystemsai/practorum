@@ -8,6 +8,7 @@ import { EngineSelect, ModelSelect } from "@/components/engine-select"
 import { runStats, tokens, usd } from "@/lib/format"
 import { accessName } from "@/components/access"
 import { t } from "@/lib/i18n"
+import { MAC } from "@/lib/platform"
 import type { ChatData, LogRecord } from "@/lib/tauri"
 import { ContextBreakdown, type ContextRecord } from "@/components/context-breakdown"
 import { invoke } from "@/lib/tauri"
@@ -71,7 +72,7 @@ export function SessionMenu({ id, state, archived, onPick, onArchive, data, onDe
         <DropdownMenuItem data-tool="loop" onClick={onLoop}><Repeat />{t("Repeat a prompt…")}</DropdownMenuItem>
         {onConnectors && <DropdownMenuItem data-tool="connectors" onClick={onConnectors}><Plug />{t("Connectors for this chat…")}</DropdownMenuItem>}
         {onTrack && <DropdownMenuItem data-tool="track" onClick={onTrack}><Waypoints />{t("Turn into a track…")}</DropdownMenuItem>}
-        <DropdownMenuItem data-tool="computer" onClick={onComputer} className={mouse ? "text-destructive" : undefined}><Monitor />{computerOn ? t("Computer use is on…") : t("Computer use…")}</DropdownMenuItem>
+        {MAC && <DropdownMenuItem data-tool="computer" onClick={onComputer} className={mouse ? "text-destructive" : undefined}><Monitor />{computerOn ? t("Computer use is on…") : t("Computer use…")}</DropdownMenuItem>}
         <DropdownMenuSeparator />
         {ITEMS.map(([tool, label, Icon]) => (
           <DropdownMenuItem key={tool} data-tool={tool} disabled={!!state[tool]} onClick={() => onPick(tool)} className="items-start">

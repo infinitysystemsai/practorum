@@ -2508,6 +2508,9 @@ const CHECKS = [
     const page = document.body.innerText, quiet = !__q("[cmdk-input]");
     return { ok: hint.includes("(Ctrl+[)") && hint.includes("Ctrl+K") && took && palette && !altGr && !copy && quiet && heard.join(" ") === "w,true,false C,true,false 3,false,false" && !/[⌘⌥⌃⇧]|this Mac|macOS/.test(page + hint),
              detail: JSON.stringify({ hint, took, palette, altGr, copy, quiet, heard, mac: page.match(/.{0,30}([⌘⌥⌃⇧]|this Mac|macOS).{0,30}/g) }) };` },
+  ...["Win32", "Linux x86_64", "MacIntel"].map((platform) => ({ name: "the menu of a chat offers computer use only on a Mac: " + platform, cfg: { platform }, body: `
+    ${toChat} __q("#chat-tools").click(); await __until(() => __q('[data-tool="details"]'));
+    const there = !!__q('[data-tool="computer"]'); return { ok: there === ${platform === "MacIntel"}, detail: "there=" + there };` })),
   { name: "a Windows folder and the WSL path the agents write name the same place", node: async () => {
     const p = await import(pathToFileURL(path.join(DIST, "..", "src", "lib", "paths.ts")).href), W = String.raw`\\?\C:\work\demo`, L = String.raw`\\wsl.localhost\Ubuntu\home\me\demo`;
     const got = [p.unixPath(W), p.unixPath(L), p.unixPath("/Users/me/a"), p.base(W), p.shownPath(W), p.repoOf(W + String.raw`\.practorum\run-1`), p.repoOf("/r/.practorum/run-1"),
@@ -4352,7 +4355,7 @@ const CHECKS = [
     __q('[data-tool="computer"]').click(); await __until(() => __q("#computer-dialog"));
     const switchOff = __sw("#computer-on") === "false";
     await scan("computer use dialog");
-    const words = __q("#computer-dialog").textContent, told = ["in the background", "you keep your mouse and keyboard", "first time", "sends, deletes or pays", "before it uses your mouse", "At the first picture", "⌘.", "AI provider", "does not keep"].filter((w) => !words.toLowerCase().includes(w.toLowerCase()));
+    const words = __q("#computer-dialog").textContent, told = ["in the background", "you keep your mouse and keyboard", "first time", "sends, deletes or pays", "before it uses your mouse", "At the first picture", "⌘.", "AI provider", "does not keep", "A code editor has a terminal inside: an agent that may use it can run commands there, outside its sandbox."].filter((w) => !words.toLowerCase().includes(w.toLowerCase()));
     const old = /Each action|Automation|preview|Move the mouse \\(/i.test(words);
     __set(__q("#computer-app"), "Safari"); __q("#computer-app").form.requestSubmit();
     const listed = await __until(() => [...document.querySelectorAll(".computer-app")].some((c) => c.textContent === "“Safari”"));

@@ -234,20 +234,23 @@ each request, asks you, acts and answers. macOS only for now.
 - **An app list per chat.** Apps are told apart by **bundle identifier**, not by the name they show. A list entry is an
   app's name, resolved to its identifier when you save the list, or an identifier such as `com.apple.Safari`. The agent
   sees only a window of a listed app, never the whole screen.
+- **Code editors.** A code editor has a terminal inside: an agent that may use it can run commands there,
+  outside its sandbox.
 - **A never list that wins over it**: terminals, System Settings, Keychain Access, Passwords and other password managers,
   Script Editor, Automator, Shortcuts, the Installer, the windows in which macOS asks you something, and Practorum itself.
 - **The first use of each app asks you**, also for a look. A yes counts until you press Stop, change the settings or quit
   Practorum, and only until that app quits. When another copy of the app has a window on the screen, the question says so
   and names the window of the copy it asks about; the copy you allow stays the one that is used. If the agent has
   your mouse, moving it ends every yes of that chat too.
-- **Risky acts ask every time**: what sends, deletes or pays, and text for a password field. The app judges this by the
-  control, its window, an open dialog and the app, and by what the agent says; the agent can only make an act more risky. An
+- **Risky acts ask every time**: what sends, deletes or pays, and text for a password field or for a field
+  with a name like "API key" or "Token". The app judges this by the control, its window, an open dialog and the app, and by what the agent says; the agent can only make an act more risky. An
   act it cannot judge, such as a click on a control without a name or a key it does not know, asks too. **Allow unclear
   clicks and keys** lets those go in that app until you press Stop; a Return or Space that may press or send something still
   asks each time, and so does all that sends, deletes or pays. A yes counts for exactly what the question shows: if the target changes, the app asks again. No answer within ten minutes is
   a no. The judgement goes by words and can be wrong.
 - **Your own use of an app comes first.** While you work in the same app, the agent waits. If an act brings an app to the
-  front, your app is put back. One chat at a time works in an app.
+  front, your app is put back. One chat at a time works in an app. An act that runs stops too, also in the middle of a text: when
+  you use that app, when you move the mouse while the agent has it, and when the screen is locked.
 - **A small green arrow** shows for a second where the agent presses, writes or scrolls in the background, when you can see
   that place. It is only a sign: clicks go through it, and it is in no picture the agent gets. No arrow does not mean that
   nothing was done: the chat lists each act.
