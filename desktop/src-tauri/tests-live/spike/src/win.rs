@@ -94,7 +94,7 @@ fn whole() {
     ask("A copy with fewer rights can be started", move || code.map(|c| format!("yes (it ended with {c})")));
     let _ = high.kill();
     let _ = high.wait();
-    line(&match as_normal_app("apps", 1500) {
+    line(&match as_normal_app("apps", 900) {
         Ok(0) => "\nThe questions about apps ran to the end.".to_string(),
         other => format!("\nerror: the questions about apps ended with {other:?}"),
     });
@@ -122,8 +122,9 @@ fn as_normal_app(what: &str, seconds: u32) -> Result<u32, String> {
     unsafe {
         let (mut mine, mut less) = (HANDLE::default(), HANDLE::default());
         OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut mine).map_err(e)?;
-        // as user account control makes it: no administrator in it, then medium integrity
-        CreateRestrictedToken(mine, LUA_TOKEN, None, None, None, &mut less).map_err(e)?;
+        // still the administrator's account, so an app may write that in its title; a program with the filtered token of user
+        // account control does not start on this machine
+        DuplicateTokenEx(mine, TOKEN_ALL_ACCESS, None, SecurityImpersonation, TokenPrimary, &mut less).map_err(e)?;
         let mut sid = PSID::default();
         ConvertStringSidToSidW(w!("S-1-16-8192"), &mut sid).map_err(e)?;
         let label = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0x20 } };

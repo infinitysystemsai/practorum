@@ -92,7 +92,7 @@ def build(win) -> None:
     page.set_size_request(-1, 100)
     put(box, page, "Long page")
     # its colour is nowhere else, so a picture can be measured by it
-    pad = Gtk.DrawingArea()
+    pad = Gtk.DrawingArea(accessible_role=Gtk.AccessibleRole.IMG) if V == "4" else Gtk.DrawingArea()
     pad.set_size_request(-1, 60)
 
     def draw(_w, cr, *_size):
