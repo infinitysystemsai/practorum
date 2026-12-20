@@ -14,6 +14,7 @@ use super::driver::{parse_combo, private_use, stayed, About, Act, AppId, Combo, 
 use super::gate::{access, decide, Now, Session as Gate, Verdict};
 use super::jobs::Owner;
 use super::risk::{invisible, is_secret, line_break, returns, risk, Risk};
+use super::rules::Nobody;
 use super::system::{never, System};
 
 #[cfg(test)]
@@ -63,6 +64,8 @@ pub struct Known {
     pub apps: Vec<(String, String)>,
     /// In the chat's file only.
     pub claims: Vec<String>,
+    /// For a job: what happens to an act that needs a yes.
+    pub nobody: Nobody,
 }
 
 /// Time, files and what the app knows; a fake in the tests.
@@ -714,7 +717,7 @@ impl Desk {
             }
             st.front.iter().find(|f| idle.is_none() && same(&f.0, app)).map(|f| at.saturating_sub(f.1))
         };
-        let now = Now { job: matches!(job.owner, Owner::Job(_)), stopped: self.live(job).is_err(), on: known.on, trusted: known.trusted, read_only: known.read_only, locked, idle, left, approved };
+        let now = Now { nobody: matches!(job.owner, Owner::Job(_)).then(|| known.nobody.clone()), stopped: self.live(job).is_err(), on: known.on, trusted: known.trusted, read_only: known.read_only, locked, idle, left, approved };
         (known, now)
     }
 
@@ -1153,6 +1156,7 @@ impl Desk {
                 let answers = if matches!(risk, Risk::Unsure(_)) { UNSURE } else { ONCE };
                 self.ask(job, app, Some(target), text, kept, format!("It asks because {why}."), answers)
             }
+            Verdict::Skip(why) => Err(no(why)),
             Verdict::Go if front_mode && !self.settled(job)? => self.wait(job, &app, target),
             Verdict::Go => self.perform(job, app, act, &target, effect, front_mode).map(Step::Answer),
         }

@@ -549,8 +549,10 @@ impl App {
     /// Read from the rules each time: what the user takes away ends with the next act.
     pub(super) fn job_known(&self, id: &str) -> Known {
         let Some(live) = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok().cloned()) else { return Known::default() };
-        let apps = apps_of(&self.rules.rules(), &live.file, &live.project);
-        Known { title: live.title, trusted: crate::permissions::trusted(&self.state, &live.repo), on: apps.is_ok(), apps: apps.unwrap_or_default(), ..Default::default() }
+        let rules = self.rules.rules();
+        let apps = apps_of(&rules, &live.file, &live.project);
+        let task = live.file.automation.as_deref().filter(|_| live.file.kind == "task");
+        Known { nobody: rules.nobody_for(task), title: live.title, trusted: crate::permissions::trusted(&self.state, &live.repo), on: apps.is_ok(), apps: apps.unwrap_or_default(), ..Default::default() }
     }
 
     /// A line in the job's log, which its agent can neither read nor write. None once the engine closed the job: it would stay.

@@ -8,77 +8,147 @@ use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
 use regex::Regex;
 
 use super::driver::{parse_combo, private_use, Act, Combo, Control, Effect, Target, NO_DIALOG_TEXT};
+use super::rules::Kind as Tick;
 use super::system::System;
+
+/// What a risky act may do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(u8)]
+pub enum Kind {
+    Send = 1,
+    Delete = 2,
+    Pay = 4,
+    Secret = 8,
+    /// Sign in, approve, share, install, or not known. Nobody can allow it beforehand.
+    Other = 16,
+}
+
+/// All that one act may do.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Kinds(u8);
+
+impl Kinds {
+    pub const fn of(k: Kind) -> Kinds {
+        Kinds(k as u8)
+    }
+    pub const fn and(self, more: Kinds) -> Kinds {
+        Kinds(self.0 | more.0)
+    }
+    fn none(self) -> bool {
+        self.0 == 0
+    }
+    /// Whether there is something in it and all of it is ticked. There is no box for `Secret` and `Other`.
+    pub fn ticked(self, ticks: &[Tick]) -> bool {
+        let may = ticks.iter().fold(Kinds::default(), |all, t| {
+            all.and(Kinds::of(match t {
+                Tick::Send => Kind::Send,
+                Tick::Delete => Kind::Delete,
+                Tick::Pay => Kind::Pay,
+            }))
+        });
+        !self.none() && self.0 & !may.0 == 0
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Risk {
     Plain,
     Unsure(&'static str),
-    Risky(&'static str),
+    Risky(&'static str, Kinds),
 }
 
-// Irreversible, high-risk acts, each word with the forms a button or an instruction uses. Past participles stay out
-// ("Deleted Items" is a folder). The last line adds what Freefall's list misses.
-static RISKY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?i)\b(send(?:s|ing)?|sent|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|",
-        r"publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|delet(?:e|es|ing|ions?)|remov(?:e|es|ing|al)|",
-        r"eras(?:e|es|ing|ure)|trash(?:es|ing)?|empty(?:ing)?\s+(?:the\s+)?trash|permanently|",
-        r"uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+table|buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|",
-        r"payments?|checkout|plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|",
-        r"wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|",
-        r"unsubscrib(?:e|es|ing)|sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?|resend(?:s|ing)?|",
-        r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order)|",
-        r"confirm(?:s|ing)?|approv(?:e|es|ing|al)|merg(?:e|es|ing)|deploy(?:s|ing|ment)?|subscrib(?:e|es|ing)|",
-        r"reset(?:s|ting)?|shar(?:e|es|ing)|install(?:s|ing)?|accept(?:s|ing)?|allow(?:s|ing)?|",
-        r"discard(?:s|ing)?|(?:don'?t|do\s+not)\s+save)\b"
-    ))
-    .unwrap()
-});
+const SENDS: Kinds = Kinds::of(Kind::Send);
+const DELETES: Kinds = Kinds::of(Kind::Delete);
+const SECRETS: Kinds = Kinds::of(Kind::Secret);
+const OTHER: Kinds = Kinds::of(Kind::Other);
 
-// The same list in es, fr, de, pt, ru (with word boundaries) ...
-const RISKY_WORDS: &str = concat!(
-        "envía|enviar|envia|manda|mandar|borra|borrar|elimina|eliminar|compra|comprar|paga|pagar|publica|publicar|",
-        "transfiere|transferir|suprimir|pago|contraseña|iniciar sesión|darse de baja|darme de baja|",
-        "cancelar (?:la )?suscripción|realizar pedido|enviando|envío|envíos|eliminando|eliminación|borrando|",
-        "pagando|pagos|comprando|contraseñas|suprime|suprimiendo|", // es
-        "envoie|envoyer|supprime|supprimer|efface|effacer|achète|acheter|paie|paye|payer|publie|publier|transfère|",
-        "transférer|virement|soumettre|retirer|paiement|mot de passe|se connecter|connexion|se désabonner|",
-        "désabonner|se désinscrire|désinscrire|commander|valider la commande|envoyez|envoyant|envoi|supprimez|",
-        "supprimant|suppression|payez|payant|paiements|achetez|achat|effacez|publiez|soumettez|mots de passe|",
-        "connectez-vous|désabonnez-vous|", // fr
-        "sende|senden|schick|schicke|schicken|lösche|löschen|kaufe|kaufen|bezahle|bezahlen|zahle|zahlen|",
-        "veröffentliche|veröffentlichen|überweise|überweisen|absenden|abschicken|einreichen|entfernen|",
-        "zahlung|passwort|kennwort|anmelden|einloggen|abbestellen|bestellen|zahlungspflichtig bestellen|",
-        "sendet|versenden|versende|verschicken|löscht|löschung|kauft|kauf|bezahlung|zahlungen|passwörter|",
-        "kennwörter|entferne|anmeldung|", // de
-        "envie|apague|apagar|exclua|excluir|compre|pague|publique|transfira|senha|pagamento|",
-        "finalizar compra|cancelar inscrição|enviando|envio|excluindo|exclusão|apagando|pagando|pagamentos|",
-        "comprando|senhas|remover|removendo|", // pt
-        "отправь|отправить|удали|удалить|купи|купить|оплати|оплатить|опубликуй|опубликовать|переведи|перевести|",
-        "отправка|удаление|стереть|оплата|пароль|войти|вход|отписаться|заказать|оформить заказ|",
-        "отправки|отправляю|отправлять|отправляет|отправьте|удаления|удаляю|удалять|удаляет|удалите|оплаты|",
-        "оплачиваю|оплатите|покупка|покупки|купите|пароли|пароля|паролем|войдите|отпишитесь|отписка", // ru
-);
-static RISKY_I18N: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(?i)\b({RISKY_WORDS})\b")).unwrap());
-// ... and in ar, hi, zh, ja, ko as plain substrings, since their words are not split by \b. More words only ever ask more.
+// Irreversible, high-risk acts by what they do, each word with the forms a button or an instruction uses: in English, with
+// what Freefall's list misses, in es, fr, de, pt and ru, all with word boundaries. Past participles stay out ("Deleted Items"
+// is a folder). Then in ar, hi, zh, ja, ko as plain substrings, since their words are not split by \b. More words only ever
+// ask more. A word that may mean something else too ("transfer" also gives away what one owns) is `Other`.
 // The regex crate has no lookahead: "암호(?!화)" (password, not encryption) is written with a character class.
-static RISKY_I18N_PLAIN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        "أرسل|ارسل|احذف|امسح|اشتر|ادفع|انشر|حذف|إرسال|ارسال|دفع|شراء|نشر|إزالة|ازالة|حوالة|",
-        "تحويل الأموال|تحويل الاموال|تحويل المبلغ|تحويل مالي|",
-        "كلمة المرور|كلمات المرور|كلمة السر|تسجيل الدخول|إلغاء الاشتراك|الغاء الاشتراك|يرسل|ترسل|", // ar
-        "भेज|हटा|मिटा|डिलीट|खरीद|भुगतान|सबमिट|जमा करें|पासवर्ड|",
-        "लॉग इन|लॉगिन|साइन इन|सदस्यता रद्द|अनसब्सक्राइब|ऑर्डर करें|", // hi
-        "发送|删除|购买|付款|支付|发布|转账|提交|登录|登入|密码|退订|取消订阅|下单|移除|清空回收站|清空废纸篓|",
-        "發送|刪除|購買|轉帳|密碼|取消訂閱|", // zh (simplified, traditional)
-        "送信|送って|削除|購入|支払|投稿|送金|提出|ログイン|サインイン|パスワード|配信停止|購読解除|登録解除|",
-        "注文する|注文を確定|注文確定|消去|", // ja
-        "보내|전송|삭제|구매|결제|게시|송금|제출|로그인|비밀번호|암호(?:[^화]|$)|구독 취소|구독취소|수신 거부|수신거부|",
-        "주문하|주문 확정|지우기|제거|탈퇴|보냈|보낼|삭제하|구입|송신", // ko
-    ))
-    .unwrap()
+static WORDS: LazyLock<[(Kind, Regex); 5]> = LazyLock::new(|| {
+    let table = |kind, words: &str, parts: &str| (kind, Regex::new(&format!(r"(?i)\b(?:{words})\b|{parts}")).unwrap());
+    [
+        table(Kind::Send, concat!(
+            r"send(?:s|ing)?|sent|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|",
+            r"publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|resend(?:s|ing)?|",
+            "envía|enviar|envia|manda|mandar|publica|publicar|enviando|envío|envíos|", // es
+            "envoie|envoyer|publie|publier|soumettre|envoyez|envoyant|envoi|publiez|soumettez|", // fr
+            "sende|senden|schick|schicke|schicken|veröffentliche|veröffentlichen|absenden|abschicken|einreichen|",
+            "sendet|versenden|versende|verschicken|", // de
+            "envie|publique|enviando|envio|", // pt
+            "отправь|отправить|опубликуй|опубликовать|отправка|отправки|отправляю|отправлять|отправляет|отправьте", // ru
+        ), concat!(
+            "أرسل|ارسل|انشر|إرسال|ارسال|نشر|يرسل|ترسل|", // ar
+            "भेज|सबमिट|", // hi
+            "发送|发布|提交|發送|", // zh (simplified, traditional)
+            "送信|送って|投稿|提出|", // ja
+            "보내|전송|게시|제출|보냈|보낼|송신", // ko
+        )),
+        table(Kind::Delete, concat!(
+            r"delet(?:e|es|ing|ions?)|remov(?:e|es|ing|al)|eras(?:e|es|ing|ure)|trash(?:es|ing)?|",
+            r"empty(?:ing)?\s+(?:the\s+)?trash|permanently|",
+            "borra|borrar|elimina|eliminar|suprimir|eliminando|eliminación|borrando|suprime|suprimiendo|", // es
+            "supprime|supprimer|efface|effacer|supprimez|supprimant|suppression|effacez|", // fr
+            "lösche|löschen|entfernen|löscht|löschung|entferne|", // de
+            "apague|apagar|exclua|excluir|excluindo|exclusão|apagando|remover|removendo|", // pt
+            "удали|удалить|удаление|стереть|удаления|удаляю|удалять|удаляет|удалите", // ru
+        ), concat!(
+            "احذف|امسح|حذف|إزالة|ازالة|", // ar
+            "हटा|मिटा|डिलीट|", // hi
+            "删除|移除|清空回收站|清空废纸篓|刪除|", // zh
+            "削除|消去|", // ja
+            "삭제|지우기|제거", // ko
+        )),
+        table(Kind::Pay, concat!(
+            r"buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|payments?|checkout|",
+            r"plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|wires?|",
+            "compra|comprar|paga|pagar|pago|realizar pedido|pagando|pagos|comprando|", // es
+            "achète|acheter|paie|paye|payer|virement|paiement|commander|valider la commande|payez|payant|paiements|",
+            "achetez|achat|", // fr
+            "kaufe|kaufen|bezahle|bezahlen|zahle|zahlen|überweise|überweisen|zahlung|bestellen|",
+            "zahlungspflichtig bestellen|kauft|kauf|bezahlung|zahlungen|", // de
+            "compre|pague|pagamento|finalizar compra|pagando|pagamentos|comprando|", // pt
+            "купи|купить|оплати|оплатить|оплата|заказать|оформить заказ|оплаты|оплачиваю|оплатите|покупка|покупки|купите", // ru
+        ), concat!(
+            "اشتر|ادفع|دفع|شراء|حوالة|تحويل الأموال|تحويل الاموال|تحويل المبلغ|تحويل مالي|", // ar
+            "खरीद|भुगतान|ऑर्डर करें|", // hi
+            "购买|付款|支付|转账|下单|購買|轉帳|", // zh
+            "購入|支払|送金|注文する|注文を確定|注文確定|", // ja
+            "구매|결제|송금|주문하|주문 확정|구입", // ko
+        )),
+        table(Kind::Secret, concat!(
+            r"passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|",
+            "contraseña|contraseñas|mot de passe|mots de passe|passwort|kennwort|passwörter|kennwörter|senha|senhas|",
+            "пароль|пароли|пароля|паролем",
+        ), concat!(
+            "كلمة المرور|كلمات المرور|كلمة السر|पासवर्ड|密码|密碼|パスワード|비밀번호|암호(?:[^화]|$)",
+        )),
+        table(Kind::Other, concat!(
+            r"uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+table|transfer(?:s|ring)?|",
+            r"unsubscrib(?:e|es|ing)|sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?|",
+            r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order)|",
+            r"confirm(?:s|ing)?|approv(?:e|es|ing|al)|merg(?:e|es|ing)|deploy(?:s|ing|ment)?|subscrib(?:e|es|ing)|",
+            r"reset(?:s|ting)?|shar(?:e|es|ing)|install(?:s|ing)?|accept(?:s|ing)?|allow(?:s|ing)?|",
+            r"discard(?:s|ing)?|(?:don'?t|do\s+not)\s+save|",
+            "transfiere|transferir|iniciar sesión|darse de baja|darme de baja|cancelar (?:la )?suscripción|", // es
+            "transfère|transférer|retirer|se connecter|connexion|se désabonner|désabonner|se désinscrire|désinscrire|",
+            "connectez-vous|désabonnez-vous|", // fr
+            "anmelden|einloggen|abbestellen|anmeldung|", // de
+            "transfira|cancelar inscrição|", // pt
+            "переведи|перевести|войти|вход|отписаться|войдите|отпишитесь|отписка", // ru
+        ), concat!(
+            "تسجيل الدخول|إلغاء الاشتراك|الغاء الاشتراك|اشترا?ك|", // ar; the last one is "subscribe", which begins like "buy"
+            "लॉग इन|लॉगिन|साइन इन|सदस्यता रद्द|अनसब्सक्राइब|जमा करें|", // hi; the last one is also "pay in"
+            "登录|登入|退订|取消订阅|取消訂閱|", // zh
+            "ログイン|サインイン|配信停止|購読解除|登録解除|", // ja
+            "로그인|구독 취소|구독취소|수신 거부|수신거부|탈퇴", // ko
+        )),
+    ]
 });
+// "Send €50", "Send money" also pays. Read in what is risky already, so it asks nobody more.
+static MONEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\p{Sc}|\b(?:money|cash|usd|eur|gbp)\b").unwrap());
 
 // Button names that back out of a dialog, complete phrases only (tested after `normalize`): "Keep subscription and pay
 // now" and "Don't wait, buy now" are not here. A name that is itself risky ("Cancel subscription") still asks.
@@ -165,21 +235,24 @@ fn strip_marks(text: &str) -> String {
     ComposingNormalizer::new_nfc().normalize(&MARKS.replace_all(&d, "")).into_owned()
 }
 
-fn matches_any(text: &str) -> bool {
-    RISKY.is_match(text) || RISKY_I18N.is_match(text) || RISKY_I18N_PLAIN.is_match(text)
+fn matches(text: &str) -> Kinds {
+    WORDS.iter().filter(|(_, words)| words.is_match(text)).fold(Kinds::default(), |all, (k, _)| all.and(Kinds::of(*k)))
 }
 
-// A risk word in `text`, read as is, without combining marks, and both with lookalike letters taken as Latin. An
-// underscore reads as a space: it is a word character, so `send_button` (an icon button's only name) never matched.
-fn risky_text(text: &str) -> bool {
+// What the risk words in `text` say it does, read as is, without combining marks, and both with lookalike letters taken as
+// Latin. An underscore reads as a space: it is a word character, so `send_button` (an icon button's only name) never matched.
+fn kinds(text: &str) -> Kinds {
     let n = normalize(text).replace('_', " ");
-    [n.clone(), strip_marks(&MARKED_SAFE.replace_all(&n, " "))]
+    let all = [n.clone(), strip_marks(&MARKED_SAFE.replace_all(&n, " "))]
         .iter()
-        .any(|t| {
-            matches_any(t)
-                || matches_any(&t.chars().map(lookalike).collect::<String>())
-                || matches_any(&t.chars().map(|c| if c == 'υ' { 'u' } else { lookalike(c) }).collect::<String>())
+        .map(|t| {
+            matches(t)
+                .and(matches(&t.chars().map(lookalike).collect::<String>()))
+                .and(matches(&t.chars().map(|c| if c == 'υ' { 'u' } else { lookalike(c) }).collect::<String>()))
         })
+        .fold(Kinds::default(), Kinds::and);
+    let also = |words: &Regex, k| if !all.none() && words.is_match(&n) { Kinds::of(k) } else { Kinds::default() };
+    all.and(also(&MONEY, Kind::Pay)).and(also(&SECRET, Kind::Secret))
 }
 
 /// Where an act happens.
@@ -271,19 +344,19 @@ pub(super) fn is_secret(c: &Control) -> bool {
     c.secure || (is_text(c) && (says(&c.name) || says(&CAMEL.replace_all(&c.name, "$1$3 $2$4"))))
 }
 
+// Both at once: the reason of the worse one, and all that either may do. What is not known can be anything.
 fn top(a: Risk, b: Risk) -> Risk {
-    fn rank(r: Risk) -> u8 {
-        match r {
-            Risk::Plain => 0,
-            Risk::Unsure(_) => 1,
-            Risk::Risky(_) => 2,
-        }
+    match (a, b) {
+        (Risk::Risky(why, a), Risk::Risky(_, b)) => Risk::Risky(why, a.and(b)),
+        (Risk::Risky(why, k), Risk::Unsure(_)) | (Risk::Unsure(_), Risk::Risky(why, k)) => Risk::Risky(why, k.and(OTHER)),
+        (Risk::Plain, b) => b,
+        (a, _) => a,
     }
-    if rank(b) > rank(a) { b } else { a }
 }
 
 fn dialog_risky(dialog_text: &str) -> Risk {
-    if risky_text(dialog_text) { Risk::Risky("the dialog asks about something that may be hard to undo") } else { Risk::Plain }
+    let k = kinds(dialog_text);
+    if k.none() { Risk::Plain } else { Risk::Risky("the dialog asks about something that may be hard to undo", k) }
 }
 
 // A press, a click that hit this control, or Space on it. A name with no letter or digit is no name. In a risky dialog a
@@ -298,7 +371,7 @@ fn control(c: &Control, p: Place) -> Risk {
     // a press on a file itself only selects it, whatever it is called
     let opens = p.opens() && !is_item(c) && (c.role == "AXMenuItem" || STARTS.is_match(name) || LEADS.is_match(name));
     if opens || (download && lets_in()) {
-        return Risk::Risky("this may open a file or start a program");
+        return Risk::Risky("this may open a file or start a program", OTHER);
     }
     if !name.chars().any(char::is_alphanumeric) {
         return top(dialog, Risk::Unsure("this control has no name"));
@@ -306,24 +379,26 @@ fn control(c: &Control, p: Place) -> Risk {
     if dialog != Risk::Plain && BACKS_OUT.is_match(name) {
         return Risk::Plain;
     }
-    if risky_text(name) { Risk::Risky("this may send, delete or pay for something") } else { dialog }
+    let k = kinds(name);
+    if k.none() { dialog } else { top(Risk::Risky("this may send, delete or pay for something", k), dialog) }
 }
 
-const PASSWORD: Risk = Risk::Risky("this writes into a field for a password or a key");
+const PASSWORD: Risk = Risk::Risky("this writes into a field for a password or a key", SECRETS);
 
 // Return: sends in a messenger or mail app, presses the default button of a dialog, signs in from a password field,
 // runs a command in a code editor. Only a local editor's text field is known to be harmless.
 fn enter(target: Option<&Control>, p: Place) -> Risk {
     let mut r = dialog_risky(p.dialog);
     if p.sends() {
-        r = top(r, Risk::Risky("this may send something"));
+        // on a page it may do anything
+        r = top(r, Risk::Risky("this may send something", if p.sys.browser(p.app) { SENDS.and(OTHER) } else { SENDS }));
     }
     if p.opens() {
-        r = top(r, Risk::Risky("Return may open a file or start a program here"));
+        r = top(r, Risk::Risky("Return may open a file or start a program here", OTHER));
     }
     match target {
         None => top(r, Risk::Unsure("the focus is not known")),
-        Some(c) if c.secure => top(r, Risk::Risky("this may sign in")),
+        Some(c) if c.secure => top(r, Risk::Risky("this may sign in", SECRETS.and(OTHER))),
         Some(c) if is_text(c) => {
             // elsewhere the dialogs of the system are open in the editor's own name, and Return may press their button
             let free = p.sys.editor(p.app) && (p.sys == System::Mac || p.dialog.is_empty());
@@ -339,8 +414,8 @@ pub(super) fn line_break(c: char) -> bool {
 }
 
 // it may be a password field
-const UNKNOWN_FIELD: Risk = Risk::Risky("it is not known where this text goes");
-const ADDRESS_BAR: Risk = Risk::Risky("this may go into the address bar, which can start a program");
+const UNKNOWN_FIELD: Risk = Risk::Risky("it is not known where this text goes", SECRETS);
+const ADDRESS_BAR: Risk = Risk::Risky("this may go into the address bar, which can start a program", OTHER);
 
 // Return and Space have the same names on every system.
 const ANY: System = System::Mac;
@@ -368,7 +443,7 @@ fn typed(text: &str, target: Option<&Control>, p: Place) -> Risk {
     }
     // a tab moves the focus and the next space presses a button; the agent can use Key for tab
     if text.chars().any(|c| !line_break(c) && (c.is_control() || private_use(c))) {
-        return Risk::Risky("this text holds hidden keys");
+        return Risk::Risky("this text holds hidden keys", OTHER);
     }
     // single letters are shortcuts in web mail and other pages
     let mut r = match target {
@@ -405,8 +480,8 @@ fn key(c: &Combo, target: Option<&Control>, p: Place) -> Risk {
             None => Risk::Unsure("the focus is not known"),
         },
         "delete" | "forwarddelete" if text && !c.cmd && !c.ctrl => Risk::Plain,
-        "delete" | "forwarddelete" => Risk::Risky("this may delete something"),
-        "up" | "down" if c.cmd && !text && p.sys == System::Mac && p.sys.files(p.app) => Risk::Risky("in Finder this may open a file or start a program"),
+        "delete" | "forwarddelete" => Risk::Risky("this may delete something", if target.is_none() { DELETES.and(OTHER) } else { DELETES }),
+        "up" | "down" if c.cmd && !text && p.sys == System::Mac && p.sys.files(p.app) => Risk::Risky("in Finder this may open a file or start a program", OTHER),
         _ if arrow && !c.ctrl => Risk::Plain,
         "tab" | "escape" | "home" | "end" | "pageup" | "pagedown" if no_mods => Risk::Plain,
         "l" if only_cmd && p.explorer() => ADDRESS_BAR,
@@ -448,17 +523,17 @@ pub fn risk(sys: System, act: &Act, t: &Target, effect: Effect, app_id: &str) ->
     let by_act = if address { top(by_act, ADDRESS_BAR) } else { by_act };
     // one click may open a file, as the user has set it, and two do; what is not known may be a file
     let opens = p.opens() && matches!(act, Act::Click(..)) && (target.is_none() || target.iter().copied().chain(&t.under).any(is_item));
-    let by_act = if opens { top(by_act, Risk::Risky("a click may open a file or start a program here")) } else { by_act };
+    let by_act = if opens { top(by_act, Risk::Risky("a click may open a file or start a program here", OTHER)) } else { by_act };
     // an element with no name says nothing about what the click does; the control itself was judged above
     let named = |c: &&Control| c.name.chars().any(char::is_alphanumeric);
     let by_act = t.under.iter().filter(named).fold(by_act, |r, c| top(r, control(c, p)));
     let by_act = t.default.iter().filter(|_| returns(act)).fold(by_act, |r, c| top(r, control(c, p)));
     let by_effect = match effect {
         Effect::None => Risk::Plain,
-        Effect::Send => Risk::Risky("the agent says this sends something"),
-        Effect::Delete => Risk::Risky("the agent says this deletes something"),
-        Effect::Pay => Risk::Risky("the agent says this pays for something"),
-        Effect::Secret => Risk::Risky("the agent says this uses a secret"),
+        Effect::Send => Risk::Risky("the agent says this sends something", SENDS),
+        Effect::Delete => Risk::Risky("the agent says this deletes something", DELETES),
+        Effect::Pay => Risk::Risky("the agent says this pays for something", Kinds::of(Kind::Pay)),
+        Effect::Secret => Risk::Risky("the agent says this uses a secret", SECRETS),
     };
     let r = top(by_act, by_effect);
     // nobody knows what it asks, so also "Cancel" may be the wrong answer
@@ -468,12 +543,14 @@ pub fn risk(sys: System, act: &Act, t: &Target, effect: Effect, app_id: &str) ->
     // the user may switch Unsure off for a session: not in a risky dialog, and not for a Return, or a Space outside a text
     // field, which may send or press something
     match (r, dialog_risky(dialog_text)) {
-        (Risk::Unsure(_), Risk::Risky(why)) => Risk::Risky(why),
-        (Risk::Unsure(why), _) if returns(act) || (presses(act) && !target.is_some_and(is_text)) => Risk::Risky(why),
+        (r @ Risk::Unsure(_), dialog @ Risk::Risky(..)) => top(r, dialog),
+        (Risk::Unsure(why), _) if returns(act) || (presses(act) && !target.is_some_and(is_text)) => Risk::Risky(why, OTHER),
         (r, _) => r,
     }
 }
 
+#[cfg(test)]
+mod kinds;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,7 +577,7 @@ mod tests {
         risk(&Act::Key(combo.into()), target, dialog, Effect::None, app)
     }
     fn is_risky(r: Risk) -> bool {
-        matches!(r, Risk::Risky(_))
+        matches!(r, Risk::Risky(..))
     }
     fn is_unsure(r: Risk) -> bool {
         matches!(r, Risk::Unsure(_))
@@ -771,7 +848,7 @@ mod tests {
         assert_eq!(key("tab", None, "", NOTES), Risk::Plain);
         assert_eq!(key("cmd+c", None, "", MAIL), Risk::Plain);
         // the vendor prefix ends with a dot, so a longer name that only starts the same is not a send app
-        assert_eq!(key("enter", Some(&f), "", "net.whatsappx"), Risk::Risky("Return may send or run something here"));
+        assert_eq!(key("enter", Some(&f), "", "net.whatsappx"), Risk::Risky("Return may send or run something here", OTHER));
         // Return presses the default button of a dialog
         assert!(is_risky(key("enter", Some(&f), DELETE_DIALOG, NOTES)));
         assert_eq!(key("enter", Some(&f), "Saved.", NOTES), Risk::Plain);
@@ -786,7 +863,7 @@ mod tests {
         let ty = |t: &str, tg: Option<&Control>, app: &str| risk(&Act::Type(t.into()), tg, "", Effect::None, app);
         assert!(is_risky(ty("hi\n", Some(&f), MAIL)));
         assert!(is_risky(ty("hi\r\nthere", Some(&f), MAIL)));
-        assert_eq!(ty("hi\n", None, NOTES), UNKNOWN_FIELD);
+        assert_eq!(ty("hi\n", None, NOTES), top(UNKNOWN_FIELD, Risk::Unsure("")));
         assert_eq!(ty("hi\n", Some(&f), NOTES), Risk::Plain);
         assert_eq!(ty("hi", Some(&f), MAIL), Risk::Plain);
     }
@@ -1056,8 +1133,8 @@ mod tests {
         ] {
             let key = |app: &str, combo: &str| on(sys, app, k(combo), "AXTextField", "Body", "");
             for combo in ["ctrl+enter", "cmd+enter", "enter", "shift+enter"] {
-                assert_eq!(key(mail, combo), Risk::Risky("this may send something"), "{sys:?} {combo}");
-                assert_eq!(key(browser, combo), Risk::Risky("this may send something"), "{sys:?} {combo}");
+                assert_eq!(key(mail, combo), Risk::Risky("this may send something", SENDS), "{sys:?} {combo}");
+                assert_eq!(key(browser, combo), Risk::Risky("this may send something", SENDS.and(OTHER)), "{sys:?} {combo}");
             }
             assert_eq!(key(editor, "enter"), Risk::Plain, "{sys:?}");
             assert!(is_risky(on(sys, editor, k("enter"), "AXTextField", "File name", "Save as")), "{sys:?}: not while a dialog is open");

@@ -5,7 +5,8 @@
 use std::time::Duration;
 
 use super::driver::{Act, AppId};
-use super::risk::Risk;
+use super::risk::{Kinds, Risk};
+use super::rules::Nobody;
 use super::system::{never, System};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -13,6 +14,8 @@ pub enum Verdict {
     Refuse(String),
     AskApp,
     AskAct(&'static str),
+    /// Not done: nobody is there to ask, and the user did not allow it beforehand.
+    Skip(&'static str),
     Wait,
     Go,
 }
@@ -20,8 +23,8 @@ pub enum Verdict {
 /// The world right now, as the caller read it.
 #[derive(Clone, Debug, Default)]
 pub struct Now {
-    /// For the agent of a run, a QA pass or an app task, not of a chat.
-    pub job: bool,
+    /// What the user chose for when nobody is there: for the agent of a run, a QA pass or an app task. None: a chat.
+    pub nobody: Option<Nobody>,
     pub stopped: bool,
     pub on: bool,
     pub trusted: bool,
@@ -109,7 +112,7 @@ impl Session {
 /// Steps 1 to 4: whether the agent may use this app at all. None: it may. Looking uses this too.
 pub fn access(sys: System, s: &Session, app: &AppId, now: &Now) -> Option<Verdict> {
     let no = |t: &str| Some(Verdict::Refuse(t.into()));
-    let whose = if now.job { "job" } else { "chat" };
+    let whose = if now.nobody.is_some() { "job" } else { "chat" };
     if now.stopped {
         return no("The user pressed Stop");
     }
@@ -132,7 +135,7 @@ pub fn access(sys: System, s: &Session, app: &AppId, now: &Now) -> Option<Verdic
         return no(&format!("{} is not on this {whose}'s app list", app.name));
     }
     // the list of a job is the one the user confirmed for it: that was the first yes
-    if !s.allowed(app) && !now.job {
+    if !s.allowed(app) && now.nobody.is_none() {
         return Some(Verdict::AskApp);
     }
     None
@@ -144,10 +147,17 @@ pub fn decide(sys: System, s: &Session, app: &AppId, _act: &Act, risk: Risk, now
         return v;
     }
     if !now.approved {
-        match risk {
-            Risk::Risky(why) => return Verdict::AskAct(why),
-            Risk::Unsure(why) if !s.unnamed.has(app) => return Verdict::AskAct(why),
-            _ => {}
+        let asks = match risk {
+            Risk::Risky(why, kinds) => Some((why, kinds)),
+            Risk::Unsure(why) if !s.unnamed.has(app) => Some((why, Kinds::default())),
+            _ => None,
+        };
+        match (asks, &now.nobody) {
+            (Some((_, kinds)), Some(Nobody::Allow(ticks))) if kinds.ticked(ticks) => {}
+            // shortcut: `Wait` is skipped too, until a question can wait for the user
+            (Some((why, _)), Some(_)) => return Verdict::Skip(why),
+            (Some((why, _)), None) => return Verdict::AskAct(why),
+            (None, _) => {}
         }
     }
     // in front mode we brought the app forward ourselves
@@ -163,6 +173,10 @@ pub fn decide(sys: System, s: &Session, app: &AppId, _act: &Act, risk: Risk, now
 mod tests {
     use super::*;
 
+    use super::super::risk::Kind;
+    use super::super::rules::Kind as Tick;
+
+    const SEND: Kinds = Kinds::of(Kind::Send);
     const S10: Duration = Duration::from_secs(10);
 
     fn app(name: &str, id: &str) -> AppId {
@@ -198,10 +212,10 @@ mod tests {
     #[test]
     fn a_job_needs_no_first_yes_but_everything_else_and_is_not_called_a_chat() {
         let s = Session::new(vec!["com.apple.notes".into()]);
-        let job = |f: fn(&mut Now)| { let mut n = Now { job: true, ..ok_now() }; f(&mut n); n };
+        let job = |f: fn(&mut Now)| { let mut n = Now { nobody: Some(Nobody::Skip), ..ok_now() }; f(&mut n); n };
         assert_eq!(go(&s, &notes(), Risk::Plain, &job(|_| {})), Verdict::Go);
         assert_eq!(go(&s, &notes(), Risk::Plain, &ok_now()), Verdict::AskApp);
-        assert!(matches!(go(&s, &notes(), Risk::Risky("it sends"), &job(|_| {})), Verdict::AskAct(_)));
+        assert!(matches!(go(&s, &notes(), Risk::Risky("it sends", SEND), &job(|_| {})), Verdict::Skip(_)));
         assert!(refused(go(&s, &app("Terminal", "com.apple.Terminal"), Risk::Plain, &job(|_| {}))).contains("never"));
         for n in [job(|n| n.on = false), job(|n| n.trusted = false), job(|n| n.locked = true), job(|n| n.stopped = true)] {
             assert!(!refused(go(&s, &notes(), Risk::Plain, &n)).contains("chat"));
@@ -252,7 +266,7 @@ mod tests {
             }),
             ("unlisted", |f| f.s = Session::new(vec![])),
             ("first act", |f| f.s = Session::new(f.s.apps.clone())),
-            ("risky", |f| f.risk = Risk::Risky("x")),
+            ("risky", |f| f.risk = Risk::Risky("x", SEND)),
             ("wait", |f| f.now.idle = Some(Duration::from_secs(1))),
         ];
         let make = |picked: &[usize]| {
@@ -269,6 +283,62 @@ mod tests {
                 assert_eq!(make(&[i, j]), only, "{} before {}", steps[i].0, steps[j].0);
             }
         }
+    }
+
+    fn nobody(n: Nobody) -> Now {
+        Now { nobody: Some(n), ..ok_now() }
+    }
+
+    // the user is asked in a chat, and only there
+    #[test]
+    fn with_nobody_there_an_act_goes_only_when_all_it_may_do_is_ticked() {
+        let s = session();
+        let of = |ks: &[Kind]| ks.iter().fold(Kinds::default(), |all, k| all.and(Kinds::of(*k)));
+        let all = [Tick::Send, Tick::Delete, Tick::Pay];
+        let says = |ticks: &[Tick], ks: &[Kind]| go(&s, &notes(), Risk::Risky("r", of(ks)), &nobody(Nobody::Allow(ticks.to_vec())));
+        assert_eq!(says(&[Tick::Send], &[Kind::Send]), Verdict::Go);
+        assert_eq!(says(&[Tick::Delete], &[Kind::Delete]), Verdict::Go);
+        assert_eq!(says(&[Tick::Pay], &[Kind::Pay]), Verdict::Go);
+        assert_eq!(says(&all, &[Kind::Send, Kind::Delete]), Verdict::Go);
+        for (ticks, ks) in [
+            (&all[..1], &[Kind::Delete][..]),
+            (&all[..1], &[Kind::Send, Kind::Delete]),
+            (&all[..2], &[Kind::Send, Kind::Pay]),
+            (&all, &[Kind::Send, Kind::Secret]),
+            (&all, &[Kind::Secret]),
+            (&all, &[Kind::Other]),
+            (&all, &[Kind::Delete, Kind::Other]),
+            (&all, &[]),
+            (&[], &[Kind::Send]),
+        ] {
+            assert_eq!(says(ticks, ks), Verdict::Skip("r"), "{ticks:?} {ks:?}");
+        }
+        for n in [Nobody::Skip, Nobody::Wait] {
+            assert_eq!(go(&s, &notes(), Risk::Risky("r", SEND), &nobody(n.clone())), Verdict::Skip("r"));
+            assert_eq!(go(&s, &notes(), Risk::Plain, &nobody(n)), Verdict::Go);
+        }
+        // not known: with every box
+        let n = nobody(Nobody::Allow(all.to_vec()));
+        assert_eq!(go(&s, &notes(), Risk::Unsure("u"), &n), Verdict::Skip("u"));
+    }
+
+    #[test]
+    fn what_forbids_a_job_comes_before_what_is_ticked() {
+        let ticked = || nobody(Nobody::Allow(vec![Tick::Send]));
+        let send = |s: &Session, a: &AppId, n: &Now| go(s, a, Risk::Risky("r", SEND), n);
+        assert_eq!(send(&session(), &notes(), &ticked()), Verdict::Go);
+        let stops: [fn(&mut Now); 5] =
+            [|n| n.stopped = true, |n| n.on = false, |n| n.trusted = false, |n| n.read_only = true, |n| n.locked = true];
+        for f in stops {
+            let mut n = ticked();
+            f(&mut n);
+            refused(send(&session(), &notes(), &n));
+        }
+        let t = app("Terminal", "com.apple.Terminal");
+        refused(send(&Session::new(vec!["com.apple.terminal".into()]), &t, &ticked()));
+        refused(send(&Session::new(vec![]), &notes(), &ticked()));
+        // the user in the app is left alone, ticked or not
+        assert_eq!(send(&session(), &notes(), &Now { idle: Some(Duration::ZERO), ..ticked() }), Verdict::Wait);
     }
 
     #[test]
@@ -332,19 +402,19 @@ mod tests {
     #[test]
     fn risky_asks_every_time_unsure_asks_until_unnamed_clicks_are_allowed() {
         let mut s = session();
-        assert_eq!(go(&s, &notes(), Risk::Risky("r"), &ok_now()), Verdict::AskAct("r"));
-        assert_eq!(go(&s, &notes(), Risk::Risky("r"), &ok_now()), Verdict::AskAct("r"));
+        assert_eq!(go(&s, &notes(), Risk::Risky("r", SEND), &ok_now()), Verdict::AskAct("r"));
+        assert_eq!(go(&s, &notes(), Risk::Risky("r", SEND), &ok_now()), Verdict::AskAct("r"));
         assert_eq!(go(&s, &notes(), Risk::Unsure("u"), &ok_now()), Verdict::AskAct("u"));
         s.allow_unnamed(&notes());
         assert_eq!(go(&s, &notes(), Risk::Unsure("u"), &ok_now()), Verdict::Go);
-        assert_eq!(go(&s, &notes(), Risk::Risky("r"), &ok_now()), Verdict::AskAct("r"));
+        assert_eq!(go(&s, &notes(), Risk::Risky("r", SEND), &ok_now()), Verdict::AskAct("r"));
     }
 
     #[test]
     fn allow_once_skips_only_the_question_about_risk() {
         let s = session();
         let once = Now { approved: true, ..ok_now() };
-        assert_eq!(go(&s, &notes(), Risk::Risky("r"), &once), Verdict::Go);
+        assert_eq!(go(&s, &notes(), Risk::Risky("r", SEND), &once), Verdict::Go);
         assert_eq!(go(&s, &notes(), Risk::Unsure("u"), &once), Verdict::Go);
         for (n, what) in [
             (Now { stopped: true, ..once.clone() }, "Stop"),
@@ -353,21 +423,21 @@ mod tests {
             (Now { read_only: true, ..once.clone() }, "read-only"),
             (Now { locked: true, ..once.clone() }, "locked"),
         ] {
-            let text = refused(go(&s, &notes(), Risk::Risky("r"), &n));
+            let text = refused(go(&s, &notes(), Risk::Risky("r", SEND), &n));
             assert!(text.contains(what), "{what}: {text}");
         }
         let t = app("Terminal", "com.apple.Terminal");
         let mut with_never = Session::new(vec!["com.apple.terminal".into()]);
         with_never.allow_app(&t);
-        assert!(refused(go(&with_never, &t, Risk::Risky("r"), &once)).contains("never"));
+        assert!(refused(go(&with_never, &t, Risk::Risky("r", SEND), &once)).contains("never"));
         let mut unlisted = Session::new(vec![]);
         unlisted.allow_app(&notes());
-        assert!(refused(go(&unlisted, &notes(), Risk::Risky("r"), &once)).contains("app list"));
+        assert!(refused(go(&unlisted, &notes(), Risk::Risky("r", SEND), &once)).contains("app list"));
         // the user typing in between still waits, and so does an app the user just left
         let typing = Now { idle: Some(Duration::from_secs(2)), ..once.clone() };
-        assert_eq!(go(&s, &notes(), Risk::Risky("r"), &typing), Verdict::Wait);
+        assert_eq!(go(&s, &notes(), Risk::Risky("r", SEND), &typing), Verdict::Wait);
         let left = Now { left: Some(Duration::from_secs(2)), ..once.clone() };
-        assert_eq!(go(&s, &notes(), Risk::Risky("r"), &left), Verdict::Wait);
+        assert_eq!(go(&s, &notes(), Risk::Risky("r", SEND), &left), Verdict::Wait);
         // and the first yes of an app is not skipped
         assert_eq!(go(&Session::new(vec!["com.apple.notes".into()]), &notes(), Risk::Plain, &once), Verdict::AskApp);
     }
@@ -388,7 +458,7 @@ mod tests {
         assert_eq!(go(&s, &notes(), Risk::Plain, &at(None, Some(4))), Verdict::Go);
         assert_eq!(go(&s, &notes(), Risk::Plain, &at(None, None)), Verdict::Go);
         // the risk question comes before the wait
-        assert_eq!(go(&s, &notes(), Risk::Risky("r"), &at(Some(1), None)), Verdict::AskAct("r"));
+        assert_eq!(go(&s, &notes(), Risk::Risky("r", SEND), &at(Some(1), None)), Verdict::AskAct("r"));
     }
 
     #[test]
