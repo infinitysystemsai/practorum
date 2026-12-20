@@ -1,0 +1,108 @@
+name: voice-try
+
+# Does the microphone of a page keep out what the page plays, and go on behind other windows: one table for each system.
+# The machines are made for it and have no real microphone or speaker.
+on:
+  push:
+    branches: [voice-sound]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voice-try-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TRY: desktop/src-tauri/tests-live/voice-try
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ env.TRY }}
+      - name: Build, fetch a sound server and a speech program
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev >/dev/null
+          # with what a desktop has beside the engine: the plugins for sound
+          sudo apt-get install -y -qq --no-install-recommends xvfb openbox dbus dbus-x11 espeak-ng pulseaudio-utils \
+            gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio gstreamer1.0-pipewire pipewire-bin >/dev/null
+          if [ "${{ matrix.os }}" = ubuntu-22.04 ]; then
+            sudo apt-get install -y -qq --no-install-recommends pulseaudio pipewire pipewire-media-session >/dev/null   # this desktop's sound server
+          else
+            sudo apt-get install -y -qq --no-install-recommends pipewire pipewire-pulse wireplumber >/dev/null
+          fi
+          cargo build --manifest-path $TRY/Cargo.toml
+      - name: Ask
+        run: |
+          export OUT=$RUNNER_TEMP/out XDG_RUNTIME_DIR=$RUNNER_TEMP/run VOICE_TRY_ROOM=room
+          mkdir -p "$OUT"; mkdir -m 700 -p "$XDG_RUNTIME_DIR"
+          cat > "$RUNNER_TEMP/ask.sh" <<'SH'
+          openbox &
+          if command -v pulseaudio >/dev/null; then
+            pulseaudio --daemonize=yes --exit-idle-time=-1 --load=module-native-protocol-unix -n
+            pipewire & pipewire-media-session &
+          else
+            pipewire & sleep 1; wireplumber & pipewire-pulse &
+          fi
+          for _ in $(seq 40); do pactl info >/dev/null 2>&1 && break; sleep 0.5; done
+          # a speaker, a room that hears it 60 ms later, and a microphone in that room
+          pactl load-module module-null-sink sink_name=speaker
+          pactl load-module module-null-sink sink_name=room
+          pactl load-module module-loopback source=speaker.monitor sink=room latency_msec=60
+          pactl load-module module-remap-source master=room.monitor source_name=mic source_properties=device.description=RoomMic
+          pactl set-default-sink speaker; pactl set-default-source mic; sleep 1
+          pactl info; pactl list short sinks; pactl list short sources
+          $TRY/target/debug/voice-try "$OUT" 10
+          SH
+          xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" dbus-run-session -- bash "$RUNNER_TEMP/ask.sh"
+      - name: The table
+        if: always()
+        run: (echo "### ${{ matrix.os }}"; echo; cat "$RUNNER_TEMP/out/results.md") >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: voice-${{ matrix.os }}
+          path: ${{ runner.temp }}/out
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ env.TRY }}
+      - name: Build
+        run: cargo build --manifest-path $env:TRY/Cargo.toml
+      - name: Ask, with the engine's made-up microphone
+        shell: pwsh
+        run: |
+          & "$env:TRY/target/debug/voice-try.exe" C:\voice-out 10 fake | Out-Host
+      - name: The table
+        if: always()
+        shell: pwsh
+        run: |
+          "### Windows`n" | Add-Content $env:GITHUB_STEP_SUMMARY
+          Get-Content C:\voice-out\results.md | Add-Content $env:GITHUB_STEP_SUMMARY
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: voice-windows
+          path: C:\voice-out
