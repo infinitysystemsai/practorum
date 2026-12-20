@@ -402,10 +402,13 @@ fn it_knows_the_real_apps() {
     let old = windows::list();
     children.extend(start("notepad.exe", &[&files.join("beta.txt").display().to_string()]).ok());
     let (w, app) = new_app(&old, 20, |w| w.class == "Notepad").expect("Notepad");
-    sleep(Duration::from_secs(2));
+    let has_text = |s: &Seen| s.controls.iter().any(|c| c.role == "AXTextArea");
+    // the one from the Store has its window first, then does not answer for a while, then shows its text
+    let (ready, ms) = timed(|| wait(30, || d.see(&app).ok().filter(has_text)));
+    say(&format!("    notepad: its text is there {}, {ms} ms after its window", ready.is_some()));
     let (seen, no) = tell("notepad", &app, &w);
     assert!(!no && System::Windows.editor(&app.id) && !d.is_web(&app));
-    assert!(seen.unwrap().controls.iter().any(|c| c.role == "AXTextArea"));
+    assert!(has_text(&seen.unwrap()));
     assert_eq!(d.resolve("notepad").as_ref(), Some(&app));
     close(&w);
 
