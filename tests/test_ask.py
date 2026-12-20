@@ -225,6 +225,7 @@ class AskWiringTest(unittest.TestCase):
         i = argv.index("--mcp-config")
         self.assertEqual(argv[i + 1], cfg)
         server = json.loads(argv[i + 2])["mcpServers"][ASK]
+        self.assertEqual(server["args"][:2], ["-I", "-B"])
         self.assertEqual(server["args"][server["args"].index("--log") + 1], "/runs/r1/sessions/s/records.jsonl")
         self.assertTrue(argv[i + 3].startswith("-"), "the variadic flag must not swallow the prompt")
         self.assertIn("ask_user", argv[-1])   # the build prompt says when to ask

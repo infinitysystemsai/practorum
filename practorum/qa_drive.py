@@ -401,7 +401,7 @@ def broker(rec: Path, chrome: str, writable: list):
     root = str(Path(__file__).resolve().parent.parent)
     chrome = os.path.realpath(chrome)   # once: the broker starts this very file, never what a link names later
     app = chrome in APPS   # starts only with LaunchServices; never a path a sandboxed build may write
-    p = _start(sandbox.wrap([sys.executable, "-P", "-m", "practorum.qa_drive", "--rec", str(rec), "broker", chrome], writable, launch=app),
+    p = _start(sandbox.wrap([sys.executable, "-P", "-B", "-m", "practorum.qa_drive", "--rec", str(rec), "broker", chrome], writable, launch=app),
                cwd=str(rec), env={**os.environ, "PYTHONPATH": root}, stdin=subprocess.DEVNULL)
     try:
         end = time.monotonic() + 30   # a busy machine: the sandbox and Python's start may be slow

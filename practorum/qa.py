@@ -275,7 +275,7 @@ def check(engine, title: str, body: str, diff: str, cwd: str, browser: str | Non
                 except (RuntimeError, OSError) as e:   # the pass goes on without a browser, and the report says why
                     why, browser = _text(e) or type(e).__name__, ""
             # -P: the checkout's own `practorum/` (it is the working folder) is never imported in place of the driver
-            drive = f'PYTHONPATH="{Path(__file__).resolve().parent.parent}" "{sys.executable}" -P -m practorum.qa_drive --rec "{rec}"'
+            drive = f'PYTHONPATH="{Path(__file__).resolve().parent.parent}" "{sys.executable}" -P -B -m practorum.qa_drive --rec "{rec}"'
             how = WITH_BROWSER.format(drive=drive) if browser else NO_BROWSER
             cut = diff if len(diff) <= DIFF_MAX else diff[:DIFF_MAX] + f"\n… ({len(diff) - DIFF_MAX} more characters not shown)"
             prompt = PROMPT.format(browser=how, title=title, body=body or "(none)", diff=cut)

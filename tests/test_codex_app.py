@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from practorum.engine import codex_app
+from practorum.engine import cli_agent, codex_app
 from practorum.engine.cli_agent import CODEX, CliAgentEngine, _codex_events
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -313,20 +313,40 @@ class CodexStreamEventsTest(unittest.TestCase):
         eng, seen = CliAgentEngine(CODEX), []
         eng._stream = lambda argv, cwd, stdin, sink, **kw: (seen.append(argv) or ("ok", "sid"))
         eng.chat("hi", autonomy="low")
-        self.assertEqual(seen[0][:3], [sys.executable, "-I", str(ROOT / "practorum/engine/codex_app.py")])
+        self.assertEqual(seen[0][:4], [sys.executable, "-I", "-B", str(ROOT / "practorum/engine/codex_app.py")])
         self.assertIn("--sandbox", seen[0])
         self.assertEqual(seen[0][-1], "-")
-        self.assertEqual(codex_app.parse(seen[0][3:])["sandbox"], "workspace-write", "the adapter knows every argument the engine sends")
+        self.assertEqual(codex_app.parse(seen[0][4:])["sandbox"], "workspace-write", "the adapter knows every argument the engine sends")
         eng.ask = {"dir": "/c", "log": "/c/m.jsonl", "rules": "/r.json"}
         for level, spec, asks in (("low", False, True), ("low", True, False), ("off", False, False), ("medium", False, False), ("full", False, False)):
             eng.chat("hi", autonomy=level, spec=spec)
-            self.assertEqual(seen[-1][3] == "--ask", asks, (level, spec))
+            self.assertEqual(seen[-1][4] == "--ask", asks, (level, spec))
         eng.chat("hi", autonomy="low")
-        self.assertEqual({k: json.loads(seen[-1][4])[k] for k in ("dir", "log", "rules")}, eng.ask)
+        self.assertEqual({k: json.loads(seen[-1][5])[k] for k in ("dir", "log", "rules")}, eng.ask)
         with mock.patch.dict(os.environ, {"PRACTORUM_CODEX_EXEC": "1"}):   # a way back to exec, should the app server misbehave
             seen.clear()
             eng.chat("hi", autonomy="low")
             self.assertEqual(seen[0][:2], ["codex", "exec"])
+
+    def test_a_turn_writes_nothing_beside_the_engine(self):
+        """A __pycache__ in the signed app breaks its seal, and with -I Python does not go by PYTHONDONTWRITEBYTECODE."""
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        pkg = d / "practorum"
+        shutil.copytree(ROOT / "practorum", pkg, ignore=shutil.ignore_patterns("__pycache__"))
+        eng, seen = CliAgentEngine(CODEX), []
+        eng._stream = lambda argv, cwd, stdin, sink, **kw: (seen.append(argv) or ("ok", "sid"))
+        eng.ask = {"dir": d, "log": d / "m.jsonl", "rules": d / "r.json"}
+        with mock.patch.object(cli_agent, "_CODEX_APP", pkg / "engine" / "codex_app.py"):
+            eng.chat("hi", autonomy="low")
+        (d / "bin").mkdir()
+        fake = d / "bin" / "codex"
+        fake.write_text(f"#!{sys.executable}\n{FAKE}")
+        fake.chmod(0o755)
+        env = {**os.environ, "PATH": f"{d / 'bin'}:{os.environ['PATH']}", "FAKE_LOG": str(d / "log")}
+        r = subprocess.run(seen[0], input="hi", cwd=d, env=env, capture_output=True, text=True, timeout=60)
+        self.assertIn("thread.started", r.stdout, r.stderr)
+        self.assertEqual(list(pkg.rglob("__pycache__")), [])
 
 
 if __name__ == "__main__":

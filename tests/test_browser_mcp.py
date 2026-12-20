@@ -144,7 +144,7 @@ class BrowserToolsTest(unittest.TestCase):
         argv = seen[-1]
         cfg = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]
         self.assertEqual(set(cfg), {ASK, BROWSER})
-        self.assertEqual(cfg[BROWSER]["args"][:2], ["-I", str(ROOT / "practorum" / "browser_mcp.py")])
+        self.assertEqual(cfg[BROWSER]["args"][:3], ["-I", "-B", str(ROOT / "practorum" / "browser_mcp.py")])
         self.assertNotIn("--read-only", cfg[BROWSER]["args"])
         self.assertIn(f"--allowedTools=mcp__{BROWSER}", argv)
         chat_turn(store, cid, "click it", eng, autonomy="medium")   # below High its actions ask the user first

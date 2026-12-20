@@ -930,6 +930,7 @@ def _codex_excludes() -> list[str]:
 
 
 ASK = "practorum"   # the MCP server name of the ask-the-user tools (practorum/ask_mcp.py)
+# our scripts start with -I -B: a __pycache__ in the signed app would break its seal, and -I ignores PYTHONDONTWRITEBYTECODE
 _ASK_SCRIPT = Path(__file__).resolve().parents[1] / "ask_mcp.py"
 WS = "track"   # the MCP server name of a track orchestrator's tools (practorum/track_mcp.py)
 _WS_SCRIPT = Path(__file__).resolve().parents[1] / "track_mcp.py"
@@ -1181,7 +1182,7 @@ class CliAgentEngine:
         """The ask-the-user MCP server; it holds no secret. Half the turn's time may go to waiting for an answer."""
         a = self.ask or {}
         return {"command": sys.executable,
-                "args": ["-I", str(_ASK_SCRIPT), "--dir", str(a["dir"]), "--log", str(a["log"]),
+                "args": ["-I", "-B", str(_ASK_SCRIPT), "--dir", str(a["dir"]), "--log", str(a["log"]),
                          "--tag", json.dumps(a.get("tag") or {}),
                          "--timeout", str(int(a.get("timeout") or self.build_timeout // 2))]
                 + (["--max", str(int(a["max"]))] if a.get("max") else [])
@@ -1234,18 +1235,18 @@ class CliAgentEngine:
         """The track tools. They only file requests; the app starts the work through its own checks."""
         w = self.track or {}
         return {"command": sys.executable,
-                "args": ["-I", str(_WS_SCRIPT), "--dir", str(w["dir"]), "--chats", str(w.get("chats") or "")]}
+                "args": ["-I", "-B", str(_WS_SCRIPT), "--dir", str(w["dir"]), "--chats", str(w.get("chats") or "")]}
 
     def _desk_server(self) -> dict:
         """The tools for the user's other apps. `timeout` (ms) is for the claude CLI: longer than the server waits for
         the app (630 s), also when the user set a shorter MCP_TOOL_TIMEOUT."""
-        return {"command": sys.executable, "args": ["-I", str(_DESK_SCRIPT), "--dir", str((self.computer or {})["dir"])],
+        return {"command": sys.executable, "args": ["-I", "-B", str(_DESK_SCRIPT), "--dir", str((self.computer or {})["dir"])],
                 "timeout": 660_000}
 
     def _browser_server(self) -> dict:
         b = self.browser or {}
         return {"command": sys.executable,
-                "args": ["-I", str(_BROWSER_SCRIPT), "--dir", str(b["dir"])] + (["--read-only"] if b.get("read_only") else [])}
+                "args": ["-I", "-B", str(_BROWSER_SCRIPT), "--dir", str(b["dir"])] + (["--read-only"] if b.get("read_only") else [])}
 
     def _mcp(self) -> tuple[list[str], dict[str, str]]:
         """(argv, env) for the connectors and the ask-the-user server. The connectors file holds the secrets
@@ -1805,7 +1806,7 @@ class CliAgentEngine:
         if argv[:2] == ["codex", "exec"] and os.environ.get("PRACTORUM_CODEX_EXEC") != "1":
             # through its app server, which streams the reply; PRACTORUM_CODEX_EXEC=1 goes back to exec
             asks = self.ask and self.ask.get("rules") and chat_level(autonomy, spec, untrusted) == "low"
-            argv = [sys.executable, "-I", str(_CODEX_APP), *(["--ask", self._codex_ask()] if asks else []), *argv[2:]]
+            argv = [sys.executable, "-I", "-B", str(_CODEX_APP), *(["--ask", self._codex_ask()] if asks else []), *argv[2:]]
         stdin_data = None
         steer = self.steer if self.backend.steer_argv and not raw else None
         if steer:   # the prompt as a JSON line on stdin, which stays open for messages sent during the turn

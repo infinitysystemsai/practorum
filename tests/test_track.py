@@ -467,7 +467,7 @@ class OrchestratorWiringTest(unittest.TestCase):
         eng.chat("plan it", autonomy="off")
         argv = seen[0]
         servers = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]
-        self.assertEqual(servers[WS]["args"][1:], [str(ROOT / "practorum" / "track_mcp.py"), "--dir", "/s/tracks/abc",
+        self.assertEqual(servers[WS]["args"], ["-I", "-B", str(ROOT / "practorum" / "track_mcp.py"), "--dir", "/s/tracks/abc",
                                                    "--chats", "/s/chats"])
         allowed = next(a for a in argv if a.startswith("--allowedTools="))
         self.assertIn(f"mcp__{ASK}__ask_user", allowed)

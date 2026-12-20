@@ -38,7 +38,7 @@ class SideActsTest(unittest.TestCase):
         eng.side = True
         eng.chat("fix the typo", autonomy="medium", resume_id="s1", fork=True)
         argv = seen[0][0]
-        self.assertTrue(argv[2].endswith("codex_app.py"), "through the app server, with exec's own arguments")
+        self.assertTrue(argv[3].endswith("codex_app.py"), "through the app server, with exec's own arguments")
         disabled = [argv[i + 1] for i, a in enumerate(argv) if a == "--disable"]
         self.assertEqual(sorted(disabled), ["multi_agent", "multi_agent_v2", "unified_exec"])
         self.assertLess(max(i for i, a in enumerate(argv) if a == "--disable"), argv.index("fork"), "exec's own flags")

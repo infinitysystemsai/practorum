@@ -518,7 +518,7 @@ class WiringTest(unittest.TestCase):
             argv = seen[-1]
             cfg = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]
             self.assertEqual(set(cfg), {ASK, MAC})
-            self.assertEqual(cfg[MAC]["args"], ["-I", str(SCRIPT), "--dir", str(store.root / cid)])
+            self.assertEqual(cfg[MAC]["args"], ["-I", "-B", str(SCRIPT), "--dir", str(store.root / cid)])
             self.assertGreater(cfg[MAC]["timeout"], 630_000, "the CLI waits longer than the server, whatever MCP_TOOL_TIMEOUT says")
             self.assertIn(f"--allowedTools=mcp__{MAC}", argv)   # the app asks the user itself
             for said in ("Notes", "in the background", "asks the user", "first use", "risky"):

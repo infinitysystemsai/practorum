@@ -62,7 +62,7 @@ class QaTest(unittest.TestCase):
         e = StubEngine(REPLY, shot=True)
         with mock.patch.object(qa.sandbox, "kind", return_value="sandbox-exec"):
             out = qa.check(e, "t", "", DIFF, "/r", browser="/bin/chrome")
-        self.assertIn(' -P -m practorum.qa_drive --rec "', e.calls[0]["prompt"])   # never a practorum/ of the checkout
+        self.assertIn(' -P -B -m practorum.qa_drive --rec "', e.calls[0]["prompt"])   # never a practorum/ of the checkout
         self.assertEqual(len(out["shots"]), 1)
         self.assertTrue(out["shots"][0].startswith("data:image/png;base64,"))
         self.assertEqual(out["recording"], "1 screenshot(s)")
