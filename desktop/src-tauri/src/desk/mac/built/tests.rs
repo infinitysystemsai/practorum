@@ -534,8 +534,8 @@ fn live_a_program_cannot_leave_a_background_item_behind() {
     let sm = app.join("MacOS/sm");
     let said = w.wt.join("sm-said");
     let said_s = said.to_string_lossy().into_owned();
-    // how it asks, what it names, the label of the launchd job it would leave
-    let cases = [("agent", format!("{label}.plist"), label.clone()), ("login", format!("{label}.login"), format!("{label}.login"))];
+    // how it asks, what it names, the label of the launchd job it would leave, our job (an ended one does not start again)
+    let cases = [("agent", format!("{label}.plist"), label.clone(), "0a1b"), ("login", format!("{label}.login"), format!("{label}.login"), "0a1c")];
     let registered = |job: &str| Command::new("/bin/launchctl").arg("print").arg(format!("gui/{uid}/{job}")).output().unwrap().status.success();
     let undo = |how: &str, name: &str, job: &str| {   // leave nothing behind, whatever came of it
         let _ = Command::new(&sm).args([how, name, "/dev/null", "unregister"]).status();
@@ -543,16 +543,16 @@ fn live_a_program_cannot_leave_a_background_item_behind() {
     };
     struct Undo<F: Fn()>(F);
     impl<F: Fn()> Drop for Undo<F> { fn drop(&mut self) { (self.0)() } }
-    let _undo = Undo(|| cases.iter().for_each(|(how, name, job)| undo(how, name, job)));
+    let _undo = Undo(|| cases.iter().for_each(|(how, name, job, _)| undo(how, name, job)));
 
     let runs = Runs::default();
-    for (how, name, job) in &cases {
+    for (how, name, job, ours) in &cases {
         let _ = fs::remove_file(&said);
-        w.start(&runs, "0a1b", "SM.app", &[how, name.as_str(), said_s.as_str()]);
+        w.start(&runs, ours, "SM.app", &[how, name.as_str(), said_s.as_str()]);
         until(15.0, "it tries to register", || said.exists());
         let marked = fs::read_to_string(&said).unwrap_or_default();
         let while_job = registered(job);
-        all_end(&runs, "0a1b", "one that registers an item that outlives it");
+        all_end(&runs, ours, "one that registers an item that outlives it");
         let after = registered(job);
         // the same program, no sandbox: it does register, so the marked case asks something
         let _ = fs::remove_file(&said);
