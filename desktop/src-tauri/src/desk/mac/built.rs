@@ -389,10 +389,15 @@ impl Files for Disk {
     }
 }
 
-/// Folders of a bundle that the system finds and keeps on its own once the app has run: app extensions and plug-ins, Quick Look and
-/// Spotlight plug-ins, login items, launchd jobs, privileged helpers, system extensions. In the Contents folder of any bundle in it.
-const KEPT: &[&str] = &["PlugIns", "Extensions", "Library/QuickLook", "Library/Spotlight", "Library/LoginItems", "Library/SystemExtensions",
-                        "Library/LaunchAgents", "Library/LaunchDaemons", "Library/LaunchServices"];
+/// Folders of a bundle that the system finds and keeps on its own once the app has run: Quick Look and Spotlight plug-ins, login
+/// items, launchd jobs, privileged helpers, system extensions. In the Contents folder of any bundle in it.
+const KEPT: &[&str] = &["Library/QuickLook", "Library/Spotlight", "Library/LoginItems", "Library/SystemExtensions", "Library/LaunchAgents",
+                        "Library/LaunchDaemons", "Library/LaunchServices"];
+/// Where the system looks for app extensions. An app may keep its own libraries there too (Qt does), so these may hold folders and
+/// plain Mach-O libraries only: no bundle, nothing else.
+const PLUG_INS: &[&str] = &["PlugIns", "Extensions"];
+/// What a bundle in such a folder is called.
+const BUNDLE_KINDS: &[&str] = &["appex", "bundle", "plugin", "app", "xpc"];
 /// Bundles of that kind wherever they are in it.
 const KEPT_KINDS: &[&str] = &["appex", "qlgenerator", "mdimporter", "systemextension", "dext", "kext"];
 /// What an Info.plist declares that lets the system open the app or a part of it later: a URL scheme, a document or file type, a
@@ -411,6 +416,35 @@ fn same(a: &Path, b: &Path) -> bool {
 fn contents(d: &Path) -> Option<PathBuf> {
     let c = d.join("Contents");
     fs::symlink_metadata(&c).is_ok_and(|m| m.is_dir()).then_some(c)
+}
+
+/// What in a plug-in folder is more than folders and plain Mach-O libraries, or cannot be read.
+fn not_plain(folder: &Path) -> Option<PathBuf> {
+    let (mut todo, mut files) = (vec![folder.to_path_buf()], 0);
+    while let Some(dir) = todo.pop() {
+        let Some(entries) = fs::read_dir(&dir).ok().and_then(|d| d.collect::<Result<Vec<_>, _>>().ok()) else { return Some(dir) };
+        for e in entries {
+            files += 1;
+            let p = e.path();
+            let m = fs::symlink_metadata(&p);
+            let kind = |ks: &[&str]| p.extension().is_some_and(|x| ks.iter().any(|k| x.eq_ignore_ascii_case(k)));
+            let plain_dir = m.as_ref().is_ok_and(|m| m.is_dir()) && !kind(BUNDLE_KINDS) && fs::symlink_metadata(p.join("Contents")).is_err();
+            if files > MOST_FILES || !(plain_dir || m.as_ref().is_ok_and(|m| m.is_file()) && kind(&["dylib", "so"]) && mach_o(&p)) {
+                return Some(p);
+            }
+            if plain_dir {
+                todo.push(p);
+            }
+        }
+    }
+    None
+}
+
+/// Whether a file begins as a Mach-O file does, thin or fat, of either byte order.
+fn mach_o(file: &Path) -> bool {
+    let mut b = [0u8; 4];
+    fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(file).and_then(|mut f| f.read_exact(&mut b)).is_ok()
+        && [0xfeed_face, 0xfeed_facf, 0xcefa_edfe, 0xcffa_edfe, 0xcafe_babe, 0xbeba_feca, 0xcafe_babf, 0xbfba_feca].contains(&u32::from_be_bytes(b))
 }
 
 /// One of a framework's own links: `Versions/Current` to a version beside it, or one at its top into `Versions/Current`. What it
@@ -442,6 +476,9 @@ pub fn kept(program: &Path, wt: &Path) -> Option<String> {
         if let Some(c) = contents(&dir) {
             if let Some(k) = KEPT.iter().map(|k| c.join(k)).find(|k| fs::symlink_metadata(k).is_ok()) {
                 return Some(name(&k));
+            }
+            if let Some(p) = PLUG_INS.iter().map(|k| c.join(k)).filter(|k| fs::symlink_metadata(k).is_ok()).find_map(|k| not_plain(&k)) {
+                return Some(format!("{}, in a plug-in folder, which may hold only plain libraries (.dylib, .so) here", name(&p)));
             }
         }
         let Some(entries) = fs::read_dir(&dir).ok().and_then(|d| d.collect::<Result<Vec<_>, _>>().ok()) else {

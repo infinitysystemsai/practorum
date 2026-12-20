@@ -251,16 +251,46 @@ fn a_part_the_system_keeps_is_found_however_its_folders_are_spelled() {
         let app = bundle(&w, contents, "");
         assert!(w.plan("B.app", &[]).is_ok(), "{contents}: a plain app plans");
         fs::create_dir_all(app.join(contents).join(part)).unwrap();
+        fs::write(app.join(contents).join(part).join("readme"), "").unwrap();   // a plug-in folder may hold plain libraries only
         kept_refused(&w, &format!("Contents/{}", if part.ends_with("PlugIns") || part == "plugins" { "PlugIns" } else { "Library/LoginItems" }));
     }
+}
+
+#[test]
+fn a_plug_in_folder_of_plain_libraries_as_qt_has_is_no_such_part() {
+    let w = Work::new();
+    // macdeployqt: Contents/PlugIns/<kind>/<lib>.dylib, which only the app itself loads
+    let qt = |extra: &str| {
+        let app = bundle(&w, "Contents", "");
+        let platforms = app.join("Contents/PlugIns/platforms");
+        fs::create_dir_all(&platforms).unwrap();
+        fs::copy(w.waits("waits"), platforms.join("libqcocoa.dylib")).unwrap();   // a Mach-O file
+        fs::copy(w.waits("waits"), app.join("Contents/PlugIns/libpy.so")).unwrap();
+        if !extra.is_empty() {
+            let at = app.join("Contents/PlugIns").join(extra);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            if extra.ends_with(".dylib") { fs::write(&at, "not a library").unwrap() } else { fs::create_dir_all(&at).unwrap() }
+        }
+    };
+    qt("");
+    assert!(w.plan("B.app", &[]).is_ok(), "{:?}", w.plan("B.app", &[]));
+    // the same with a bundle in it, of any kind, or a file that is no library
+    for extra in ["X.appex", "platforms/x.bundle", "styles/s.plugin", "H.app", "H.xpc", "platforms/fake.dylib", "styles/odd/Contents"] {
+        qt(extra);
+        kept_refused(&w, "Contents/PlugIns");
+    }
+    let app = bundle(&w, "Contents", "");
+    fs::create_dir_all(app.join("Contents/Extensions")).unwrap();
+    fs::write(app.join("Contents/Extensions/readme.txt"), "").unwrap();
+    kept_refused(&w, "Contents/Extensions");
 }
 
 #[test]
 fn a_part_the_system_keeps_is_found_at_any_depth_and_in_what_each_info_plist_declares() {
     let w = Work::new();
     // a folder of that kind in a bundle inside, an extension anywhere, a link that leads out of the bundle
-    for part in ["Contents/Frameworks/H.app/Contents/Library/LoginItems", "Contents/Frameworks/K.framework/Versions/A/Contents/PlugIns",
-                 "Contents/Resources/X.appex", "Contents/Resources/q.qlgenerator", "Contents/Library/Spotlight", "Contents/Extensions"] {
+    for part in ["Contents/Frameworks/H.app/Contents/Library/LoginItems", "Contents/Frameworks/K.framework/Versions/A/Contents/PlugIns/x.bundle",
+                 "Contents/Resources/X.appex", "Contents/Resources/q.qlgenerator", "Contents/Library/Spotlight", "Contents/Extensions/E.plugin"] {
         let app = bundle(&w, "Contents", "");
         fs::create_dir_all(app.join(part)).unwrap();
         kept_refused(&w, part.rsplit('/').next().unwrap());
@@ -331,7 +361,7 @@ fn a_link_in_a_bundle_is_refused_but_for_a_frameworks_own() {
 fn a_name_the_disk_folds_to_another_is_no_way_around() {
     let w = Work::new();
     // APFS folds case by Unicode: ſ (U+017F) is s, K (U+212A) is k
-    for (part, said) in [("Contents/Exten\u{17f}ions", "Contents/Extensions"), ("Contents/Library/LoginItem\u{17f}", "Contents/Library/LoginItems"),
+    for (part, said) in [("Contents/Exten\u{17f}ions/E.xpc", "Contents/Extensions"), ("Contents/Library/LoginItem\u{17f}", "Contents/Library/LoginItems"),
                          ("Contents/Resources/X.\u{212a}ext", "X.\u{212a}ext")] {
         let app = bundle(&w, "Contents", "");
         fs::create_dir_all(app.join(part)).unwrap();
