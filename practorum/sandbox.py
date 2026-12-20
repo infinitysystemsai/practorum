@@ -560,8 +560,11 @@ def mark_names(mark: str) -> tuple[str, str]:
 
 def _marked(mark: str) -> str:
     """The rules of a marked sandbox. Whoever started the program ends all that has the mark, so the program may not end that one
-    first, nor have the system start something for it: no signals to others, no helper services."""
+    first, nor have the system start something for it: no signals to others, no helper services, nor leave behind a login or
+    background item of Service Management (smd), which would outlive the job. Writing a launchd plist to the user's Library and
+    launchctl are already refused (file-write, job-creation), so this is the one more name a built program could reach."""
     return ('(deny signal)\n(allow signal (target same-sandbox))\n(deny mach-lookup (xpc-service-name-regex #"."))\n'
+            '(deny mach-lookup (global-name "com.apple.xpc.smd"))\n'
             f"(deny mach-lookup (global-name {_quote(mark_names(mark)[0])}))\n")
 
 

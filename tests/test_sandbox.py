@@ -84,6 +84,8 @@ class ProfileTest(unittest.TestCase):
         with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             p = sandbox.wrap(["x"], ["/w"], launch=True, mark="0a1b-2")[2]
             self.assertIn('(deny mach-lookup (global-name "com.practorum.job.0a1b-2"))\n', p)
+            # the Service-Management daemon: no login or background item that outlives the job
+            self.assertIn('(deny mach-lookup (global-name "com.apple.xpc.smd"))\n', p)
             self.assertNotIn("nojob", p)
             # all else is as without it
             extra = sandbox._marked("0a1b-2")
@@ -98,6 +100,7 @@ class ProfileTest(unittest.TestCase):
                 p = sandbox.wrap(["x"], ["/w"], **how)[2]
                 self.assertNotIn("com.practorum.", p)
                 self.assertNotIn("launchservicesd", p)
+                self.assertNotIn("xpc.smd", p)
                 self.assertNotIn("signal", p)
         for none in ("bwrap", ""):
             with mock.patch.object(sandbox, "kind", return_value=none), self.assertRaises(RuntimeError):

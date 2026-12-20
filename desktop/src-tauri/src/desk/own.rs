@@ -42,6 +42,8 @@ pub struct Ids {
 impl Ids {
     /// `kept`: what its folder said before it started and when it ran; None for a process that this app did not start itself.
     /// `told`: what the system says, "" for nothing.
+    /// Known limit: an id changed and changed back between the two reads is not seen. It gains nothing but skipping the risk
+    /// prompt for the run's own sandboxed app (no real accounts, keychain or data); the never list, SameIdInstalled and Stop still hold.
     pub fn new(kept: Option<&[Option<String>; 2]>, told: &str) -> Ids {
         let id = match kept {
             None => told,

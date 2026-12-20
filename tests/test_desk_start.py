@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import suppress
 from pathlib import Path
 from unittest import mock
 
@@ -18,6 +19,21 @@ from practorum import desk_start, procs, sandbox
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = [sys.executable, "-I", "-B", str(ROOT / "practorum" / "desk_start.py")]
+
+
+def tearDownModule():
+    # the watcher that spawn() started in this process lives until the pipe closes; end and reap it so none is left at exit
+    for w in procs._watch:
+        with suppress(OSError):
+            os.close(w)
+    procs._watch.clear()
+    for p in procs._watcher:
+        try:
+            p.wait(procs.WATCH_GRACE + 2)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+    procs._watcher.clear()
 
 
 class MarkTest(unittest.TestCase):

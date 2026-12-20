@@ -262,9 +262,15 @@ pub fn sweep(state: &Path) {
     }
     let names = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok()).collect::<Vec<_>>();
     let in_use = names(&dir);
-    for job in names(&homes(state)).iter().filter(|j| !in_use.iter().any(|m| m.starts_with(&format!("{j}-")))) {
+    for job in names(&homes(state)).iter().filter(|j| !in_use.iter().any(|m| mark_of_job(m, j))) {
         let _ = fs::remove_dir_all(homes(state).join(job));
     }
+}
+
+/// Whether a mark (`<job>-<12 hex>`, new_mark) is this job's. The whole id, so one job's id being the start of another's (run, run-1)
+/// does not keep the shorter job's data from being cleared.
+fn mark_of_job(mark: &str, job: &str) -> bool {
+    mark.strip_prefix(job).and_then(|r| r.strip_prefix('-')).is_some_and(|h| h.len() == 12 && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 // ---------- a process as it runs ----------
