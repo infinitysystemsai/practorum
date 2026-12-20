@@ -67,6 +67,12 @@ pub fn turn(what: &'static str, of: isize, limit: Duration) -> Option<Turn> {
     Some(Turn(what, of))
 }
 
+/// For the tests: whether `what` is being asked of that one now.
+#[cfg(test)]
+pub fn asked_now(what: &'static str, of: isize) -> bool {
+    asking().contains(&(what, of))
+}
+
 impl Drop for Turn {
     fn drop(&mut self) {
         asking().retain(|a| *a != (self.0, self.1));

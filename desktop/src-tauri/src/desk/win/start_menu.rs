@@ -16,6 +16,20 @@ use super::windows::{apart, apart_once, CALL};
 
 const TARGET: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25), pid: 2 };
 const WITH: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x436f2667_14e2_4feb_b30a_146c53b5b674), pid: 100 };
+/// For the tests: when Windows was last going to be asked to start an app, taken before the last look that it may; as the times
+/// processes begin go.
+#[cfg(test)]
+pub static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// For the tests: when Windows last said it took one.
+#[cfg(test)]
+pub static TOOK: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// For the tests: the time now, as the times processes begin go.
+#[cfg(test)]
+pub fn now() -> u64 {
+    (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() / 100) as u64 + 116_444_736_000_000_000
+}
+
 /// A new app is found after that; the list takes long to read.
 const FRESH: Duration = Duration::from_secs(20);
 
@@ -72,7 +86,15 @@ pub fn open(e: &Entry, go_on: impl FnOnce() -> bool + Send + 'static) -> bool {
         let list = each(true, |i| (name(i, SIGDN_PARENTRELATIVEPARSING)? == place).then(|| SHGetIDListFromObject(i).ok()).flatten());
         let Some(list) = list.ok().and_then(|l| l.into_iter().next()) else { return false };
         let mut s = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_IDLIST | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC, lpIDList: list.cast(), nShow: SW_SHOWNOACTIVATE.0, ..Default::default() };
-        let ok = Instant::now() < until && go_on() && ShellExecuteExW(&mut s).is_ok();
+        let ok = Instant::now() < until && {
+            #[cfg(test)]
+            ASKED.store(now(), std::sync::atomic::Ordering::Relaxed);
+            go_on()
+        } && ShellExecuteExW(&mut s).is_ok();
+        #[cfg(test)]
+        if ok {
+            *TOOK.lock().unwrap() = Some(Instant::now());
+        }
         CoTaskMemFree(Some(list.cast()));
         ok
     };

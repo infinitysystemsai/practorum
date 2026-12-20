@@ -246,7 +246,7 @@ fn the_user_takes_over() {
     say(&format!("    a key of the user while it types: {r:?}"));
     assert!(matches!(&r, Err(Fail::Partly(t, Some((n, 200)))) if t.contains("the user used") && *n < 190), "{r:?}");
     // one single key each time: Windows tells only of the newest input, so the keyboard is heard while the agent types
-    let missed = (0..6).filter(|_| {
+    let missed = (0..12).filter(|_| {
         let r = std::thread::scope(|s| {
             s.spawn(|| {
                 let n = lines(&test.log(), "char 121").len();
@@ -257,7 +257,7 @@ fn the_user_takes_over() {
         });
         !matches!(&r, Err(Fail::Partly(t, _)) if t.contains("the user used"))
     }).count();
-    say(&format!("    single keys of the user while it types: {missed} of 6 not seen"));
+    say(&format!("    single keys of the user while it types: {missed} of 12 not seen"));
     assert_eq!(missed, 0);
 
     // the mouse ends the turn
@@ -345,20 +345,23 @@ fn it_opens_an_app_from_the_start_menu() {
     assert!(d.see(&runs).is_ok());
     let _ = Command::new("taskkill").args(["/f", "/im", "desk-menu.exe"]).status();
     wait(10, || d.resolve("desk menu").filter(|a| a.pid == 0)).unwrap();
-    // a Stop while it is on its way: nothing starts after that
-    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i64 / 100 + 116_444_736_000_000_000;
+    // a Stop while it is on its way: what starts, Windows was asked for before the Stop came
     let mut late = vec![];
     for ms in [0, 30, 60, 100, 150, 200, 300, 400] {
         let target = d.target(&app, &Act::Open).unwrap();
+        start_menu::ASKED.store(0, Relaxed);
         let (r, stop) = std::thread::scope(|s| {
-            let t = s.spawn(|| { sleep(Duration::from_millis(ms)); d.release(&app); now() });
+            // the time after the Stop, and the one of Windows being asked before the look whether it came
+            let t = s.spawn(|| { sleep(Duration::from_millis(ms)); d.release(&app); start_menu::now() });
             let r = d.act(&app, &Act::Open, &target, false);
             (r, t.join().unwrap())
         });
-        let after = wait(3, || d.resolve("desk menu").filter(|a| a.pid > 0)).map(|a| (a.started as i64 - stop) / 10_000);
-        say(&format!("    stopped after {ms} ms: {r:?}; it started {after:?} ms after the stop"));
-        // once Windows was asked, the start takes a moment; an act that says it did not begin started nothing
-        if after.is_some_and(|t| t > 250) || (matches!(r, Err(Fail::Other(_))) && after.is_some()) {
+        let started = wait(3, || d.resolve("desk menu").filter(|a| a.pid > 0)).map(|a| a.started);
+        let asked = Some(start_menu::ASKED.load(Relaxed)).filter(|t| *t > 0);
+        let after = |t: u64| (t as i64 - stop as i64) / 10_000;
+        say(&format!("    stopped after {ms} ms: {r:?}; Windows was asked {:?} ms and it started {:?} ms after the stop", asked.map(after), started.map(after)));
+        // an act that says it did not begin started nothing
+        if started.is_some() && (asked.is_none_or(|t| t > stop) || matches!(r, Err(Fail::Other(_)))) {
             late.push(ms);
         }
         let _ = Command::new("taskkill").args(["/f", "/im", "desk-menu.exe"]).status();
@@ -373,12 +376,18 @@ fn it_opens_an_app_from_the_start_menu() {
         let _ = std::fs::remove_file(menu.join(format!("{name}.lnk")));
     }
     // how apps of others come up, through the guard of a chat
-    for name in ["Notepad", "Paint", "Calculator", "File Explorer"] {
+    for (name, file) in [("Notepad", "notepad.exe"), ("Paint", "mspaint.exe"), ("Calculator", "CalculatorApp.exe"), ("File Explorer", "explorer.exe")] {
         let Some(app) = d.resolve(name) else { say(&format!("    {name}: not found")); continue };
         user.in_front();
         let old = windows::list();
         let (r, _) = Chat::with(&app).asks("open_app", json!({ "name": name }));
         say(&format!("    open {name} ({}): {}; the user has the front: {}", app.id, r.text, windows::front_window() == user.window));
+        if r.text.contains("shows no window") {
+            // a slow start, or a window that was not known as the app's
+            say(&no_window(file, &app.id));
+            sleep(Duration::from_secs(20));
+            say(&no_window(file, &app.id));
+        }
         assert!(r.text.starts_with("Done."), "{name}");
         let refused = r.text.contains("could not be put back");   // Windows may, and then the agent hears that
         if refused {
@@ -391,6 +400,73 @@ fn it_opens_an_app_from_the_start_menu() {
         assert!(!(refused && name == "Notepad"), "{}", r.text);
         assert!(refused || wait(3, || (windows::front_window() == user.window).then_some(())).is_some(), "{name}");
     }
+}
+
+/// Why an app that was started is not seen with a window: its processes, their windows, and what the driver knows of them.
+fn no_window(file: &str, id: &str) -> String {
+    use ::windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    let took = start_menu::TOOK.lock().unwrap().map(|t| t.elapsed());
+    let mut lines = vec![format!("    {file}: Windows said it took the start {took:?} ago")];
+    let mut procs = vec![];
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).unwrap();
+        let mut p = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snap, &mut p);
+        while more.is_ok() {
+            let exe = String::from_utf16_lossy(&p.szExeFile[..p.szExeFile.iter().position(|c| *c == 0).unwrap_or(0)]);
+            if exe.eq_ignore_ascii_case(file) {
+                procs.push((p.th32ProcessID as i32, p.th32ParentProcessID as i32));
+            }
+            more = Process32NextW(snap, &mut p);
+        }
+        let _ = CloseHandle(snap);
+    }
+    let all = windows::list();
+    for (pid, parent) in procs {
+        let busy = rules::asked_now("program", pid as isize);
+        let t = Instant::now();
+        let run = running(&all);
+        let reached = run.iter().any(|(a, _)| a.pid == pid);
+        let read = (t.elapsed(), run.len());
+        let app = app_of(pid, &all).map(|a| (a.0.id, a.0.name));
+        lines.push(format!("    pid {pid}, parent {parent}, began {:?} (now {}); the program read now: {busy}; running() had it: {reached} ({} apps in {:?}, budget {READ:?}); app_of: {app:?}, the id looked for {id:?}",
+            started(pid), start_menu::now(), read.1, read.0));
+        for h in windows::tops().into_iter().filter(|h| thread_and_pid(*h).1 == pid || all.iter().any(|w| w.hwnd == *h && w.pid == pid)) {
+            let w = windows::win(h);
+            lines.push(format!("      window {h:#x} {:?} {:?}: visible {}, cloaked {}, tool {}, frame {:?}, on screen {}, in the list {}, of {}",
+                w.class, w.title, windows::is_visible(h), w.cloaked, w.tool, w.frame, w.on_screen(), all.iter().any(|a| a.hwnd == h), w.pid));
+        }
+    }
+    lines.join("\n")
+}
+
+/// The keyboard is heard only while an agent types, also when the listener is slow to come: after that it is off, and what it
+/// heard is gone.
+#[test]
+fn the_keyboard_is_heard_only_while_it_types() {
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::VK_F24;
+    if !normal() {
+        return;
+    }
+    // a key that no app takes
+    let key = || unsafe {
+        keybd_event(VK_F24.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
+        keybd_event(VK_F24.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+        sleep(Duration::from_millis(100));
+    };
+    for slow in [0, 800] {
+        user::SLOW.store(slow, Relaxed);
+        let t = Instant::now();
+        let heard = user::hearing_keys(|| { key(); user::KEY.load(Relaxed) != 0 });
+        let took = t.elapsed();
+        sleep(Duration::from_millis(300));   // the listener gets its end
+        let cleared = user::KEY.load(Relaxed) == 0;
+        key();
+        let off = user::KEY.load(Relaxed) == 0;
+        say(&format!("    the listener {slow} ms slow: heard {heard}, in {took:?}; after: what it heard is gone {cleared}, it hears nothing more {off}"));
+        assert!(heard && cleared && off, "{slow}");
+    }
+    user::SLOW.store(0, Relaxed);
 }
 
 /// What Windows goes by when it lets a program bring a window to the front, for the report.
