@@ -1163,6 +1163,51 @@ fn live_while_a_menu_is_open_only_its_lines_and_escape_work() {
             assert!(go(&d, &app, &key("escape")).is_ok() && wait(moment, || of_app() == 1), "closed");
         }
     }
+    go(&d, &app, &key("escape")).unwrap();
+    assert!(wait(moment, || of_app() == 1), "closed");
+    // the list opens after the reading: a key, and a Return at the end of a text, look at it once more
+    pause();
+    d.see(&app).unwrap();
+    let (notes, combo) = (element("Notes"), element("Combo"));
+    let button = combo.els("AXChildren").into_iter().find(|e| e.actions().iter().any(|a| a == "AXPress")).unwrap();
+    notes.set_flag("AXFocused", true);
+    let was = combo.text("AXValue").unwrap_or_default();
+    let o = d.enter(&app, false).unwrap();
+    let mut lists = vec![];
+    for act in [key("enter"), Act::Type("\n".into()), Act::Type(format!("{}\n", "x".repeat(150)))] {
+        let found = d.find(&o, &act, &d.read(&o, &o.clock(READ)).unwrap(), &o.clock(READ)).unwrap();
+        assert_eq!(found.lists.len(), 1, "{act:?}");
+        let (way, stroke) = match &act {
+            Act::Key(k) => { let c = parse_combo(k).unwrap(); let s = stroke_now(&c).unwrap(); (Way::Key(c), Some(s)) }
+            _ => (Way::Type, None),
+        };
+        let text = notes.text("AXValue").unwrap_or_default();
+        let long = matches!(&act, Act::Type(t) if t.len() > 1);
+        let opens = || { button.perform("AXPress"); assert!(wait(moment, || combo.flag("AXExpanded") == Some(true)), "its list is open") };
+        let r = std::thread::scope(|x| {
+            if long {
+                x.spawn(|| { assert!(wait(moment, || notes.text("AXValue").unwrap_or_default().len() > text.len() + 5)); opens() });
+            } else {
+                opens();
+            }
+            perform(&o, &act, &way, stroke.as_ref(), &found, false, To::Pid(app.pid))
+        });
+        println!("the list opened after the reading: {r:?}");
+        let why = match &r {
+            Err(Fail::Other(w)) if !long => w,
+            Err(Fail::Partly(w, Some((n, _)))) => { assert_eq!(*n, if long { 150 } else { 0 }); w }
+            _ => panic!("{act:?}: {r:?}"),
+        };
+        assert!(why.contains("list of another field"), "{why}");
+        assert_eq!(combo.text("AXValue").unwrap_or_default(), was, "nothing was chosen");
+        assert_eq!(notes.text("AXValue").unwrap_or_default().len(), text.len() + if long { 150 } else { 0 }, "and no line break came");
+        go(&d, &app, &key("escape")).unwrap();
+        assert!(wait(moment, || combo.flag("AXExpanded") != Some(true)), "closed");
+        lists = found.lists;
+    }
+    assert_eq!(lists_closed(&lists, &o.clock(READ)), Ok(()));
+    t.quit();
+    assert!(lists_closed(&lists, &o.clock(READ)).is_err(), "one that cannot be read is not closed");
     assert_eq!(ax::POINTER_USED.load(Relaxed), 0, "nothing here may move the pointer");
 }
 

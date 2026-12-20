@@ -22,7 +22,7 @@ use super::risk::{is_text, line_break, presses, returns};
 use crate::computer::granted;
 use ax::{Ax, Frame, Layout, To};
 use evidence::{at_rest, bare, differ, evidence, one_break, outcome, renamed, set_changed, shows, typed_changed, Lines};
-use read::{default_button, dialog, facts, hit, inside, is_holder, out_of_secure, snap, stopped, sure_facts, ups, window, Clock, Facts, Node, Open, Snap, Up, Win};
+use read::{default_button, dialog, facts, hit, inside, is_holder, out_of_secure, snap, stopped, sure_facts, ups, window, Clock, Facts, Node, Open, Snap, Win};
 
 pub(super) mod ax;
 mod evidence;
@@ -387,8 +387,9 @@ fn set_text(o: &Open, el: &Ax, c: &Control, text: &str, clock: &Clock, to: To) -
 }
 
 /// `web`: a web engine in the background drops a character of more than one UTF-16 unit, and joins the units that come one
-/// by one. `button`: the one Return pressed when the act was judged.
-fn type_text(o: &Open, el: Option<&Ax>, text: &str, web: bool, button: Option<&(Ax, Control)>, to: To) -> Result<(), Fail> {
+/// by one.
+fn type_text(o: &Open, f: &Found, text: &str, web: bool, to: To) -> Result<(), Fail> {
+    let el = f.el.as_ref();
     let first = o.focus();
     if el.is_some() && first.as_ref() != el {
         return Err(Fail::LookAgain);
@@ -406,7 +407,7 @@ fn type_text(o: &Open, el: Option<&Ax>, text: &str, web: bool, button: Option<&(
             let clock = o.clock(READ);
             let chain = first.as_ref().map(|e| ups(e, &clock)).transpose()?.unwrap_or_default();
             let now = default_button(o, &chain, &clock)?;
-            let same = match (button, &now) {
+            let same = match (&f.default, &now) {
                 (Some((e, b)), Some((el, f))) => e == el && b.same(&f.control(b.id.clone(), [0.0; 4])),
                 (None, None) => true,
                 _ => false,
@@ -414,6 +415,7 @@ fn type_text(o: &Open, el: Option<&Ax>, text: &str, web: bool, button: Option<&(
             if !same {
                 return Err(Fail::Other("another button would take Return".into()));
             }
+            lists_closed(&f.lists, &clock)?;
         }
         o.may_post(to, false)?;
         let units: Vec<u16> = c.encode_utf16().collect();
@@ -429,14 +431,16 @@ fn type_text(o: &Open, el: Option<&Ax>, text: &str, web: bool, button: Option<&(
     all.iter().enumerate().try_for_each(|(i, c)| one(i, c).map_err(|f| why(f).began(Some((i, all.len())))))
 }
 
-/// Whether the list of a combo box is open that the focus is not in: letters go to the focus, but Return to that list. Not asked of
-/// a web page, where Return goes to the focus.
-fn list_open(s: &Snap, chain: &[Up], clock: &Clock) -> Result<bool, Fail> {
+/// Before each Return: none of these combo boxes, which the focus is not in, has its list open. Letters go to the focus, but Return
+/// to that list.
+fn lists_closed(lists: &[Ax], clock: &Clock) -> Result<(), Fail> {
     let odd = ax::odd();
-    let other = |n: &&Node| n.facts.role == "AXComboBox" && !n.web && !chain.iter().any(|u| u.el == n.el);
-    let open = s.nodes.iter().filter(other).any(|n| n.el.flag("AXExpanded") == Some(true));
+    let open = lists.iter().any(|e| e.flag("AXExpanded") == Some(true));
     clock.check()?;
-    if odd == ax::odd() { Ok(open) } else { Err(Fail::LookAgain) }
+    if odd != ax::odd() {
+        return Err(Fail::LookAgain);
+    }
+    if open { Err(Fail::Other("the list of another field is open, and Return would choose from it: close it with the key escape".into())) } else { Ok(()) }
 }
 
 /// What an act would hit, found in one reading.
@@ -445,6 +449,8 @@ struct Found {
     target: Target,
     /// The element of `target.default`.
     default: Option<(Ax, Control)>,
+    /// For an act with Return: see `lists_closed`.
+    lists: Vec<Ax>,
     win: Win,
     /// The sheet or popover of that window what it hits is in.
     sheet: Option<Frame>,
@@ -562,13 +568,14 @@ fn perform(o: &Open, act: &Act, way: &Way, keys: Option<&Stroke>, f: &Found, web
         }
         Way::Type => {
             let Act::Type(text) = act else { return Err(Fail::LookAgain) };
-            type_text(o, el, text, web, f.default.as_ref(), to)?;
+            type_text(o, f, text, web, to)?;
         }
         Way::Key(combo) => {
             let k = keys.ok_or(Fail::LookAgain)?;
             if el.is_some() && o.focus().as_ref() != el {
                 return Err(Fail::LookAgain);
             }
+            lists_closed(&f.lists, &clock)?;
             o.may_post(to, is_esc(combo))?;
             k.still(ax::layout_changed_at())?;
             post(to, k);
@@ -780,9 +787,10 @@ impl MacDriver {
             Act::Scroll(None, ..) | Act::Open => (None, None, vec![]),
         };
         let chain = at.map(|e| ups(&e, clock)).transpose()?.unwrap_or_default();
-        if returns(act) && list_open(s, &chain, clock)? {
-            return Err(Fail::Other("the list of another field is open, and Return would choose from it: close it with the key escape".into()));
-        }
+        // in a web page Return goes to the focus
+        let other = |n: &&Node| returns(act) && n.facts.role == "AXComboBox" && !n.web && !chain.iter().any(|u| u.el == n.el);
+        let lists: Vec<Ax> = s.nodes.iter().filter(other).map(|n| n.el.clone()).collect();
+        lists_closed(&lists, clock)?;
         let keys = matches!(act, Act::Type(_) | Act::Key(_));
         let default = if keys { default_button(o, &chain, clock)? } else { None };
         let mut pressed: Vec<One> = match act {
@@ -818,7 +826,7 @@ impl MacDriver {
             t
         })?;
         let default = default.map(|d| d.0).zip(target.default.clone());
-        Ok(Found { el: control.map(|c| c.0), target, default, win: w, sheet })
+        Ok(Found { el: control.map(|c| c.0), target, default, lists, win: w, sheet })
     }
 
     /// Directly before the real click: the point still hits what was judged.
