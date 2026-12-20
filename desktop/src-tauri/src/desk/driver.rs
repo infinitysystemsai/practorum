@@ -1,6 +1,6 @@
 // The plain types an app driver and the gate share.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppId {
@@ -104,6 +104,29 @@ pub fn went_to(there: &[i32], app: &AppId, before: Option<&AppId>) -> bool {
     sure && there.first() == Some(&app.pid)
 }
 
+/// How far from its place, in points, the pointer counts as moved by the user.
+pub const MOUSE_MOVED: f64 = 10.0;
+
+/// Whether the pointer is where it was left. Not known: no.
+pub fn stayed(left: Option<(f64, f64)>, now: Option<(f64, f64)>) -> bool {
+    left.zip(now).is_some_and(|(a, b)| (a.0 - b.0).hypot(a.1 - b.1) <= MOUSE_MOVED)
+}
+
+/// Before each thing an act does that began at `since`: the screen is not locked and the user did not take over. `left`:
+/// where the pointer must still be in front mode, where our own events count as input too.
+pub fn undisturbed(d: &dyn Driver, app: &AppId, front_mode: bool, left: Option<(f64, f64)>, since: Instant) -> Result<(), Fail> {
+    let why = if d.locked() {
+        "the screen was locked"
+    } else if front_mode && !stayed(left, d.pointer()) {
+        "the user moved the mouse"
+    } else if !front_mode && d.idle_in(app).is_some_and(|t| t < since.elapsed()) {
+        "the user started to use the app"
+    } else {
+        return Ok(());
+    };
+    Err(Fail::Other(why.into()))
+}
+
 pub trait Driver: Send + Sync {
     fn resolve(&self, name: &str) -> Option<AppId>;
     /// The copies of an app that run, by its bundle id, each with the title of its top window on the screen. None: it has no
@@ -169,7 +192,8 @@ pub mod fake {
         fn st(&self) -> std::sync::MutexGuard<'_, State> {
             self.0.lock().unwrap()
         }
-        /// Do `f` when the next `call` ("front", "see", "target", "act", "release") starts: what happens in the world meanwhile.
+        /// Do `f` when the next `call` ("front", "see", "target", "release") starts, or just before an "act" is done or a
+        /// "character" typed: what happens in the world meanwhile.
         pub fn on(&self, call: &'static str, f: impl FnOnce(&FakeDriver) + Send + 'static) {
             self.st().hooks.push((call, Box::new(f)));
         }
@@ -274,9 +298,19 @@ pub mod fake {
             }
         }
         fn act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail> {
-            self.starts("act");
+            let (left, since) = (self.pointer(), Instant::now());
             if !target.holds(&self.target(app, act)?) {
                 return Err(Fail::LookAgain);
+            }
+            let may = || undisturbed(self, app, front_mode, left, since);
+            may()?;
+            self.starts("act");
+            if let Act::Type(t) = act {
+                let n = t.chars().count();
+                for i in 0..n {
+                    self.starts("character");
+                    may().map_err(|f| f.began(Some((i, n))))?;
+                }
             }
             let mut st = self.st();
             st.acts.push((app.clone(), act.clone(), front_mode));

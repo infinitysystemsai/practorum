@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use super::ax::{self, Ax, Frame};
 use super::evidence::VALUE;
-use crate::desk::driver::{AppId, Control, Fail, NO_DIALOG_TEXT};
+use crate::desk::driver::{AppId, Control, Driver, Fail, NO_DIALOG_TEXT};
 use crate::desk::risk::is_text;
 
 /// The app an act is in, checked.
@@ -20,6 +20,10 @@ pub struct Open<'a> {
     /// Set by `release`: the session ended, whatever runs stops.
     pub ended: Arc<AtomicBool>,
     pub since: Instant,
+    /// Where the pointer was then.
+    pub pointer: Option<(f64, f64)>,
+    /// What tells of the user: the driver itself.
+    pub user: &'a dyn Driver,
 }
 
 impl Open<'_> {

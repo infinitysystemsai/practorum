@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::driver::{parse_combo, private_use, Act, AppId, Combo, Control, Dir, Driver, Effect, Fail, Outcome, Target};
+use super::driver::{parse_combo, private_use, stayed, Act, AppId, Combo, Control, Dir, Driver, Effect, Fail, Outcome, Target};
 use super::gate::{access, decide, never, Now, Session as Gate, Verdict};
-use super::risk::{invisible, line_break, returns, risk, Risk};
+use super::risk::{invisible, is_secret, line_break, returns, risk, Risk};
 
 #[cfg(test)]
 mod tests;
@@ -32,7 +32,6 @@ const TEXT_MAX: usize = 8 * 1024;
 const PICTURE_MAX: usize = 1_500_000;
 const CONTROLS_MAX: usize = 500;
 const TYPE_MAX: usize = 2000;
-pub const MOUSE_MOVED: f64 = 10.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
@@ -278,7 +277,7 @@ fn named(c: Option<&Control>) -> String {
 /// not go either, since it may be a password.
 fn describe(act: &Act, t: &Target, effect: Effect, app: &AppId, kept: bool) -> String {
     let (c, app) = (t.control.as_ref(), quoted(&app.name));
-    let secret = effect == Effect::Secret || c.map_or(kept, |c| c.secure);
+    let secret = effect == Effect::Secret || c.map_or(kept, is_secret);
     let text = |s: &str| if secret { "a secret text".into() } else { format!("“{}”", whole(s)) };
     let letter = |k: &str| parse_combo(k).is_some_and(|c| !c.cmd && c.key.chars().count() == 1);
     let focus = || if c.is_some() { format!("in {} in {app}", named(c)) } else { format!("in {app}, it is not known in which control") };
@@ -1070,8 +1069,8 @@ impl Desk {
 
     /// Front mode: a mouse that was ours and is somewhere else now is the user's, and ends the turn.
     fn mouse_is_ours(&self, job: &Job) -> Result<(), Reply> {
-        let Some(left) = self.lock().mine(job)?.pointer else { return Ok(()) };
-        if self.driver.pointer().is_some_and(|h| (h.0 - left.0).hypot(h.1 - left.1) <= MOUSE_MOVED) {
+        let left = self.lock().mine(job)?.pointer;
+        if left.is_none() || stayed(left, self.driver.pointer()) {
             return Ok(());
         }
         self.lock().halted.insert(job.chat.clone(), (job.turn, MOVED));

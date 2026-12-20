@@ -17,7 +17,7 @@ use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorks
 use objc2_foundation::{NSBundle, NSString, NSURL};
 
 use super::arrow;
-use super::driver::{parse_combo, went_to, Act, AppId, Combo, Control, Dir, Driver, Fail, Outcome, Seen, Target};
+use super::driver::{parse_combo, undisturbed, went_to, Act, AppId, Combo, Control, Dir, Driver, Fail, Outcome, Seen, Target};
 use super::risk::{is_text, line_break, presses, returns};
 use crate::computer::granted;
 use ax::{Ax, Frame, Layout, To};
@@ -298,16 +298,26 @@ impl Open<'_> {
         self.stopped()?;
         if same_process(self.app.started, ax::started(self.app.pid)) { Ok(()) } else { Err(Fail::LookAgain) }
     }
-    fn in_front(&self) -> Result<(), Fail> {
+    /// The same, and the user did not take over since the act began. `pointer`: where the pointer must be in front mode.
+    fn still_ours(&self, to: To, pointer: Option<(f64, f64)>) -> Result<(), Fail> {
         self.alive()?;
+        undisturbed(self.user, self.app, to == To::System, pointer, self.since)
+    }
+    /// Before the app is touched.
+    fn may_act(&self, to: To) -> Result<(), Fail> {
+        self.still_ours(to, self.pointer)
+    }
+    fn in_front(&self) -> Result<(), Fail> {
         if ax::front_pid() == Some(self.app.pid) { Ok(()) } else { Err(Fail::Other(format!("{} is no longer in front", self.app.name))) }
     }
     /// Before an event: in front mode it goes to whatever app is in front.
     fn may_post(&self, to: To) -> Result<(), Fail> {
-        if to == To::System { self.in_front() } else { self.alive() }
+        self.may_act(to)?;
+        if to == To::System { self.in_front() } else { Ok(()) }
     }
-    /// Before the real pointer does something at a point: this app is what the user would hit there.
-    fn may_point(&self, x: f64, y: f64) -> Result<(), Fail> {
+    /// Before the real pointer goes to a point, and when it is there (`pointer`): this app is what the user would hit there.
+    fn may_point(&self, x: f64, y: f64, pointer: Option<(f64, f64)>) -> Result<(), Fail> {
+        self.still_ours(To::System, pointer)?;
         self.in_front()?;
         if pids_at(x, y).first() == Some(&self.app.pid) { Ok(()) } else { Err(Fail::Other("something else is over that point".into())) }
     }
@@ -319,12 +329,13 @@ fn needs_mouse(why: &str) -> Fail {
 
 const NO_PRESS: &str = "what is there takes no press in the background";
 
-fn set_text(el: &Ax, c: &Control, text: &str, clock: &Clock) -> Result<(), Fail> {
+fn set_text(o: &Open, el: &Ax, c: &Control, text: &str, clock: &Clock, to: To) -> Result<(), Fail> {
     // a native text area: replace all of it as an edit, which the user can undo
     if c.role == "AXTextArea" && el.can_set("AXSelectedText") && !ups(el, clock)?.iter().any(|u| u.role == "AXWebArea") {
         let old = el.text("AXValue");
         clock.check()?;
         let len = old.unwrap_or_default().encode_utf16().count();
+        o.may_act(to)?;
         el.set_range("AXSelectedTextRange", 0, len);
         // else the text would land at the caret, beside the old text
         if el.range("AXSelectedTextRange") == Some((0, len)) && el.set_text("AXSelectedText", text) == 0 {
@@ -334,6 +345,7 @@ fn set_text(el: &Ax, c: &Control, text: &str, clock: &Clock) -> Result<(), Fail>
     if !el.can_set("AXValue") {
         return Err(Fail::Other("this field does not let its text be set".into()));
     }
+    o.may_act(to)?;
     el.set_text("AXValue", text);   // the code is not proof either way; the field is read back
     Ok(())
 }
@@ -376,8 +388,8 @@ fn type_text(o: &Open, el: Option<&Ax>, text: &str, web: bool, button: Option<&(
         }
         Ok(())
     };
-    // a Stop puts the app back as it was, which may move the focus: it is the reason then
-    let why = |f: Fail| o.stopped().err().unwrap_or(f);
+    // a Stop puts the app back as it was, and the user's click goes elsewhere, which may move the focus: they are the reason then
+    let why = |f: Fail| o.may_act(to).err().unwrap_or(f);
     all.iter().enumerate().try_for_each(|(i, c)| one(i, c).map_err(|f| why(f).began(Some((i, all.len())))))
 }
 
@@ -486,7 +498,7 @@ fn perform(o: &Open, act: &Act, way: &Way, keys: Option<&Stroke>, f: &Found, web
     let (el, c, w) = (f.el.as_ref(), f.target.control.as_ref(), &f.win);
     let clock = o.clock(READ);
     let pages = if let Act::Scroll(_, _, n) = act { (*n).clamp(1, 20) } else { 1 };
-    o.alive()?;
+    o.may_act(to)?;
     match way {
         Way::Press(el) => match el.perform("AXPress") {
             ax::INVALID => return Err(Fail::LookAgain),
@@ -495,13 +507,12 @@ fn perform(o: &Open, act: &Act, way: &Way, keys: Option<&Stroke>, f: &Found, web
         },
         Way::Click(x, y) => {
             let (x, y) = (x + w.frame[0], y + w.frame[1]);
-            if !ax::click(x, y, || o.may_point(x, y).is_ok()) {
-                return Err(o.may_point(x, y).err().unwrap_or(Fail::LookAgain));
-            }
+            o.may_point(x, y, o.pointer)?;
+            ax::click(x, y, || o.may_point(x, y, Some((x, y))))?;
         }
         Way::SetText(el) => {
             let (Act::SetText(_, text), Some(c)) = (act, c) else { return Err(Fail::LookAgain) };
-            set_text(el, c, text, &clock)?;
+            set_text(o, el, c, text, &clock, to)?;
         }
         Way::Type => {
             let Act::Type(text) = act else { return Err(Fail::LookAgain) };
@@ -518,7 +529,7 @@ fn perform(o: &Open, act: &Act, way: &Way, keys: Option<&Stroke>, f: &Found, web
         }
         Way::Pages(area, by_page) => for _ in 0..pages {
             clock.check()?;
-            o.alive()?;
+            o.may_act(to)?;
             if area.perform(by_page) == ax::CANNOT_COMPLETE {
                 return Err(o.no_answer());
             }
@@ -526,7 +537,7 @@ fn perform(o: &Open, act: &Act, way: &Way, keys: Option<&Stroke>, f: &Found, web
         Way::Show(el) => _ = el.perform("AXScrollToVisible"),
         Way::PageKeys(_) => for _ in 0..pages {
             clock.check()?;
-            o.alive()?;
+            o.may_post(to)?;
             post(to, keys.ok_or(Fail::LookAgain)?);
         },
         Way::Wheel => {
@@ -534,9 +545,8 @@ fn perform(o: &Open, act: &Act, way: &Way, keys: Option<&Stroke>, f: &Found, web
             let f = el.map(Ax::frame).filter(|f| !outside(*f, w.frame)).unwrap_or(w.frame);
             let (x, y, lines) = (f[0] + f[2] / 2.0, f[1] + f[3] / 2.0, i32::from(pages) * 10);
             let (dy, dx) = match dir { Dir::Up => (lines, 0), Dir::Down => (-lines, 0), Dir::Left => (0, lines), Dir::Right => (0, -lines) };
-            if !ax::wheel(x, y, dy, dx, || o.may_point(x, y).is_ok()) {
-                return Err(o.may_point(x, y).err().unwrap_or(Fail::LookAgain));
-            }
+            o.may_point(x, y, o.pointer)?;
+            ax::wheel(x, y, dy, dx, || o.may_point(x, y, Some((x, y))))?;
         }
     }
     Ok(())
@@ -575,8 +585,8 @@ impl MacDriver {
 
     /// The app, when we may read it and it is still the same process; a web app is woken once. `new`: this may start a
     /// session; an act does not, it belongs to the session its target came from.
-    fn enter<'a>(&self, app: &'a AppId, new: bool) -> Result<Open<'a>, Fail> {
-        let since = Instant::now();
+    fn enter<'a>(&'a self, app: &'a AppId, new: bool) -> Result<Open<'a>, Fail> {
+        let (since, pointer) = (Instant::now(), ax::pointer());
         if !granted().1 {
             return Err(Fail::Permission("Accessibility"));
         }
@@ -595,7 +605,7 @@ impl MacDriver {
             }
             all.get(&key_of(app)).ok_or_else(stopped)?.ended.clone()
         };
-        let o = Open { app, ax, ended, since };
+        let o = Open { app, ax, ended, since, pointer, user: self };
         if self.note(&o, |n| n.web)?.is_none() {
             let flag = wake_flag(&app.id, is_electron(app.pid));
             if flag.map_or(Ok(true), |f| self.wake(&o, f))? {
@@ -801,7 +811,7 @@ impl MacDriver {
                 bring(app, &o.ended)?;
             }
             if let Some(el) = moves {
-                o.alive()?;
+                o.may_act(to)?;
                 el.set_flag("AXFocused", true);   // many controls need it
             }
             sleep(Duration::from_millis(50));
@@ -848,15 +858,14 @@ impl MacDriver {
         }
         let web = self.note(o, |n| n.web.flatten().is_some())?;
         // the gate looked at the user before the reading, which took time
-        if to != To::System && self.idle_in(o.app).is_some_and(|t| t < o.since.elapsed()) {
-            return Err(Fail::LookAgain);
-        }
+        o.may_act(to)?;
         if let Some(point) = point(act, f).filter(|_| to != To::System) {
             arrow::show(arrow::At { pid: o.app.pid, wid: f.win.wid, window: f.win.frame, sheet: f.sheet, point, ended: o.ended.clone() });
         }
         perform(o, act, way, keys.as_ref(), f, web, to).map_err(|f| {
             arrow::hide();
-            f.began(None)
+            // an error of the others says that nothing was pressed or sent
+            if matches!(way, Way::SetText(_) | Way::Pages(..) | Way::PageKeys(_)) { f.began(None) } else { f }
         })?;
 
         if secure && writes {
@@ -943,6 +952,9 @@ impl MacDriver {
             return if ax::windows().iter().any(seen) { Ok(Outcome::AlreadyOpen) } else { Err(Fail::Other(SEVERAL.into())) };
         }
         let was = Some(app.pid).filter(|pid| *pid > 0).or_else(|| Some(copies(&app.id).first()?.pid)).map(|pid| (pid, count(pid)));
+        if off() {
+            return Err(stopped());
+        }
         run("/usr/bin/open", &["-g", "-b", &app.id], left(PROGRAM), ended).map_err(|e| Fail::Other(e).began(None))?;
         let done = match was {
             None => wait(left(PROGRAM), || off() || !copies(&app.id).is_empty()),
@@ -1048,6 +1060,7 @@ impl Driver for MacDriver {
     fn target(&self, app: &AppId, act: &Act) -> Result<Target, Fail> {
         autoreleasepool(|_| {
             if *act == Act::Open {
+                self.notes().entry(key_of(app)).or_default();   // `release` takes it away, and `act` goes by it
                 return Ok(Target::default());
             }
             let o = self.enter(app, true)?;
@@ -1067,7 +1080,7 @@ impl Driver for MacDriver {
             if *act != Act::Open {
                 return self.do_act(app, act, target, front_mode);
             }
-            let ended = self.notes().entry(key_of(app)).or_default().ended.clone();
+            let ended = self.notes().get(&key_of(app)).ok_or_else(stopped)?.ended.clone();
             let r = self.start(app, &ended);
             if app.pid <= 0 {
                 self.notes().remove(&key_of(app));   // what runs now has another key

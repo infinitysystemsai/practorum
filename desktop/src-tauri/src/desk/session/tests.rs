@@ -1067,6 +1067,34 @@ fn the_question_shows_all_that_the_yes_counts_for() {
 }
 
 #[test]
+fn a_text_for_a_field_that_is_named_like_a_secret_is_not_shown_nor_kept() {
+    for (name, hidden) in [("API key", true), ("apiKey", true), ("Show password", true), ("Keywords", false)] {
+        let r = rig();
+        let mut all = controls();
+        all.push(ctl("1-9", "AXTextField", name));
+        r.d.set_seen(&notes(), seen(all));
+        r.look("a", "Notes");
+        r.d.set_target(Target { control: Some(ctl("1-9", "AXTextField", name)), ..Default::default() });
+        for (tool, args) in [
+            ("set_text", json!({"id": "1-9", "text": "hunter2"})),
+            ("type", json!({"app": "Notes", "text": "hunter2"})),
+            ("key", json!({"app": "Notes", "combo": "shift+q"})),
+        ] {
+            let mut j = r.job("a", tool, args);
+            if hidden {
+                assert_eq!(r.desk.step(&mut j), Step::Ask, "{name} {tool}");
+                let q = r.question("a").to_string();
+                assert!(!q.contains("hunter2") && !q.contains("shift+q"), "{q}");
+                r.say("a", "allow_once").unwrap();
+            }
+            assert!(r.reply(&mut j).ok, "{name} {tool}");
+        }
+        let kept = format!("{:?}", r.w.notes.lock().unwrap());
+        assert_eq!([kept.contains("hunter2"), kept.contains("shift+q")], [!hidden; 2], "{kept}");
+    }
+}
+
+#[test]
 fn a_text_for_an_unknown_place_is_never_written_down() {
     let r = rig();
     r.look("a", "Notes");
@@ -1265,6 +1293,77 @@ fn a_move_just_before_the_act_is_seen_after_it() {
     r.d.on("front", |d| d.on("front", |d| d.set_pointer(Some((20.0, 0.0)))));
     let t = r.done("a", "press", press("1-1"));
     assert!(t.stop && t.text.ends_with("The last act was done."), "{}", t.text);
+}
+
+#[test]
+fn a_move_while_the_control_is_read_again_means_no_press() {
+    let r = rig();
+    mouse(&r);
+    // the driver reads the target once before the last check and once more when it acts
+    r.d.on("target", |d| d.on("target", |d| d.set_pointer(Some((20.0, 0.0)))));
+    let t = r.done("a", "press", press("1-1"));
+    assert!(t.stop && t.text.starts_with(MOVED) && t.text.ends_with("The last act was not done."), "{}", t.text);
+    assert!(r.d.acts().is_empty());
+}
+
+/// Types "hello"; after two characters this happens.
+fn typing(r: &Rig, then: fn(&FakeDriver)) -> Reply {
+    r.d.set_target(Target { control: Some(body()), ..Default::default() });
+    r.d.on("character", move |d| d.on("character", move |d| d.on("character", then)));
+    let t = r.done("a", "type", json!({"app": "Notes", "text": "hello"}));
+    let line = format!("{:?}", r.w.notes.lock().unwrap().last());
+    assert!(r.d.acts().is_empty(), "{}", t.text);
+    assert!(t.stop || line.contains("stopped after 2 of 5 characters"), "{line}");
+    t
+}
+
+#[test]
+fn typing_stops_when_the_screen_locks() {
+    for front_mode in [false, true] {
+        let r = rig();
+        if front_mode { mouse(&r) } else { _ = r.look("a", "Notes") }
+        let t = typing(&r, |d| d.set_locked(true));
+        assert!(!t.ok && t.text.contains("the screen was locked after 2 of 5 characters"), "{}", t.text);
+    }
+}
+
+#[test]
+fn typing_with_the_mouse_stops_when_the_user_moves_it_and_ends_the_turn() {
+    for at in [Some((0.0, 11.0)), None] {
+        let r = rig();
+        mouse(&r);
+        let t = if at.is_some() { typing(&r, |d| d.set_pointer(Some((0.0, 11.0)))) } else { typing(&r, |d| d.set_pointer(None)) };
+        assert!(!t.ok && t.stop && t.text.starts_with(MOVED) && t.text.ends_with("The last act typed 2 of 5 characters."), "{}", t.text);
+    }
+    // a small move is none, and what we type ourselves counts as input there
+    let r = rig();
+    mouse(&r);
+    r.d.set_target(Target { control: Some(body()), ..Default::default() });
+    r.d.on("character", |d| {
+        d.set_pointer(Some((0.0, 10.0)));
+        d.set_front(Some(notes()));
+        d.set_idle(Some(Duration::ZERO));
+    });
+    assert!(r.done("a", "type", json!({"app": "Notes", "text": "hello"})).ok);
+}
+
+#[test]
+fn typing_in_the_background_stops_when_the_user_comes_to_the_app() {
+    let r = rig();
+    r.look("a", "Notes");
+    let t = typing(&r, |d| {
+        d.set_front(Some(notes()));
+        d.set_idle(Some(Duration::ZERO));
+    });
+    assert!(!t.ok && t.text.contains("the user started to use the app after 2 of 5 characters"), "{}", t.text);
+    // in front since before, and nobody touches anything
+    let r = rig();
+    r.look("a", "Notes");
+    r.d.set_target(Target { control: Some(body()), ..Default::default() });
+    r.d.set_front(Some(notes()));
+    r.d.set_idle(Some(Duration::from_secs(60)));
+    r.d.on("character", |d| d.set_pointer(Some((300.0, 300.0))));
+    assert!(r.done("a", "type", json!({"app": "Notes", "text": "hello"})).ok);
 }
 
 #[test]

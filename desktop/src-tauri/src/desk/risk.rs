@@ -211,6 +211,25 @@ pub(super) fn is_text(c: &Control) -> bool {
     matches!(c.role.as_str(), "AXTextField" | "AXTextArea" | "AXComboBox" | "AXSearchField")
 }
 
+// What a field for a secret is called. "Key" alone is none: "Key points".
+static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"\b(passwords?|passwd|pwd|passcodes?|passphrases?|credentials?|tokens?|secrets?|",
+        r"(api|access|secret|private|encryption|signing|recovery|licen[cs]e|ssh)[\s-]*keys?|",
+        r"contraseñas?|mots? de passe|passwort|passwörter|kennwort|kennwörter|senhas?|парол(ь|я|и|ем))\d*\b|",
+        "密码|密碼|パスワード|비밀번호|암호([^화]|$)|كلمة المرور|كلمة السر|पासवर्ड",
+    ))
+    .unwrap()
+});
+// Where a code name has a new word: "apiKey", "APIKey".
+static CAMEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\p{Ll}|\d)(\p{Lu})|(\p{Lu})(\p{Lu}\p{Ll})").unwrap());
+
+/// A password field, or a text field with a name like one: an API key is often written in a normal field.
+pub(super) fn is_secret(c: &Control) -> bool {
+    let says = |name: &str| SECRET.is_match(&normalize(name).replace('_', " "));
+    c.secure || (is_text(c) && (says(&c.name) || says(&CAMEL.replace_all(&c.name, "$1$3 $2$4"))))
+}
+
 fn top(a: Risk, b: Risk) -> Risk {
     fn rank(r: Risk) -> u8 {
         match r {
@@ -241,7 +260,7 @@ fn control(c: &Control, dialog_text: &str) -> Risk {
     if risky_text(name) { Risk::Risky("this may send, delete or pay for something") } else { dialog }
 }
 
-const PASSWORD: Risk = Risk::Risky("this types into a password field");
+const PASSWORD: Risk = Risk::Risky("this writes into a field for a password or a key");
 
 // Return: sends in a messenger or mail app, presses the default button of a dialog, signs in from a password field,
 // runs a command in a code editor. Only a local editor's text field is known to be harmless.
@@ -286,7 +305,7 @@ pub(super) fn presses(act: &Act) -> bool {
 }
 
 fn typed(text: &str, target: Option<&Control>, dialog_text: &str, app_id: &str) -> Risk {
-    if target.is_some_and(|c| c.secure) {
+    if target.is_some_and(is_secret) {
         return PASSWORD;
     }
     // a tab moves the focus and the next space presses a button; the agent can use Key for tab
@@ -311,7 +330,7 @@ fn typed(text: &str, target: Option<&Control>, dialog_text: &str, app_id: &str) 
 fn key(c: &Combo, target: Option<&Control>, dialog_text: &str, app_id: &str) -> Risk {
     let k = c.key.as_str();
     let arrow = matches!(k, "left" | "right" | "up" | "down");
-    if target.is_some_and(|t| t.secure) {
+    if target.is_some_and(is_secret) {
         let calm = (arrow && !c.ctrl) || (matches!(k, "tab" | "escape") && !c.cmd && !c.ctrl && !c.alt);
         return if calm { Risk::Plain } else { PASSWORD };
     }
@@ -329,6 +348,7 @@ fn key(c: &Combo, target: Option<&Control>, dialog_text: &str, app_id: &str) -> 
         },
         "delete" | "forwarddelete" if text && !c.cmd && !c.ctrl => Risk::Plain,
         "delete" | "forwarddelete" => Risk::Risky("this may delete something"),
+        "up" | "down" if c.cmd && !text && listed(&["com.apple.finder"], app_id) => Risk::Risky("in Finder this may open a file or start a program"),
         _ if arrow && !c.ctrl => Risk::Plain,
         "tab" | "escape" | "home" | "end" | "pageup" | "pagedown" if no_mods => Risk::Plain,
         "c" | "a" | "f" | "l" | "t" | "n" | "s" if only_cmd => Risk::Plain,
@@ -352,14 +372,14 @@ pub fn risk(act: &Act, t: &Target, effect: Effect, app_id: &str) -> Risk {
         },
         Act::SetText(..) => match target {
             None => Risk::Unsure("no known control is there"),
-            Some(c) if c.secure => PASSWORD,
+            Some(c) if is_secret(c) => PASSWORD,
             Some(c) if is_text(c) => Risk::Plain,
             Some(c) => top(Risk::Unsure("this is not a text field"), control(c, dialog_text)),
         },
         Act::Type(t) => typed(t, target, dialog_text, app_id),
         Act::Key(combo) => match parse_combo(combo) {
             Some(c) => key(&c, target, dialog_text, app_id),
-            None if target.is_some_and(|t| t.secure) => PASSWORD,
+            None if target.is_some_and(is_secret) => PASSWORD,
             None => Risk::Unsure("this key is not known"),
         },
         _ => Risk::Plain,
@@ -633,6 +653,43 @@ mod tests {
         }
         assert!(is_risky(key("nonsense", Some(&f), "", NOTES)));
         assert!(is_risky(risk(&Act::Type("".into()), Some(&f), "", Effect::None, NOTES)));
+    }
+
+    #[test]
+    fn a_text_field_named_like_a_secret_is_judged_as_a_password_field() {
+        for n in ["Password", "Show password", "API key", "apiKey", "api_key", "APIKey", "OPENAI_API_KEY", "API-Key", "Access token", "clientSecret",
+                  "ClientSecret", "myAPIToken", "Secret key", "private key", "Encryption Key", "password2", "Passphrase", "Ｐａｓｓｗｏｒｄ", "Passwort", "Mot de passe",
+                  "contraseña", "пароль", "密码", "パスワード", "비밀번호"] {
+            for role in ["AXTextField", "AXTextArea", "AXComboBox"] {
+                let f = Control { role: role.into(), ..ctl(n) };
+                assert!(is_secret(&f), "{n}");
+                for act in [Act::SetText("c1".into(), "x".into()), Act::Type("x".into()), Act::Key("a".into()), Act::Key("cmd+v".into())] {
+                    assert!(is_risky(risk(&act, Some(&f), "", Effect::None, NOTES)), "{n} {act:?}");
+                }
+                assert_eq!(key("tab", Some(&f), "", NOTES), Risk::Plain, "{n}");
+            }
+        }
+        for n in ["Keywords", "Key points", "Key", "Key result", "Monkey", "Tokenizer", "Secretary", "Passport", "Body", "Capital keys", "", "암호화"] {
+            let f = Control { role: "AXTextField".into(), ..ctl(n) };
+            assert!(!is_secret(&f), "{n}");
+            assert_eq!(risk(&Act::SetText("c1".into(), "x".into()), Some(&f), "", Effect::None, NOTES), Risk::Plain, "{n}");
+        }
+        assert!(!is_secret(&ctl("Copy API key")), "a button holds no text");
+        assert!(is_secret(&field(true)));
+    }
+
+    #[test]
+    fn in_finder_cmd_with_up_or_down_opens_something() {
+        const FINDER: &str = "com.apple.finder";
+        let row = Control { role: "AXOutline".into(), ..ctl("Files") };
+        for k in ["cmd+down", "cmd+up", "cmd+alt+down", "shift+cmd+up"] {
+            assert!(is_risky(key(k, None, "", FINDER)) && is_risky(key(k, Some(&row), "", "com.apple.Finder")), "{k}");
+            assert_eq!(key(k, Some(&field(false)), "", FINDER), Risk::Plain, "{k} while a name is edited");
+            assert_eq!(key(k, Some(&row), "", NOTES), Risk::Plain, "{k} in another app");
+        }
+        for k in ["down", "up", "shift+down", "cmd+left", "cmd+right"] {
+            assert_eq!(key(k, Some(&row), "", FINDER), Risk::Plain, "{k}");
+        }
     }
 
     #[test]

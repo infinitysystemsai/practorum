@@ -286,6 +286,47 @@ fn an_app_is_opened_by_its_id_only_when_that_can_reach_no_other_copy() {
 }
 
 #[test]
+fn every_event_asks_first_whether_the_screen_is_locked_and_the_user_took_over() {
+    use super::super::driver::fake::FakeDriver;
+    let pid = std::process::id() as i32;
+    let app = AppId { name: "This test".into(), id: "x.test".into(), pid, started: ax::started(pid).unwrap() };
+    let user = FakeDriver::default().with_app(app.clone());
+    let o = Open { app: &app, ax: Ax::app(pid).unwrap(), ended: Arc::default(), since: Instant::now(), pointer: Some((5.0, 5.0)), user: &user };
+    let why = |r: Result<(), Fail>| if let Err(Fail::Other(why)) = r { why } else { String::new() };
+    const MOVED: &str = "the user moved the mouse";
+    let front = format!("{} is no longer in front", app.name);   // asked after the user: this process never is
+    user.set_pointer(Some((5.0, 15.0)));
+    assert_eq!((o.may_post(To::Pid(pid)), why(o.may_post(To::System)), why(o.may_point(90.0, 90.0, o.pointer))), (Ok(()), front.clone(), front.clone()));
+    user.set_pointer(Some((5.0, 15.1)));
+    assert_eq!((o.may_post(To::Pid(pid)), why(o.may_post(To::System)), why(o.may_point(90.0, 90.0, o.pointer))), (Ok(()), MOVED.into(), MOVED.into()));
+    // when we brought it there ourselves, that is its place
+    assert_eq!(why(o.may_point(90.0, 90.0, Some((90.0, 90.0)))), MOVED);
+    user.set_pointer(Some((90.0, 90.0)));
+    assert_eq!(why(o.may_point(90.0, 90.0, Some((90.0, 90.0)))), front);
+    user.set_pointer(o.pointer);
+    user.set_front(Some(app.clone()));
+    user.set_idle(Some(Duration::ZERO));
+    assert_eq!(why(o.may_post(To::Pid(pid))), "the user started to use the app");
+    assert_eq!(why(o.may_post(To::System)), front, "our own events count as input there");
+    user.set_idle(Some(Duration::from_secs(60)));
+    assert_eq!(o.may_post(To::Pid(pid)), Ok(()));
+    user.set_locked(true);
+    for r in [o.may_post(To::Pid(pid)), o.may_post(To::System), o.may_point(90.0, 90.0, o.pointer)] {
+        assert_eq!(why(r), "the screen was locked");
+    }
+}
+
+#[test]
+fn an_app_is_not_opened_after_a_stop() {
+    let d = MacDriver::new();
+    let app = AppId { name: "None".into(), id: "x.practorum.no-such-app".into(), pid: 0, started: 0 };
+    let t = d.target(&app, &Act::Open).unwrap();
+    d.release(&app);
+    assert_eq!(d.act(&app, &Act::Open, &t, false), Err(stopped()));
+    assert!(d.notes().is_empty(), "and no note is left for the next one");
+}
+
+#[test]
 fn a_restarted_or_ended_process_is_not_the_same() {
     assert!(same_process(5, Some(5)));
     assert!(!same_process(5, Some(6)), "the pid belongs to another start");

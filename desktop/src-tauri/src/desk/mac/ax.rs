@@ -15,6 +15,8 @@ use objc2::DowncastTarget;
 use objc2_app_kit::NSRunningApplication;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSRange, NSString};
 
+use crate::desk::driver::{Fail, MOUSE_MOVED};
+
 pub type Frame = [f64; 4];
 
 pub const INVALID: i32 = -25202;
@@ -638,36 +640,33 @@ pub fn pointer() -> Option<(f64, f64)> {
 #[cfg(test)]
 pub static POINTER_USED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Do `act` with the real pointer at a point, then put the pointer back, if the user did not take it. `may` is asked before
-/// the pointer moves and again when it is there; false: it said no and nothing was done.
-fn with_pointer(x: f64, y: f64, may: impl Fn() -> bool, act: impl FnOnce(&AnyObject, Pair)) -> bool {
-    if !may() {
-        return false;
-    }
+/// Do `act` with the real pointer at a point, then put the pointer back, if the user did not take it. `may` is asked when the
+/// pointer is there; an error: nothing was done.
+fn with_pointer(x: f64, y: f64, may: impl Fn() -> Result<(), Fail>, act: impl FnOnce(&AnyObject, Pair)) -> Result<(), Fail> {
     #[cfg(test)]
     POINTER_USED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (Some(src), Some(old)) = (source(), pointer()) else { return false };
-    const MOUSE_MOVED: u32 = 5;
+    let (Some(src), Some(old)) = (source(), pointer()) else { return Err(Fail::LookAgain) };
+    const MOVED: u32 = 5;
     let at = Pair { x, y };
-    if let Some(e) = unsafe { own(CGEventCreateMouseEvent(&*src, MOUSE_MOVED, at, 0)) } {
+    if let Some(e) = unsafe { own(CGEventCreateMouseEvent(&*src, MOVED, at, 0)) } {
         send(&e, To::System);
     }
     std::thread::sleep(Duration::from_millis(30));
     let still = may();
-    if still {
+    if still.is_ok() {
         act(&src, at);
         // the app must have taken the events before the pointer leaves
         std::thread::sleep(Duration::from_millis(80));
     }
     // moved from there by the user: it stays where they have it, and the caller sees that
-    if pointer().is_none_or(|p| (p.0 - x).hypot(p.1 - y) <= crate::desk::session::MOUSE_MOVED) {
+    if pointer().is_none_or(|p| (p.0 - x).hypot(p.1 - y) <= MOUSE_MOVED) {
         unsafe { CGWarpMouseCursorPosition(Pair { x: old.0, y: old.1 }) };
     }
     still
 }
 
 /// A real click with the left button.
-pub fn click(x: f64, y: f64, may: impl Fn() -> bool) -> bool {
+pub fn click(x: f64, y: f64, may: impl Fn() -> Result<(), Fail>) -> Result<(), Fail> {
     const CLICK_STATE: u32 = 1;
     with_pointer(x, y, may, |src, at| {
         for kind in [1, 2] {   // left button down, up
@@ -683,7 +682,7 @@ pub fn click(x: f64, y: f64, may: impl Fn() -> bool) -> bool {
 }
 
 /// The real wheel at a point, in lines; up and left are positive.
-pub fn wheel(x: f64, y: f64, dy: i32, dx: i32, may: impl Fn() -> bool) -> bool {
+pub fn wheel(x: f64, y: f64, dy: i32, dx: i32, may: impl Fn() -> Result<(), Fail>) -> Result<(), Fail> {
     with_pointer(x, y, may, |src, _| {
         const LINES: u32 = 1;
         if let Some(e) = unsafe { own(CGEventCreateScrollWheelEvent2(src, LINES, 2, dy, dx, 0)) } {
