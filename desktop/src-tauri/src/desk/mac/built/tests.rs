@@ -234,7 +234,11 @@ fn bundle(w: &Work, contents: &str, extra: &str) -> PathBuf {
     let app = w.wt.join("B.app");
     let _ = fs::remove_dir_all(&app);
     fs::create_dir_all(app.join(contents).join("MacOS")).unwrap();
-    fs::copy(w.waits("waits"), app.join(contents).join("MacOS/b")).unwrap();
+    let waits = w.dir.join("waits");   // made once for all the bundles of a test
+    if !waits.exists() {
+        fs::rename(w.waits("waits"), &waits).unwrap();
+    }
+    fs::copy(&waits, app.join(contents).join("MacOS/b")).unwrap();
     fs::write(app.join(contents).join("Info.plist"), plist("b", extra)).unwrap();
     app
 }
@@ -270,8 +274,8 @@ fn a_plug_in_folder_of_plain_libraries_as_qt_has_is_no_such_part() {
         let app = bundle(&w, "Contents", "");
         let platforms = app.join("Contents/PlugIns/platforms");
         fs::create_dir_all(&platforms).unwrap();
-        fs::copy(w.waits("waits"), platforms.join("libqcocoa.dylib")).unwrap();   // a Mach-O file
-        fs::copy(w.waits("waits"), app.join("Contents/PlugIns/libpy.so")).unwrap();
+        fs::copy(w.dir.join("waits"), platforms.join("libqcocoa.dylib")).unwrap();   // a Mach-O file
+        fs::copy(w.dir.join("waits"), app.join("Contents/PlugIns/libpy.so")).unwrap();
         if !extra.is_empty() {
             let at = app.join("Contents/PlugIns").join(extra);
             fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -399,6 +403,60 @@ fn an_app_bundle_runs_from_a_checked_copy_that_goes_with_its_end() {
     assert_eq!(proc_of(pid, &|_| true).unwrap().program, Some(bare));
     assert!(w.copies("0a1c").is_empty());
     assert_eq!(runs.end("0a1c"), End::Gone);
+}
+
+#[test]
+fn a_program_planned_in_a_bundle_never_runs_from_the_worktree() {
+    let w = Work::new();
+    let app = bundle(&w, "Contents", "");
+    let p = w.plan("B.app", &[]).unwrap();
+    // after the check the agent makes Contents a link to a folder of the same shape: the disk finds no bundle there any more
+    fs::rename(app.join("Contents"), w.wt.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(w.wt.join("elsewhere"), app.join("Contents")).unwrap();
+    let runs = Runs::default();
+    let e = runs.start("0a1b", p, &Disk, |p| start(w.job("0a1b"), p)).err().expect("it ran from the worktree");
+    assert!(e.contains("changed since it was checked"), "{e}");
+    assert!(w.copies("0a1b").is_empty() && w.notes() == 0);
+}
+
+#[test]
+fn a_start_runs_what_plan_saw_or_nothing() {
+    let w = Work::new();
+    bundle(&w, "Contents", "");
+    let runs = Runs::default();
+    let p = w.plan("B.app", &[]).unwrap();
+    assert_eq!(p.bundle, Some(w.wt.join("B.app")));
+    // a plan that names another bundle, or none where there is one
+    for p in [Plan { bundle: Some(w.wt.clone()), ..p.clone() }, Plan { bundle: Some(w.dir.join("B.app")), ..p.clone() }, Plan { bundle: None, ..p }] {
+        let e = runs.start("0a1b", p, &Disk, |p| start(w.job("0a1b"), p)).err().expect("it started");
+        assert!(e.contains("changed since it was checked"), "{e}");
+    }
+    assert!(w.copies("0a1b").is_empty() && w.notes() == 0);
+}
+
+#[test]
+fn a_copy_counts_only_when_the_disk_finds_the_same_bundle_in_it_with_no_link_on_the_way() {
+    let w = Work::new();
+    let copy = w.dir.join("copy");
+    let fresh = |f: &dyn Fn(&Path)| {
+        let _ = fs::remove_dir_all(&copy);
+        fs::create_dir(&copy).unwrap();
+        assert!(Command::new("/bin/cp").arg("-R").arg(bundle(&w, "Contents", "")).arg(&copy).status().unwrap().success());
+        f(&copy.join("B.app"));
+        checked_copy(&copy.join("B.app"), Path::new("Contents/MacOS/b"), &copy)
+    };
+    assert_eq!(fresh(&|_| ()), Ok(copy.join("B.app/Contents/MacOS/b")));
+    // a link on the way to the program: Contents, or MacOS, is a link to a folder in the copy
+    for step in ["Contents", "Contents/MacOS"] {
+        assert_eq!(fresh(&|app| {
+            fs::rename(app.join(step), copy.join("moved")).unwrap();
+            std::os::unix::fs::symlink(copy.join("moved"), app.join(step)).unwrap();
+        }), Err(None), "{step}");
+        let _ = fs::remove_dir_all(copy.join("moved"));
+    }
+    assert_eq!(fresh(&|app| fs::rename(app.join("Contents"), app.join("Other")).unwrap()), Err(None), "no bundle in the copy");
+    assert_eq!(fresh(&|app| fs::create_dir_all(app.join("Contents/Library/LoginItems")).unwrap()), Err(Some("B.app/Contents/Library/LoginItems".into())));
+    assert_eq!(checked_copy(&copy.join("B.app"), Path::new("../../waits"), &copy), Err(None), "a path out of the copy");
 }
 
 #[test]
@@ -764,7 +822,7 @@ fn live_a_program_cannot_leave_a_background_item_behind() {
     for (how, name, job, ours) in &cases {
         let _ = fs::remove_file(&said);
         assert!(w.plan("SM.app", &[]).unwrap_err().contains("which the system would keep"));
-        let p = Plan { program: sm.clone(), script: None, folder: w.wt.clone(), args: vec![how.to_string(), name.clone(), said_s.clone()] };
+        let p = Plan { program: sm.clone(), script: None, folder: w.wt.clone(), args: vec![how.to_string(), name.clone(), said_s.clone()], bundle: None };
         runs.start(ours, p, &Disk, |p| from(w.job(ours), p, false)).unwrap_or_else(|e| panic!("{how}: {e}; it said: {}", w.log()));
         until(15.0, "it tries to register", || said.exists());
         let marked = fs::read_to_string(&said).unwrap_or_default();

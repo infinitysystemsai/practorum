@@ -29,6 +29,9 @@ pub struct Plan {
     pub script: Option<PathBuf>,
     pub folder: PathBuf,
     pub args: Vec<String>,
+    /// The app bundle that the program is in, as `plan` found it (Mac): it starts only from a checked copy of that, never from the
+    /// worktree. None: no bundle.
+    pub bundle: Option<PathBuf>,
 }
 
 /// The disk, as `plan` asks it.
@@ -46,9 +49,9 @@ pub trait Files {
     fn which(&self, name: &str) -> Option<PathBuf>;
     /// The real path of the user's own Library, which a started program may not read; None: there is none.
     fn library(&self) -> Option<PathBuf>;
-    /// What in the app bundle around `program` (a program file in `wt`) the system would keep and could start after the test, outside
-    /// it: an extension, a login item, a URL scheme. None: nothing, or no bundle. What cannot be read in full counts as such.
-    fn kept(&self, program: &Path, wt: &Path) -> Option<String>;
+    /// The app bundle around `program` (a program file in `wt`); None: there is none. Err: what in it the system would keep and could
+    /// start after the test, outside it (an extension, a login item, a URL scheme); what cannot be read in full counts as such.
+    fn bundle(&self, program: &Path, wt: &Path) -> Result<Option<PathBuf>, String>;
 }
 
 /// Programs that run the file named first in their arguments, without the endings and versions a name may have.
@@ -103,10 +106,8 @@ pub fn plan(sys: System, a: &Ask, worktree: &Path, f: &dyn Files) -> Result<Plan
         if !f.can_run(&program) {
             return Err(format!("{} is not a file that can be run.", a.program));
         }
-        if let Some(what) = (sys == System::Mac).then(|| f.kept(&program, &wt)).flatten() {
-            return Err(kept_why(&a.program, &what));
-        }
-        return Ok(Plan { program, script: None, folder, args: a.args.clone() });
+        let bundle = if sys == System::Mac { f.bundle(&program, &wt).map_err(|what| kept_why(&a.program, &what))? } else { None };
+        return Ok(Plan { program, script: None, folder, args: a.args.clone(), bundle });
     }
     if sys == System::Mac && f.library().is_some_and(|l| real.starts_with(l)) {
         return Err(format!("{} is in your Library folder ({}), which a program started for the tester may not read. Use one from outside it, such as the system's or Homebrew's.", a.program, real.display()));
@@ -127,7 +128,7 @@ pub fn plan(sys: System, a: &Ask, worktree: &Path, f: &dyn Files) -> Result<Plan
     }
     let mut args = a.args.clone();
     args[at] = script.to_str().ok_or("The path of this file is not plain text.")?.into();
-    Ok(Plan { program, script: Some(script), folder, args })
+    Ok(Plan { program, script: Some(script), folder, args, bundle: None })
 }
 
 /// The program file of an `.app` folder. `app`: its real path.

@@ -149,22 +149,26 @@ fn from(f: For, plan: &Plan, copied: bool) -> Result<Box<dyn Started>, String> {
         .map_err(|e| format!("The note on the program could not be written, so it was not started: {e}"))?;
     drop_copies(f.state);
     let copy = copies(f.state, f.job).join(&mark);
-    let program = match bundle_root(&plan.program, &wt).filter(|_| copied) {
-        None => Ok(plan.program.clone()),
-        Some(app) => copy_bundle(app, &copy).and_then(|to| {
-            let program = to.join(plan.program.strip_prefix(app).unwrap_or(&plan.program));
-            match kept(&program, &copy) {
-                Some(what) => Err(crate::desk::built::kept_why(&plan.program.display().to_string(), &what)),
-                None => Ok(program),
-            }
-        }),
-    };
     let gone = |why: String| {
         let _ = fs::remove_dir_all(&copy);
         let _ = fs::remove_file(&note);
         why
     };
-    let program = program.map_err(gone)?;
+    let changed = || gone(format!("{} has changed since it was checked: start it again.", plan.program.display()));
+    // a program planned in a bundle runs only from a checked copy of it, and one planned without one only where there is none
+    let program = match (&plan.bundle, bundle_root(&plan.program, &wt)) {
+        _ if !copied => plan.program.clone(),
+        (None, None) => plan.program.clone(),
+        (Some(app), Some(now)) if app == now => {
+            let inside = plan.program.strip_prefix(app).map_err(|_| changed())?;
+            let to = copy_bundle(app, &copy).map_err(gone)?;
+            checked_copy(&to, inside, &copy).map_err(|kept| match kept {
+                Some(what) => gone(crate::desk::built::kept_why(&plan.program.display().to_string(), &what)),
+                None => changed(),
+            })?
+        }
+        _ => return Err(changed()),
+    };
     let mut cmd = helper(f.state);
     cmd.arg("--worktree").arg(f.worktree).arg("--folder").arg(&plan.folder).args(["--mark", &mark, "--hidden", hidden, "--home"]).arg(home);
     for (name, port) in f.ports {
@@ -212,6 +216,18 @@ fn copy_bundle(app: &Path, into: &Path) -> Result<PathBuf, String> {
     }
     let ok = Command::new("/bin/cp").arg("-RP").arg(app).arg(&to).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).no_grants().status();
     ok.map_err(failed)?.success().then_some(to).ok_or_else(|| "The app could not be copied to start it from there.".into())
+}
+
+/// The program in the copy `to` of a bundle (in the folder `copy`), at `inside` it, once the copy is seen to be that bundle: the disk
+/// finds the bundle there again, no link is on the way from the copy to the program, and nothing in it is kept. Err(Some): what
+/// is kept; Err(None): it is not that bundle.
+fn checked_copy(to: &Path, inside: &Path, copy: &Path) -> Result<PathBuf, Option<String>> {
+    let (Ok(copy), Ok(to)) = (copy.canonicalize(), to.canonicalize()) else { return Err(None) };
+    let program = to.join(inside);
+    if program.canonicalize().ok().as_ref() != Some(&program) || !program.starts_with(&copy) || bundle_root(&program, &copy) != Some(&to) {
+        return Err(None);
+    }
+    kept(&program, &copy).map_or(Ok(program), |what| Err(Some(what)))
 }
 
 /// Takes away the copies that no start holds any more: their note is gone, as their app was killed or ended them.
@@ -455,8 +471,11 @@ impl Files for Disk {
     fn library(&self) -> Option<PathBuf> {
         account_home()?.join("Library").canonicalize().ok()
     }
-    fn kept(&self, program: &Path, wt: &Path) -> Option<String> {
-        kept(program, wt)
+    fn bundle(&self, program: &Path, wt: &Path) -> Result<Option<PathBuf>, String> {
+        match kept(program, wt) {
+            Some(what) => Err(what),
+            None => Ok(bundle_root(program, wt).map(Into::into)),
+        }
     }
 }
 
