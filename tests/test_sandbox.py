@@ -79,6 +79,21 @@ class ProfileTest(unittest.TestCase):
             self.assertNotIn(lsd, sandbox.wrap(["x"], ["/w"])[2])
             self.assertIn(lsd, sandbox.wrap(["x"], ["/w"], launch=True)[2])
 
+    def test_a_bundled_xpc_service_lookup_is_denied_in_every_profile_variant(self):
+        # launchd starts a bundled XPC service outside the sandbox, so a program's own .app could escape through one.
+        # Every variant must deny the lookup, with no name allowlist: the com.apple.* namespace is not Apple-gated, so a
+        # third-party bundle can squat com.apple.WebKit.* and launchd still starts it (see sandbox-fix-report.md).
+        deny = '(deny mach-lookup (xpc-service-name-regex #"."))'
+        for name, p in {"common": sandbox.profile(["/w"]),
+                        "launch": sandbox.profile(["/w"], launch=True),
+                        "limited": sandbox.profile(["/w"], limited=True, ports=[8080]),
+                        "sockets": sandbox.profile(["/w"], sockets=["/w/s"]),
+                        "own": sandbox.profile(["/w"], own=["/w"], git_under=["/w"])}.items():
+            with self.subTest(variant=name):
+                self.assertIn(deny, p)
+                self.assertLess(p.index(deny), p.index("(deny appleevent-send)"))
+                self.assertNotIn("(allow mach-lookup (xpc-service-name", p)   # no name allowlist reopens the escape
+
     def test_odd_paths_are_refused(self):
         with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             for bad in ("relative/dir", "/a\nb", "/a\x00b"):
@@ -317,6 +332,45 @@ class RealSandboxTest(unittest.TestCase):
     def test_apps_cannot_be_started_through_launchservices(self):
         r = self.sh("/usr/bin/open -g -j -a TextEdit")   # refused before it starts anything
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_bundled_xpc_service_cannot_be_started_out_of_the_sandbox(self):
+        # the escape: an .app the engine runs carries an XPC service; launchd would start it outside the sandbox. The host
+        # looks up its own bundled service by name; the profile must deny the lookup so launchd never starts it. A denial is
+        # asserted (marker absent, connection invalid) — no escape is produced, and the service only writes a marker if it runs.
+        if not shutil.which("clang"):
+            self.skipTest("needs clang to build the probe")
+        name, marker = f"com.example.escape.{os.getpid()}", self.outside / "xpc-marker"
+        app = self.outside / "Probe.app"
+        (app / "Contents/MacOS").mkdir(parents=True)
+        (app / f"Contents/XPCServices/{name}.xpc/Contents/MacOS").mkdir(parents=True)
+        svc = ('#include <xpc/xpc.h>\n#include <stdio.h>\n'
+               'static void peer(xpc_connection_t c){ xpc_connection_set_event_handler(c, ^(xpc_object_t m){\n'
+               '  if (xpc_get_type(m)==XPC_TYPE_DICTIONARY){ FILE *f=fopen("%s","w"); if(f){fputs("started",f);fclose(f);}\n'
+               '    xpc_object_t r=xpc_dictionary_create_reply(m); if(r){ xpc_dictionary_set_string(r,"s","alive"); xpc_connection_send_message(c,r);} } });\n'
+               '  xpc_connection_resume(c); }\nint main(void){ xpc_main(peer); return 0; }\n') % marker
+        host = ('#include <xpc/xpc.h>\n#include <dispatch/dispatch.h>\n#include <stdio.h>\n#include <stdlib.h>\n'
+                'static volatile int done=0;\nint main(void){\n'
+                '  xpc_connection_t c=xpc_connection_create("%s",NULL);\n'
+                '  xpc_connection_set_event_handler(c, ^(xpc_object_t e){ if(xpc_get_type(e)==XPC_TYPE_ERROR) printf("ERR %%s\\n", xpc_dictionary_get_string(e,XPC_ERROR_KEY_DESCRIPTION)); });\n'
+                '  xpc_connection_resume(c);\n'
+                '  xpc_connection_send_message_with_reply(c, xpc_dictionary_create(NULL,NULL,0), dispatch_get_main_queue(), ^(xpc_object_t r){\n'
+                '    printf(xpc_get_type(r)==XPC_TYPE_ERROR?"REPLY-ERR\\n":"REPLY-ALIVE\\n"); done=1; exit(0); });\n'
+                '  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4LL*NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if(!done){printf("TIMEOUT\\n"); exit(0);} });\n'
+                '  dispatch_main(); }\n') % name
+        self.assertEqual(subprocess.run(["clang", "-x", "c", "-", "-o", str(app / "Contents/MacOS/host")],
+                                        input=host, text=True, capture_output=True).returncode, 0)
+        self.assertEqual(subprocess.run(["clang", "-x", "c", "-", "-o", str(app / f"Contents/XPCServices/{name}.xpc/Contents/MacOS/{name}")],
+                                        input=svc, text=True, capture_output=True).returncode, 0)
+        (app / "Contents/Info.plist").write_text(
+            '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.probe.host</string>'
+            '<key>CFBundleExecutable</key><string>host</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>')
+        (app / f"Contents/XPCServices/{name}.xpc/Contents/Info.plist").write_text(
+            f'<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{name}</string>'
+            f'<key>CFBundleExecutable</key><string>{name}</string><key>CFBundlePackageType</key><string>XPC!</string>'
+            '<key>XPCService</key><dict><key>ServiceType</key><string>Application</string></dict></dict></plist>')
+        r = subprocess.run(sandbox.wrap([str(app / "Contents/MacOS/host")], [self.tree]), capture_output=True, text=True, timeout=30)
+        self.assertFalse(marker.exists(), f"the bundled XPC service started outside the sandbox: {r.stdout}")
+        self.assertNotIn("REPLY-ALIVE", r.stdout, r.stdout + r.stderr)   # it was refused, not answered
 
     def test_a_sandboxed_check_cannot_write_outside(self):
         c = Check(id="c", kind="tests_pass", params={"command": f"sh -c 'echo x > {self.outside}/f'"})
