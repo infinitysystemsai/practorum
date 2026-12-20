@@ -303,10 +303,11 @@ fn opens_menus(kit: &str, cmd: &[&str]) {
     let all: Vec<Obj> = read().nodes.iter().filter(|n| n.press).map(|n| n.obj.clone()).collect();
     assert!(!all.is_empty());
     // a tab that was open once and is not now
-    let tab = |name: &str| run(&d, &app, name, Act::Press);
-    if tab("Second").is_ok() && has(&d, "In the other tab") {
-        assert!(!has(&d, "In this tab"));
-        assert!(tab("First").is_ok() && has(&d, "In this tab") && !has(&d, "In the other tab"));
+    if kit.starts_with("gtk") {
+        for (there, not) in [("In the other tab", "In this tab"), ("In this tab", "In the other tab")] {
+            test.signal(libc::SIGUSR1);
+            wait(there, || (has(&d, there) && !has(&d, not)).then_some(()));
+        }
     }
     let mut bad = vec![];
     for el in all {

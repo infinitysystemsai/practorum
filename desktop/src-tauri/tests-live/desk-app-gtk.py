@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 """The GTK app the live tests of desk/linux look at and act in: desk-app-gtk.py 3|4 [front|menus]. It prints one line for each
 thing that happens to it. With "front" it is the app the user works in: one text area. With "menus" it has what opens over a
-window, and a tab that is not open."""
+window, and a tab that is not open: SIGUSR1 opens the other one."""
+import signal
 import sys
 
 import gi
@@ -77,6 +78,12 @@ def menus(box) -> None:
         button.show()
         tabs.append_page(button, Gtk.Label(label=tab))
     box.append(tabs) if V == "4" else box.pack_start(tabs, False, False, 0)
+
+    def other() -> bool:
+        tabs.set_current_page(1 - tabs.get_current_page())
+        return True
+
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, other)
 
 
 def build(win) -> None:

@@ -882,7 +882,7 @@ fn gtk_4_lists_only_what_is_really_there() {
         w.add("/first", "/ok", button("OK", [10, 340, 80, 20]));
         w.add("/first", "/rows", said("list", "", ON, [200, 340, 100, 40], &[], &["Selection"]));
         w.add("/rows", "/row 1", said("list item", "row 1", ON, [200, 340, 100, 20], &[], &[]));
-        w.add("/rows", "/row 9", said("list item", "row 9", ON, [200, 500, 100, 20], &[], &[]));
+        w.add("/rows", "/row 9", said("list item", "row 9", ON, [200, 385, 100, 20], &[], &[]));
         // what is open over the window lies beside its button
         w.add("/ok", "/pop", said("generic", "", ON, [0, 365, 200, 30], &[], &[]));
         w.add("/pop", "/sure", button("Sure", [10, 370, 80, 20]));

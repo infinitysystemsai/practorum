@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use zbus::blocking::{connection::Builder, Connection, MessageIterator};
 use zbus::message::Type;
-use zbus::zvariant::{DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Value};
+use zbus::zvariant::{DynamicType, ObjectPath, OwnedValue, Value};
 use zbus::Message;
 
 use super::line::Line;
