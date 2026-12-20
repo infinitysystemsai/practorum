@@ -251,7 +251,7 @@ fn a_part_the_system_keeps_is_found_however_its_folders_are_spelled() {
         let app = bundle(&w, contents, "");
         assert!(w.plan("B.app", &[]).is_ok(), "{contents}: a plain app plans");
         fs::create_dir_all(app.join(contents).join(part)).unwrap();
-        kept_refused(&w, &format!("{contents}/{part}"));
+        kept_refused(&w, &format!("Contents/{}", if part.ends_with("PlugIns") || part == "plugins" { "PlugIns" } else { "Library/LoginItems" }));
     }
 }
 
@@ -296,6 +296,50 @@ fn a_part_the_system_keeps_is_found_at_any_depth_and_in_what_each_info_plist_dec
     fs::write(fw.join("Versions/A/Resources/Info.plist"), plist("k", "")).unwrap();
     assert!(w.plan("B.app", &[]).is_ok(), "{:?}", w.plan("B.app", &[]));
     assert!(w.plan("B.app/Contents/MacOS/b", &[]).is_ok());
+}
+
+#[test]
+fn a_link_in_a_bundle_is_refused_but_for_a_frameworks_own() {
+    let w = Work::new();
+    // an Info.plist that is a link, to a file in the bundle that declares a URL scheme
+    let app = bundle(&w, "Contents", "");
+    let helper = app.join("Contents/Frameworks/H.xpc/Contents");
+    fs::create_dir_all(&helper).unwrap();
+    fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+    fs::write(app.join("Contents/Resources/decl.plist"), plist("h", "<key>CFBundleURLTypes</key><array/>")).unwrap();
+    std::os::unix::fs::symlink("../../../Resources/decl.plist", helper.join("Info.plist")).unwrap();
+    kept_refused(&w, "H.xpc/Contents/Info.plist");
+    // a link on the way to a kept folder: Contents/Library leads to a folder in the bundle that holds LoginItems
+    let app = bundle(&w, "Contents", "");
+    fs::create_dir_all(app.join("Contents/Resources/lib/LoginItems")).unwrap();
+    std::os::unix::fs::symlink("Resources/lib", app.join("Contents/Library")).unwrap();
+    kept_refused(&w, "Contents/Library");
+    // a framework's own links stay in it and are no such part
+    let app = bundle(&w, "Contents", "");
+    let fw = app.join("Contents/Frameworks/K.framework");
+    fs::create_dir_all(fw.join("Versions/A/Resources")).unwrap();
+    fs::write(fw.join("Versions/A/K"), "").unwrap();
+    std::os::unix::fs::symlink("A", fw.join("Versions/Current")).unwrap();
+    std::os::unix::fs::symlink("Versions/Current/Resources", fw.join("Resources")).unwrap();
+    std::os::unix::fs::symlink("Versions/Current/K", fw.join("K")).unwrap();
+    assert!(w.plan("B.app", &[]).is_ok(), "{:?}", w.plan("B.app", &[]));
+    std::os::unix::fs::symlink("Versions/Current/../../../..", fw.join("Up")).unwrap();
+    kept_refused(&w, "K.framework/Up");
+}
+
+#[test]
+fn a_name_the_disk_folds_to_another_is_no_way_around() {
+    let w = Work::new();
+    // APFS folds case by Unicode: ſ (U+017F) is s, K (U+212A) is k
+    for (part, said) in [("Contents/Exten\u{17f}ions", "Contents/Extensions"), ("Contents/Library/LoginItem\u{17f}", "Contents/Library/LoginItems"),
+                         ("Contents/Resources/X.\u{212a}ext", "X.\u{212a}ext")] {
+        let app = bundle(&w, "Contents", "");
+        fs::create_dir_all(app.join(part)).unwrap();
+        kept_refused(&w, said);
+    }
+    let app = bundle(&w, "Contents", "");
+    fs::create_dir_all(app.join("Contents/Resources/caf\u{e9}.lproj")).unwrap();
+    assert!(w.plan("B.app", &[]).is_ok(), "a letter that folds to no plain one is fine");
 }
 
 #[test]
