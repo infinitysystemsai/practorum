@@ -100,7 +100,7 @@ class Clock:
         self._waits = waits
 
     def _may_stand(self) -> float:
-        return self.MAX_WAIT - (self._job.stood if self._job is not None else self._stood)
+        return max(0.0, self.MAX_WAIT - (self._job.stood if self._job is not None else self._stood))
 
     def waiting(self) -> bool:
         self._look()

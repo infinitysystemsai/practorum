@@ -721,3 +721,29 @@ fn the_card_gets_the_picture_and_the_time_of_the_question_only_while_it_waits() 
     r.reply(&mut press);
     assert!(r.desk.wait_picture(&job("j")).is_none(), "answered");
 }
+
+#[test]
+fn a_changed_list_during_a_question_lets_the_clocks_run_again() {
+    let r = rig_jobs(Nobody::Wait);
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut press = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    assert!(!r.w.waiting.lock().unwrap().is_empty());
+    // the user takes the app off the list instead of answering
+    r.w.known.lock().unwrap().get_mut(&job("j")).unwrap().apps.clear();
+    r.desk.lists_changed();
+    assert!(!r.reply(&mut press).ok);
+    assert!(r.w.waiting.lock().unwrap().is_empty(), "the clocks run again");
+}
+
+#[test]
+fn a_question_asked_before_the_agents_process_was_known_stays_open_when_it_becomes_known() {
+    let r = rig_jobs(Nobody::Wait);
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut press = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    // the app reads the agent's process only each second
+    *r.w.asker.lock().unwrap() = Some((500, 9));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    assert!(!r.jq("j").is_null());
+}

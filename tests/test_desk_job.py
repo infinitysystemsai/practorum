@@ -517,6 +517,17 @@ class WaitTest(JobCase):
         self.assertFalse(second.waiting(), "eight hours stood still in the first call")
         self.assertAlmostEqual(second.left(), 1800 - 60, delta=31)
 
+    def test_two_clocks_past_the_twelve_hours_never_count_backwards(self):
+        job = desk_job.Job({})
+        self.say(True)
+        clock = desk_job.Clock(1800, self.app_json, job=job, now=self.now)
+        clock.left()
+        self.now.t += 30
+        job.stood = desk_job.Clock.MAX_WAIT + 600   # the other clock of the job went past the cap meanwhile
+        self.assertAlmostEqual(clock.left(), 1800 - 30)
+        self.assertFalse(clock.waiting())
+        self.assertEqual(job.stood, desk_job.Clock.MAX_WAIT + 600, "the job's stood time never goes down")
+
     def test_the_runs_time_does_not_run_out_while_it_is_held(self):
         b = budget.Budget(max_seconds=1800, max_steps=100)
         with mock.patch.object(budget.time, "monotonic", self.now):

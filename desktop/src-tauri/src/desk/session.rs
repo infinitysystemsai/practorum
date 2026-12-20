@@ -1027,7 +1027,8 @@ impl Desk {
             let s = st.mine(job)?;
             // the agent that waits for the answer is gone (it ended, or its call did): the question is over, and the clocks run again
             if let Some(q) = s.question.as_mut().filter(|q| q.id == id && q.answers == WAIT_ANSWERS && q.open(now, wall)) {
-                if asker.is_some_and(|a| a != q.asker) {
+                // only a known process that changed: the app learns of a new one up to a second late
+                if q.asker.is_some() && asker.is_some_and(|a| a != q.asker) {
                     q.answer = Some(GONE);
                 }
             }
@@ -1131,7 +1132,17 @@ impl Desk {
     fn end(&self, owner: Option<&Owner>) -> Vec<AppId> {
         let mut st = self.lock();
         st.line.retain(|l| owner.is_some_and(|x| *x != l.0));
-        st.sessions.extract_if(|c, _| owner.is_none_or(|x| x == c)).flat_map(|(_, mut s)| s.end_turn()).collect()
+        let (mut apps, mut waited) = (vec![], vec![]);
+        for (o, mut s) in st.sessions.extract_if(|c, _| owner.is_none_or(|x| x == c)) {
+            if s.question.as_ref().is_some_and(|q| q.answers == WAIT_ANSWERS) {
+                waited.push(o);
+            }
+            apps.extend(s.end_turn());
+        }
+        drop(st);
+        // a question that waited ends with it: the job's clocks run again, as in `tidy`
+        waited.iter().for_each(|o| self.world.waiting(o, None));
+        apps
     }
 
     fn held(&self, app: &AppId) -> bool {

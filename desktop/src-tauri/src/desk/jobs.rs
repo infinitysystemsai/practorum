@@ -368,7 +368,7 @@ impl App {
         for id in ids {
             let waits = read_plain(&self.jobs_dir().join(format!("{id}.app.json")), FILE_MAX).is_some_and(|v| !v["waiting_since"].is_null());
             if let Some(asked) = waits.then(|| self.app_json(&id, wait_ends)).flatten() {
-                self.closed_while_asked(&id, &asked);
+                self.closed_while_asked(&id, &asked, true);
             }
         }
     }
@@ -564,11 +564,14 @@ impl App {
         let before = stops();
         let file = self.job_file(id);
         let engine = file.as_ref().map(|f| (f.engine_pid, f.engine_started));
+        // an answer from an earlier start of this app: the engine read its tool limit then, once, so Wait only if it was Wait then
+        let earlier = read_plain(&self.jobs_dir().join(format!("{id}.app.json")), FILE_MAX).filter(|v| v.get("ok").is_some());
+        let waited = earlier.is_none_or(|v| v["wait"] == true);
         let mut is = match file {
             None => Err(UNREADABLE.into()),
             Some(file) => self.jobs_may().and_then(|()| check(&file, rules, w)).map(|repo| {
                 let title = if file.kind == "run" { crate::run_title(Path::new(&crate::wsl::from_wsl(&file.space))) } else { file.automation.clone().unwrap_or_default() };
-                let waits = nobody_of(rules, &file) == Nobody::Wait;
+                let waits = waited && nobody_of(rules, &file) == Nobody::Wait;
                 Live { title: if title.is_empty() { file.kind.clone() } else { title }, file, project: project_for_rules(&repo), repo, waits }
             }),
         };
@@ -585,21 +588,31 @@ impl App {
         // a Wait job may hold a tool call open for the user, so the engine gives it the longer tool limit (desk_job.py)
         let waits = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok()).is_some_and(|l| l.waits);
         if let Some(asked) = self.job_answer(id, &says, waits) {
-            self.closed_while_asked(id, &asked);
+            self.closed_while_asked(id, &asked, false);
         }
         self.changed();   // Stop has something to stop now
     }
 
     /// This app quit while a question of this job waited (the job is new to this start, but its answer says it waits): the act
     /// is skipped, for the Inbox and the log, and the calls its agent still waits on get that answer.
-    fn closed_while_asked(&self, id: &str, asked: &Value) {
+    /// `quits`: this app quits now, and knows which calls still wait. Else it starts: a call whose answer is there was answered
+    /// before (refused while the question waited).
+    fn closed_while_asked(&self, id: &str, asked: &Value, quits: bool) {
         let text = |k: &str| asked[k].as_str().unwrap_or("").to_string();
         let n = self.job_skipped(id).last.saturating_add(1);
         let s = super::session::Skipped { n, times: 1, app: text("app"), what: text("what"), says: String::new(), why: "Practorum was closed".into(), picture: Err("Practorum was closed".into()) };
         self.job_skips(id, &s);
         let reply = no(format!("{}{n}): {}. {CLOSED} Go on without it and say so in your report.", super::session::SKIPPED, s.what));
-        for rid in asked["rids"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|r| valid_rid(r)) {
-            self.respond(&Owner::Job(id.into()), rid, &reply);
+        let owner = Owner::Job(id.into());
+        // shortcut: a refusal the agent already read cannot be told from a call that still waits, so after a start that one gets
+        // an answer nobody reads; keep the asking rid alone if that ever matters
+        let waits = |rid: &str| if quits {
+            lock(&self.open).contains(&(owner.clone(), rid.to_string()))
+        } else {
+            fs::symlink_metadata(self.jobs_dir().join(id).join("desk/responses").join(format!("{rid}.json"))).is_err()
+        };
+        for rid in asked["rids"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|r| valid_rid(r) && waits(r)) {
+            self.respond(&owner, rid, &reply);
         }
     }
 
@@ -685,6 +698,11 @@ impl App {
     /// Its agent's process, while it lives.
     pub(super) fn job_asker(&self, id: &str) -> Option<(i32, u64)> {
         let tester = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok()).and_then(|l| l.file.tester)?;
+        // shortcut: the agent runs in WSL, whose processes this side may not see, so only a replaced agent counts; a dead one waits
+        // for the 12 h or the next start
+        if cfg!(windows) {
+            return Some(tester);
+        }
         (started(tester.0) == Some(tester.1)).then_some(tester)
     }
 
