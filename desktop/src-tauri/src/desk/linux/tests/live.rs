@@ -130,7 +130,7 @@ fn system() -> System {
 
 fn driver() -> LinuxDriver {
     let mut bus = Atspi::default();
-    bus.open = true;
+    bus.open = true;   // nobody is logged in here
     LinuxDriver::new(system(), Arc::new(bus), (system() == System::X11).then(|| Arc::new(X11::default()) as Arc<dyn Screen>), None)
 }
 
@@ -193,9 +193,17 @@ fn works_in(kit: &str, cmd: &[&str]) {
         });
     }
     let (before, mine) = (lock(&front.said).len(), lock(&test.said).len());
+    let reads = |when: &str| {
+        let o = d.enter(&app, true).unwrap();
+        let ms = [0; 4].map(|_| { let t = Instant::now(); d.read(&o, true).unwrap(); t.elapsed().as_millis() });
+        println!("  a reading {when}: {ms:?} ms");
+    };
+    reads("alone");
     let typist = Typist::start(&front);
+    reads("while letters are typed");
 
     let seen = d.see(&app).unwrap();
+    reads("after a picture");
     println!("  id {:?}, {} controls, left out: {}", app.id, seen.controls.len(), seen.left_out);
     for c in &seen.controls[..seen.controls.len().min(12)] {
         println!("  {c:?}");
@@ -302,7 +310,7 @@ fn opens_menus(kit: &str, cmd: &[&str]) {
 
     let typist = Typist::start(&front);
     let pressable: Vec<Control> = d.see(&app).unwrap().controls.into_iter().filter(|c| c.can_press).collect();
-    let alone: Vec<String> = pressable.into_iter().filter(|c| matches!(d.target(&app, &Act::Press(c.id.clone())), Err(Fail::NeedsMouse(_)))).map(|c| format!("{} {:?}", c.role, c.name)).collect();
+    let alone: Vec<String> = pressable.into_iter().filter(|c| d.target(&app, &Act::Press(c.id.clone())).is_ok() && matches!(d.background(&app), Err(Fail::NeedsMouse(_)))).map(|c| format!("{} {:?}", c.role, c.name)).collect();
     println!("  left alone: {alone:?}");
     assert!(!alone.is_empty());
     assert!(run(&d, &app, "Count", Act::Press).is_ok());
@@ -550,14 +558,13 @@ fn in_picture(seen: &Seen, name: &str) -> [f64; 4] {
     [x, y, x + w, y + h].map(|v| v * seen.scale)
 }
 
-/// The picture is of this window alone, and the controls are where it shows them.
-fn fits(seen: &Seen) {
+/// The picture is of this window alone, and the controls are where it shows them. `near`: how far off the app itself is, in points.
+fn fits(seen: &Seen, near: f64) {
     assert_eq!(seen.no_picture, None);
     let all = pixels(&seen.jpeg);
     let (is, says) = (place_of(&all, magenta).expect("its colour"), in_picture(seen, "Pad"));
     println!("  picture {}x{}, {} pixels for a point, covered: {}; its colour is at {is:?}, the control says {says:?}", all.1, all.0.len() / all.1, seen.scale, seen.covered);
-    // Qt on 22.04 rounds twice, and JPEG blurs an edge
-    assert!(is.iter().zip(says).all(|(a, b)| (a - b).abs() <= 4.0), "{is:?} {says:?}");
+    assert!(is.iter().zip(says).all(|(a, b)| (a - b).abs() <= near * seen.scale), "{is:?} {says:?}");
     assert_eq!(place_of(&all, green), None, "the window above it");
 }
 
@@ -603,6 +610,8 @@ fn a_picture_is_of_the_window_alone_also_under_others() {
     let Some(_one) = live() else { return };
     for (kit, cmd) in kits() {
         println!("{kit}, picture");
+        // JPEG blurs an edge; GTK 4 leaves out the padding of a button
+        let near = if kit.starts_with("gtk4") { 12.0 } else { 4.0 };
         let p = pair(&cmd.iter().map(String::as_str).collect::<Vec<_>>());
         put(&p.title, [40, 40, -1, -1], false);
         put("Desk front gtk3", [0, 0, 1400, 1350], true);
@@ -614,13 +623,13 @@ fn a_picture_is_of_the_window_alone_also_under_others() {
         let at = Instant::now();
         let one = p.d.see(&p.app).unwrap();
         println!("  first look: {} ms", at.elapsed().as_millis());
-        fits(&one);
+        fits(&one, near);
         assert!(one.covered);
         assert_eq!(run(&p.d, &p.app, "Count", Act::Press), Ok(Outcome::Done));
         let at = Instant::now();
         let two = p.d.see(&p.app).unwrap();
         println!("  next look: {} ms", at.elapsed().as_millis());
-        fits(&two);
+        fits(&two, near);
         assert!(one.jpeg != two.jpeg, "it shows what changed");
         assert_eq!(p.d.pointer(), pointer, "in the background the pointer stays");
         assert_eq!(p.d.idle_in(&p.app), None);
@@ -640,7 +649,7 @@ fn a_point_near_the_right_edge_of_a_wide_window_is_hit() {
     let p = pair(&["python3", &file("desk-app-gtk.py"), "3"]);
     put(&p.title, [40, 40, 2500, 900], false);
     let seen = p.d.see(&p.app).unwrap();
-    fits(&seen);
+    fits(&seen, 4.0);
     let wide = pixels(&seen.jpeg).1 as f64;
     assert!(seen.scale < 0.7 && (wide / seen.scale - 2500.0).abs() < 3.0, "{} {wide}", seen.scale);
     let [l, t, r, b] = in_picture(&seen, "Edge");
@@ -698,7 +707,9 @@ fn it_works_by_hand_after_a_yes() {
         keys(Act::Key("ctrl+a".into())).unwrap();
         assert_eq!(keys(Act::Type("new".into())), Ok(Outcome::Done));
         test.says("text Report name=new");
-        let r = run_in(d, app, "Long page", true, |id| Act::Scroll(Some(id), crate::desk::driver::Dir::Down, 1)).unwrap();
+        // the list itself says nothing in GTK 4
+        let page = if kit.starts_with("gtk4") { "Line 1" } else { "Long page" };
+        let r = run_in(d, app, page, true, |id| Act::Scroll(Some(id), crate::desk::driver::Dir::Down, 1)).unwrap();
         assert_eq!(r, Outcome::Done);
         wait("the wheel", || lock(&test.said).iter().any(|l| l.starts_with("scrolled Long page to")).then_some(()));
         assert_eq!(d.pointer(), Some((5.0, 5.0)));
@@ -721,8 +732,8 @@ fn it_works_by_hand_after_a_yes() {
         let (r, after) = std::thread::scope(|s| {
             let typing = s.spawn(|| d.act(app, &act, &t, true));
             sleep(Duration::from_millis(900));
-            d.release(app);
             let at = Instant::now();
+            d.release(app);
             (typing.join().unwrap(), at.elapsed())
         });
         println!("  stopped: {r:?} after {} ms", after.as_millis());

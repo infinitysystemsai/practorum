@@ -367,7 +367,7 @@ impl LinuxDriver {
                 }
                 let p = view.point(*x, *y)?;
                 point = Some(p);
-                s.at(p.0, p.1)
+                s.hit(p.0, p.1)
             }
             Act::Type(_) | Act::Key(_) => {
                 focus = s.focus();

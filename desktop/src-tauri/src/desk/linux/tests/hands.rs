@@ -311,6 +311,26 @@ fn the_window_must_not_have_moved() {
 }
 
 #[test]
+fn near_an_edge_in_gtk_4_the_control_is_not_known() {
+    let (bus, _, d, app) = hands();
+    bus.st().kit = Some(Kit::Gtk4);
+    // it says where a button is without the padding: they really are at 100 to 144 and 150 to 194
+    bus.st().add("/box", "/cancel", button("Cancel", [117, 305, 44, 34]));
+    bus.st().add("/box", "/send", button("Send", [167, 305, 44, 34]));
+    d.see(&app).unwrap();
+    let hit = |x: f64| {
+        let t = d.target(&app, &Act::Click(x, 317.0)).unwrap();
+        (t.control.map(|c| c.name), t.under.into_iter().map(|c| c.name).collect::<Vec<_>>())
+    };
+    assert_eq!(hit(122.0), (Some("Cancel".into()), vec![]));
+    assert_eq!(hit(172.0), (Some("Send".into()), vec![]));
+    // on Send, and the tree says Cancel: nothing is known, and both are judged
+    assert_eq!(hit(153.0), (None, vec!["Cancel".into(), "Send".into()]));
+    bus.st().kit = None;
+    assert_eq!(hit(153.0), (Some("Cancel".into()), vec![]));
+}
+
+#[test]
 fn a_mouse_the_user_moved_stays_where_it_is() {
     let (_, screen, d, app) = hands();
     d.see(&app).unwrap();

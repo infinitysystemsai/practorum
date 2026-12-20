@@ -608,6 +608,22 @@ impl Snap {
         let first = way.iter().position(|i| !holds(i));
         (first.map(|i| way.remove(i)), way)
     }
+    /// The same for a click. GTK 4 says where a control is without its padding, up to 4.6 also how large, so near an edge it may be
+    /// the next one that is hit: then none is known, and each of them is judged.
+    pub fn hit(&self, x: f64, y: f64) -> (Option<usize>, Vec<usize>) {
+        let (at, mut way) = self.at(x, y);
+        if self.kit != Kit::Gtk4 {
+            return (at, way);
+        }
+        let near = (0..=20).step_by(4).flat_map(|r| [0, 4, 8].map(|d| self.at(x + f64::from(r), y + f64::from(d)).0));
+        let others: Vec<usize> = near.flatten().filter(|n| Some(*n) != at).collect();
+        if others.is_empty() {
+            return (at, way);
+        }
+        way.extend(at);
+        others.into_iter().for_each(|n| if !way.contains(&n) { way.push(n) });
+        (None, way)
+    }
     /// The text of every open dialog of the app: titles and labels, not buttons and not what was typed. "" only when there is none.
     pub fn dialog(&self) -> String {
         let (mut out, mut next): (Vec<&str>, usize) = (vec![], 0);
