@@ -1,13 +1,15 @@
 // Live voice: the user talks with an agent that answers at once. This folder holds the talk with the two services.
 // Each service has a file that translates between its messages and ours (wire.rs), and does nothing else.
 
-// nothing starts a talk yet: the session (talk.rs), which comes next, uses all of it
+// nothing starts a talk yet: the session (talk.rs) and the question with a spoken word (desk/session.rs, `Desk::heard`),
+// which come next, use all of it
 #![allow(dead_code)]
 
 mod cost;
 mod gemini;
 mod openai;
 mod wire;
+mod yes;
 
 #[cfg(test)]
 mod fake;
@@ -239,7 +241,7 @@ mod tests {
         assert_eq!(saved_key(&kc, Service::Gemini).unwrap().as_deref(), Some("made-up-2"));
         assert_eq!(keys_in(&kc), json!({ "gemini": true, "openai": false }));
         assert_eq!(saved_key(&kc, Service::OpenAi).unwrap(), None);
-        for bad in ["", "  ", "two\nlines", "two\r\nlines", "two words", "ključ", "nul\0", &"a".repeat(501)] {
+        for bad in ["", "  ", "two\nlines", "two\r\nlines", "two words", "clé", "nul\0", &"a".repeat(501)] {
             let e = save_key(&kc, Service::Gemini, bad).unwrap_err();
             assert!(bad.trim().is_empty() || !e.contains(bad), "{e}");
         }
