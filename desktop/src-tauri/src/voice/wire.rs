@@ -30,15 +30,18 @@ pub enum In {
     /// The user's sentence so far; each one replaces the one before. A `whole` one may count as a stop. It is no yes:
     /// a late piece can still turn it around.
     Heard { text: String, whole: bool },
-    /// The user's sentence, as far as the service can tell that it is over. Only this may become a yes, through `yes::Ear`.
+    /// The user's sentence, as far as the service can tell that it is over. A pause can split a sentence, so this may be
+    /// only the end of one. Only this may become a yes, and only through `yes::Ear`, which looks at the time too.
     Settled(String),
-    /// The user said something, and the service has no words for it.
+    /// The user said something, and the service has no words for it, or did not send them in time.
     Unread,
     /// The next words of the agent.
     Said(String),
     Call { id: String, name: String, args: Value },
-    /// The user talks: the sound that waits must go.
+    /// The user begins to talk: the sound that waits must go.
     Interrupted,
+    /// The first words of a sentence that began without `Interrupted`.
+    Begins,
     TurnOver,
     Used(Used),
     /// The service closes soon.
@@ -97,12 +100,15 @@ pub(super) fn sound(base64: &str) -> Option<Vec<u8>> {
     (!b.is_empty()).then_some(b)
 }
 
-pub(super) fn number(v: &Value) -> u64 { v.as_u64().unwrap_or(0) }
+/// A count, at most so big that sums of them fit.
+pub(super) fn number(v: &Value) -> u64 { v.as_u64().unwrap_or(0).min(1 << 40) }
 
 /// The service's own words for what went wrong. They can quote the key, or a part of it.
-pub(super) fn failed(text: &str) -> In {
-    In::Failed(crate::diagnostics::redact(text, "").chars().take(300).collect())
+pub(super) fn shown(text: &str) -> String {
+    crate::diagnostics::redact(text, "").chars().take(300).collect()
 }
+
+pub(super) fn failed(text: &str) -> In { In::Failed(shown(text)) }
 
 #[cfg(test)]
 mod tests {

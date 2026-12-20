@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use serde_json::{json, Value};
 use url::Url;
 
-use super::wire::{failed, number, place, sound, Hello, In, Out, Used, Wire};
+use super::wire::{failed, number, place, shown, sound, Hello, In, Out, Used, Wire};
 use crate::run_settings::base64;
 
 const OWN: &str = "wss://api.openai.com/v1/realtime";
@@ -13,6 +13,8 @@ const OWN: &str = "wss://api.openai.com/v1/realtime";
 const SPEAK: &str = "answer";
 /// Each answer pays again for every picture in the talk.
 const PICTURES: usize = 2;
+/// So much later in the sound, in ms, words that did not come are given up, else no yes could count any more.
+const GIVEN_UP: u64 = 60_000;
 
 /// Sound that came for one item of the talk.
 struct Played { item: String, response: String, bytes: u64 }
@@ -23,8 +25,11 @@ pub struct OpenAi {
     ready: bool,
     /// The item and the words so far of the user's sentence.
     heard: (String, String),
-    /// What the user said and no words came for yet. True: it may be only the rest of the sentence before it.
-    unread: HashMap<String, bool>,
+    /// What the user said and no words came for yet, with where in the sound it began. True: it may be only the rest of the
+    /// sentence before it.
+    unread: HashMap<String, (bool, u64)>,
+    /// The item of the last thing the user said.
+    last: String,
     /// The last thing the user said has no finished answer.
     unanswered: bool,
     /// The user talks. The service answers by itself after that.
@@ -54,16 +59,15 @@ fn add(item: Value) -> Value {
 }
 
 impl OpenAi {
-    fn is_cut(&self, m: &Value) -> bool {
-        self.cut.is_some() && self.cut.as_deref() == m["response_id"].as_str()
+    fn is_cut(&self, response: &Value) -> bool {
+        self.cut.is_some() && self.cut.as_deref() == response.as_str()
     }
 
     /// Nobody knows what it was, so all that waits can be the rest of it.
-    fn no_words(&mut self, m: &Value) -> Vec<In> {
-        self.unread.remove(text(m, "item_id"));
-        self.unread.values_mut().for_each(|rest| *rest = true);
+    fn no_words(&mut self) -> In {
+        self.unread.values_mut().for_each(|(rest, _)| *rest = true);
         self.unanswered = true;
-        vec![In::Unread]
+        In::Unread
     }
 
     fn heard(&self, whole: bool) -> Vec<In> {
@@ -75,7 +79,8 @@ impl OpenAi {
     fn done(&mut self, r: &Value) -> Vec<In> {
         self.answer = None;
         let mut out = Vec::new();
-        if r["status"] == "completed" {
+        // the service can call an answer complete that the user cut
+        if r["status"] == "completed" && !self.is_cut(&r["id"]) {
             if !self.talks { self.unanswered = false }
             for c in r["output"].as_array().into_iter().flatten().filter(|c| c["type"] == "function_call" && c["status"] == "completed") {
                 let (id, name) = (text(c, "call_id"), text(c, "name"));
@@ -99,7 +104,7 @@ impl OpenAi {
             return vec![failed(e["message"].as_str().unwrap_or("the service gave an error"))];
         }
         // one message of ours was refused, and the session goes on
-        eprintln!("voice: the service refused a message ({})", text(e, "code"));
+        eprintln!("{}", refused(e));
         if e["event_id"] == SPEAK && e["code"] != "conversation_already_has_active_response" {
             self.answer = None;
             self.untold = false;
@@ -189,7 +194,7 @@ impl Wire for OpenAi {
                 if self.talks { self.cut = self.answer.clone() }   // asked for just before the user began
                 vec![]
             }
-            "response.output_audio.delta" if !self.is_cut(m) => {
+            "response.output_audio.delta" if !self.is_cut(&m["response_id"]) => {
                 let Some(b) = sound(text(m, "delta")) else { return vec![] };
                 let (item, response) = (text(m, "item_id"), text(m, "response_id"));
                 match self.played.last_mut() {
@@ -198,14 +203,18 @@ impl Wire for OpenAi {
                 }
                 vec![In::Sound(b)]
             }
-            "response.output_audio_transcript.delta" if !self.is_cut(m) && !text(m, "delta").is_empty() => vec![In::Said(text(m, "delta").into())],
+            "response.output_audio_transcript.delta" if !self.is_cut(&m["response_id"]) && !text(m, "delta").is_empty() => vec![In::Said(text(m, "delta").into())],
             "response.done" => self.done(&m["response"]),
             "input_audio_buffer.speech_started" => {
                 self.talks = true;
-                self.unread.insert(text(m, "item_id").into(), self.unanswered);
+                let (now, waited, mut out) = (number(&m["audio_start_ms"]), self.unread.len(), vec![In::Interrupted]);
+                self.unread.retain(|_, (_, began)| now.saturating_sub(*began) < GIVEN_UP);
+                if self.unread.len() < waited { out.push(self.no_words()) }
+                self.last = text(m, "item_id").into();
+                self.unread.insert(self.last.clone(), (self.unanswered, now));
                 self.unanswered = true;
                 if self.answer.is_some() { self.cut = self.answer.clone() }
-                vec![In::Interrupted]
+                out
             }
             "input_audio_buffer.speech_stopped" => {
                 self.talks = false;
@@ -216,13 +225,16 @@ impl Wire for OpenAi {
                 self.heard.1 += text(m, "delta");
                 self.heard(false)
             }
-            "conversation.item.input_audio_transcription.failed" => self.no_words(m),
+            "conversation.item.input_audio_transcription.failed" => {
+                self.unread.remove(text(m, "item_id"));
+                vec![self.no_words()]
+            }
             "conversation.item.input_audio_transcription.completed" => {
                 self.heard = (text(m, "item_id").into(), text(m, "transcript").into());
-                let mut out = self.heard(true);
-                if !self.heard.1.contains(char::is_alphanumeric) { out = self.no_words(m) }   // "…" is no word either
-                let alone = self.unread.remove(&self.heard.0) == Some(false) && self.unread.is_empty();
-                if alone { out.push(In::Settled(self.heard.1.trim().into())) }
+                let rest = self.unread.remove(&self.heard.0).is_none_or(|(rest, _)| rest);
+                let words = self.heard.1.contains(char::is_alphanumeric);   // "…" is no word either
+                let mut out = if words { self.heard(true) } else { vec![self.no_words()] };
+                if words && !rest && self.unread.is_empty() && self.heard.0 == self.last { out.push(In::Settled(self.heard.1.trim().into())) }
                 let heard_ms = (m["usage"]["seconds"].as_f64().unwrap_or(0.0) * 1000.0) as u64;
                 if heard_ms > 0 { out.push(In::Used(Used { heard_ms, ..Default::default() })) }
                 out
@@ -243,6 +255,10 @@ impl Wire for OpenAi {
         self.answer = Some(String::new());
         vec![json!({ "type": "response.create", "event_id": SPEAK })]
     }
+}
+
+fn refused(e: &Value) -> String {
+    format!("voice: the service refused a message ({})", shown(text(e, "code")))
 }
 
 /// Tokens by kind. A count without its parts is sound, the dearest kind, and a cache without its parts is none.
@@ -368,6 +384,54 @@ mod tests {
     }
 
     #[test]
+    fn no_call_of_a_cut_answer_runs_also_when_the_service_calls_it_complete() {
+        let over = done("r1", "completed", json!([call("a", "completed")]));
+        for before in [[started(), created("r1")], [created("r1"), started()]] {
+            for stopped in [false, true] {
+                let mut o = ready();
+                before.iter().for_each(|m| { o.read(m); });
+                if stopped { o.read(&json!({ "type": "input_audio_buffer.speech_stopped" })); }
+                assert_eq!(o.read(&over), [In::TurnOver], "{before:?}");
+            }
+        }
+        let mut o = ready();
+        o.read(&created("r0"));
+        o.read(&started());
+        o.read(&done("r0", "cancelled", json!([])));
+        o.read(&json!({ "type": "input_audio_buffer.speech_stopped" }));
+        o.read(&created("r1"));
+        assert_eq!(o.read(&over), [called("a"), In::TurnOver], "the next answer counts");
+    }
+
+    #[test]
+    fn words_that_never_come_do_not_stop_every_yes() {
+        let starts = |item: &str, ms: u64| json!({ "type": "input_audio_buffer.speech_started", "item_id": item, "audio_start_ms": ms });
+        let says = |item: &str, t: &str| json!({ "type": "conversation.item.input_audio_transcription.completed", "item_id": item, "transcript": t });
+        let stops = json!({ "type": "input_audio_buffer.speech_stopped" });
+        let river = |whole: Vec<In>| [vec![In::Heard { text: "river".into(), whole: true }], whole].concat();
+        let mut o = ready();
+        for m in [starts("u1", 1000), stops.clone(), done("r", "completed", json!([]))] { o.read(&m); }
+        assert_eq!(o.read(&starts("u2", 60_999)), [In::Interrupted]);
+        o.read(&stops);
+        assert_eq!(o.read(&says("u2", "river")), river(vec![]), "they can still come");
+        o.read(&done("r", "completed", json!([])));
+        assert_eq!(o.read(&starts("u3", 61_000)), [In::Interrupted, In::Unread], "given up, and told as other words");
+        o.read(&stops);
+        assert_eq!(o.read(&says("u3", "river")), river(vec![]), "it may be the rest of them");
+        o.read(&done("r", "completed", json!([])));
+        o.read(&starts("u4", 65_000));
+        o.read(&stops);
+        assert_eq!(o.read(&says("u4", "river")), river(vec![In::Settled("river".into())]));
+    }
+
+    #[test]
+    fn a_refused_message_is_told_short_and_without_a_key() {
+        let key = format!("sk-{}", "Ab3dE5gH".repeat(5));
+        let line = refused(&json!({ "code": format!("no_such_item {key} {}", "x ".repeat(900)) }));
+        assert!(line.contains("no_such_item") && !line.contains(&key) && line.chars().count() < 400, "{line}");
+    }
+
+    #[test]
     fn two_answers_close_together_let_the_service_speak_once() {
         let mut o = ready();
         o.read(&created("r1"));
@@ -472,7 +536,7 @@ mod tests {
         assert_eq!(o.read(&delta("u2", "yes")), heard("yes", false), "another sentence");
         let whole = json!({ "type": "conversation.item.input_audio_transcription.completed", "item_id": "u1", "transcript": "Not river.", "usage": { "type": "duration", "seconds": 1.5 } });
         assert_eq!(o.read(&whole), [heard("Not river.", true), vec![In::Settled("Not river.".into()), In::Used(Used { heard_ms: 1500, ..Default::default() })]].concat());
-        assert_eq!(o.read(&json!({ "type": "conversation.item.input_audio_transcription.completed", "item_id": "u3", "transcript": " " })), [In::Unread]);
+        assert_eq!(o.read(&json!({ "type": "conversation.item.input_audio_transcription.completed", "item_id": "u3", "transcript": " ", "usage": { "type": "duration", "seconds": 2 } })), [In::Unread, In::Used(Used { heard_ms: 2000, ..Default::default() })], "it costs too");
         assert_eq!(o.read(&json!({ "type": "conversation.item.input_audio_transcription.failed", "item_id": "u4", "error": {} })), [In::Unread]);
     }
 
@@ -484,6 +548,8 @@ mod tests {
             "input_token_details": { "text_tokens": 119, "audio_tokens": 13, "image_tokens": 1000, "cached_tokens": 564, "cached_tokens_details": { "text_tokens": 64, "audio_tokens": 0, "image_tokens": 500 } },
             "output_token_details": { "text_tokens": 30, "audio_tokens": 91 } })),
             Used { in_text: 55, in_sound: 13, in_picture: 500, cached_text: 64, cached_sound: 0, cached_picture: 500, out_text: 30, out_sound: 91, heard_ms: 0 });
+        let huge = used(json!({ "input_tokens": u64::MAX, "input_token_details": { "text_tokens": u64::MAX, "audio_tokens": u64::MAX, "image_tokens": 7 } }));
+        assert!(huge.in_text > 1 << 30 && huge.in_sound > 1 << 30, "{huge:?}");
         assert_eq!(used(json!({ "input_tokens": 100, "output_tokens": 9, "input_token_details": { "cached_tokens": 64 } })), Used { in_sound: 100, out_sound: 9, ..Default::default() });
     }
 

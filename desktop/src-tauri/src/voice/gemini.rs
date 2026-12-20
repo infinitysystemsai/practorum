@@ -14,20 +14,28 @@ pub struct Gemini {
     heard: String,
     /// The service answers to `heard`: the sentence is whole.
     answered: bool,
+    /// What came of `heard` after the answer to it began.
+    late: String,
+    /// The caller knows that a sentence began.
+    begun: bool,
+    /// Words were seen whose final form did not come yet.
+    soon: bool,
+    /// The service makes an answer. It can talk on after a call.
+    busy: bool,
     /// The user cut the answer: the end of that turn is not the end of their sentence.
     cut: bool,
-    /// A call or a cut came where a sentence may go on: the words after it may be only its rest, so they are never settled.
-    /// Only the end of a turn that was not cut ends this.
+    /// A call or a cut came where a sentence may go on, or a turn ended with words still to come: the next words may be only
+    /// the rest, so they are never settled. Only the end of a turn that was not cut ends this.
     loose: bool,
-    /// A note cuts an answer that is being made, so it waits.
+    /// A note cuts an answer that is being made, so it waits, and a picture waits with its name.
     notes: Vec<Value>,
 }
 
-impl Gemini {
-    fn sentence(&self, more: &str) -> String {
-        format!("{} {}", self.heard, more.trim()).trim().to_string()
-    }
+fn join(a: &str, more: &str) -> String {
+    format!("{a} {}", more.trim()).trim().to_string()
+}
 
+impl Gemini {
     /// The sentence is whole now; told once.
     fn whole(&mut self, out: &mut Vec<In>) {
         if !self.answered && !self.heard.is_empty() {
@@ -38,22 +46,28 @@ impl Gemini {
 
     fn forget(&mut self) {
         self.heard.clear();
-        self.answered = false;
+        self.late.clear();
+        (self.answered, self.begun) = (false, false);
     }
 
     fn words(&mut self, c: &Value, out: &mut Vec<In>) {
-        if let Some(t) = c["interimInputTranscription"]["text"].as_str() {
-            out.push(In::Heard { text: self.sentence(t), whole: false });
+        let soon = c["interimInputTranscription"]["text"].as_str();
+        let words = c["inputTranscription"]["text"].as_str().filter(|t| !t.trim().is_empty());
+        if (soon.is_some() || words.is_some()) && !std::mem::replace(&mut self.begun, true) { out.push(In::Begins) }
+        if let Some(t) = soon {
+            self.soon |= !t.trim().is_empty();
+            out.push(In::Heard { text: join(&self.heard, t), whole: false });
         }
-        if let Some(t) = c["inputTranscription"]["text"].as_str().filter(|t| !t.trim().is_empty()) {
-            self.heard = self.sentence(t);
+        if let Some(t) = words {
+            self.soon = false;
+            if self.answered { self.late = join(&self.late, t) }
+            self.heard = join(&self.heard, t);
             out.push(In::Heard { text: self.heard.clone(), whole: self.answered });
         }
     }
 
-    fn note(&mut self, text: &str) -> Vec<Value> {
+    fn note(&mut self, text: &str) {
         self.notes.push(json!({ "clientContent": { "turns": [{ "role": "user", "parts": [{ "text": text }] }], "turnComplete": false } }));
-        self.due()
     }
 }
 
@@ -81,11 +95,14 @@ impl Wire for Gemini {
         match o {
             Out::Sound(b) => vec![json!({ "realtimeInput": { "audio": { "mimeType": "audio/pcm;rate=24000", "data": base64(&b) } } })],
             Out::Picture { jpeg, about } => {
-                let mut v = self.note(&about);
-                v.push(json!({ "realtimeInput": { "video": { "mimeType": "image/jpeg", "data": base64(&jpeg) } } }));
-                v
+                self.note(&about);
+                self.notes.push(json!({ "realtimeInput": { "video": { "mimeType": "image/jpeg", "data": base64(&jpeg) } } }));
+                self.due()
             }
-            Out::Note(text) => self.note(&text),
+            Out::Note(text) => {
+                self.note(&text);
+                self.due()
+            }
             Out::Answer { id, name, reply } => {
                 let reply = if reply.is_object() { reply } else { json!({ "result": reply }) };
                 vec![json!({ "toolResponse": { "functionResponses": [{ "id": id, "name": name, "response": reply }] } })]
@@ -104,30 +121,36 @@ impl Wire for Gemini {
             .filter(|d| d["mimeType"].as_str().is_some_and(|t| t.starts_with("audio/")))
             .filter_map(|d| sound(d["data"].as_str()?)).map(In::Sound).collect();
         let said = c["outputTranscription"]["text"].as_str().filter(|t| !t.is_empty()).map(|t| In::Said(t.into()));
-        if !sounds.is_empty() || said.is_some() { self.whole(&mut out) }
+        if !sounds.is_empty() || said.is_some() {
+            self.whole(&mut out);
+            self.busy = true;
+        }
         out.extend(sounds);
         out.extend(said);
         if interrupted {
             out.push(In::Interrupted);
-            self.loose |= !self.heard.is_empty();
+            // the last words can be the start of the new sentence, and a stop must not get lost between the two
+            if !self.late.is_empty() { out.push(In::Heard { text: self.late.clone(), whole: true }) }
+            self.loose |= self.soon || !self.heard.is_empty();
             self.forget();
-            self.cut = true;
+            (self.cut, self.begun, self.busy) = (true, true, false);
             self.words(c, &mut out);   // the user's words are the new sentence
         }
         for f in m["toolCall"]["functionCalls"].as_array().into_iter().flatten() {
             let (Some(id), Some(name)) = (f["id"].as_str(), f["name"].as_str()) else { continue };
             self.whole(&mut out);
             self.forget();   // the next words can be a stop, or the answer to a question about this call
-            self.loose = true;
+            (self.loose, self.busy) = (true, true);
             out.push(In::Call { id: id.into(), name: name.into(), args: if f["args"].is_null() { json!({}) } else { f["args"].clone() } });
         }
         out.extend(used(&m["usageMetadata"]).map(In::Used));
         if c["turnComplete"] == true {
+            self.busy = false;
             if !std::mem::take(&mut self.cut) {
                 self.whole(&mut out);
-                if !self.heard.is_empty() && !self.loose { out.push(In::Settled(self.heard.clone())) }
+                if !self.heard.is_empty() && !self.loose && !self.soon { out.push(In::Settled(self.heard.clone())) }
                 self.forget();
-                self.loose = false;
+                self.loose = self.soon;
             }
             out.push(In::TurnOver);
         }
@@ -137,7 +160,7 @@ impl Wire for Gemini {
     }
 
     fn due(&mut self) -> Vec<Value> {
-        if self.answered { vec![] } else { std::mem::take(&mut self.notes) }
+        if self.busy { vec![] } else { std::mem::take(&mut self.notes) }
     }
 }
 
@@ -248,6 +271,8 @@ mod tests {
         // without its parts the dearest kind counts, and the cache does not
         assert_eq!(used(json!({ "promptTokenCount": 1000, "cachedContentTokenCount": 600, "responseTokenCount": 60 })), Used { in_sound: 1000, out_sound: 60, ..Default::default() });
         assert_eq!(Gemini::default().read(&json!({ "usageMetadata": { "totalTokenCount": 0 } })), []);
+        let huge = used(json!({ "promptTokensDetails": [{ "modality": "IMAGE", "tokenCount": u64::MAX }, { "modality": "VIDEO", "tokenCount": 6 }], "responseTokenCount": u64::MAX, "thoughtsTokenCount": u64::MAX }));
+        assert!(huge.in_picture > 1 << 30 && huge.out_sound > 1 << 30 && huge.out_text > 1 << 30, "{huge:?}");
     }
 
     #[test]
@@ -263,7 +288,7 @@ mod tests {
         let answer = content(json!({ "outputTranscription": { "text": "Ok" } }));
         let over = content(json!({ "turnComplete": true }));
         let mut g = Gemini::default();
-        assert_eq!(g.read(&content(json!({ "interimInputTranscription": { "text": "no" } }))), [heard("no", false)]);
+        assert_eq!(g.read(&content(json!({ "interimInputTranscription": { "text": "no" } }))), [In::Begins, heard("no", false)]);
         assert_eq!(g.read(&input("not")), [heard("not", false)]);
         assert_eq!(g.read(&content(json!({ "interimInputTranscription": { "text": "riv" } }))), [heard("not riv", false)]);
         assert_eq!(g.read(&input(" river")), [heard("not river", false)]);
@@ -271,7 +296,7 @@ mod tests {
         assert_eq!(g.read(&answer), [In::Said("Ok".into())], "told once");
         assert_eq!(g.read(&input("please")), [heard("not river please", true)], "a late piece comes with the words before it");
         assert_eq!(g.read(&over), [In::Settled("not river please".into()), In::TurnOver]);
-        assert_eq!(g.read(&input("Stop")), [heard("Stop", false)], "a new sentence");
+        assert_eq!(g.read(&input("Stop")), [In::Begins, heard("Stop", false)], "a new sentence");
         assert_eq!(g.read(&over), [heard("Stop", true), In::Settled("Stop".into()), In::TurnOver], "no answer to it");
         // the turn that was cut ends while the user still talks
         g.read(&content(json!({ "interrupted": true, "inputTranscription": { "text": "not" } })));
@@ -279,7 +304,22 @@ mod tests {
         assert_eq!(g.read(&input("river")), [heard("not river", false)]);
         // a call ends the sentence: what comes after it can be the answer to its question
         assert_eq!(g.read(&json!({ "toolCall": { "functionCalls": [{ "id": "a", "name": "look", "args": {} }] } }))[0], heard("not river", true));
-        assert_eq!(g.read(&input("yes river")), [heard("yes river", false)]);
+        assert_eq!(g.read(&input("yes river")), [In::Begins, heard("yes river", false)]);
+    }
+
+    #[test]
+    fn a_stop_just_before_the_cut_is_heard_alone() {
+        let input = |t: &str| content(json!({ "inputTranscription": { "text": t } }));
+        let cut = content(json!({ "interrupted": true }));
+        let stops = |messages: &[Value]| {
+            let mut g = Gemini::default();
+            messages.iter().flat_map(|m| g.read(m)).any(|i| matches!(i, In::Heard { text, whole: true } if super::super::yes::is_stop(&text)))
+        };
+        let answer = content(json!({ "outputTranscription": { "text": "You have" } }));
+        assert!(stops(&[input("Tell me of my runs"), answer.clone(), input("stop"), cut.clone()]));
+        assert!(stops(&[input("Tell me of my runs"), answer.clone(), input("please"), input("stop"), cut.clone()]));
+        assert!(!stops(&[input("Tell me of my runs"), answer.clone(), input("that stop"), input("the timer"), cut.clone()]));
+        assert!(!stops(&[input("The word is stop"), answer, cut]), "said before the answer");
     }
 
     #[test]
@@ -298,9 +338,15 @@ mod tests {
         // a note cuts an answer that is being made, so it waits
         g.read(&content(json!({ "outputTranscription": { "text": "I am" } })));
         assert!(g.write(Out::Note("two".into())).is_empty() && g.due().is_empty());
-        assert_eq!(g.write(Out::Picture { jpeg: vec![9], about: "Mail".into() }), [picture]);
+        assert!(g.write(Out::Picture { jpeg: vec![9], about: "Mail".into() }).is_empty(), "a picture waits with its name");
         g.read(&content(json!({ "turnComplete": true })));
-        assert_eq!(g.due(), [note("two"), note("Mail")]);
+        assert_eq!(g.due(), [note("two"), note("Mail"), picture]);
         assert!(g.due().is_empty());
+        // after a call it can talk on in the same turn
+        g.read(&json!({ "toolCall": { "functionCalls": [{ "id": "a", "name": "look", "args": {} }] } }));
+        assert!(g.write(Out::Note("three".into())).is_empty() && g.due().is_empty());
+        assert_eq!(g.write(Out::Answer { id: "a".into(), name: "look".into(), reply: json!({}) }), [answer(json!({}))], "a result does not wait");
+        g.read(&content(json!({ "interrupted": true })));
+        assert_eq!(g.due(), [note("three")], "nothing is being made now");
     }
 }
