@@ -32,10 +32,15 @@ pub(crate) fn child_path() -> Option<std::ffi::OsString> { CHILD_PATH.get().clon
 
 /// The login shell's PATH (else the one the app was given) is for `no_grants` alone; the app's own becomes Apple's folders.
 /// So a program that a dependency starts by name, with the app's permissions, is Apple's: the updater ends with a `touch`.
+/// It is also in a variable: the app that an update restarts inherits it, for when the login shell does not answer then.
 /// SAFETY: only at startup, before the app starts any other thread that reads the environment.
 #[cfg(target_os = "macos")]
 pub(crate) unsafe fn split_path(login: Option<std::ffi::OsString>) {
-    if let Some(p) = login.or_else(|| std::env::var_os("PATH")) { let _ = CHILD_PATH.set(p); }
+    const LAST: &str = "PRACTORUM_LOGIN_PATH";
+    if let Some(p) = login.or_else(|| std::env::var_os(LAST)).or_else(|| std::env::var_os("PATH")) {
+        unsafe { std::env::set_var(LAST, &p) }
+        let _ = CHILD_PATH.set(p);
+    }
     unsafe { std::env::set_var("PATH", "/usr/bin:/bin:/usr/sbin:/sbin") }
 }
 
@@ -364,14 +369,21 @@ mod tests {
         #[test]
         fn a_planted_program_is_found_by_what_the_app_starts_but_not_by_the_app() {
             const OWN: &str = "PRACTORUM_TEST_OWN_PATH";
+            const AGAIN: &str = "PRACTORUM_TEST_RESTARTED";
             if let Some(d) = std::env::var_os(OWN) {
-                unsafe { super::super::split_path(Some(d.clone())) };
+                unsafe { super::super::split_path(std::env::var_os(AGAIN).is_none().then(|| d.clone())) };
                 let ran = std::path::Path::new(&d).join("ran");
                 assert!(Command::new("touch").arg(std::path::Path::new(&d).join("x")).status().unwrap().success());
                 assert!(!ran.exists(), "the app ran a program planted in PATH");
                 assert!(Command::new("touch").arg("x").no_grants().status().unwrap().success());
                 assert_eq!(std::fs::read(&ran).unwrap(), [d.as_bytes(), b"\n"].concat(), "what the app starts has the login shell's PATH");
                 assert_eq!(super::super::child_path(), Some(d));
+                // as the restart after an update: it inherits the app's variables, and this time the login shell does not answer
+                if std::env::var_os(AGAIN).is_none() {
+                    std::fs::remove_file(ran).unwrap();
+                    let out = Command::new(std::env::current_exe().unwrap()).env(AGAIN, "1").args(std::env::args_os().skip(1)).output().unwrap();
+                    assert!(out.status.success(), "restarted: {}", String::from_utf8_lossy(&out.stderr));
+                }
                 return;
             }
             let d = tmp("path");

@@ -500,7 +500,9 @@ pub(crate) fn cloned(tmp: &Path, full: &Path) -> PathBuf {
         let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
         // SAFETY: two paths that end in a zero byte and outlive the calls
         if let (Ok(a), Ok(b)) = (c(full), c(&to)) && unsafe { libc::clonefile(a.as_ptr(), b.as_ptr(), 0) } == 0 {
-            unsafe { libc::chflags(b.as_ptr(), 0) };   // a "Locked" file's copy is locked too, and would stay behind
+            // a "Locked" file's copy is locked too, and would stay behind; a compressed one is empty without its other flags
+            let (flags, locks) = (fs::metadata(&to).map_or(0, |m| std::os::macos::fs::MetadataExt::st_flags(&m)), libc::UF_IMMUTABLE | libc::UF_APPEND);
+            if flags & locks != 0 { unsafe { libc::chflags(b.as_ptr(), flags & !locks) }; }
             return to;
         }
     }
@@ -1015,6 +1017,29 @@ mod tests {
         flags(0);
         assert!(html.unwrap().contains("Hello locked"));
         assert_eq!(left_behind(), [""; 0]);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_copy_of_a_compressed_document_has_the_same_bytes() {
+        use std::os::macos::fs::MetadataExt as _;
+        let d = tmp("compressed");
+        let (plain, full) = (d.join("plain.rtf"), d.join("memo.rtf"));
+        let text = "Hello compressed ".repeat(10_000);
+        fs::write(&plain, &text).unwrap();
+        assert!(Command::new("/usr/bin/ditto").args(["--noclone", "--hfsCompression"]).args([&plain, &full]).status().unwrap().success());
+        let path = std::ffi::CString::new(full.to_str().unwrap()).unwrap();
+        let before = fs::metadata(&full).unwrap().st_flags();
+        assert_ne!(before & libc::UF_COMPRESSED, 0, "the file is compressed");
+        for lock in [0, libc::UF_IMMUTABLE, libc::UF_APPEND] {
+            let tmp = TempDir::new().unwrap();
+            assert_eq!(unsafe { libc::chflags(path.as_ptr(), before | lock) }, 0);
+            let copy = cloned(&tmp.0, &full);
+            assert_eq!(unsafe { libc::chflags(path.as_ptr(), before) }, 0);
+            assert_ne!(copy, full);
+            assert!(fs::read_to_string(&copy).unwrap() == text, "the copy reads as the file, lock {lock}");
+            assert_eq!(fs::metadata(&copy).unwrap().st_flags() & (libc::UF_IMMUTABLE | libc::UF_APPEND), 0);
+        }
     }
 
     #[test]
