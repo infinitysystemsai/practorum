@@ -137,12 +137,25 @@ class SentTest(TaskCase):
         self.assertIn("Mail", prompt)   # the names of its apps
         self.assertIn("what you skipped", prompt)
         self.assertEqual(rec["brief_sha"], hashlib.sha256(TEXT.encode()).hexdigest())
-        self.assertEqual((rec["kind"], rec["automation"], rec["sandbox"], rec["outside"]), ("task", "mail", True, False))
+        self.assertEqual((rec["kind"], rec["automation"], rec["sandbox"], rec["outside"], rec["can_wait"]), ("task", "mail", True, False, True))
         # what the engine sends is the file now, not what was saved: the app compares the hash with the one it saved
         Path(au._load_registry(self.home)["mail"]["brief_file"]).write_text(TEXT + " Then delete the rest.")
         self.fire()
         self.assertNotEqual(self.records[1]["brief_sha"], rec["brief_sha"])
         self.assertIn("Then delete the rest.", self.calls[1]["prompt"])
+
+
+    def test_only_an_agent_program_that_keeps_the_call_open_may_wait_and_then_gets_the_long_limit(self):
+        self.save()
+        self.app({"ok": True, "why": "", "apps": ["Mail"], "wait": True})   # the app said Wait for this job
+        self.fire()
+        argv = self.calls[0]["argv"]
+        cfg = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"][MAC]
+        self.assertEqual(cfg["args"][-3:], ["--wait", str(desk_job.WAIT_SECONDS), "--job"])
+        self.assertEqual(cfg["timeout"], int(desk_job.WAIT_SECONDS + 30) * 1000)
+        self.save(engine="codex")
+        self.fire()
+        self.assertEqual((self.records[0]["can_wait"], self.records[1]["can_wait"]), (True, False), "the other one hands the turn back")
 
 
 class ProposalTest(unittest.TestCase):

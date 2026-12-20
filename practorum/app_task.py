@@ -83,7 +83,8 @@ def run(entry: dict, log: Path, home, *, engine=None) -> dict:
     work = Path(tempfile.mkdtemp(prefix="practorum-task-"))   # its agent's folder: nothing of the repo is in it
     try:
         with desk_job.opened("task", space="", repo=entry["repo"], automation=name, sandbox=True, brief_sha=sha(task),
-                             why_not=engine.no_job()) as job:
+                             why_not=engine.no_job(), can_wait=engine.job_waits()) as job:
+            # job.run stays None: an app task has no run whose time could stand still; its own limit is the job's Clock
             if not job.ok:
                 return end("skipped", "no_op", job.why)
             try:
