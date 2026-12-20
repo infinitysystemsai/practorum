@@ -14,7 +14,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_VS
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::rules::{Said, Stroke};
-use super::windows::{drawn_scale, hwnd};
+use super::windows::hwnd;
 
 /// Between the two halves of a key or a click.
 const HELD: Duration = Duration::from_millis(30);
@@ -40,14 +40,13 @@ pub fn key(h: isize, s: Stroke) -> bool {
     }
 }
 
-/// A click at a point of the screen. An app that Windows scales counts in its own, larger pixels.
+/// A click at a point of the screen. Windows itself counts for an app that it scales.
 pub fn click(h: isize, (x, y): (f64, f64)) -> bool {
     let mut p = POINT { x: x as i32, y: y as i32 };
-    let scale = drawn_scale(h);
-    if scale <= 0.0 || !unsafe { ScreenToClient(hwnd(h), &mut p) }.as_bool() {
+    if !unsafe { ScreenToClient(hwnd(h), &mut p) }.as_bool() {
         return false;
     }
-    let [x, y] = [p.x, p.y].map(|n| (f64::from(n) * scale) as i32 as u16 as u32);
+    let [x, y] = [p.x, p.y].map(|n| n as u16 as u32);
     let at = (y << 16 | x) as i32 as isize;
     let down = post(h, WM_MOUSEMOVE, 0, at) && post(h, WM_LBUTTONDOWN, 1, at);
     if down {

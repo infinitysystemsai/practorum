@@ -14,11 +14,11 @@ use std::time::{Duration, Instant};
 
 use super::driver::{About, Act, AppId, Driver, Fail, Outcome, Seen, Target};
 use super::evidence::Lines;
-use super::look::covered;
+use super::look::{covered, Frame};
 use super::risk::returns;
 use super::session::PICTURE_MAX;
 use super::system::System;
-use rules::{above, again, is_named, locked, pick, same_rights, windows_of, Go, Looked, Tree, View, Win};
+use rules::{above, again, is_named, locked, pick, same_rights, windows_of, Go, Looked, Tree, Win};
 use windows::{answers, app_of, bounds, draws_for, folders_of, has_stranger, owner_of, rights, screens, started, thread_and_pid};
 
 mod act;
@@ -79,9 +79,9 @@ fn no_answer(app: &AppId) -> Fail {
 /// What the driver remembers of one process between two calls.
 #[derive(Default)]
 struct Notes {
-    /// The controls of the newest look, and how its picture lies on its window.
+    /// The controls of the newest look, and its window.
     looked: Vec<Looked>,
-    win: Option<(isize, View)>,
+    win: Option<(isize, Frame)>,
     /// Its web engine was seen to make its controls.
     woke: bool,
     /// The window the last act gave the keys to, and which one the app said had them then.
@@ -113,6 +113,12 @@ struct Read {
     web: bool,
     tree: Tree,
     els: Vec<uia::El>,
+}
+
+impl Read {
+    fn bounds(&self) -> (isize, Frame) {
+        (self.win.hwnd, self.win.frame)
+    }
 }
 
 impl Inner {
@@ -186,7 +192,7 @@ impl Inner {
         }
         // a page that shows nothing of itself was not read
         tree.partial |= web && !tree.has_page();
-        (tree.view.frame, tree.disabled) = (win.frame, !win.enabled);
+        (tree.frame, tree.disabled) = (win.frame, !win.enabled);
         uia::values(&mut tree, &els, &clock);
         let focus = windows::focus(win.root);
         // as long as the app did not give them to something else
@@ -206,16 +212,15 @@ impl Inner {
         }
         let no_picture = shot.as_ref().err().map(|why| why.to_string());
         let (jpeg, scale) = shot.unwrap_or((vec![], 1.0));
-        let view = View { frame: win.frame, scale };
         let n = self.next.fetch_add(1, Relaxed) + 1;
         let mut found = tree.nodes.iter().filter(|n| n.is_control());
         let looked: Vec<Looked> = found.by_ref().take(MAX_CONTROLS).enumerate()
-            .map(|(i, c)| Looked { control: c.control(format!("{n}-{}", i + 1), &view), key: c.raw.key.clone(), pid: c.raw.pid }).collect();
+            .map(|(i, c)| Looked { control: c.control(format!("{n}-{}", i + 1), win.frame), key: c.raw.key.clone(), pid: c.raw.pid }).collect();
         let covered = covered(win.frame, &screens(), &above(&all, win.hwnd));
-        let seen = Seen { jpeg, controls: looked.iter().map(|l| l.control.clone()).collect(), covered, left_out: tree.partial || found.next().is_some(),
+        let seen = Seen { jpeg, scale, controls: looked.iter().map(|l| l.control.clone()).collect(), covered, left_out: tree.partial || found.next().is_some(),
                           no_page: web && covered && !tree.has_page(), no_picture };
         let lines = if tree.partial { vec![] } else { vec![tree.lines()] };
-        self.note(app, ended, |n| (n.looked, n.win, n.lines) = (looked, Some((win.hwnd, view)), lines))?;
+        self.note(app, ended, |n| (n.looked, n.win, n.lines) = (looked, Some((win.hwnd, win.frame)), lines))?;
         Ok(seen)
     }
 
@@ -241,11 +246,10 @@ impl Inner {
             r.tree.mark_defaults(|i| uia::is_default(&r.els[i], &clock))?;
         }
         let (looked, then) = self.note(app, ended, |n| (n.looked.clone(), n.win))?;
-        let then = then.filter(|(hwnd, v)| *hwnd == r.win.hwnd && v.frame[2..] == r.win.frame[2..]);
+        let then = then.filter(|(hwnd, f)| *hwnd == r.win.hwnd && f[2..] == r.win.frame[2..]);
         if matches!(act, Act::Click(..)) && then.is_none() {
             return Err(Fail::LookAgain);
         }
-        r.tree.view.scale = then.map_or(1.0, |t| t.1.scale);
         r.tree.find(act, &looked)
     }
 }

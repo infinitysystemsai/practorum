@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
 use super::rules::{is_black, only_corner, smaller};
 use super::windows::{apart_once, drawn_scale, hwnd};
+use crate::desk::driver::picture_width;
 use crate::desk::look::Frame;
 
 /// Drawing has no limit of its own, and a window draws itself.
@@ -83,9 +84,9 @@ fn draw(h: isize, shown: Frame) -> Result<Shot, &'static str> {
     if s.px.is_empty() { Err(NONE) } else { Ok(s) }
 }
 
-/// A JPEG of at most `max` bytes, and how many of its pixels one of the screen is: a large picture is made smaller until it fits.
+/// A JPEG of at most `max` bytes that nobody on its way makes smaller, and how many of its pixels one of the screen is.
 pub fn jpeg(s: &Shot, max: usize) -> windows::core::Result<(Vec<u8>, f64)> {
-    let mut by = 1.0;
+    let mut by = f64::from(picture_width(s.w as f64, s.h as f64)) / s.w as f64;
     loop {
         let j = encode(s, by)?;
         if j.len() <= max || by < 0.01 {

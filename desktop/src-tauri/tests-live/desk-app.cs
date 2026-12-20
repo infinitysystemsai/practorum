@@ -1,7 +1,8 @@
 // The app the live tests of desk/win build (with the csc.exe of Windows, so C# 5), look at and act in. It prints one line
 // for each thing that happens to it and never puts itself in front. Started with "front x y width height" it is the app the
 // user works in: one text area, in front, over that place. Started with "hang" it answers nobody from the fifth second on, with
-// "unaware" it does not know that a screen can be scaled, with "more" it has other kinds of controls.
+// "unaware" it does not know that a screen can be scaled, with "more" it has other kinds of controls, with
+// "restless" a part of it never stands still.
 using System;
 using System.Drawing;
 using System.Windows.Forms;
@@ -51,7 +52,9 @@ class DeskApp : Form
         Bounds = new Rectangle(60, 60, 640, 560);
         if (Array.IndexOf(a, "more") >= 0) { More(); return; }
         var count = Add(new Button { Text = "Count" }, "Count", 20, 20, 120, 30);
-        count.Click += delegate { Say("pressed name=Count " + ++presses); };
+        var shows = new Label { Bounds = new Rectangle(20, 440, 200, 20) };
+        Controls.Add(shows);
+        count.Click += delegate { Say("pressed name=Count " + ++presses); shows.Text = presses + " times"; };
         Add(new Button { Text = "Nothing" }, "Nothing", 150, 20, 120, 30);
         var box = Add(new Button { Text = "Message" }, "Message", 280, 20, 120, 30);
         box.Click += delegate { Say("pressed name=Message"); MessageBox.Show(this, "Delete Report 12?", "Sure"); Say("message closed"); };
@@ -72,7 +75,10 @@ class DeskApp : Form
         var watch = new Timer { Interval = 50, Enabled = true };
         watch.Tick += delegate { if (page.TopIndex != top) { top = page.TopIndex; Say("scrolled Long page to " + top); } };
         // draws itself and answers the mouse only: nothing to press. Its colour is nowhere else, so a picture can be measured by it
-        Add(new Panel { BackColor = Color.FromArgb(255, 0, 255) }, "Pad", 20, 330, 520, 100);
+        var pad = Add(new Panel { BackColor = Color.FromArgb(255, 0, 255) }, "Pad", 20, 330, 520, 100);
+        if (Array.IndexOf(a, "restless") < 0) return;
+        var moves = new Timer { Interval = 30, Enabled = true };
+        moves.Tick += delegate { pad.Left = pad.Left == 20 ? 21 : 20; };
     }
 
     void More()
@@ -113,6 +119,9 @@ class DeskApp : Form
         var send = Add(new Button { Text = "Send" }, "Send", 290, 330, 80, 24);
         send.Click += delegate { Say("sent " + chat.Text); chat.Clear(); };
         AcceptButton = send;
+        // the button for Return says more as soon as that is typed
+        var to = new Label { Text = "to everyone", Dock = DockStyle.Right, Width = 30 };
+        chat.TextChanged += delegate { if (chat.Text.EndsWith("+")) send.Controls.Add(to); else send.Controls.Remove(to); };
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetProcessDPIAware();
@@ -121,6 +130,7 @@ class DeskApp : Form
     static void Main(string[] a)
     {
         if (Array.IndexOf(a, "unaware") < 0) SetProcessDPIAware();
+        Console.SetOut(new System.IO.StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)));
         Application.EnableVisualStyles();
         Application.Run(new DeskApp(a));
     }

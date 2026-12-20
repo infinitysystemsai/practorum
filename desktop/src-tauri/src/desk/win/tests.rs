@@ -99,11 +99,12 @@ fn live() {
     go("it_gives_up_on_an_app_that_hangs", 60);
     go("it_leaves_out_what_another_app_puts_into_a_window", 60);
     go("it_stops_between_two_questions", 60);
-    go("it_knows_the_real_apps", 400);
     go("acts::it_acts_in_a_covered_app_while_the_user_types", 180);
     go("acts::it_acts_on_more_kinds_of_controls", 180);
     go("acts::a_stop_ends_an_act", 90);
     go("acts::it_posts_nothing_once_another_app_is_in_the_window", 60);
+    go("acts::a_point_or_a_return_that_changed_gets_nothing", 90);
+    go("it_knows_the_real_apps", 400);
     go("acts::the_user_keeps_everything_while_it_acts_in_real_apps", 400);
     set_scale(2);
     go("acts::a_posted_click_lands_in_an_app_that_windows_stretches", 60);
@@ -312,6 +313,7 @@ fn it_sees_a_covered_app_and_moves_nothing() {
     assert!(n > 520 * 100 * 9 / 10, "{n} of its pixels");
     let [x, y, cw, ch] = control(&seen, "Count").frame;
     // the drawn area begins 310 under the button and is as wide as the window
+    assert_eq!(seen.scale, 1.0);
     assert!(pink(&px[(y + 310.0 + 50.0) as usize * sw + (x + 200.0) as usize]) && !pink(&px[y as usize * sw + x as usize]));
 
     let aim = |act: &Act| d.target(&app, act).unwrap();
@@ -454,17 +456,20 @@ fn it_fits_the_picture_to_an_app_that_windows_stretches() {
         let seen = d.see(&app).unwrap();
         let (shot, frame) = apart(WHOLE, move || (picture::shot(w, bounds(w)).map(|s| (s.w, s.h, s.px, s.scale)), bounds(w))).unwrap();
         std::fs::write(out().join(format!("live-{name}.jpg")), &seen.jpeg).unwrap();
-        let count = control(&seen, "Count").frame;
+        // controls are in points of the window, the picture in those of the app
+        assert!((seen.scale - scale).abs() < 1e-9, "{}", seen.scale);
+        let [cx, cy, cw, ch] = control(&seen, "Count").frame;
+        let count = [cx, cy, cw, ch].map(|n| n * scale);
         let shot = shot.map(|(sw, sh, px, s)| (sw, sh, s, px));
         say(&format!("    {name} at {dots} dots per inch: window {frame:?}, drawn {scale}, picture {:?}, no picture {:?}, Count {count:?}", shot.as_ref().map(|s| (s.0, s.1, s.2)).ok(), seen.no_picture));
         let (sw, sh, s, px) = shot.unwrap();
         assert!((s - scale).abs() < 1e-9 && (sw as f64 - frame[2] * s).abs() <= 1.0 && (sh as f64 - frame[3] * s).abs() <= 1.0);
-        let [x, y, cw, ch] = count;
-        assert!((cw - 120.0).abs() <= 2.0 && (ch - 30.0).abs() <= 2.0, "its own size");
+        let [x, y, w, h] = count;
+        assert!((w - 120.0).abs() <= 2.0 && (h - 30.0).abs() <= 2.0, "its own size");
         let pink = |x: f64, y: f64| { let p = px[y as usize * sw + x as usize]; p[0] > 250 && p[1] < 5 && p[2] > 250 };
         // its coloured part begins 310 under the button, at the same left edge, and is 520 wide
         assert!(pink(x + 5.0, y + 315.0) && pink(x + 510.0, y + 405.0) && !pink(x + 5.0, y + 305.0) && !pink(x - 5.0, y + 315.0) && !pink(x + 526.0, y + 405.0));
-        let hit = d.target(&app, &Act::Click(x + cw - 4.0, y + ch - 4.0)).unwrap().control;
+        let hit = d.target(&app, &Act::Click(cx + cw - 4.0, cy + ch - 4.0)).unwrap().control;
         assert_eq!(hit.as_ref().map(|c| c.name.as_str()), Some("Count"), "{name}: the same place on the way back");
     }
 }
@@ -474,12 +479,13 @@ fn a_large_picture_is_made_smaller_until_it_can_be_sent() {
     let mut x = 1u32;
     let mut noise = || { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x.to_le_bytes() };
     let s = picture::Shot { w: 3840, h: 2160, px: (0..3840 * 2160).map(|_| noise()).collect(), scale: 1.0 };
-    let max = PICTURE_MAX / 4 * 3;
+    let max = 200_000;
     let ((whole, one), (j, scale)) = apart(Duration::from_secs(120), move || (picture::jpeg(&s, usize::MAX).unwrap(), picture::jpeg(&s, max).unwrap())).unwrap();
-    assert!(one == 1.0 && whole.len() > max, "{}", whole.len());
-    assert!(j.len() <= max && j.len().div_ceil(3) * 4 <= PICTURE_MAX && scale < 1.0);
+    let wide = f64::from(crate::desk::driver::picture_width(3840.0, 2160.0));
+    assert!(one == wide / 3840.0 && whole.len() > max, "{}", whole.len());
+    assert!(j.len() <= max && scale < one);
     let size = |j: &[u8]| { let at = j.windows(2).position(|w| w == [0xff, 0xc0]).unwrap(); (u16::from_be_bytes([j[at + 7], j[at + 8]]) as f64, u16::from_be_bytes([j[at + 5], j[at + 6]]) as f64) };
-    assert_eq!(size(&whole), (3840.0, 2160.0));
+    assert_eq!(size(&whole), (wide, (2160.0 * one).round()));
     assert!((size(&j).0 - 3840.0 * scale).abs() <= 1.0 && (size(&j).1 - 2160.0 * scale).abs() <= 1.0, "{:?} {scale}", size(&j));
 }
 

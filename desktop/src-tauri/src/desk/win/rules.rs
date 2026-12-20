@@ -258,30 +258,6 @@ pub fn smaller(bytes: usize, max: usize) -> f64 {
     ((max as f64 / bytes as f64).sqrt() * 0.9).min(0.9)
 }
 
-/// How a picture lies on the screen: the place of the window, and how many pixels of the picture one of the screen is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct View {
-    pub frame: Frame,
-    pub scale: f64,
-}
-
-impl Default for View {
-    fn default() -> View {
-        View { frame: Frame::default(), scale: 1.0 }
-    }
-}
-
-impl View {
-    pub fn to_picture(&self, [x, y, w, h]: Frame) -> Frame {
-        [x - self.frame[0], y - self.frame[1], w, h].map(|n| n * self.scale)
-    }
-    /// None: the point is outside of the picture.
-    pub fn to_screen(&self, x: f64, y: f64) -> Option<(f64, f64)> {
-        let (x, y) = (x / self.scale, y / self.scale);
-        ((0.0..self.frame[2]).contains(&x) && (0.0..self.frame[3]).contains(&y)).then(|| (self.frame[0] + x, self.frame[1] + y))
-    }
-}
-
 // ---------- controls ----------
 
 /// What a control says it can do.
@@ -441,8 +417,9 @@ impl Node {
     }
     /// Still the one that was read, right before something is done to it. It may have moved.
     pub fn still(&self, now: &Node) -> bool {
-        let who = |n: &Node| (n.raw.key.clone(), n.raw.pid, n.role, n.name.clone(), n.raw.name.is_none(), n.raw.password, n.raw.enabled);
-        who(self) == who(now)
+        let who = |n: &Node| (n.raw.pid, n.role, n.name.clone(), n.raw.name.is_none(), n.raw.password, n.raw.enabled);
+        // one without a number is known by its place among the others, which it does not say when it is asked alone
+        (now.raw.key.is_empty() || self.raw.key == now.raw.key) && who(self) == who(now)
     }
     /// One line that changes when what it shows changes. None: it says nothing of itself.
     fn line(&self, origin: Frame) -> Option<String> {
@@ -451,8 +428,10 @@ impl Node {
         let (value, at) = (self.value.as_ref().filter(|_| !mute)?, [x - origin[0], y - origin[1], w, h].map(f64::round));
         Some(format!("{} {:?} {} {:?} {at:?}{VALUE}{value}", self.role, self.name, self.raw.enabled, self.raw.state))
     }
-    pub fn control(&self, id: String, view: &View) -> Control {
-        Control { id, role: self.role.into(), name: self.name.clone(), secure: self.raw.password, can_press: self.press(), frame: view.to_picture(self.raw.frame) }
+    /// `window`: its frame on the screen. Controls are placed in it.
+    pub fn control(&self, id: String, window: Frame) -> Control {
+        let [x, y, w, h] = self.raw.frame;
+        Control { id, role: self.role.into(), name: self.name.clone(), secure: self.raw.password, can_press: self.press(), frame: [x - window[0], y - window[1], w, h] }
     }
 }
 
@@ -477,7 +456,8 @@ pub struct Tree {
     /// The window in it that gets keys that are posted, 0 when none is known, and the control that has them there.
     pub keys: isize,
     pub focus: Option<usize>,
-    pub view: View,
+    /// The frame of the window on the screen.
+    pub frame: Frame,
 }
 
 /// One more reading where the first one may have missed something: only when there is time for it, going by how long that one
@@ -510,10 +490,24 @@ impl Tree {
     pub fn window_of(&self, i: usize) -> isize {
         self.chain(i).into_iter().map(|i| self.nodes[i].raw.hwnd).find(|h| *h != 0).unwrap_or(0)
     }
-    /// What is at a point of the picture, and that point on the screen.
+    /// Where a point of the window is on the screen. None: it is outside of the window.
+    fn to_screen(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let f = self.frame;
+        ((0.0..f[2]).contains(&x) && (0.0..f[3]).contains(&y)).then(|| (f[0] + x, f[1] + y))
+    }
+    /// What is at a point of the window, and that point on the screen.
     pub fn spot(&self, x: f64, y: f64) -> Option<(usize, (f64, f64))> {
-        let at = self.view.to_screen(x, y)?;
+        let at = self.to_screen(x, y)?;
         Some((self.at(at.0, at.1)?, at))
+    }
+    /// Whether a click at this point of the screen still hits what it hit in the reading `then`, where that was its element `i`:
+    /// nothing has moved and nothing else that takes a press is there.
+    pub fn same_spot(&self, then: &Tree, i: usize, (x, y): (f64, f64)) -> bool {
+        let was = &then.nodes[i];
+        let Some(way) = self.at(x, y).filter(|_| self.frame == then.frame).map(|at| self.chain(at)) else { return false };
+        let Some(n) = way.iter().position(|i| self.nodes[*i].raw.key == was.raw.key) else { return false };
+        let now = &self.nodes[way[n]];
+        was.still(now) && was.raw.frame == now.raw.frame && way[..n].iter().all(|i| !self.nodes[*i].press() && !self.nodes[*i].is_text())
     }
     /// The area around this control, or itself, that can be scrolled this way. No control: the only one there is.
     pub fn area(&self, at: Option<usize>, across: bool) -> Option<usize> {
@@ -528,7 +522,7 @@ impl Tree {
     }
     /// What every element says. Compare two of them only when both are of the whole window.
     pub fn lines(&self) -> Lines<Vec<i32>> {
-        self.nodes.iter().map(|n| (n.raw.key.clone(), n.line(self.view.frame))).collect::<HashMap<_, _>>()
+        self.nodes.iter().map(|n| (n.raw.key.clone(), n.line(self.frame))).collect::<HashMap<_, _>>()
     }
 
     /// Marks the buttons Return presses. Asked only when it is needed: one question for each button. A web page has its own rules.
@@ -650,7 +644,7 @@ impl Tree {
     }
 
     /// What an act would hit: its control's place in the list, and all that the risk goes by. An id counts only while its
-    /// control is what it was when it was seen. A point is one of the picture.
+    /// control is what it was when it was seen. A point is one of the window.
     pub fn find(&self, act: &Act, looked: &[Looked]) -> Result<(Option<usize>, Target), Fail> {
         let n = |i: usize| &self.nodes[i];
         let (control, mut under) = match act {
@@ -659,13 +653,13 @@ impl Tree {
                 let i = self.nodes.iter().position(|n| n.raw.key == then.key).ok_or(Fail::LookAgain)?;
                 // a page's name is its title and changes all the time; scrolling it is the same act whatever it is called
                 let scroll = matches!(act, Act::Scroll(..)) && n(i).role == "AXWebArea";
-                if n(i).raw.pid != then.pid || (!scroll && !then.control.same(&n(i).control(id.clone(), &self.view))) {
+                if n(i).raw.pid != then.pid || (!scroll && !then.control.same(&n(i).control(id.clone(), self.frame))) {
                     return Err(Fail::LookAgain);
                 }
                 (Some(i), vec![])
             }
             Act::Click(x, y) => {
-                let (x, y) = self.view.to_screen(*x, *y).ok_or_else(|| Fail::Other("that point is outside the picture".into()))?;
+                let (x, y) = self.to_screen(*x, *y).ok_or_else(|| Fail::Other("that point is outside the picture".into()))?;
                 self.at(x, y).map_or((None, vec![]), |i| self.hit(i))
             }
             Act::Type(_) | Act::Key(_) => match self.focus {
@@ -699,7 +693,7 @@ impl Tree {
         let known = |i: usize| {
             let id = looked.iter().find(|l| l.key == n(i).raw.key).map(|l| l.control.id.clone());
             let key = || n(i).raw.key.iter().map(i32::to_string).collect::<Vec<_>>().join(".");
-            n(i).control(id.unwrap_or_else(|| format!("at-{}", key())), &self.view)
+            n(i).control(id.unwrap_or_else(|| format!("at-{}", key())), self.frame)
         };
         let target = Target { control: control.map(known), under: under.into_iter().map(known).collect(), default: default.map(known),
                               dialog: self.dialog(), partial: self.partial, unsaid };
@@ -1021,22 +1015,10 @@ mod tests {
     }
 
     #[test]
-    fn a_point_of_a_smaller_picture_is_the_same_place_on_the_screen() {
-        for scale in [1.0, 0.5, 1.0 / 1.5, 0.37] {
-            let view = View { frame: [-100.0, 40.0, 3840.0, 2160.0], scale };
-            let there = [1500.0, 900.0, 120.0, 30.0];
-            let [x, y, w, h] = view.to_picture(there);
-            assert!((w - 120.0 * scale).abs() < 1e-9 && (x - 1600.0 * scale).abs() < 1e-9, "{scale}");
-            let (sx, sy) = view.to_screen(x + w / 2.0, y + h / 2.0).unwrap();
-            assert!((sx - 1560.0).abs() < 1e-6 && (sy - 915.0).abs() < 1e-6, "{scale}");
-            assert_eq!(view.to_screen(3840.0 * scale + 1.0, 5.0), None);
-            assert_eq!(view.to_screen(-1.0, 5.0), None);
-        }
+    fn a_point_of_the_window_is_a_place_on_the_screen() {
         let mut t = buttons();
-        t.view.scale = 0.5;
-        let hit = t.find(&Act::Click(15.0, 10.0), &look(&t)).unwrap().1.control.unwrap();
-        assert_eq!((hit.name.as_str(), hit.frame), ("Delete", [5.0, 5.0, 40.0, 10.0]));
-        assert!(matches!(t.find(&Act::Click(260.0, 5.0), &[]), Err(Fail::Other(_))));
+        t.frame[0] = -100.0;
+        assert_eq!((t.to_screen(5.0, 7.0), t.to_screen(t.frame[2], 5.0), t.to_screen(-1.0, 5.0)), (Some((-95.0, 7.0)), None, None));
         for bytes in [1_200_000, 5_000_000, 90_000_000] {
             assert!((0.01..=0.9).contains(&smaller(bytes, 1_000_000)), "{bytes}");
         }
@@ -1166,7 +1148,7 @@ mod tests {
             let n = Node::new(r, nodes.get(up).map(|p| (up, p)));
             nodes.push(n);
         }
-        Tree { nodes, view: View { frame: [0.0, 0.0, 500.0, 500.0], scale: 1.0 }, ..Default::default() }
+        Tree { nodes, frame: [0.0, 0.0, 500.0, 500.0], ..Default::default() }
     }
     fn at(r: Raw, frame: Frame, can: Can) -> Raw {
         Raw { frame, can, ..r }
@@ -1221,7 +1203,7 @@ mod tests {
     }
 
     fn look(t: &Tree) -> Vec<Looked> {
-        t.nodes.iter().enumerate().map(|(i, n)| Looked { control: n.control(format!("1-{i}"), &t.view), key: n.raw.key.clone(), pid: n.raw.pid }).collect()
+        t.nodes.iter().enumerate().map(|(i, n)| Looked { control: n.control(format!("1-{i}"), t.frame), key: n.raw.key.clone(), pid: n.raw.pid }).collect()
     }
 
     fn buttons() -> Tree {
@@ -1438,6 +1420,34 @@ mod tests {
                   |r: &mut Raw| r.key = vec![9], |r: &mut Raw| r.enabled = false, |r: &mut Raw| r.name = None] {
             assert!(!now(f));
         }
+    }
+
+    #[test]
+    fn one_without_a_number_is_known_by_its_place_and_its_name() {
+        let then = Node::new(Raw { key: vec![42, 7, -3], ..raw(LIST_ITEM, "Green") }, None);
+        let now = |name: &str| Node::new(Raw { key: vec![], ..raw(LIST_ITEM, name) }, None);
+        assert!(then.still(&now("Green")) && !then.still(&now("Blue")), "another one is at its place");
+    }
+
+    #[test]
+    fn a_click_hits_only_what_was_judged_there() {
+        let all = |f: fn(&mut Vec<(usize, Raw)>)| {
+            let mut all = vec![(0, window()), (0, Raw { frame: [10.0, 10.0, 100.0, 30.0], can: INVOKE, ..raw(BUTTON, "Save") }), (0, Raw { frame: [10.0, 50.0, 100.0, 30.0], can: INVOKE, ..raw(BUTTON, "Delete") })];
+            f(&mut all);
+            tree(all)
+        };
+        let then = all(|_| ());
+        let same = |now: &Tree| now.same_spot(&then, 1, (60.0, 25.0));
+        assert!(same(&all(|_| ())));
+        assert!(same(&all(|a| a.push((1, Raw { frame: [20.0, 15.0, 80.0, 20.0], ..raw(TEXT, "Save") })))), "its own label");
+        assert!(!same(&all(|a| a[1].1.frame[1] = 50.0)) && !same(&all(|a| a[1].1.frame[1] = 12.0)), "it moved");
+        assert!(!same(&all(|a| { a[1].1.frame[1] = 50.0; a[2].1.frame[1] = 10.0; })), "they changed places");
+        assert!(!same(&all(|a| a[1].1.name = Some("Delete".into()))), "it says something else");
+        assert!(!same(&all(|a| a.push((0, Raw { frame: [50.0, 20.0, 20.0, 10.0], can: INVOKE, ..raw(BUTTON, "OK") })))), "something came over it");
+        assert!(!same(&all(|a| a.push((1, Raw { frame: [50.0, 20.0, 20.0, 10.0], can: INVOKE, ..raw(BUTTON, "x") })))), "or into it");
+        let mut moved = all(|_| ());
+        moved.frame[0] = 3.0;
+        assert!(!same(&moved), "the window");
     }
 
     #[test]

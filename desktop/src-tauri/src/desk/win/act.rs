@@ -9,7 +9,7 @@ use super::rules::{letters, masked, needs_mouse, pages, press, stroke, takes, ve
 use super::*;
 use crate::desk::driver::{undisturbed, Control};
 use crate::desk::evidence::{at_rest, bare, evidence, one_break, renamed, set_changed, shows, typed_changed, Lines};
-use crate::desk::risk::{is_text, line_break};
+use crate::desk::risk::{is_text, line_break, presses};
 use crate::desk::system::System;
 
 /// For a change to show. A change of nothing but numbers must hold for `TICK`: a clock ticks again by then.
@@ -176,20 +176,44 @@ impl Acting<'_> {
         done
     }
 
-    /// The control once more: it is still what was judged. Gives where it is now.
+    /// The control once more: it is still what was read. Gives where it is now.
     fn still(&self, i: usize, r: &Read) -> Result<[f64; 4], Fail> {
         let n = &r.tree.nodes[i];
         let now = Node::new(uia::again(&r.els[i], &self.clock())?, r.tree.nodes.get(n.up).filter(|_| i != 0).map(|p| (n.up, p)));
         if n.still(&now) { Ok(now.raw.frame) } else { Err(Fail::LookAgain) }
     }
 
+    /// All that was judged, read once more: it still holds, in a window that did not move.
+    fn same(&self, act: &Act, judged: &Target, r: &Read) -> Result<Read, Fail> {
+        let mut now = self.me().read(self.app, self.ended)?;
+        let target = self.me().find(self.app, self.ended, act, &mut now)?.1;
+        if judged.holds(&target) && now.bounds() == r.bounds() { Ok(now) } else { Err(Fail::LookAgain) }
+    }
+
+    /// The same for a click: a point hits whatever came there meanwhile.
+    fn same_spot(&self, act: &Act, judged: &Target, r: &Read, i: usize, at: (f64, f64)) -> Result<(), Fail> {
+        let now = self.same(act, judged, r)?;
+        let there = now.tree.same_spot(&r.tree, i, at) && self.still(i, r)? == r.tree.nodes[i].raw.frame && bounds(r.win.hwnd) == r.win.frame;
+        if there { Ok(()) } else { Err(Fail::LookAgain) }
+    }
+
+    /// The same for keys, which go wherever the focus is.
+    fn same_keys(&self, act: &Act, judged: &Target, r: &Read, h: isize) -> Result<(), Fail> {
+        if self.same(act, judged, r)?.tree.keys == h { Ok(()) } else { Err(Fail::LookAgain) }
+    }
+
     /// Touches the app. An error says that nothing was done, if it does not say otherwise. Gives where its answer comes, when there
     /// may be one later.
-    fn perform(&self, way: &Way, target: &Target, r: &Read) -> Result<(Said, Option<Receiver<Said>>), Fail> {
+    fn perform(&self, act: &Act, way: &Way, judged: &Target, r: &Read) -> Result<(Said, Option<Receiver<Said>>), Fail> {
         let refused = || Fail::Other("Windows did not let the app have it".into());
         // the gate looked at the user before the reading, which took time
         self.may(r)?;
-        let frame = way.at(r).map(|i| self.still(i, r)).transpose()?;
+        if matches!(way, Way::Ask(..) | Way::Replace(..)) && (!judged.under.is_empty() || !judged.dialog.is_empty()) {
+            self.same(act, judged, r)?;   // more than the control itself was judged
+        }
+        if let Some(i) = way.at(r) {
+            self.still(i, r)?;
+        }
         let later: Box<dyn FnOnce() -> Said + Send> = match way {
             Way::Ask(i, what) => {
                 let (el, what, go) = (uia::Moved::new(&r.els[*i]), what.clone(), self.go.clone());
@@ -200,17 +224,20 @@ impl Acting<'_> {
                 let (h, text) = (*h, text.clone());
                 Box::new(move || input::replace(h, &text))
             }
-            Way::Click(_, h, p) => {
-                let [x, y, w, hh] = frame.ok_or(Fail::LookAgain)?;
+            Way::Click(i, h, p) => {
+                let [x, y, w, hh] = r.tree.nodes[*i].raw.frame;
                 let p = p.unwrap_or((x + w / 2.0, y + hh / 2.0));
                 self.may_post(r, *h, |t| t.click)?;
                 return if self.go.send(None, || input::click(*h, p))? { Ok((Said::Yes, None)) } else { Err(refused()) };
             }
             Way::Key(h, k) => {
+                if presses(act) {
+                    self.same_keys(act, judged, r, *h)?;
+                }
                 self.may_post(r, *h, |t| t.keys)?;
                 return if self.go.send(None, || input::key(*h, *k))? { Ok((Said::Yes, None)) } else { Err(refused()) };
             }
-            Way::Type(h, text) => return self.type_text(*h, text, target, r).map(|()| (Said::Yes, None)),
+            Way::Type(h, text) => return self.type_text(act, *h, text, judged, r).map(|()| (Said::Yes, None)),
         };
         self.may(r)?;
         self.go.send(None, || ())?;
@@ -222,7 +249,7 @@ impl Acting<'_> {
         }
     }
 
-    fn type_text(&self, h: isize, text: &[char], judged: &Target, r: &Read) -> Result<(), Fail> {
+    fn type_text(&self, act: &Act, h: isize, text: &[char], judged: &Target, r: &Read) -> Result<(), Fail> {
         let (n, focus) = (text.len(), windows::focus(r.win.root));
         let one = |i: usize, c: char| {
             self.may_post(r, h, |t| t.text)?;
@@ -230,17 +257,7 @@ impl Acting<'_> {
                 return Err(Fail::Other("the focus moved".into()));
             }
             // what was typed so far may have opened something or switched a button on
-            if i > 0 && c == '\n' && !input::keeps_return(h) {
-                let mut now = self.me().read(self.app, self.ended)?;
-                let now = self.me().find(self.app, self.ended, &Act::Type("\n".into()), &mut now)?.1;
-                let same = match (&judged.default, &now.default) {
-                    (Some(a), Some(b)) => a.same(b),
-                    (None, None) => true,
-                    _ => false,
-                };
-                if !same || judged.dialog != now.dialog {
-                    return Err(Fail::Other("Return would press something else now".into()));
-                }
+            if c == '\n' && !input::keeps_return(h) {
                 self.may_post(r, h, |t| t.text)?;
             }
             let sent = self.go.send(Some((i + 1, n)), || input::key(h, if c == '\n' { RETURN } else { Stroke::Char(c) }))?;
@@ -280,7 +297,7 @@ impl Acting<'_> {
             _ => None,
         };
         let (was, focus) = (own(way), windows::focus(r.win.root));
-        let (mut said, mut later) = self.perform(way, target, r)?;
+        let (mut said, mut later) = self.perform(act, way, target, r)?;
 
         if secure && writes {
             return Ok(Outcome::NotKnown);   // what it changed is not readable

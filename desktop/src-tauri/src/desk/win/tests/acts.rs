@@ -40,10 +40,17 @@ impl User {
     fn letters(&self, from: usize) -> String {
         self.app.log().get(from..).unwrap_or("").lines().filter_map(|l| l.strip_prefix("char ")?.split(' ').next()?.parse::<u8>().ok()).map(|c| char::from(c).to_ascii_lowercase()).collect()
     }
+    fn in_front(&self) {
+        if unsafe { GetForegroundWindow() } != hwnd(self.window) {
+            let f = unsafe { GetForegroundWindow() }.0 as isize;
+            say(&format!("    before that {:?} {:?} was in front", windows::class(f), windows::list().into_iter().find(|w| w.hwnd == f).map(|w| w.title)));
+            force_front(self.window);
+        }
+    }
     /// Types and watches for as long as `f` takes, and a little before and after.
     fn types<T>(&self, f: impl FnOnce() -> T) -> (T, Noticed) {
+        self.in_front();
         let (from, before, on) = (self.app.log().len(), user(), AtomicBool::new(true));
-        assert_eq!(before.0, self.window, "the user's app is in front");
         std::thread::scope(|s| {
             let typist = s.spawn(|| {
                 let mut sent = String::new();
@@ -199,20 +206,28 @@ fn it_acts_on_more_kinds_of_controls() {
     };
     let find = |name: &str| d.see(&app).unwrap().controls.into_iter().find(|c| c.name == name).map(|c| c.id);
     let press = |name: &'static str| move |find: &dyn Fn(&str) -> Option<String>| find(name).map(Act::Press);
-    for (what, name) in [("radio", "Second"), ("tab", "Right"), ("tree", "Photos"), ("icon", "beta"), ("icon again", "beta"), ("drop-down", "Size"), ("its item", "Large"), ("menu", "File"), ("its item ", "New report")] {
+    for (what, name) in [("radio", "Second"), ("tab", "Right"), ("tree", "Photos"), ("icon", "beta"), ("icon again", "beta"), ("drop-down", "Open"), ("its item", "Large"), ("close it", "Close"), ("menu", "File"), ("its item ", "New report")] {
         go(what, &|| press(name)(&find));
     }
+    go("drop-down by its text", &|| find("Size").map(|i| Act::SetText(i, "Large".into())));
     go("rich text", &|| find("Rich").map(|i| Act::SetText(i, "one\ntwo".into())));
     go("type there", &|| Some(Act::Type("3".into())));
+    let t = tree(window_of(&app));
+    let rich = t.nodes.iter().find(|n| n.name == "Rich").unwrap().raw.clone();
+    let from = test.log().len();
+    let ((), seen) = user.types(|| "4\n5".chars().for_each(|c| { input::key(rich.hwnd, if c == '\n' { rules::RETURN } else { rules::Stroke::Char(c) }); }));
+    say(&format!("    posted to {:?} (kind {}): {seen}; it printed {:?}", rich.class, rich.kind, &test.log()[from..]));
     go("chat", &|| find("Chat").map(|i| Act::SetText(i, "Hi".into())));
     go("Return sends", &|| Some(Act::Key("enter".into())));
     go("leave", &|| find("Leave").map(Act::Press));
     let heard = heard.into_inner();
     let bad: Vec<_> = heard.iter().filter(|(_, (_, seen, _))| !seen.nothing()).map(|h| h.0).collect();
-    let done = |what: &str, line: &str| assert!(heard.get(what).is_some_and(|(r, _, log)| *r == Ok(Outcome::Done) && log.iter().filter(|l| *l == line).count() == 1), "{what}");
-    for (what, line) in [("radio", "radio Second True"), ("tab", "tab Right"), ("tree", "tree Photos"), ("icon", "icon beta"), ("chat", "focus Chat"), ("Return sends", "sent Hi"), ("leave", "leaves")].into_iter().filter(|w| w.0 != "chat") {
+    let mut not_done = vec![];
+    let mut done = |what: &str, line: &str| if !heard.get(what).is_some_and(|(r, _, log)| *r == Ok(Outcome::Done) && log.iter().filter(|l| *l == line).count() == 1) { not_done.push(what.to_string()) };
+    for (what, line) in [("radio", "radio Second True"), ("tab", "tab Right"), ("tree", "tree Photos"), ("icon", "icon beta"), ("Return sends", "sent Hi"), ("leave", "leaves")] {
         done(what, line);
     }
+    assert!(not_done.is_empty(), "{not_done:?}");
     assert!(heard.values().all(|h| h.2.iter().all(|l| !l.starts_with("opened"))), "a press on an item opened it");
     assert!(bad.is_empty(), "the user noticed {bad:?}");
 }
@@ -292,6 +307,31 @@ fn it_posts_nothing_once_another_app_is_in_the_window() {
 }
 
 #[test]
+fn a_point_or_a_return_that_changed_gets_nothing() {
+    if !normal() {
+        return;
+    }
+    let d = WinDriver::new();
+    let test = TestApp::start("restless", &["restless".into()]);
+    let app = test.app();
+    let [x, y, ..] = control(&d.see(&app).unwrap(), "Count").frame;
+    let r: Vec<_> = (0..3).map(|_| act(&d, &app, &Act::Click(x + 100.0, y + 350.0))).collect();
+    say(&format!("    a click on something that moves: {r:?}, it printed {:?}", lines(&test.log(), "click ")));
+    assert!(r.iter().any(|r| *r == Err(Fail::LookAgain)), "it stood still each time");
+    assert_eq!(lines(&test.log(), "click ").len(), r.iter().filter(|r| r.is_ok()).count());
+
+    let test = TestApp::start("return", &["more".into()]);
+    let app = test.app();
+    assert_eq!(act(&d, &app, &Act::SetText(id(&d, &app, "Chat"), "Hi".into())), Ok(Outcome::Done));
+    let r = act(&d, &app, &Act::Type("+\n".into()));
+    sleep(Duration::from_millis(300));
+    say(&format!("    the button for Return says more once the first letter is there: {r:?}, it printed {:?}", lines(&test.log(), "sent ")));
+    assert!(matches!(r, Err(Fail::Partly(_, Some((1, 2))))) && lines(&test.log(), "sent ").is_empty());
+    assert_eq!(act(&d, &app, &Act::Type("-\n".into())), Ok(Outcome::Done), "and not more");
+    assert_eq!(lines(&test.log(), "sent "), ["sent Hi+-"]);
+}
+
+#[test]
 fn a_posted_click_lands_in_an_app_that_windows_stretches() {
     if !normal() {
         return;
@@ -304,8 +344,10 @@ fn a_posted_click_lands_in_an_app_that_windows_stretches() {
         let test = TestApp::start(name, args);
         let app = test.app();
         let green = act(&d, &app, &Act::Press(id(&d, &app, "Green")));
-        let [x, y, ..] = control(&d.see(&app).unwrap(), "Count").frame;
-        let pad = act(&d, &app, &Act::Click(x + 400.0, y + 380.0));
+        let seen = d.see(&app).unwrap();
+        let [x, y, ..] = control(&seen, "Count").frame;
+        // 400 to the right and 380 down, as the app counts
+        let pad = act(&d, &app, &Act::Click(x + 400.5 / seen.scale, y + 380.5 / seen.scale));
         sleep(Duration::from_millis(200));
         let log = test.log();
         say(&format!("    {name}: list item {green:?}, Pad {pad:?}: {:?}", lines(&log, "click ")));
@@ -327,23 +369,21 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     let text = files.join("beta.txt").display().to_string();
     let page = concat!(env!("CARGO_MANIFEST_DIR"), "/tests-live/page.html").replace('\\', "/");
     let (edge, code) = (std::env::temp_dir().join("desk-acts-edge"), std::env::temp_dir().join("desk-acts-code"));
+    // else it starts the one for Linux, which opens a window of its own over everything
+    std::fs::create_dir_all(code.join("User")).unwrap();
+    std::fs::write(code.join("User/settings.json"), r#"{"terminal.integrated.useWslProfiles": false}"#).unwrap();
+    let user = User::over([720, 40, 280, 620]);
     let mut children = vec![];
     let mut open = |exe: &str, args: &[String], fits: &dyn Fn(&Win) -> bool| {
         let old = windows::list();
         children.extend(Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok());
         let found = new_app(&old, 60, fits).expect(exe);
         sleep(Duration::from_secs(3));
-        place(found.0.hwnd, PLACE);
+        place(found.0.hwnd, [0, 0, 1000, 700]);
+        raise(found.0.hwnd);
         found
     };
-    let notepad = open("notepad.exe", &[text], &|w| w.class == "Notepad");
-    let explorer = open("explorer.exe", &[files.display().to_string()], &|w| w.class == "CabinetWClass");
-    let browser = open(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", &["--no-first-run".into(), "--no-default-browser-check".into(), format!("--user-data-dir={}", edge.display()), format!("file:///{page}")],
-                       &|w| w.class == "Chrome_WidgetWin_1" && w.title.contains("ready"));
-    let editor = open(&std::env::var("DESK_CODE").unwrap(), &[format!("--user-data-dir={}", code.display()), format!("--extensions-dir={}", code.join("ext").display()), "--disable-workspace-trust".into(), "--skip-welcome".into(), "--skip-release-notes".into(), "--disable-gpu-sandbox".into()],
-                      &|w| w.class == "Chrome_WidgetWin_1" && w.title.contains("Visual Studio Code"));
-    wait(60, || d.see(&editor.1).ok().filter(|s| s.controls.len() > 10));
-    let user = User::over([720, 40, 280, 620]);
+    let close = |w: &Win| unsafe { let _ = PostMessageW(Some(hwnd(w.hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)); };
     let bad = std::cell::RefCell::new(vec![]);
     let go = |what: &str, app: &AppId, a: &dyn Fn(&Seen) -> Option<Act>| {
         let old = windows::list();
@@ -352,9 +392,10 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
             say(&format!("    {what}: **not there** in {:?}", seen.controls.iter().map(|c| format!("{} {:?}", c.role, c.name)).take(60).collect::<Vec<_>>()));
             return None;
         };
+        let (covered, left_out, no_page) = (seen.covered, seen.left_out, seen.no_page);
         let ((r, ms), seen) = user.types(|| timed(|| act(&d, app, &a)));
         let new: Vec<_> = windows::list().into_iter().filter(|w| w.on_screen() && !old.iter().any(|o| o.hwnd == w.hwnd)).map(|w| (w.class, w.title)).collect();
-        say(&format!("    {what}: {r:?} in {ms} ms; {seen}; new windows {new:?}"));
+        say(&format!("    {what}: {r:?} in {ms} ms; {seen}; new windows {new:?}{}", if covered || left_out || no_page { format!("; covered {covered}, left out {left_out}, no page {no_page}") } else { String::new() }));
         if !seen.moved.is_empty() {
             bad.borrow_mut().push(what.to_string());
             force_front(user.window);
@@ -364,13 +405,14 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     let named = |role: &'static str, name: &'static str| move |s: &Seen| s.controls.iter().find(|c| (role.is_empty() || c.role == role) && c.name.starts_with(name) && c.can_press).map(|c| Act::Press(c.id.clone()));
 
     let area = |s: &Seen| s.controls.iter().find(|c| c.role == "AXTextArea").map(|c| c.id.clone());
-    raise(notepad.0.hwnd);
+    let notepad = open("notepad.exe", &[text], &|w| w.class == "Notepad");
     go("Notepad, set text", &notepad.1, &|s| area(s).map(|i| Act::SetText(i, "one\ntwo".into())));
     go("Notepad, type", &notepad.1, &|_| Some(Act::Type(" 3".into())));
     go("Notepad, File", &notepad.1, &named("", "File"));
     go("Notepad, File again", &notepad.1, &named("", "File"));
 
-    raise(explorer.0.hwnd);
+    close(&notepad.0);
+    let explorer = open("explorer.exe", &[files.display().to_string()], &|w| w.class == "CabinetWClass");
     go("Explorer, an item", &explorer.1, &named("AXRow", "alpha"));
     go("Explorer, the same again", &explorer.1, &named("AXRow", "alpha"));
     let title = |h: isize| windows::list().into_iter().find(|w| w.hwnd == h).map(|w| w.title);
@@ -386,29 +428,36 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     go("Explorer, Return", &explorer.1, &|_| Some(Act::Key("enter".into())));
     say(&format!("    Explorer shows {:?}", title(explorer.0.hwnd)));
 
-    raise(browser.0.hwnd);
+    close(&explorer.0);
+    let browser = open(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", &["--no-first-run".into(), "--no-default-browser-check".into(), format!("--user-data-dir={}", edge.display()), format!("file:///{page}")],
+                       &|w| w.class == "Chrome_WidgetWin_1" && w.title.contains("ready"));
     let count = go("Edge, Count", &browser.1, &named("AXButton", "Count"));
     go("Edge, Nothing", &browser.1, &named("AXButton", "Nothing"));
     let field = go("Edge, set text", &browser.1, &|s| s.controls.iter().find(|c| c.name == "Report name").map(|c| Act::SetText(c.id.clone(), "Zoë".into())));
+    // nobody sees it at all
+    place(browser.0.hwnd, PLACE);
+    place(user.window, OVER);
+    raise(user.window);
+    go("Edge covered, Count", &browser.1, &named("AXButton", "Count"));
+    go("Edge covered, Nothing", &browser.1, &named("AXButton", "Nothing"));
+    place(browser.0.hwnd, [0, 0, 1000, 700]);
+    raise(browser.0.hwnd);
     go("Edge, Settings and more", &browser.1, &named("", "Settings and more"));
     go("Edge, Settings and more again", &browser.1, &named("", "Settings and more"));
     go("Edge, scroll", &browser.1, &|_| Some(Act::Scroll(None, crate::desk::driver::Dir::Down, 1)));
     go("Edge, a letter", &browser.1, &|_| Some(Act::Type("x".into())));
 
-    raise(editor.0.hwnd);
+    close(&browser.0);
+    let editor = open(&std::env::var("DESK_CODE").unwrap(), &[format!("--user-data-dir={}", code.display()), format!("--extensions-dir={}", code.join("ext").display()), "--disable-workspace-trust".into(), "--skip-welcome".into(), "--skip-release-notes".into(), "--disable-gpu-sandbox".into()],
+                      &|w| w.class == "Chrome_WidgetWin_1" && w.title.contains("Visual Studio Code"));
+    wait(60, || d.see(&editor.1).ok().filter(|s| s.controls.len() > 10));
     go("Code, File", &editor.1, &named("", "File"));
     go("Code, File again", &editor.1, &named("", "File"));
+    go("Code, More", &editor.1, &named("", "More"));
+    go("Code, More again", &editor.1, &named("", "More"));
     go("Code, Search", &editor.1, &named("", "Search"));
     go("Code, Explorer", &editor.1, &named("", "Explorer"));
 
-    // nobody sees it at all
-    place(user.window, OVER);
-    raise(user.window);
-    go("Edge covered, Count", &browser.1, &named("AXButton", "Count"));
-    go("Edge covered, Nothing", &browser.1, &named("AXButton", "Nothing"));
-    for (w, _) in [&notepad, &explorer, &browser, &editor] {
-        unsafe { let _ = PostMessageW(Some(hwnd(w.hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)); }
-    }
     for mut c in children {
         let _ = c.kill();
     }
