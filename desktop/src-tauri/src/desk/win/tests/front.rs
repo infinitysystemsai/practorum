@@ -235,11 +235,6 @@ fn the_user_takes_over() {
     let f = control(&d.see(&app).unwrap(), "Notes").frame;
     assert_eq!(real(&d, &app, &Act::Click(f[0] + 20.0, f[1] + 20.0)), Ok(Outcome::Done));
     let long = "y".repeat(200);
-    // the act brings the app, and leaves it there for the user who took over. A click of `live` on our window may find no window
-    // in front after one of this process
-    if !windows::bring(ours.0) {
-        ours.click();
-    }
     let r = std::thread::scope(|s| {
         s.spawn(|| {
             wait(10, || test.log().contains("char 121").then_some(()));
@@ -250,8 +245,6 @@ fn the_user_takes_over() {
     });
     say(&format!("    a key of the user while it types: {r:?}"));
     assert!(matches!(&r, Err(Fail::Partly(t, Some((n, 200)))) if t.contains("the user used") && *n < 190), "{r:?}");
-    assert_eq!(windows::front_window(), window_of(&app), "nothing comes to the front under the hands of the user");
-    assert!(matches!(&r, Err(Fail::Partly(t, _)) if t.contains("was left in front")), "{r:?}");
     // one single key each time: Windows tells only of the newest input, so the keyboard is heard while the agent types
     let missed = (0..6).filter(|_| {
         let r = std::thread::scope(|s| {
@@ -461,9 +454,24 @@ fn what_comes_up_meanwhile_gets_nothing() {
     });
     sleep(Duration::from_secs(1));
     let log = test.log();
-    say(&format!("    stopped while the app is slow to answer right before a click: {r:?}, after {stop:?}; {:?}", shows(&log)));
-    if stop.is_some_and(|t| t > Duration::from_millis(300) || log.contains("pressed")) || (stop.is_none() && r != Ok(Outcome::Done)) {
+    say(&format!("    stopped while the app is slow to answer before a click: {r:?}, after {stop:?}; {:?}", shows(&log)));
+    if stop.is_none_or(|t| t > Duration::from_millis(300) || log.contains("pressed")) {
         bad.push("slow");
+    }
+    drop(test);
+
+    // a user who takes over meanwhile keeps the front as it is, and the agent hears which app is there
+    let test = work("sleepy-back", &["sleepy".into()]);
+    let app = test.app();
+    ours.click();
+    let r = std::thread::scope(|s| {
+        s.spawn(|| if wait(5, || test.log().contains("asked").then_some(())).is_some() { user_does("move 3 0") });
+        real(&d, &app, &Act::Press(id(&d, &app, "Count")))
+    });
+    let mine = windows::front_window() == window_of(&app);
+    say(&format!("    the user moved the mouse while it was on its way: {r:?}; the app stayed in front: {mine}"));
+    if !mine || !matches!(&r, Err(Fail::Other(t)) if t.contains("was left in front")) {
+        bad.push("the front");
     }
     assert!(bad.is_empty(), "{bad:?}");
 }
@@ -479,11 +487,12 @@ fn a_letter_presses_no_button() {
     let test = work("letters", &["more".into()]);
     let app = test.app();
     ours.click();
-    // nobody can press it, so a look leaves it out
+    // nobody can press it, so a look leaves it out; and an app that was not in front tells where its keys go only after that
     let (w, b) = (window_of(&app), bounds(window_of(&app)));
     let f = tree(w).nodes.iter().find(|n| n.name == "Plain").unwrap().raw.frame;
-    let into = real(&d, &app, &Act::Click(f[0] - b[0] + 20.0, f[1] - b[1] + 20.0));
-    let tried: Vec<_> = ["d", "shift+d"].map(|k| real(&d, &app, &Act::Key(k.into()))).into_iter().chain([real(&d, &app, &Act::Type("d".into()))]).collect();
+    let twice = |a: Act| match real(&d, &app, &a) { Err(Fail::LookAgain) => real(&d, &app, &a), r => r };
+    let into = twice(Act::Click(f[0] - b[0] + 20.0, f[1] - b[1] + 20.0));
+    let tried: Vec<_> = [Act::Key("d".into()), Act::Key("shift+d".into()), Act::Type("d".into())].into_iter().map(twice).collect();
     let log = test.log();
     say(&format!("    a click into Plain: {into:?}; the letter d: {tried:?}; it printed {:?}", log.lines().collect::<Vec<_>>()));
     assert!(log.contains("focus Plain") && !log.contains("deleted"), "{log}");
@@ -507,15 +516,15 @@ fn return_in_a_browser_is_checked_or_refused_first() {
     sleep(Duration::from_secs(3));
     place(w.hwnd, [0, 0, 1000, 700]);
     let title = || windows::list().into_iter().find(|x| x.hwnd == w.hwnd).map(|x| x.title).unwrap_or_default();
-    let into = |name: &str| { let f = control(&d.see(&app).unwrap(), name).frame; real(&d, &app, &Act::Click(f[0] + 10.0, f[1] + f[3] / 2.0)) };
+    let into = |name: &str| { let f = control(&wait(30, || d.see(&app).ok()).unwrap(), name).frame; real(&d, &app, &Act::Click(f[0] + 10.0, f[1] + f[3] / 2.0)) };
     let mut bad = vec![];
     let mut go = |what: &str, a: Act, want: &str| {
         let before = title();
         let r = real(&d, &app, &a);
         let now = title();
         say(&format!("    {what}: {r:?}; the page says {before:?}, then {now:?}"));
-        // refused before anything is typed is right too
-        if !(r == Ok(Outcome::Done) && now.contains(want) || matches!(r, Err(Fail::Other(_))) && now == before) {
+        // a page cannot prove what it got, and refused before anything is typed is right too
+        if !(matches!(r, Ok(Outcome::Done | Outcome::NotKnown)) && now.contains(want) || matches!(r, Err(Fail::Other(_))) && now == before) {
             bad.push(what.to_string());
         }
     };
@@ -527,5 +536,6 @@ fn return_in_a_browser_is_checked_or_refused_first() {
     say(&format!("    the clicks: {clicked:?}, {notes:?}"));
     unsafe { _ = PostMessageW(Some(hwnd(w.hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
     let _ = edge.kill();
+    wait(10, || (!windows::list().iter().any(|x| x.hwnd == w.hwnd)).then_some(()));   // the next test opens Edge too
     assert!(bad.is_empty(), "{bad:?}");
 }

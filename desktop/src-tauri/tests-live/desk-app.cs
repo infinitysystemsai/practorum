@@ -3,8 +3,8 @@
 // user works in: one text area, in front, over that place. Started with "hang" it answers nobody from the fifth second on, with
 // "unaware" it does not know that a screen can be scaled, with "more" it has other kinds of controls, with
 // "restless" a part of it never stands still. With "thief" it opens a window over itself while it is asked something right before
-// a letter or a click: after three letters in "Report name", or while the pointer is over "Count". With "sleepy" that question
-// takes 700 ms.
+// a letter or a click: after three letters in "Report name", or while the pointer is over "Count". With "sleepy" a question whether it
+// answers at all takes 700 ms while it is in front.
 using System;
 using System.Drawing;
 using System.Windows.Forms;
@@ -56,11 +56,8 @@ class DeskApp : Form
     // what the driver sends to learn whether the app answers at all
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == 0 && count != null && count.RectangleToScreen(count.ClientRectangle).Contains(Cursor.Position))
-        {
-            if (sleepy) { Say("asked"); System.Threading.Thread.Sleep(700); }
-            if (thief) Steal();
-        }
+        if (m.Msg == 0 && sleepy && Form.ActiveForm == this) { Say("asked"); System.Threading.Thread.Sleep(700); }
+        if (m.Msg == 0 && thief && count != null && count.RectangleToScreen(count.ClientRectangle).Contains(Cursor.Position)) Steal();
         base.WndProc(ref m);
     }
 
