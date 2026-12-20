@@ -956,7 +956,13 @@ fn after_a_restart_no_skipped_act_takes_the_place_of_another() {
     assert!(text(&skips(&p, ID, 5)).starts_with("Skipped (s2)"));
     let of = |p: &Place| { let mut v: Vec<_> = asked::all(&p.app.state).iter().map(|v| (v["n"].as_u64().unwrap(), v["times"].as_u64().unwrap())).collect(); v.sort(); v };
     assert_eq!(of(&p), [(1, 2), (2, 1)]);
-    assert_eq!(p.app.job_skipped(ID), super::super::session::Before { last: 2, count: 3, amount: false });
+    assert_eq!(p.app.job_skipped(ID), super::super::session::Before { last: 2, count: 3 });
+    // by the fields: the text of a line counts for nothing
+    let log = p.jobs.join(format!("{ID}.log.jsonl"));
+    let mut lines = fs::read_to_string(&log).unwrap();
+    lines += &format!("{}\n{}\n", json!({ "kind": "act", "text": "Skipped (s9): Press" }), json!({ "kind": "refused", "n": 12, "text": "Skipped (s12)" }));
+    fs::write(&log, lines).unwrap();
+    assert_eq!(p.app.job_skipped(ID), super::super::session::Before { last: 2, count: 3 });
     // also when the user is done with them: the log knows
     fs::remove_dir_all(p.jobs.join("asked")).unwrap();
     let p = again(p);
@@ -974,6 +980,7 @@ fn a_flood_of_refusals_does_not_hide_a_skip_from_the_next_start() {
     p.round();
     fs::write(p.jobs.join(format!("{ID}.log.jsonl")), "x".repeat(LOG_MAX as usize) + "\n").unwrap();
     skips(&p, ID, 1);
+    fs::remove_dir_all(p.jobs.join("asked")).unwrap();
     assert_eq!(p.app.job_skipped(ID).count, 1);
 }
 

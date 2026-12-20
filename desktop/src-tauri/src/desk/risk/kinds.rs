@@ -163,26 +163,24 @@ fn an_amount_of_money_is_a_number_beside_any_currency() {
 #[test]
 fn for_a_job_an_amount_is_a_payment_wherever_the_act_meets_it() {
     use Kind::*;
-    let go = |act: Act, t: &Target, wrote: bool, app: &str| with_amounts(risk(System::Mac, &act, t, Effect::None, app), &act, t, wrote);
+    let go = |act: Act, t: &Target, app: &str| with_amounts(risk(System::Mac, &act, t, Effect::None, app), &act, t);
     let button = |name: &str, dialog: &str| Target { control: Some(ctl(name)), dialog: dialog.into(), ..Default::default() };
-    let press = |t: &Target| go(Act::Press("c1".into()), t, false, NOTES);
+    let press = |t: &Target| go(Act::Press("c1".into()), t, NOTES);
     assert_eq!(of(press(&button("Donate €50", ""))), [Pay]);
-    assert_eq!(of(go(Act::Click(1.0, 1.0), &button("Donate €50", ""), false, NOTES)), [Pay]);
-    assert_eq!(of(go(Act::Key("space".into()), &button("Donate €50", ""), false, NOTES)), [Pay]);
+    assert_eq!(of(go(Act::Click(1.0, 1.0), &button("Donate €50", ""), NOTES)), [Pay]);
+    assert_eq!(of(go(Act::Key("space".into()), &button("Donate €50", ""), NOTES)), [Pay]);
     assert_eq!(of(press(&button("OK", "Book the room for 120 CHF?"))), [Pay]);
     assert_eq!(of(press(&button("Send 500 kr", ""))), [Send, Pay]);
     assert_eq!(of(press(&Target { under: vec![ctl("€50")], ..button("Donate", "") })), [Pay]);
     // the way out of such a dialog stays open, and writing beside an amount pays nothing
     assert_eq!(press(&button("Cancel", "Book the room for 120 CHF?")), Risk::Plain);
     let body = Target { control: Some(field("At least €50")), ..Default::default() };
-    assert_eq!(go(Act::Type("a b".into()), &body, false, NOTES), Risk::Plain);
-    // what it sends: in this act, or written before
-    const SLACK: &str = "com.tinyspeck.slackmacgap";
-    let message = Target { control: Some(field("Message")), ..Default::default() };
-    assert_eq!(of(go(Act::Type("here are 50 EUR\n".into()), &message, false, SLACK)), [Send, Pay]);
-    assert_eq!(of(go(Act::Type("hello\n".into()), &message, false, SLACK)), [Send]);
-    assert_eq!(of(go(Act::Press("c1".into()), &button("Send", ""), true, NOTES)), [Send, Pay]);
-    assert_eq!(go(Act::Press("c1".into()), &button("Next", ""), true, NOTES), Risk::Plain);
+    assert_eq!(go(Act::Type("a b".into()), &body, NOTES), Risk::Plain);
+    // the default button of Return, and what the agent writes is not judged
+    let message = Target { control: Some(field("Message")), default: Some(ctl("Book for 20 €")), ..Default::default() };
+    assert_eq!(of(go(Act::Key("enter".into()), &message, NOTES)), [Pay]);
+    let slack = Target { control: Some(field("Message")), ..Default::default() };
+    assert_eq!(of(go(Act::Type("here are 50 EUR\n".into()), &slack, "com.tinyspeck.slackmacgap")), [Send]);
     // a chat is asked as before
     assert_eq!(super::risk(System::Mac, &Act::Press("c1".into()), &button("Donate €50", ""), Effect::None, NOTES), Risk::Plain);
 }

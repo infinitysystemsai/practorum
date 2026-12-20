@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use super::driver::{parse_combo, private_use, stayed, About, Act, AppId, Combo, Control, Dir, Driver, Effect, Fail, Outcome, Target};
 use super::gate::{access, decide, Now, Session as Gate, Verdict};
 use super::jobs::Owner;
-use super::risk::{invisible, is_secret, line_break, returns, risk, with_amounts, writes_amount, Risk};
+use super::risk::{invisible, is_secret, line_break, returns, risk, with_amounts, Risk};
 use super::rules::Nobody;
 use super::system::{never, System};
 
@@ -98,8 +98,6 @@ pub trait World: Send + Sync {
 pub struct Before {
     pub last: u8,
     pub count: u8,
-    /// Its agent wrote or pressed an amount of money, it is not known in which app.
-    pub amount: bool,
 }
 
 /// What the user finds of an act that was skipped. No value of a field for a secret is in it.
@@ -559,13 +557,11 @@ struct State {
     skips: HashMap<Owner, Skips>,
 }
 
-/// What must outlive the session of a job: its skips, how many and each act once with its number, and where its agent wrote an
-/// amount of money.
+/// What must outlive the session of a job: its skips, how many and each act once with its number.
 #[derive(Default)]
 struct Skips {
     before: Before,
     acts: Vec<(u8, Vain)>,
-    amounts: Vec<AppId>,
 }
 
 impl State {
@@ -1234,8 +1230,7 @@ impl Desk {
         }
         let mut risk = risk(self.sys, act, &target, effect, &app.id);
         if matches!(job.owner, Owner::Job(_)) {
-            let wrote = self.lock().skips.get(&job.owner).is_some_and(|s| s.before.amount || s.amounts.iter().any(|a| same(a, &app)));
-            risk = with_amounts(risk, act, &target, wrote);
+            risk = with_amounts(risk, act, &target);
         }
         let approved = job.approved.as_ref().is_some_and(|(a, t)| same(a, &app) && t.holds(&target));
         // read again: the target took time, and the user may have come, stopped or switched off since
@@ -1257,12 +1252,6 @@ impl Desk {
             }
             Verdict::Skip(why) => Err(self.skip(job, &app, Some((act, &target, effect)), why)),
             Verdict::Go if front_mode && !self.settled(job)? => self.wait(job, &app, target),
-            Verdict::Go if writes_amount(act) && matches!(job.owner, Owner::Job(_)) => {
-                if let Some(s) = self.lock().skips.get_mut(&job.owner) {
-                    s.amounts.push(app.clone());
-                }
-                self.perform(job, app, act, &target, effect, front_mode).map(Step::Answer)
-            }
             Verdict::Go => self.perform(job, app, act, &target, effect, front_mode).map(Step::Answer),
         }
     }

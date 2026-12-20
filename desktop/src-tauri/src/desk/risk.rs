@@ -281,24 +281,18 @@ pub fn amount(text: &str) -> bool {
     AMOUNT.is_match(&normalize(text).replace('_', " ")) || AMOUNT.is_match(text) || AMOUNT_CODES.is_match(text)
 }
 
-/// For a job, whose acts nobody sees: an amount of money on what the act presses, in the dialog or in what it sends is a payment
-/// too. `wrote`: its agent wrote an amount in this app before.
-pub fn with_amounts(r: Risk, act: &Act, t: &Target, wrote: bool) -> Risk {
+/// For a job, whose acts nobody sees: an amount of money on what the act presses or in its dialog is a payment too. What the agent
+/// writes is not judged: it can write a sum in pieces, and a payment app has it without a currency in a field of its own.
+pub fn with_amounts(r: Risk, act: &Act, t: &Target) -> Risk {
     let c = t.control.as_ref();
     let hits = matches!(act, Act::Press(_) | Act::Click(..)) || returns(act) || (presses(act) && !c.is_some_and(is_text));
     let backs_out = !returns(act) && c.is_some_and(|c| BACKS_OUT.is_match(normalize(&c.name).trim()));
     let shown = c.into_iter().chain(&t.under).chain(t.default.iter().filter(|_| returns(act))).any(|c| amount(&c.name));
-    let sends = matches!(r, Risk::Risky(_, k) if k.and(SENDS) == k);
-    if (hits && (shown || (!backs_out && amount(&t.dialog)))) || (sends && (wrote || writes_amount(act))) {
+    if hits && (shown || (!backs_out && amount(&t.dialog))) {
         top(r, Risk::Risky("an amount of money is in it", Kinds::of(Kind::Pay)))
     } else {
         r
     }
-}
-
-/// Whether an act writes an amount of money.
-pub fn writes_amount(act: &Act) -> bool {
-    matches!(act, Act::SetText(_, s) | Act::Type(s) if amount(s))
 }
 
 /// Where an act happens.

@@ -234,41 +234,34 @@ fn a_window_that_was_read_only_in_part_gives_no_picture() {
 #[test]
 fn the_numbers_and_the_count_go_on_after_a_restart() {
     let r = rig_jobs(Nobody::Skip);
-    *r.w.before.lock().unwrap() = Before { last: 7, count: 18, amount: false };
+    *r.w.before.lock().unwrap() = Before { last: 7, count: 18 };
     r.says("j", "see", json!({ "app": "Notes" }));
     let a = r.says("j", "press", json!({ "id": "1-2" }));
     assert!(a.text.starts_with("Skipped (s8)") && !a.stop, "{}", a.text);
     assert!(r.says("j", "press", json!({ "id": "1-2" })).stop, "the 20th");
     // it had no more tools, and has none now
     let r = rig_jobs(Nobody::Skip);
-    *r.w.before.lock().unwrap() = Before { last: 20, count: 20, amount: false };
+    *r.w.before.lock().unwrap() = Before { last: 20, count: 20 };
     let a = r.says("j", "see", json!({ "app": "Notes" }));
     assert!(a.stop && a.text == MANY, "{}", a.text);
 }
 
 #[test]
-fn in_a_job_an_amount_is_a_payment_also_when_it_was_written_before() {
+fn in_a_job_an_amount_on_the_control_is_a_payment() {
     let price = || ctl("1-2", "AXButton", "Donate €50");
     let r = rig_jobs(send());
     r.d.set_seen(&notes(), seen(vec![price(), body(), ctl("1-5", "AXButton", "Send")]));
     r.says("j", "see", json!({ "app": "Notes" }));
     assert!(r.says("j", "press", json!({ "id": "1-2" })).text.starts_with("Skipped (s1)"));
     assert!(r.says("j", "press", json!({ "id": "1-5" })).ok);
-    assert!(r.says("j", "set_text", json!({ "id": "1-3", "text": "I send 50 CHF" })).ok, "writing pays nothing");
-    assert!(r.says("j", "press", json!({ "id": "1-5" })).text.starts_with("Skipped (s2)"));
-    // in that app only
-    r.says("j", "see", json!({ "app": "Mail" }));
-    assert!(r.says("j", "press", json!({ "id": "2-1" })).ok);
+    // what it wrote is not judged
+    assert!(r.says("j", "set_text", json!({ "id": "1-3", "text": "I send 50 CHF" })).ok);
+    assert!(r.says("j", "press", json!({ "id": "1-5" })).ok);
     // with both ticked it goes
     let r = rig_jobs(Nobody::Allow(vec![Tick::Send, Tick::Pay]));
     r.d.set_seen(&notes(), seen(vec![price()]));
     r.says("j", "see", json!({ "app": "Notes" }));
     assert!(r.says("j", "press", json!({ "id": "1-2" })).ok);
-    // after a restart it is not known where it was written
-    let r = rig_jobs(send());
-    *r.w.before.lock().unwrap() = Before { amount: true, ..Default::default() };
-    r.says("j", "see", json!({ "app": "Notes" }));
-    assert!(r.says("j", "press", json!({ "id": "1-2" })).text.starts_with("Skipped"));
 }
 
 #[test]

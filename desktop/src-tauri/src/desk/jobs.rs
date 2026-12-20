@@ -575,13 +575,10 @@ impl App {
         let Ok(f) = o.open(self.jobs_dir().join(format!("{id}.log.jsonl"))) else { return Before { count: b.last, ..b } };
         for line in std::io::BufRead::lines(std::io::BufReader::new(f)).map_while(Result::ok) {
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-            match v["kind"].as_str() {
-                Some("skipped") => {
-                    b.count = b.count.saturating_add(1);
-                    b.last = b.last.max(v["n"].as_u64().unwrap_or(0).try_into().unwrap_or(u8::MAX));
-                }
-                Some("act") => b.amount |= super::risk::amount(v["text"].as_str().unwrap_or("")),
-                _ => {}
+            // by the fields only: the text is for the reader
+            if v["kind"] == "skipped" {
+                b.count = b.count.saturating_add(1);
+                b.last = b.last.max(v["n"].as_u64().unwrap_or(0).try_into().unwrap_or(u8::MAX));
             }
         }
         Before { count: b.count.max(b.last), ..b }

@@ -56,7 +56,9 @@ export default ({ axeScan, axeResult, desk, openChat }) => {
     await step(() => pick("desk-nobody", "wait"), { nobody: "wait" }, () => on("desk-nobody") === "wait");
     await step(() => pick("desk-nobody", "allow"), { nobody: { allow: [] } }, () => __q("#desk-ticks"));
     r.push(["warning", document.body.textContent.includes("Text inside an app can trick an agent into doing this."), [...document.querySelectorAll("#desk-ticks input")].map((x) => x.dataset.kind).join() === "send,delete,pay"]);
+    const money = !__q("#desk-send-pays");
     await step(() => __q('[data-kind="send"]').click(), { nobody: { allow: ["send"] } }, () => __q('[data-kind="send"]').checked);
+    r.push(["send can pay", money, __q("#desk-send-pays")?.textContent === "In an app that pays, sending can also send money: tick Send only if every app of the job may do that."]);
     await step(() => __q('[data-kind="pay"]').click(), { nobody: { allow: ["send", "pay"] } }, () => __q('[data-kind="pay"]').checked);
     await step(() => __q('[data-kind="send"]').click(), { nobody: { allow: ["pay"] } }, () => !__q('[data-kind="send"]').checked);
     await step(() => pick("desk-nobody", "skip"), { nobody: "skip" }, () => on("desk-nobody") === "skip" && !__q("#desk-ticks"));

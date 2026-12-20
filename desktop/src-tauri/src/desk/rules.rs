@@ -271,6 +271,9 @@ fn named(p: &Path) -> String {
     format!("“{}” ({})", label(&p.file_name().unwrap_or(p.as_os_str()).to_string_lossy()), path.iter().collect::<String>())
 }
 
+/// Also on the page, beside the box.
+const SEND_PAYS: &str = "In an app that pays, sending can also send money: tick Send only if every app of the job may do that.";
+
 fn wider_nobody(old: &Nobody, new: &Nobody) -> Vec<String> {
     let had = match old {
         Nobody::Allow(had) => Some(had),
@@ -283,7 +286,8 @@ fn wider_nobody(old: &Nobody, new: &Nobody) -> Vec<String> {
             let more: Vec<&str> = ticks.iter().filter(|k| had.is_none_or(|had| !had.contains(k)))
                 .map(|k| match k { Kind::Send => "send", Kind::Delete => "delete", Kind::Pay => "pay" }).collect();
             if more.is_empty() { return vec![] }
-            vec![format!("When nobody is there, an agent may do this without asking you: {}. {TRICK}", more.join(", "))]
+            let money = if more.contains(&"send") { format!(" {SEND_PAYS}") } else { String::new() };
+            vec![format!("When nobody is there, an agent may do this without asking you: {}. {TRICK}{money}", more.join(", "))]
         }
     }
 }

@@ -770,3 +770,11 @@ fn a_change_of_the_page_is_read_and_an_odd_one_is_not() {
         assert!(read(bad.clone()).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn ticking_send_says_that_it_can_send_money() {
+    let s = Store::new(MAC, &tmp("send-pays"));
+    let said = |n: Nobody| asked(&s, Change::Nobody(n)).join(" ");
+    assert!(!said(Nobody::Allow(vec![Kind::Pay])).contains(SEND_PAYS));
+    assert!(said(Nobody::Allow(vec![Kind::Pay, Kind::Send])).contains(SEND_PAYS));
+}
