@@ -58,10 +58,15 @@ fn wake_flag(id: &str, electron: bool) -> Option<&'static str> {
     }
 }
 
-/// A press done with the real pointer: whether nothing on the way to the control (`way`) says something that was not
-/// judged, so neither the control's own `name` nor one of the names `under` it.
-fn lands(name: &str, under: &[Control], way: &[String]) -> bool {
-    way.iter().all(|n| !n.chars().any(char::is_alphanumeric) || n == name || under.iter().any(|u| u.name == *n))
+/// A press done with the real pointer. `now`: the control as it is at the point; None: another one is there. Nothing on the way
+/// to it (`way`) may say something that was not judged, so neither the control's own name nor one of the names `under` it.
+fn lands(c: &Control, under: &[Control], now: Option<&Control>, way: &[String]) -> Result<(), Fail> {
+    let judged = |n: &String| !n.chars().any(char::is_alphanumeric) || *n == c.name || under.iter().any(|u| u.name == *n);
+    match now {
+        Some(now) if !c.same(now) => Err(Fail::LookAgain),   // it changed while the point was read
+        Some(_) if way.iter().all(judged) => Ok(()),
+        _ => Err(Fail::Other("something else is at the middle of this control: use click there".into())),
+    }
 }
 
 /// A click is a point of the window, never one beside it.
@@ -786,11 +791,8 @@ impl MacDriver {
         let h = hit(o, &f.win.el, (x + f.win.frame[0], y + f.win.frame[1]), self.web(o)?, &clock)?;
         let (Some(h), Some(c)) = (h, &f.target.control) else { return Err(Fail::LookAgain) };
         let way: Vec<String> = h.under.iter().map(|(_, f)| f.control(String::new(), [0.0; 4]).name).collect();
-        if h.control.map(|c| c.0) == f.el && lands(&c.name, &f.target.under, &way) {
-            Ok(())
-        } else {
-            Err(Fail::Other("something else is at the middle of this control: use click there".into()))
-        }
+        let now = h.control.filter(|(el, _)| Some(el) == f.el.as_ref()).map(|(_, now)| now.control(c.id.clone(), f.win.frame));
+        lands(c, &f.target.under, now.as_ref(), &way)
     }
 
     fn do_act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail> {

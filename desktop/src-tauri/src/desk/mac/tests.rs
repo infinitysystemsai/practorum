@@ -192,10 +192,16 @@ fn a_click_is_a_point_of_the_window_that_was_seen() {
 fn a_press_with_the_pointer_lands_only_on_what_was_judged() {
     let c = |n: &str| Control { id: "1".into(), role: "AXStaticText".into(), name: n.into(), secure: false, can_press: false, frame: [0.0; 4] };
     let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    assert!(lands("Open", &[], &[]));
-    assert!(lands("Open", &[c("Report 12")], &w(&["Open", "", "Report 12", "✕"])));
-    assert!(!lands("Open", &[c("Report 12")], &w(&["Delete"])));
-    assert!(!lands("", &[], &w(&["Delete"])));
+    let there = |n: &str, under: &[Control], way: &[&str]| lands(&c(n), under, Some(&c(n)), &w(way));
+    assert_eq!(there("Open", &[], &[]), Ok(()));
+    assert_eq!(there("Open", &[c("Report 12")], &["Open", "", "Report 12", "✕"]), Ok(()));
+    let other = |r| matches!(r, Err(Fail::Other(_)));
+    assert!(other(there("Open", &[c("Report 12")], &["Delete"])));
+    assert!(other(there("", &[], &["Delete"])));
+    assert!(other(lands(&c("Open"), &[], None, &[])), "another control is there");
+    // its label changed while the page was asked what is at the point
+    assert_eq!(lands(&c("Follow"), &[], Some(&c("Unfollow")), &[]), Err(Fail::LookAgain));
+    assert_eq!(lands(&c("Follow"), &[], Some(&c("Unfollow")), &w(&["Unfollow"])), Err(Fail::LookAgain));
 }
 
 #[test]
