@@ -220,7 +220,7 @@ impl Wire for OpenAi {
             "conversation.item.input_audio_transcription.completed" => {
                 self.heard = (text(m, "item_id").into(), text(m, "transcript").into());
                 let mut out = self.heard(true);
-                if out.is_empty() { out = self.no_words(m) }
+                if !self.heard.1.contains(char::is_alphanumeric) { out = self.no_words(m) }   // "…" is no word either
                 let alone = self.unread.remove(&self.heard.0) == Some(false) && self.unread.is_empty();
                 if alone { out.push(In::Settled(self.heard.1.trim().into())) }
                 let heard_ms = (m["usage"]["seconds"].as_f64().unwrap_or(0.0) * 1000.0) as u64;
