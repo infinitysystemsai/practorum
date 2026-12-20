@@ -133,7 +133,8 @@ impl Acting<'_> {
                 if is_edit(&windows::class(h)) { Ok(Way::Replace(i, h, text.clone())) } else { Ok(Way::Ask(i, Ask::Set(text.clone()))) }
             }
             Act::Type(_) | Act::Key(_) => {
-                if t.keys == 0 {
+                // in Explorer no field has them, and a click gives them to none
+                if t.keys == 0 && !self.files() {
                     return Err(Fail::Other("nothing in this window has the keys: click into a field first, or use set_text".into()));
                 }
                 let (web, can) = (t.focus.is_some_and(|i| t.nodes[i].is_web()), takes(t.keys));
