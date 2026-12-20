@@ -22,7 +22,8 @@ pub struct Seen {
     pub left_out: bool,
     /// The web page in it shows nothing of itself: it loaded while the window was covered.
     pub no_page: bool,
-    /// Why there is no picture, in a few words; `jpeg` is empty then. The controls still work.
+    /// Why there is no picture, in a few words; `jpeg` is empty then. The controls still work; a click at a
+    /// point is refused until a look has a picture again.
     pub no_picture: Option<String>,
 }
 
@@ -166,8 +167,9 @@ pub trait Driver: Send + Sync {
     fn see(&self, app: &AppId) -> Result<Seen, Fail>;
     /// What this act would hit now: the control with that id, the control at the point, or the focused control.
     fn target(&self, app: &AppId, act: &Act) -> Result<Target, Fail>;
-    /// Finds the target again first; when it no longer holds, LookAgain, and nothing is done. A press on a list item (`AXRow`)
-    /// only selects it, so it is judged as harmless; where the app would open it instead, the driver says `NeedsMouse`.
+    /// Finds the target again first; when it no longer holds, LookAgain, and nothing is done. Every file in a file manager, also
+    /// in icon view, is an `AXRow` or `AXCell`. A press on one only selects it, so it is judged as harmless; where the app would
+    /// open it instead, the driver says `NeedsMouse`.
     fn act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail>;
     /// A question waits: nothing may still point at an app.
     fn asks(&self) {}
