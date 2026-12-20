@@ -482,7 +482,7 @@ pub fn set_plugin_enabled(id: String, enabled: bool, scope: String, project: Opt
         crate::permissions::require_trusted_in(&crate::state_dir(), &dir)?;
         cmd.current_dir(dir);
     }
-    let out = crate::wsl::inside(cmd).no_grants_if_held().output().map_err(|e| format!("could not start claude: {e}"))?;
+    let out = crate::wsl::inside(cmd).no_grants().output().map_err(|e| format!("could not start claude: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {

@@ -7,6 +7,7 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, UNIX_EPOCH};
+use crate::grants::NoGrants as _;
 
 const PREVIEW_CAP: u64 = 1024 * 1024;
 const IMAGE_CAP: u64 = 10 * 1024 * 1024;
@@ -487,10 +488,26 @@ fn ext_of(p: &Path) -> String {
     p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
 }
 
+/// `full` as a clone in `tmp`, for a converter: it goes without the app's permissions (grants.rs; older macOS loads the
+/// user's plug-ins into Quick Look), and so would ask for the Documents folder in its own name. A file that cannot be cloned
+/// (on another disk) is read where it is.
+fn cloned(tmp: &Path, full: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(name) = full.file_name() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let to = tmp.join(name);
+        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
+        // SAFETY: two paths that end in a zero byte and outlive the call
+        if let (Ok(a), Ok(b)) = (c(full), c(&to)) && unsafe { libc::clonefile(a.as_ptr(), b.as_ptr(), 0) } == 0 { return to }
+    }
+    let _ = tmp;
+    full.into()
+}
+
 /// Run a converter with no input or output, at most PDF_TIMEOUT.
 fn run_quiet(cmd: &mut Command) -> Result<(), String> {
     let mut child = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-        .spawn().map_err(|e| mac_tool(e, "converter"))?;
+        .no_grants().spawn().map_err(|e| mac_tool(e, "converter"))?;
     let end = Instant::now() + PDF_TIMEOUT;
     loop {
         if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
@@ -633,6 +650,7 @@ pub fn render_office(root: String, path: String) -> Result<String, String> {
     if !TEXTUTIL.contains(&ext.as_str()) && !QUICKLOOK.contains(&ext.as_str()) { return Err("not a document this preview shows".into()) }
     checked_size(&full)?;
     let tmp = TempDir::new()?;
+    let full = cloned(&tmp.0, &full);
     let html = if TEXTUTIL.contains(&ext.as_str()) {
         let out = tmp.0.join("out.html");
         run_quiet(Command::new("/usr/bin/textutil").args(["-convert", "html", "-output"]).arg(&out).arg(&full))?;
@@ -655,7 +673,7 @@ pub fn video_poster(root: String, path: String) -> Result<String, String> {
     let full = inside(&root, &path)?;
     if !VIDEO.contains(&ext_of(&full).as_str()) { return Err("not a video".into()) }
     let tmp = TempDir::new()?;
-    run_quiet(Command::new("/usr/bin/qlmanage").args(["-t", "-s", "800", "-o"]).arg(&tmp.0).arg(&full))?;
+    run_quiet(Command::new("/usr/bin/qlmanage").args(["-t", "-s", "800", "-o"]).arg(&tmp.0).arg(cloned(&tmp.0, &full)))?;
     let name = format!("{}.png", full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
     let png = fs::read(found(&tmp.0, &name).ok_or("no poster for this video")?).map_err(|e| e.to_string())?;
     if png.len() as u64 > IMAGE_CAP || image_type(&png) != Some("image/png") { return Err("no poster for this video".into()) }

@@ -636,7 +636,7 @@ fn test_stdio(server: &Value, timeout: Duration) -> Value {
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     cmd.process_group(0); // npx and friends start children: kill the whole group
-    let mut child = match cmd.no_grants_if_held().spawn() {
+    let mut child = match cmd.no_grants().spawn() {
         Ok(c) => c,
         Err(e) => return outcome(Err(format!("could not start {command}: {e}")), String::new()),
     };
@@ -733,7 +733,7 @@ pub(crate) fn curl(method: &str, url: &str, headers: &[(&str, &str)], body: Opti
     }
     let mut child = crate::wsl::quiet(Command::new("curl")).args(["-q", "--config", "-"])   // -q first: the user's ~/.curlrc is not read
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .no_grants_if_held().spawn().map_err(|e| format!("could not run curl: {e}"))?;
+        .no_grants().spawn().map_err(|e| format!("could not run curl: {e}"))?;
     let _ = child.stdin.take().unwrap().write_all(conf.as_bytes());
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -800,7 +800,7 @@ fn test_sse(server: &Value, timeout: Duration) -> Value {
     for (k, v) in &headers {
         conf.push_str(&format!("header = {}\n", curl_quote(&format!("{k}: {v}"))));
     }
-    let mut child = match crate::wsl::quiet(Command::new("curl")).args(["-q", "--config", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).no_grants_if_held().spawn() {
+    let mut child = match crate::wsl::quiet(Command::new("curl")).args(["-q", "--config", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).no_grants().spawn() {
         Ok(c) => c,
         Err(e) => return outcome(Err(format!("could not run curl: {e}")), String::new()),
     };
@@ -865,7 +865,7 @@ fn registry_fetch(query: &str, cursor: Option<&str>) -> Result<String, String> {
         cmd.arg("--data-urlencode").arg(format!("cursor={c}"));
     }
     let mut child = cmd.arg(REGISTRY).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .no_grants_if_held().spawn().map_err(|e| format!("could not run curl: {e}"))?;
+        .no_grants().spawn().map_err(|e| format!("could not run curl: {e}"))?;
     let mut body = Vec::new();
     // the size limit also holds when the server sends no Content-Length
     let read = child.stdout.take().unwrap().take(REGISTRY_MAX + 1).read_to_end(&mut body);

@@ -232,7 +232,7 @@ fn python_status(out: Option<&str>) -> (Option<String>, bool, String) {
 fn on_path(tool: &str) -> bool {
     let mut c = Command::new("sh");
     c.args(["-c", "case $(command -v \"$1\") in ''|/mnt/*) exit 1;; esac", "sh", tool]);
-    wsl::inside(c).stdin(std::process::Stdio::null()).no_grants_if_held().output().is_ok_and(|o| o.status.success())
+    wsl::inside(c).stdin(std::process::Stdio::null()).no_grants().output().is_ok_and(|o| o.status.success())
 }
 
 #[cfg(not(windows))]
@@ -302,7 +302,7 @@ fn check_runtime() -> Value {
 
 #[cfg(not(windows))]
 fn check_runtime_here() -> Value {
-    let out = Command::new(python()).arg("--version").no_grants_if_held().output().ok().filter(|o| o.status.success())
+    let out = Command::new(python()).arg("--version").no_grants().output().ok().filter(|o| o.status.success())
         .map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)));
     let (python, ok, message) = python_status(out.as_deref());
     json!({ "python": python, "ok": ok, "message": message,
@@ -353,7 +353,7 @@ fn pids_running(ps: &str, exe: &str) -> Vec<i32> {
 /// `grace_ms`, as `stop_engine` does.
 fn stop_python_procs(exe: &Path, grace_ms: u64) {
     let exe = exe.to_string_lossy();
-    let live = || Command::new("ps").args(["-ax", "-o", "pid=,command="]).no_grants_if_held().output()
+    let live = || Command::new("ps").args(["-ax", "-o", "pid=,command="]).no_grants().output()
         .map(|o| pids_running(&String::from_utf8_lossy(&o.stdout), &exe)).unwrap_or_default();
     #[cfg(unix)]
     for (signal, wait) in [(libc::SIGTERM, grace_ms), (libc::SIGKILL, 2_000)] {
@@ -676,7 +676,7 @@ fn engine_alive(pid: i32) -> bool {
     if unsafe { libc::kill(pid, 0) } != 0 {
         return false;
     }
-    Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).no_grants_if_held().output()
+    Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).no_grants().output()
         .map(|o| String::from_utf8_lossy(&o.stdout).contains("practorum.cli"))
         .unwrap_or(false)
 }
@@ -1203,7 +1203,7 @@ fn approve(home: &Path, space: &Path) -> Result<(), String> {
 /// Reject a waiting plan: the engine records the end of the run; nothing is built.
 fn reject(home: &Path, space: &Path) -> Result<String, String> {
     let out = practorum_py(home).arg("approve").arg(format!("--space={}", space.display())).arg("--reject")
-        .no_grants_if_held().output().map_err(|e| format!("could not reject the plan: {e}"))?;
+        .no_grants().output().map_err(|e| format!("could not reject the plan: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
@@ -1418,7 +1418,7 @@ fn submodule_names(dir: &Path) -> Vec<String> {
         c.arg("-C").arg(dir).env_remove("GIT_CONFIG_COUNT").env("GIT_NO_LAZY_FETCH", "1")
             .args(["-c", "core.fsmonitor=false", "config", "-z", "--name-only"]).args(&src)
             .args(["--get-regexp", r"^submodule\."]);
-        let Some(o) = wsl::inside(c).no_grants_if_held().output().ok().filter(|o| o.status.success()) else { continue };
+        let Some(o) = wsl::inside(c).no_grants().output().ok().filter(|o| o.status.success()) else { continue };
         let mut names: Vec<String> = String::from_utf8_lossy(&o.stdout).split('\0')
             .filter_map(|k| k.strip_prefix("submodule.")?.rsplit_once('.').map(|(n, _)| n.to_string())).collect();
         names.dedup();
@@ -1434,7 +1434,7 @@ fn repo_config(dir: &Path) -> String {
     c.arg("-C").arg(dir).env_remove("GIT_CONFIG_COUNT")
         .args(["-c", "core.fsmonitor=false", "config", "--show-scope", "-z", "--get-regexp",
                r"^(filter\..+\.(clean|smudge|process)|lfs\.(customtransfer|extension)\..+|lfs\.standalonetransferagent|core\.(sshcommand|askpass|alternaterefscommand)|remote\..+\.(uploadpack|receivepack)|credential\.(.+\.)?helper|gpg\.(.+\.)?(program|defaultkeycommand)|merge\..+\.driver|core\.gitproxy|http\.(.+\.)?(proxy|sslverify)|remote\..+\.(proxy|proxyauthmethod)|http\.(.+\.)?(sslcainfo|sslcapath|sslcert|sslkey|sslbackend|pinnedpubkey|curloptresolve|proxysslcainfo|proxysslcert|proxysslkey|cookiefile|extraheader))$"]);
-    wsl::inside(c).no_grants_if_held().output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+    wsl::inside(c).no_grants().output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
 }
 
 /// Filter drivers the folder's own config sets, not the user's global or system config.
@@ -1536,7 +1536,7 @@ pub(crate) fn git_ok() -> Result<(), String> {
     if !OK.load(std::sync::atomic::Ordering::Relaxed) {
         let mut c = Command::new("git");
         c.arg("version");
-        let ok = wsl::inside(c).no_grants_if_held().output().is_ok_and(|o| git_new_enough(&String::from_utf8_lossy(&o.stdout)));
+        let ok = wsl::inside(c).no_grants().output().is_ok_and(|o| git_new_enough(&String::from_utf8_lossy(&o.stdout)));
         if !ok {
             return Err("the app needs git 2.31 or newer".into());
         }
@@ -1554,7 +1554,7 @@ fn git_in(dir: &Path, args: &[&str], trusted: bool) -> Result<String, String> {
         return Err("This folder's own git filters do not run until you trust it, so the app changes no files here: \
                     trust the folder first".into());
     }
-    let out = git_cmd_in(dir, args, trusted).no_grants_if_held().output().map_err(|e| format!("could not run git: {e}"))?;
+    let out = git_cmd_in(dir, args, trusted).no_grants().output().map_err(|e| format!("could not run git: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if err.is_empty() { format!("git {} failed", args.first().unwrap_or(&"")) } else { err });
@@ -1610,7 +1610,7 @@ fn work_diff(dir: &Path, base: &str) -> Result<String, String> {
             break;
         }
         // --no-index exits 1 when the files differ, which is the point here
-        if let Ok(o) = git_cmd(dir, &["diff", "--no-color", "--no-index", "--", "/dev/null", path]).no_grants_if_held().output() {
+        if let Ok(o) = git_cmd(dir, &["diff", "--no-color", "--no-index", "--", "/dev/null", path]).no_grants().output() {
             t.push_str(&String::from_utf8_lossy(&o.stdout));
         }
     }
@@ -1875,7 +1875,7 @@ fn open_pr(repo: String, space: String, base: Option<String>, draft: Option<bool
     permissions::known(&space)?;
     permissions::require_trusted_in(&state_dir(), &repo)?;
     cmd.env("PYTHONPATH", &home);
-    let out = cmd.no_grants_if_held().output().map_err(|e| format!("could not run pr: {e}"))?;
+    let out = cmd.no_grants().output().map_err(|e| format!("could not run pr: {e}"))?;
     let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if msg.is_empty() {
@@ -2004,7 +2004,7 @@ fn pass_providers(cmd: &mut Command, sources: Option<String>) {
 /// Run a command with `input` on stdin: user text never becomes an argument or a temp file.
 fn run_with_stdin(mut cmd: Command, input: &str) -> std::io::Result<std::process::Output> {
     use std::process::Stdio;
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).no_grants_if_held().spawn()?;
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).no_grants().spawn()?;
     if let Some(mut stdin) = child.stdin.take() {
         // a child that exits without reading closes the pipe: its stderr below says why
         match stdin.write_all(input.as_bytes()) {
@@ -2268,7 +2268,7 @@ fn ci_workflow(repo: String, template: String, engine: String, command: Option<S
 fn delete_automation(name: String, home_override: Option<String>) -> Result<String, String> {
     let home = engine_home_of(home_override)?;
     let out = practorum_py(&home).arg("automation").arg("remove").arg(format!("--name={name}"))
-        .no_grants_if_held().output().map_err(|e| format!("could not remove automation: {e}"))?;
+        .no_grants().output().map_err(|e| format!("could not remove automation: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
@@ -2280,7 +2280,7 @@ fn set_automation_paused(name: String, paused: bool, home_override: Option<Strin
     let home = engine_home_of(home_override)?;
     let out = practorum_py(&home).arg("automation").arg(if paused { "pause" } else { "resume" })
         .arg(format!("--name={name}"))
-        .no_grants_if_held().output().map_err(|e| format!("could not change the automation: {e}"))?;
+        .no_grants().output().map_err(|e| format!("could not change the automation: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
@@ -2758,7 +2758,7 @@ fn shell_vars_in(shell: &str, names: &[&str], env: &[(&str, &str)], wait: std::t
     let script: String = names.iter().map(|v| format!("printf '__FP__%s=%s__FP__' {v} \"${v}\"; ")).collect();
     let mut cmd = Command::new(shell);
     cmd.envs(env.iter().copied()).process_group(0);   // its own group, so a kill reaches what its profile started
-    let Ok(mut child) = cmd.args(["-ilc", &script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).no_grants_if_held().spawn() else { return vec![] };
+    let Ok(mut child) = cmd.args(["-ilc", &script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).no_grants().spawn() else { return vec![] };
     let mut stdout = child.stdout.take().expect("piped");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || { let mut b = Vec::new(); let _ = stdout.read_to_end(&mut b); let _ = tx.send(b); });

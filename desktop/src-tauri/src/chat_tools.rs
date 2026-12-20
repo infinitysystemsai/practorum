@@ -755,7 +755,7 @@ fn setup_worktree(home: &Path, state: &Path, wt: &Path, profile: &str) -> Result
     if !profile.is_empty() {
         cmd.arg(format!("--profile={profile}"));   // one argument: a name can never pass for a flag
     }
-    let out = cmd.no_grants_if_held().output().map_err(|e| format!("its setup could not start: {e}"))?;
+    let out = cmd.no_grants().output().map_err(|e| format!("its setup could not start: {e}"))?;
     if out.status.success() {
         return Ok(());
     }

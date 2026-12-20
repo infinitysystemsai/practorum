@@ -1408,7 +1408,7 @@ fn fix_status(dir: &Path, number: u64) -> Result<Value, String> {
     let mut diff = git(&wt, &["diff", "HEAD", "--no-color", "--no-ext-diff"])?;
     for f in files.iter().filter(|f| f["status"] == "??") {   // new files: shown whole, like `git add -N` would
         let path = f["path"].as_str().unwrap_or("");
-        let out = git_cmd(&wt, &["diff", "--no-color", "--no-index", "--", "/dev/null", path]).no_grants_if_held().output();
+        let out = git_cmd(&wt, &["diff", "--no-color", "--no-index", "--", "/dev/null", path]).no_grants().output();
         diff.push_str(&out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default());
     }
     let remote_head = git(&wt, &["ls-remote", "--", &remote, &target]).ok()
@@ -1456,7 +1456,7 @@ fn fix_push(dir: &Path, state: &Path, number: u64, message: &str, branch: &str, 
     if staged {
         git(&wt, &[NO_HOOKS[0], NO_HOOKS[1], "commit", "--no-verify", "-q", "-m", message])?;
     }
-    let out = git_cmd(&wt, &[NO_HOOKS[0], NO_HOOKS[1], "push", "--no-verify", "--porcelain", "--", url, &format!("HEAD:{now_target}")]).no_grants_if_held().output()
+    let out = git_cmd(&wt, &[NO_HOOKS[0], NO_HOOKS[1], "push", "--no-verify", "--porcelain", "--", url, &format!("HEAD:{now_target}")]).no_grants().output()
         .map_err(|e| format!("could not run git: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() {

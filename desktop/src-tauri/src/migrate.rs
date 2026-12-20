@@ -153,7 +153,7 @@ fn repo_folder(repo: &Path) {
     let mut worktrees = Vec::new();
     find_worktrees(&new, 3, &mut worktrees);
     if !worktrees.is_empty() {
-        let _ = Command::new("git").arg("-C").arg(repo).args(["worktree", "repair"]).args(&worktrees).no_grants_if_held().output();
+        let _ = Command::new("git").arg("-C").arg(repo).args(["worktree", "repair"]).args(&worktrees).no_grants().output();
     }
 }
 

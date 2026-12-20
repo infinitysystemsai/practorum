@@ -37,7 +37,7 @@ pub(crate) fn generated(dir: &Path, diff: &str) -> Vec<String> {
     use std::process::Stdio;
     let input: String = paths(diff).iter().map(|p| format!("{p}\0")).collect();
     let mut cmd = git_cmd(dir, &["check-attr", "-z", "--stdin", "linguist-generated"]);
-    let Ok(mut child) = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).no_grants_if_held().spawn() else { return vec![] };
+    let Ok(mut child) = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).no_grants().spawn() else { return vec![] };
     // written from a thread while the answer is read: git answers as it reads, so a long list would fill both pipes
     let writer = child.stdin.take().map(|mut w| std::thread::spawn(move || { let _ = w.write_all(input.as_bytes()); }));
     let out = child.wait_with_output();

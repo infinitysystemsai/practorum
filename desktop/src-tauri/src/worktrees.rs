@@ -64,7 +64,7 @@ fn run_cleanup_for(state: &Path, repo: &Path, wt: &Path, limit: std::time::Durat
     c.stdin(std::process::Stdio::null()).stdout(out).stderr(err);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut c, 0);   // its own group: a timeout stops its children too
-    let Ok(mut child) = c.no_grants_if_held().spawn() else { let _ = writeln!(log, "could not start"); return };
+    let Ok(mut child) = c.no_grants().spawn() else { let _ = writeln!(log, "could not start"); return };
     let end = std::time::Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
@@ -241,7 +241,7 @@ fn qa_alive(pid: i32) -> bool {
 #[cfg(unix)]
 fn qa_alive(pid: i32) -> bool {
     pid > 1 && unsafe { libc::kill(pid, 0) } == 0
-        && std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).no_grants_if_held().output()
+        && std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).no_grants().output()
             .is_ok_and(|o| { let c = String::from_utf8_lossy(&o.stdout); c.contains("practorum.qa") || c.contains("practorum.cli automation") })
 }
 
@@ -272,9 +272,9 @@ fn in_use(chats: &Path, top: &Path, p: &Path) -> bool {
 }
 
 fn size(p: &Path) -> u64 {
-    let mut du = std::process::Command::new("du");
+    let mut du = std::process::Command::new("/usr/bin/du");   // Apple's own (grants.rs): it asks for no folder in its own name
     du.arg("-sk").arg(p);
-    crate::wsl::inside(du).no_grants_if_held().output().ok()
+    crate::wsl::inside(du).output().ok()
         .and_then(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().and_then(|k| k.parse::<u64>().ok()))
         .map_or(0, |k| k * 1024)
 }

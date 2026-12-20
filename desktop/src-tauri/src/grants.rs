@@ -1,34 +1,25 @@
-//! macOS lets a program use the Accessibility and Screen Recording permission of the app that started it. Practorum may
-//! hold both (computer use), and what it starts can run things an agent wrote: git a repo's hooks and filters, a shell a
-//! worktree's script. So such a program is started as one that answers for itself, and all it starts then goes by that.
-//! `practorum/procs.py` does the same for what the engine starts. Left as they are: Apple's own programs at their fixed
-//! paths with the app's own arguments (`screencapture` needs the permission); the test below knows them by name.
+//! macOS lets a program use the Accessibility and Screen Recording permission of the app that started it, also one given
+//! after the start. Practorum may hold both (computer use), and what it starts can run things an agent wrote: git a repo's
+//! hooks and filters, a shell a worktree's script, and those can leave a program waiting for the permission. So every
+//! such program is started as one that answers for itself, whatever the app holds just then, and all it starts goes by
+//! that. `practorum/procs.py` does the same for what the engine starts. Left as they are: Apple's own programs at their
+//! fixed paths with the app's own arguments (`screencapture` needs the permission); the test below knows them by name.
 
 use std::process::Command;
 
 pub(crate) trait NoGrants {
     /// Start without the app's permissions. The last call before the start: an argument or variable set later is lost.
-    /// For what runs on for long, so that a permission given meanwhile does not reach it.
     fn no_grants(&mut self) -> &mut Self;
-
-    /// `no_grants`, but only while the app holds one of the two. For what ends soon: such a program asks for the
-    /// Documents, Desktop and Downloads folders in its own name, which only a user of computer use should see.
-    fn no_grants_if_held(&mut self) -> &mut Self;
 }
 
 #[cfg(not(target_os = "macos"))]
 impl NoGrants for Command {
     fn no_grants(&mut self) -> &mut Self { self }
-    fn no_grants_if_held(&mut self) -> &mut Self { self }
 }
 
 #[cfg(target_os = "macos")]
 impl NoGrants for Command {
     fn no_grants(&mut self) -> &mut Self { give_up(self, None) }
-    fn no_grants_if_held(&mut self) -> &mut Self {
-        // the tests always take this way, whatever the app they run in may do
-        if cfg!(test) || crate::computer::any_granted() { self.no_grants() } else { self }
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -156,26 +147,36 @@ mod tests {
                 if p.is_dir() { dirs.push(p) } else if p.extension().is_some_and(|e| e == "rs") && !p.components().any(|c| c.as_os_str() == "tests") && !p.ends_with("tests.rs") { files.push(p) }
             }
         }
-        // Apple's own at a fixed path, and programs of the other systems, where nothing is given up
-        const FIXED: [&str; 13] = ["/usr/bin/", "/usr/sbin/", "/bin/launchctl", "cmd", "taskkill", "tar", "wsl.exe", "systemd-inhibit", "secret-tool", "fc-list", "&bwrap", "launchctl", "systemctl"];
+        // Apple's own, at their fixed paths, that run nothing of a repo, an agent or the user; by their whole name, as a
+        // git, python3, env or shell is in these folders too
+        const APPLE: [&str; 12] = ["/usr/bin/open", "/usr/bin/osascript", "/usr/bin/afplay", "/usr/bin/ditto", "/usr/bin/textutil",
+            "/usr/bin/security", "/usr/bin/caffeinate", "/usr/bin/sips", "/usr/bin/du", "/usr/sbin/screencapture",
+            "/usr/sbin/system_profiler", "/bin/launchctl"];
+        // programs of the other systems, where nothing is given up, and the two a test passes a stand-in for
+        const OTHER: [&str; 10] = ["\"cmd\"", "\"taskkill\"", "\"tar\"", "\"wsl.exe\"", "\"systemd-inhibit\"", "\"secret-tool\"", "\"fc-list\"", "&bwrap", "launchctl", "systemctl"];
+        let apple = |p: &str| p.strip_prefix('"').and_then(|p| p.split('"').next()).is_some_and(|p| APPLE.contains(&p));
         // functions given only such programs, and a `.status()` that is no start
-        const KNOWN: [&str; 4] = ["fn run_quiet(cmd: &mut Command)", "fn run(program: &str, args: &[&str], limit: Duration, ended: &AtomicBool)", "wsl().args([\"--exec\", ", "DESK.as_ref()"];
+        const KNOWN: [&str; 4] = ["wsl::inside(du)", "fn run(program: &str, args: &[&str], limit: Duration, ended: &AtomicBool)", "wsl().args([\"--exec\", ", "DESK.as_ref()"];
         let tests = regex::Regex::new(r"(?ms)^#\[cfg\((?:all\()?test\b[^\n]*\n(?:pub(?:\([a-z]+\))? )?(?:mod|fn) [^\n]*\{\n.*?^\}$").unwrap();
         let (mut bad, mut seen) = (vec![], 0);
         for f in files {
             let text = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n");
             let code = tests.replace_all(&text, "\n");
             assert!(!code.contains(".env_clear("), "{}: no_grants cannot see that the environment was cleared", f.display());
+            for (i, w) in code.match_indices(" run(") {   // what KNOWN's `run` is given
+                let p = &code[i + w.len()..];
+                if p.starts_with("\"/") && !apple(p) { bad.push(format!("{}: {}", f.display(), p.lines().next().unwrap_or(""))) }
+            }
             for at in [".spawn()", ".output()", ".status()"].iter().flat_map(|w| code.match_indices(w)).map(|(i, _)| i) {
                 seen += 1;
                 let before = code[..at].trim_end();
-                if before.ends_with(".no_grants()") || before.ends_with(".no_grants_if_held()") || before.ends_with("give_up(&mut c, Some(&name))") { continue }
+                if before.ends_with(".no_grants()") || before.ends_with("give_up(&mut c, Some(&name))") { continue }
                 let mut from = before.len().saturating_sub(500);
                 while !code.is_char_boundary(from) { from += 1 }
                 let near = &before[from..];
                 let statement = [";\n", "{\n", "}\n"].iter().filter_map(|e| near.rfind(e)).max().map_or(near, |i| &near[i + 2..]);
-                let program = statement.rsplit_once("Command::new(").map_or("", |(_, p)| p.trim_start_matches('"'));
-                if !FIXED.iter().any(|p| program.starts_with(p)) && !KNOWN.iter().any(|k| near.contains(k)) {
+                let program = statement.rsplit_once("Command::new(").map_or("", |(_, p)| p);
+                if !apple(program) && !OTHER.iter().any(|p| program.starts_with(p)) && !KNOWN.iter().any(|k| near.contains(k)) {
                     bad.push(format!("{}: {}", f.display(), near.lines().last().unwrap_or("").trim()));
                 }
             }
@@ -283,6 +284,24 @@ mod tests {
             let out = crate::run_with_stdin(engine, "").unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             probe::assert_apart(&filter);
+        }
+
+        /// It could wait for the moment the user gives Practorum the permission, so what the app holds at the start does not count.
+        #[test]
+        fn what_a_hook_leaves_running_does_not_go_by_the_app() {
+            let d = tmp("left");
+            let (r, pid) = (d.join("r"), d.join("pid"));
+            std::fs::create_dir_all(&r).unwrap();
+            crate::git_in(&r, &["init", "-q"], true).unwrap();
+            let hook = r.join(".git/hooks/pre-commit");
+            std::fs::write(&hook, format!("#!/bin/sh\nsleep 60 >/dev/null 2>&1 </dev/null &\necho $! > '{}'\n", pid.display())).unwrap();
+            std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            crate::git_in(&r, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-qm", "one"], true).unwrap();
+            let left: i32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+            let (runs, answers) = (unsafe { libc::kill(left, 0) } == 0, probe::answers_for(left));
+            unsafe { libc::kill(left, libc::SIGKILL) };
+            assert!(runs, "the app does not end what a hook leaves running");
+            assert_ne!(answers, probe::answers_for(std::process::id() as i32), "it goes by the app, so also by a permission given later");
         }
 
         #[test]

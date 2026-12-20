@@ -149,7 +149,7 @@ fn list(own_pid: Option<u32>) -> Result<Vec<Port>, String> {
     let lsof = if cfg!(target_os = "macos") { "/usr/sbin/lsof" } else { "/usr/bin/lsof" };
     let mut cmd = std::process::Command::new(lsof);
     cmd.args(["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"]);
-    let out = crate::wsl::inside(cmd).no_grants_if_held().output().map_err(|e| format!("could not list ports: {e}"))?;
+    let out = crate::wsl::inside(cmd).no_grants().output().map_err(|e| format!("could not list ports: {e}"))?;
     if cfg!(windows) && out.status.code() == Some(127) {
         return Err("lsof is not installed in WSL: run `wsl sudo apt install -y lsof` in PowerShell".into());
     }

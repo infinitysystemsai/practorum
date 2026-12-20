@@ -12,6 +12,7 @@
 use crate::preview_cookies::{store, Cookie};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use crate::grants::NoGrants as _;
 
 const SITES: &[&str] = &["localhost", "127.0.0.1"];
 const MAX_FILE: u64 = 256 * 1024 * 1024;
@@ -108,11 +109,11 @@ fn chrome_rows(db: &Path, site: &str) -> Result<(Vec<(Raw, Vec<u8>)>, u32), Stri
     std::fs::copy(db, &copy).map_err(|e| format!("could not read Chrome's cookies: {e}"))?;
     let sql = format!("SELECT host_key, name, value, hex(encrypted_value) AS enc, path, expires_utc, is_httponly FROM cookies \
                        WHERE host_key IN ('{site}', '.{site}');");
-    let out = Command::new("/usr/bin/sqlite3").args(["-readonly", "-json"]).arg(&copy).arg(&sql).stdin(Stdio::null()).output()
+    let out = Command::new("/usr/bin/sqlite3").args(["-readonly", "-json"]).arg(&copy).arg(&sql).stdin(Stdio::null()).no_grants().output()   // ~/.sqliterc can name commands
         .map_err(|e| format!("could not read Chrome's cookies: {e}"))?;
     if !out.status.success() { return Err("could not read Chrome's cookies".into()) }
     let ver = Command::new("/usr/bin/sqlite3").args(["-readonly"]).arg(&copy).arg("SELECT value FROM meta WHERE key='version';")
-        .stdin(Stdio::null()).output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok()).unwrap_or(0);
+        .stdin(Stdio::null()).no_grants().output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok()).unwrap_or(0);
     let rows: Vec<serde_json::Value> = if out.stdout.iter().all(u8::is_ascii_whitespace) { vec![] }
         else { serde_json::from_slice(&out.stdout).map_err(|_| "could not read Chrome's cookies".to_string())? };
     Ok((rows.iter().filter_map(|r| {
