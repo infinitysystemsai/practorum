@@ -19,11 +19,12 @@ use objc2_foundation::{NSBundle, NSString, NSURL};
 use super::arrow;
 use super::driver::{parse_combo, undisturbed, went_to, About, Act, AppId, Combo, Control, Dir, Driver, Fail, Outcome, Seen, Target};
 use super::evidence::{at_rest, bare, differ, evidence, one_break, outcome, renamed, set_changed, shows, typed_changed, Lines};
+use super::look::is_holder;
 use super::risk::{is_text, line_break, presses, returns};
 use super::system::System;
 use crate::computer::granted;
 use ax::{Ax, Frame, Layout, To};
-use read::{default_button, dialog, facts, hit, inside, is_holder, out_of_secure, snap, stopped, sure_facts, ups, window, Clock, Facts, Open, Snap, Win};
+use read::{default_button, dialog, facts, hit, inside, out_of_secure, snap, stopped, sure_facts, ups, window, Clock, Facts, Open, Snap, Win};
 
 pub(super) mod ax;
 mod read;

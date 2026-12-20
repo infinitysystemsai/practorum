@@ -1,0 +1,450 @@
+// Live tests, only where PRACTORUM_LIVE_DESK=1: they start apps and take the front, so never on a person's computer. The test
+// machine runs everything as administrator. A user's Practorum has the rights of a normal app, so the first test starts this
+// program again with those, once for each of the others. These write what they saw to the folder OUT, since nobody reads their output.
+
+use std::io::Write as _;
+use std::os::windows::process::CommandExt as _;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+
+use ::windows::core::{HSTRING, PWSTR};
+use ::windows::Win32::Foundation::{CloseHandle, HANDLE, LPARAM, WAIT_OBJECT_0, WPARAM};
+use ::windows::Win32::Security::*;
+use ::windows::Win32::Storage::FileSystem::GetShortPathNameW;
+use ::windows::Win32::System::Threading::*;
+use ::windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_MENU};
+use ::windows::Win32::UI::WindowsAndMessaging::*;
+
+use super::windows::hwnd;
+use super::*;
+use crate::desk::driver::{Control, Effect};
+use crate::desk::risk::{risk, Risk};
+use crate::desk::system::{never, System};
+
+const PLACE: [i32; 4] = [60, 60, 640, 560];
+const OVER: [i32; 4] = [40, 40, 690, 620];
+const SECRET: &str = "open-sesame-42";
+
+fn mode(m: &str) -> bool {
+    std::env::var("PRACTORUM_LIVE_DESK").is_ok_and(|v| v == m)
+}
+fn out() -> PathBuf {
+    PathBuf::from(std::env::var("OUT").expect("OUT: a folder for what the tests saw"))
+}
+fn say(t: &str) {
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(out().join("look.md")).unwrap();
+    let _ = writeln!(f, "{t}");
+}
+
+/// This program again as a normal app, with one of the tests. Gives its exit code.
+fn as_normal_app(test: &str, seconds: u32) -> u32 {
+    unsafe {
+        let (mut mine, mut less) = (HANDLE::default(), HANDLE::default());
+        OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut mine).unwrap();
+        // still the administrator's account; a program with the filtered token of user account control does not start there
+        DuplicateTokenEx(mine, TOKEN_ALL_ACCESS, None, SecurityImpersonation, TokenPrimary, &mut less).unwrap();
+        let (mut sid, mut n) = ([0u64; 16], 128);
+        let sid = PSID(sid.as_mut_ptr().cast());
+        CreateWellKnownSid(WinMediumLabelSid, None, Some(sid), &mut n).unwrap();
+        let label = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: sid, Attributes: 0x20 } };
+        SetTokenInformation(less, TokenIntegrityLevel, (&raw const label).cast(), size_of_val(&label) as u32 + GetLengthSid(sid)).unwrap();
+        let mut cmd: Vec<u16> = format!("\"{}\" --exact desk::win::tests::{test}\0", std::env::current_exe().unwrap().display()).encode_utf16().collect();
+        let vars = std::env::vars().filter(|v| v.0 != "PRACTORUM_LIVE_DESK").chain([("PRACTORUM_LIVE_DESK".into(), "normal".into())]);
+        let env: Vec<u16> = vars.flat_map(|(k, v)| format!("{k}={v}\0").encode_utf16().collect::<Vec<_>>()).chain([0]).collect();
+        let (start, mut p) = (STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() }, PROCESS_INFORMATION::default());
+        CreateProcessWithTokenW(less, CREATE_PROCESS_LOGON_FLAGS(0), None, Some(PWSTR(cmd.as_mut_ptr())), CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+            Some(env.as_ptr().cast()), None, &start, &mut p).unwrap();
+        let mut code = 99;
+        if WaitForSingleObject(p.hProcess, seconds * 1000) == WAIT_OBJECT_0 {
+            GetExitCodeProcess(p.hProcess, &mut code).unwrap();
+        } else {
+            let _ = TerminateProcess(p.hProcess, 99);
+        }
+        for h in [mine, less, p.hProcess, p.hThread] {
+            let _ = CloseHandle(h);
+        }
+        code
+    }
+}
+
+#[test]
+fn live() {
+    if !mode("1") {
+        return;
+    }
+    say(&format!("### The driver for Windows looks\n\nThis process has the rights {:#x?}.\n", rights(std::process::id() as i32)));
+    let high = TestApp::start("high", &[]);
+    let mut bad = vec![];
+    let mut go = |test: &str, seconds| match as_normal_app(test, seconds) {
+        0 => say(&format!("- `{test}`: ok")),
+        code => {
+            say(&format!("- `{test}`: **failed** ({code})"));
+            bad.push(test.to_string());
+        }
+    };
+    go("it_refuses_an_app_of_the_administrator", 60);
+    drop(high);
+    go("it_sees_a_covered_app_and_moves_nothing", 120);
+    go("it_gives_up_on_an_app_that_hangs", 60);
+    go("it_knows_the_real_apps", 400);
+    assert!(bad.is_empty(), "failed: {bad:?}, see {}", out().join("look.md").display());
+}
+
+/// For a test that runs as a normal app: false where it does not.
+fn normal() -> bool {
+    if !mode("normal") {
+        return false;
+    }
+    std::panic::set_hook(Box::new(|why| say(&format!("    {}", why.to_string().replace('\n', "\n    ")))));
+    true
+}
+
+struct TestApp {
+    child: Child,
+    log: PathBuf,
+}
+
+impl TestApp {
+    fn start(name: &str, args: &[String]) -> TestApp {
+        Self::of(&std::env::var("DESK_APP").expect("DESK_APP: the test app"), name, args)
+    }
+    fn of(exe: &str, name: &str, args: &[String]) -> TestApp {
+        let log = out().join(format!("live-{name}.log"));
+        let child = Command::new(exe).args(args).stdin(Stdio::null()).stdout(std::fs::File::create(&log).unwrap()).spawn().unwrap();
+        TestApp { child, log }
+    }
+    fn app(&self) -> AppId {
+        let pid = self.child.id() as i32;
+        wait(20, || app_at(pid)).expect("its window")
+    }
+    fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+}
+
+impl Drop for TestApp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn app_at(pid: i32) -> Option<AppId> {
+    let all = windows::list();
+    all.iter().any(|w| w.pid == pid && w.on_screen()).then(|| app_of(pid, &all)).flatten().map(|a| a.0)
+}
+
+fn wait<T>(seconds: u64, mut f: impl FnMut() -> Option<T>) -> Option<T> {
+    let t = Instant::now();
+    loop {
+        let r = f();
+        if r.is_some() || t.elapsed() > Duration::from_secs(seconds) {
+            return r;
+        }
+        sleep(Duration::from_millis(50));
+    }
+}
+
+fn window_of(app: &AppId) -> isize {
+    let all = windows::list();
+    pick(&windows_of(&all, app.pid, None), &app.name).unwrap().hwnd
+}
+
+fn place(h: isize, [x, y, w, h_]: [i32; 4]) {
+    unsafe { let _ = SetWindowPos(hwnd(h), None, x, y, w, h_, SWP_NOACTIVATE | SWP_NOZORDER); }
+    sleep(Duration::from_millis(400));
+}
+
+/// For the tests only: an Alt key lets a process in the background bring a window forward.
+fn force_front(h: isize) {
+    for _ in 0..10 {
+        unsafe {
+            keybd_event(VK_MENU.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
+            keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+            let _ = SetForegroundWindow(hwnd(h));
+        }
+        sleep(Duration::from_millis(200));
+        if unsafe { GetForegroundWindow() } == hwnd(h) {
+            return;
+        }
+    }
+    panic!("the app for the user does not come to the front");
+}
+
+/// The window in front, the one with the focus there, and the pointer.
+fn user() -> (isize, isize, Option<(f64, f64)>) {
+    let mut g = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    let _ = unsafe { GetGUIThreadInfo(0, &mut g) };
+    (unsafe { GetForegroundWindow() }.0 as isize, g.hwndFocus.0 as isize, windows::pointer())
+}
+
+fn control<'a>(s: &'a Seen, name: &str) -> &'a Control {
+    s.controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no {name:?} in {:#?}", s.controls))
+}
+
+fn timed<T>(f: impl FnOnce() -> T) -> (T, u128) {
+    let t = Instant::now();
+    (f(), t.elapsed().as_millis())
+}
+
+#[test]
+fn it_refuses_an_app_of_the_administrator() {
+    if !normal() {
+        return;
+    }
+    let d = WinDriver::new();
+    assert_eq!(rights(std::process::id() as i32), Some(0x2000));
+    let app = d.resolve("desk-app").expect("it runs");
+    assert_eq!((app.id.as_str(), rights(app.pid)), ("desk-app.exe", Some(0x3000)), "its id and its rights can be read");
+    for r in [d.see(&app).map(|_| ()), d.target(&app, &Act::Key("enter".into())).map(|_| ())] {
+        assert!(matches!(&r, Err(Fail::Other(t)) if t.contains("runs as administrator")), "{r:?}");
+    }
+}
+
+#[test]
+fn it_sees_a_covered_app_and_moves_nothing() {
+    if !normal() {
+        return;
+    }
+    let d = WinDriver::new();
+    let test = TestApp::start("test", &[]);
+    let app = test.app();
+    place(window_of(&app), PLACE);
+    let front = TestApp::start("front", &["front".to_string()].into_iter().chain(OVER.map(|n| n.to_string())).collect::<Vec<_>>());
+    let over = window_of(&front.app());
+    force_front(over);
+    let (before, log) = (user(), test.log());
+    assert_eq!((before.0, d.front().map(|a| a.pid)), (over, Some(front.child.id() as i32)));
+
+    let (seen, ms) = timed(|| d.see(&app).unwrap());
+    std::fs::write(out().join("live-covered.jpg"), &seen.jpeg).unwrap();
+    say(&format!("    test app, covered: {} controls, {ms} ms, picture of {} bytes", seen.controls.len(), seen.jpeg.len()));
+    say(&format!("    {}", seen.controls.iter().take(40).map(|c| format!("{} {:?} {:?}", c.role, c.name, c.frame)).collect::<Vec<_>>().join("; ")));
+    assert!(seen.covered && !seen.left_out && !seen.no_page && seen.no_picture.is_none(), "{:?}", (seen.covered, seen.left_out, seen.no_page, &seen.no_picture));
+    assert!(seen.jpeg.starts_with(&[0xff, 0xd8]) && seen.jpeg.ends_with(&[0xff, 0xd9]));
+    for (name, role, press) in [("Count", "AXButton", true), ("Ready", "AXCheckBox", true), ("Report name", "AXTextField", false), ("Notes", "AXTextField", false), ("Green", "AXRow", true),
+                                ("Line 1", "AXRow", true), ("Long page", "AXList", false)] {
+        let c = control(&seen, name);
+        assert_eq!((c.role.as_str(), c.can_press, c.secure), (role, press, false), "{name}");
+    }
+    assert!(control(&seen, "Password").secure);
+    assert!(seen.controls.iter().all(|c| c.name != "Line 150"), "out of sight");
+
+    // its own colour is nowhere else, and it is where the controls say
+    let w = window_of(&app);
+    let (shot, frame) = apart(WHOLE, move || (picture::shot(w, bounds(w)).map(|s| (s.w, s.h, s.px)), bounds(w))).unwrap();
+    let (sw, sh, px) = shot.unwrap();
+    assert_eq!([sw as f64, sh as f64], [frame[2], frame[3]]);
+    let pink = |p: &[u8; 4]| p[0] > 250 && p[1] < 5 && p[2] > 250;
+    let n = px.iter().filter(|p| pink(p)).count();
+    assert!(n > 520 * 100 * 9 / 10, "{n} of its pixels");
+    let [x, y, cw, ch] = control(&seen, "Count").frame;
+    // the drawn area begins 310 under the button and is as wide as the window
+    assert!(pink(&px[(y + 310.0 + 50.0) as usize * sw + (x + 200.0) as usize]) && !pink(&px[y as usize * sw + x as usize]));
+
+    let aim = |act: &Act| d.target(&app, act).unwrap();
+    let press = Act::Press(control(&seen, "Count").id.clone());
+    assert_eq!(aim(&press).control.as_ref(), Some(control(&seen, "Count")));
+    assert_eq!(aim(&press).dialog, "");
+    assert_eq!(aim(&Act::Click(x + cw / 2.0, y + ch / 2.0)).control.as_ref(), Some(control(&seen, "Count")), "by the point: the same one");
+    let green = control(&seen, "Green");
+    assert_eq!(aim(&Act::Click(green.frame[0] + 20.0, green.frame[1] + 5.0)).control.as_ref(), Some(green));
+    let everything = format!("{:?} {:?}", seen.controls, aim(&Act::SetText(control(&seen, "Password").id.clone(), "x".into())));
+    assert!(!everything.contains(SECRET), "the password");
+    assert_eq!(d.target(&app, &Act::Click(5000.0, 5.0)), Err(Fail::Other("that point is outside the picture".into())));
+    say(&format!("    the keys go to {:?}", aim(&Act::Key("enter".into())).control));
+
+    assert_eq!(user(), before, "the front, the focus and the pointer");
+    assert_eq!(test.log(), log, "the app heard something");
+
+    // a dialog is a window of its own over it
+    let button = apart(WHOLE, move || {
+        let (a, off) = (AppId { name: String::new(), id: String::new(), pid: 0, started: 0 }, AtomicBool::new(false));
+        let t = uia::read(w, MAX_NODES, &Clock { app: &a, ended: &off, until: Instant::now() + READ }, |_| true).unwrap().0;
+        t.nodes.iter().find(|n| n.name == "Message").unwrap().raw.hwnd
+    }).unwrap();
+    unsafe { PostMessageW(Some(hwnd(button)), BM_CLICK, WPARAM(0), LPARAM(0)) }.unwrap();
+    let ok = wait(5, || d.see(&app).ok().and_then(|s| s.controls.into_iter().find(|c| c.name == "OK"))).expect("the message box");
+    let (press, enter) = (Act::Press(ok.id.clone()), Act::Key("enter".into()));
+    say(&format!("    the box: {:?}; Return: {:?}", aim(&press).dialog, aim(&enter).default));
+    assert!(aim(&press).dialog.contains("Delete Report 12?"));
+    assert!(matches!(risk(System::Windows, &press, &aim(&press), Effect::None, &app.id), Risk::Risky(_)));
+    assert!(matches!(risk(System::Windows, &enter, &aim(&enter), Effect::None, &app.id), Risk::Risky(_)));
+    assert_eq!(aim(&enter).default.map(|c| c.name).as_deref(), Some("OK"));
+    unsafe { PostMessageW(Some(hwnd(window_of(&app))), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+    wait(5, || (window_of(&app) == w).then_some(())).expect("the box closes");
+
+    place(over, [720, 40, 280, 620]);
+    assert!(!d.see(&app).unwrap().covered);
+    let gone = d.see(&app).unwrap();
+    d.release(&app);
+    assert_eq!(d.target(&app, &Act::Press(gone.controls[0].id.clone())), Err(Fail::LookAgain), "what a session saw ends with it");
+    unsafe { let _ = ShowWindow(hwnd(w), SW_SHOWMINNOACTIVE); }
+    sleep(Duration::from_millis(500));
+    assert_eq!(d.see(&app), Err(Fail::Minimized));
+    assert_eq!(d.copies("DESK-APP.EXE").iter().filter(|c| c.0 == app).map(|c| c.1.clone()).collect::<Vec<_>>(), [None]);
+    drop(test);
+    assert_eq!(d.see(&app), Err(Fail::LookAgain), "it ended");
+    let (session, desktop) = windows::session();
+    say(&format!("    session {session:?}, desktop {desktop:?}"));
+    assert!(!d.locked());
+}
+
+#[test]
+fn it_gives_up_on_an_app_that_hangs() {
+    if !normal() {
+        return;
+    }
+    let d = WinDriver::new();
+    let test = TestApp::start("hang", &["hang".into()]);
+    let app = test.app();
+    let seen = d.see(&app).unwrap();
+    wait(10, || test.log().contains("hangs").then_some(())).expect("it hangs");
+    for what in ["see", "target"] {
+        let (r, ms) = timed(|| match what {
+            "see" => d.see(&app).map(|_| ()),
+            _ => d.target(&app, &Act::Press(control(&seen, "Count").id.clone())).map(|_| ()),
+        });
+        say(&format!("    {what}: {r:?} after {ms} ms"));
+        assert!(matches!(&r, Err(Fail::Other(t)) if t.contains("does not answer")) && ms < 2000, "{what} {r:?} {ms}");
+    }
+}
+
+/// The app of the first new window that fits.
+fn new_app(old: &[Win], seconds: u64, fits: impl Fn(&Win) -> bool) -> Option<(Win, AppId)> {
+    wait(seconds, || {
+        let all = windows::list();
+        let w = all.iter().find(|w| w.on_screen() && !w.tool && !old.iter().any(|o| o.hwnd == w.hwnd) && fits(w))?.clone();
+        Some((w.clone(), app_of(w.pid, &all)?.0))
+    })
+}
+
+#[test]
+fn it_knows_the_real_apps() {
+    if !normal() {
+        return;
+    }
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let d = WinDriver::new();
+    let files = out().join("files");
+    std::fs::create_dir_all(files.join("alpha")).unwrap();
+    std::fs::write(files.join("beta.txt"), "beta\r\n").unwrap();
+    let close = |w: &Win| {
+        unsafe { let _ = PostMessageW(Some(hwnd(w.hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+        wait(5, || (!windows::list().iter().any(|o| o.hwnd == w.hwnd)).then_some(()));
+    };
+    // what it is, how it looks, and whether it may be used
+    let tell = |what: &str, app: &AppId, w: &Win| {
+        let (seen, ms) = timed(|| d.see(app));
+        let p = program_of(app.pid, app.started).unwrap();
+        let no = never(System::Windows, &app.name, &app.id);
+        if let Ok(s) = &seen {
+            std::fs::write(out().join(format!("live-{what}.jpg")), &s.jpeg).unwrap();
+            std::fs::write(out().join(format!("live-{what}.txt")), s.controls.iter().map(|c| format!("{} {:?} {} {:?}\n", c.role, c.name, c.can_press, c.frame)).collect::<String>()).unwrap();
+        }
+        say(&format!("    {what}: name {:?}, id {:?}, class {}, title {:?}, web {}, never {no}; look: {} in {ms} ms\n        {p:?}", app.name, app.id, w.class, w.title, d.is_web(app),
+            match &seen { Ok(s) => format!("{} controls, covered {}, left out {}, no page {}, picture {:?}", s.controls.len(), s.covered, s.left_out, s.no_page, s.no_picture.as_deref().unwrap_or("yes")), Err(f) => format!("{f:?}") }));
+        (seen, no)
+    };
+    let start = |exe: &str, args: &[&str]| Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(NO_WINDOW).spawn();
+    let mut children = vec![];
+
+    let old = windows::list();
+    children.extend(start("notepad.exe", &[&files.join("beta.txt").display().to_string()]).ok());
+    let (w, app) = new_app(&old, 20, |w| w.class == "Notepad").expect("Notepad");
+    let (seen, no) = tell("notepad", &app, &w);
+    assert!(!no && System::Windows.editor(&app.id) && !d.is_web(&app));
+    assert!(seen.unwrap().controls.iter().any(|c| c.role == "AXTextArea"));
+    assert_eq!(d.resolve("notepad").as_ref(), Some(&app));
+    close(&w);
+
+    let old = windows::list();
+    children.extend(start("explorer.exe", &[&files.display().to_string()]).ok());
+    let (w, app) = new_app(&old, 20, |w| w.class == "CabinetWClass").expect("Explorer");
+    sleep(Duration::from_secs(2));
+    let (seen, no) = tell("explorer", &app, &w);
+    assert!(!no && System::Windows.files(&app.id) && !d.is_web(&app));
+    let seen = seen.unwrap();
+    assert_eq!((control(&seen, "alpha").role.as_str(), control(&seen, "Address Bar").role.as_str()), ("AXRow", "AXTextField"));
+    assert!(seen.controls.iter().any(|c| c.role == "AXSearchField" && c.name.contains("Search")));
+    assert!(seen.controls.iter().all(|c| c.name != "Date modified" || c.role != "AXTextField"));
+    let c = control(&seen, "alpha").frame;
+    let hit = d.target(&app, &Act::Click(c[0] + 60.0, c[1] + c[3] / 2.0)).unwrap();
+    say(&format!("    a point on a folder: {:?}, under it {:?}", hit.control, hit.under.iter().map(|c| &c.name).collect::<Vec<_>>()));
+    assert_eq!(hit.control.as_ref(), Some(control(&seen, "alpha")));
+    assert_eq!(d.resolve("File Explorer").map(|a| a.pid), Some(app.pid));
+    close(&w);
+
+    for (what, place) in [("control panel", "shell:ControlPanelFolder"), ("this pc", "shell:MyComputerFolder")] {
+        let old = windows::list();
+        children.extend(start("explorer.exe", &[place]).ok());
+        let Some((w, app)) = new_app(&old, 20, |w| w.class == "CabinetWClass") else { panic!("{what} did not open") };
+        sleep(Duration::from_secs(1));
+        let (seen, _) = tell(what, &app, &w);
+        assert!(matches!(&seen, Err(Fail::Other(t)) if t.contains("shows no folder")), "{what}");
+        close(&w);
+    }
+
+    let old = windows::list();
+    let page = concat!(env!("CARGO_MANIFEST_DIR"), "/tests-live/page.html").replace('\\', "/");
+    let profile = format!("--user-data-dir={}", std::env::temp_dir().join("desk-live-edge").display());
+    children.extend(start(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", &["--no-first-run", "--no-default-browser-check", &profile, &format!("file:///{page}")]).ok());
+    let (w, app) = new_app(&old, 40, |w| w.class == "Chrome_WidgetWin_1" && w.title.contains("ready")).expect("Edge");
+    let (seen, no) = tell("edge", &app, &w);
+    assert!(!no && System::Windows.browser(&app.id) && d.is_web(&app));
+    let seen = seen.unwrap();
+    assert!(!seen.no_page && control(&seen, "Password").secure && control(&seen, "Count").role == "AXButton");
+    close(&w);
+
+    let old = windows::list();
+    let home = std::env::temp_dir().join("desk-live-code");
+    let dirs = [format!("--user-data-dir={}", home.display()), format!("--extensions-dir={}", home.join("ext").display())];
+    children.extend(start(&std::env::var("DESK_CODE").unwrap(), &[&dirs[0], &dirs[1], "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", "--disable-gpu-sandbox"]).ok());
+    let (w, app) = new_app(&old, 60, |w| w.class == "Chrome_WidgetWin_1" && w.title.contains("Visual Studio Code")).expect("VS Code");
+    let (seen, no) = tell("code", &app, &w);
+    assert!(!no && d.is_web(&app) && !System::Windows.browser(&app.id) && !System::Windows.editor(&app.id));
+    assert!(!seen.unwrap().no_page);
+    assert_eq!(d.resolve("Visual Studio Code").map(|a| a.id), Some(app.id.clone()));
+    close(&w);
+
+    // nobody may use these, whatever they are called
+    for (what, exe, args, class) in [("console", "conhost.exe", &["cmd.exe"][..], "ConsoleWindowClass"), ("terminal", "cmd.exe", &["/c", "start", "wt.exe"], "CASCADIA_HOSTING_WINDOW_CLASS"),
+                                     ("settings", "explorer.exe", &["ms-settings:about"], "ApplicationFrameWindow")] {
+        let old = windows::list();
+        children.extend(start(exe, args).ok());
+        match new_app(&old, 20, |w| w.class == class) {
+            Some((w, app)) => {
+                sleep(Duration::from_secs(1));
+                let app = app_of(w.pid, &windows::list()).map_or(app, |a| a.0);
+                assert!(tell(what, &app, &w).1, "{what}");
+                close(&w);
+            }
+            None => say(&format!("    {what}: **did not open here**")),
+        }
+    }
+
+    // the same program by its short name, and from a share of the network
+    let long = out().join("a long name for an app.exe");
+    std::fs::copy(std::env::var("DESK_APP").unwrap(), &long).unwrap();
+    let mut b = [0u16; 512];
+    let n = unsafe { GetShortPathNameW(&HSTRING::from(long.as_os_str()), Some(&mut b)) } as usize;
+    let short = String::from_utf16_lossy(&b[..n]);
+    if short.contains('~') {
+        let t = TestApp::of(&short, "short", &[]);
+        say(&format!("    started as {short}: {:?}", t.app()));
+        assert_eq!(t.app().id, "a long name for an app.exe");
+    } else {
+        say(&format!("    **no short names on this disk** ({short:?})"));
+    }
+    let share = format!(r"\\localhost\{}", long.display().to_string().replacen(':', "$", 1));
+    if std::fs::metadata(&share).is_ok() {
+        let t = TestApp::of(&share, "share", &[]);
+        say(&format!("    started as {share}: {:?}", t.app()));
+        assert_eq!(t.app().id, "");
+    } else {
+        say("    **the share of the disk is not open to a normal app here**");
+    }
+    for mut c in children {
+        let _ = c.kill();
+    }
+}

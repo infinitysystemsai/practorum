@@ -29,6 +29,7 @@ mod evidence;
 pub(crate) mod files;
 pub mod gate;
 pub mod hotkey;
+mod look;
 #[cfg(target_os = "macos")]
 pub mod mac;
 pub mod risk;

@@ -1,0 +1,176 @@
+// The controls of one window, through UI Automation. One client for the app, which never moves the focus, and no call of it waits
+// longer than `CALL`. The value of a field is never asked for here, so no password can come along. The cached reading of a window
+// is ported from win/ax.rs of the Windows client of Freefall 0.3.0, MIT, Copyright (c) 2026 Freefall contributors; the licence
+// text is in THIRD-PARTY-NOTICES.
+
+use std::collections::VecDeque;
+use std::sync::OnceLock;
+
+use windows::core::{Result, BSTR};
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Ole::SafeArrayDestroy;
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::WindowsAndMessaging::STATE_SYSTEM_DEFAULT;
+
+use super::rules::{Can, Node, Raw, Tree};
+use super::windows::{hwnd, CALL};
+use super::Clock;
+use crate::desk::driver::Fail;
+
+pub type El = IUIAutomationElement;
+
+struct Uia {
+    uia: IUIAutomation2,
+    /// What is asked with an element and all in it, and with one alone.
+    whole: IUIAutomationCacheRequest,
+    one: IUIAutomationCacheRequest,
+    view: IUIAutomationCondition,
+}
+
+// The objects of a client made in the many-threaded part of COM may be used from each thread in it; `apart` gives no other.
+unsafe impl Send for Uia {}
+unsafe impl Sync for Uia {}
+
+const ASKED: [UIA_PROPERTY_ID; 25] = [
+    UIA_RuntimeIdPropertyId, UIA_ControlTypePropertyId, UIA_NamePropertyId, UIA_HelpTextPropertyId, UIA_AutomationIdPropertyId, UIA_ClassNamePropertyId,
+    UIA_FrameworkIdPropertyId, UIA_ProcessIdPropertyId, UIA_NativeWindowHandlePropertyId, UIA_IsPasswordPropertyId, UIA_IsEnabledPropertyId,
+    UIA_IsOffscreenPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_BoundingRectanglePropertyId, UIA_WindowIsModalPropertyId, UIA_IsDialogPropertyId,
+    UIA_IsInvokePatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId, UIA_IsSelectionItemPatternAvailablePropertyId,
+    UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_IsScrollPatternAvailablePropertyId, UIA_IsValuePatternAvailablePropertyId, UIA_ValueIsReadOnlyPropertyId,
+    UIA_IsLegacyIAccessiblePatternAvailablePropertyId, UIA_LegacyIAccessibleDefaultActionPropertyId,
+];
+
+impl Uia {
+    fn new() -> Result<Uia> {
+        unsafe {
+            let uia: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+            uia.SetAutoSetFocus(false)?;   // else each act takes the front and the user's letters
+            uia.SetConnectionTimeout(CALL.as_millis() as u32)?;
+            uia.SetTransactionTimeout(CALL.as_millis() as u32)?;
+            let view = uia.ControlViewCondition()?;
+            let ask = |scope| -> Result<IUIAutomationCacheRequest> {
+                let c = uia.CreateCacheRequest()?;
+                for p in ASKED {
+                    c.AddProperty(p)?;
+                }
+                c.SetTreeScope(scope)?;
+                c.SetTreeFilter(&view)?;
+                Ok(c)
+            };
+            Ok(Uia { whole: ask(TreeScope_Subtree)?, one: ask(TreeScope_Element)?, view: view.clone(), uia })
+        }
+    }
+
+    /// Stands for an element of one process while it is there.
+    fn key(&self, el: &El) -> Vec<i32> {
+        unsafe {
+            let Ok(a) = el.GetRuntimeId() else { return vec![] };
+            let mut at = std::ptr::null_mut();
+            let n = self.uia.IntSafeArrayToNativeArray(a, &mut at).unwrap_or(0);
+            let key = if at.is_null() { vec![] } else { std::slice::from_raw_parts(at, n.max(0) as usize).to_vec() };
+            CoTaskMemFree(Some(at.cast()));
+            let _ = SafeArrayDestroy(a);
+            key
+        }
+    }
+
+    fn raw(&self, el: &El) -> Raw {
+        unsafe {
+            let say = |t: Result<BSTR>| t.map(|t| t.to_string()).unwrap_or_default();
+            let is = |p| el.GetCachedPropertyValue(p).ok().and_then(|v| bool::try_from(&v).ok());
+            let r = el.CachedBoundingRectangle().unwrap_or_default();
+            let default = is(UIA_IsLegacyIAccessiblePatternAvailablePropertyId) == Some(true)
+                && el.GetCachedPropertyValue(UIA_LegacyIAccessibleDefaultActionPropertyId).ok().and_then(|v| BSTR::try_from(&v).ok()).is_some_and(|a| !a.is_empty());
+            Raw {
+                key: self.key(el),
+                kind: el.CachedControlType().map_or(0, |k| k.0),
+                name: el.CachedName().ok().map(|n| n.to_string()),
+                help: say(el.CachedHelpText()), id: say(el.CachedAutomationId()), class: say(el.CachedClassName()), framework: say(el.CachedFrameworkId()),
+                pid: el.CachedProcessId().unwrap_or(0),
+                hwnd: el.CachedNativeWindowHandle().map_or(0, |h| h.0 as isize),
+                password: el.CachedIsPassword().map_or(true, |p| p.as_bool()),   // not known: a secret
+                enabled: el.CachedIsEnabled().is_ok_and(|e| e.as_bool()),
+                offscreen: el.CachedIsOffscreen().is_ok_and(|o| o.as_bool()),
+                focused: el.CachedHasKeyboardFocus().is_ok_and(|f| f.as_bool()),
+                dialog: is(UIA_IsDialogPropertyId) == Some(true),
+                modal: is(UIA_WindowIsModalPropertyId) == Some(true),
+                can: Can {
+                    invoke: is(UIA_IsInvokePatternAvailablePropertyId) == Some(true),
+                    toggle: is(UIA_IsTogglePatternAvailablePropertyId) == Some(true),
+                    select: is(UIA_IsSelectionItemPatternAvailablePropertyId) == Some(true),
+                    expand: is(UIA_IsExpandCollapsePatternAvailablePropertyId) == Some(true),
+                    scroll: is(UIA_IsScrollPatternAvailablePropertyId) == Some(true),
+                    write: is(UIA_IsValuePatternAvailablePropertyId) == Some(true) && is(UIA_ValueIsReadOnlyPropertyId) == Some(false),
+                    default,
+                },
+                frame: [r.left, r.top, r.right - r.left, r.bottom - r.top].map(f64::from),
+            }
+        }
+    }
+}
+
+fn uia() -> std::result::Result<&'static Uia, Fail> {
+    static UIA: OnceLock<std::result::Result<Uia, String>> = OnceLock::new();
+    UIA.get_or_init(|| Uia::new().map_err(|e| e.to_string())).as_ref().map_err(|e| Fail::Other(format!("Windows gives no controls of other apps: {e}")))
+}
+
+fn all(a: Result<IUIAutomationElementArray>) -> Result<Vec<El>> {
+    match a {
+        Ok(a) => unsafe { (0..a.Length()?).map(|i| a.GetElement(i)).collect() },
+        Err(e) if e.code().is_ok() => Ok(vec![]),   // "nothing" and no error
+        Err(e) => Err(e),
+    }
+}
+
+/// The controls in a window, level by level, so a parent is always before what is in it, and their elements in the same order.
+/// All in one question; where that is too much for the app, one question for each until the time is over. `mine`: the processes
+/// whose controls count; another one may draw a part of the window.
+pub fn read(root: isize, max: usize, clock: &Clock, mine: impl Fn(i32) -> bool) -> std::result::Result<(Tree, Vec<El>), Fail> {
+    let u = uia()?;
+    let gone = |e: windows::core::Error| if e.code().0 as u32 == UIA_E_ELEMENTNOTAVAILABLE { Fail::LookAgain } else { clock.no_answer() };
+    let (first, whole) = match unsafe { u.uia.ElementFromHandleBuildCache(hwnd(root), &u.whole) } {
+        Ok(el) => (el, true),
+        Err(_) => {
+            clock.check()?;
+            (unsafe { u.uia.ElementFromHandleBuildCache(hwnd(root), &u.one) }.map_err(gone)?, false)
+        }
+    };
+    let (mut queue, mut t, mut els) = (VecDeque::from([(first, 0)]), Tree::default(), vec![]);
+    while let Some((el, up)) = queue.pop_front() {
+        clock.stopped()?;
+        if t.nodes.len() >= max || clock.left().is_zero() {
+            t.partial = true;
+            t.nodes[up].cut = true;
+            queue.iter().for_each(|(_, up)| t.nodes[*up].cut = true);
+            break;
+        }
+        let mut raw = u.raw(&el);
+        if !t.nodes.is_empty() && !mine(raw.pid) {
+            (t.partial, t.nodes[up].cut) = (true, true);
+            continue;
+        }
+        if raw.key.is_empty() {
+            raw.key = t.nodes.get(up).map_or(vec![], |p| [&p.raw.key[..], &[-1 - els.len() as i32]].concat());   // it has none: its place
+        }
+        let mut n = Node::new(raw, t.nodes.get(up).map(|p| (up, p)));
+        if !n.raw.password {
+            match all(unsafe { if whole { el.GetCachedChildren() } else { el.FindAllBuildCache(TreeScope_Children, &u.view, &u.one) } }) {
+                Ok(kids) => queue.extend(kids.into_iter().map(|k| (k, els.len()))),
+                Err(_) => (t.partial, n.cut) = (true, true),
+            }
+        }
+        t.nodes.push(n);
+        els.push(el);
+    }
+    if t.nodes.is_empty() { Err(clock.no_answer()) } else { Ok((t, els)) }
+}
+
+/// Marks the buttons Return presses. Asked only when it is needed: one question for each button. A web page has its own rules.
+pub fn mark_defaults(t: &mut Tree, els: &[El], clock: &Clock) -> std::result::Result<(), Fail> {
+    for (n, el) in t.nodes.iter_mut().zip(els).filter(|(n, _)| !n.web && n.role == "AXButton" && n.raw.enabled) {
+        clock.check()?;
+        let state = unsafe { el.GetCurrentPropertyValue(UIA_LegacyIAccessibleStatePropertyId) }.ok().and_then(|v| i32::try_from(&v).ok());
+        n.default = state.is_some_and(|s| s as u32 & STATE_SYSTEM_DEFAULT != 0);
+    }
+    Ok(())
+}

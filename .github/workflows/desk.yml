@@ -20,7 +20,7 @@ env:
 jobs:
   windows:
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -28,7 +28,9 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: ${{ env.SPIKE }}
+          workspaces: |
+            ${{ env.SPIKE }}
+            desktop/src-tauri
       - name: Build the spike and the test app, fetch VS Code
         shell: pwsh
         run: |
@@ -40,7 +42,23 @@ jobs:
           Copy-Item $env:SPIKE\target\debug\desk-spike.exe C:\desk\
           curl.exe -sSL --retry 3 -o C:\desk\code.zip https://update.code.visualstudio.com/latest/win32-x64-archive/stable
           Expand-Archive C:\desk\code.zip C:\desk\code
+      - name: The driver of the app, live
+        shell: pwsh
+        env:
+          PRACTORUM_LIVE_DESK: 1
+          OUT: C:\desk\out
+          DESK_APP: C:\desk\desk-app.exe
+          DESK_CODE: C:\desk\code\Code.exe
+        run: |
+          # the app embeds the built UI, which these tests never show
+          New-Item -ItemType Directory -Force desktop/ui/dist | Out-Null
+          Set-Content desktop/ui/dist/index.html ""
+          cargo test --locked --lib --manifest-path desktop/src-tauri/Cargo.toml desk::
+          $code = $LASTEXITCODE
+          if (Test-Path C:\desk\out\look.md) { Get-Content C:\desk\out\look.md; Get-Content C:\desk\out\look.md | Add-Content $env:GITHUB_STEP_SUMMARY }
+          exit $code
       - name: Ask
+        if: ${{ !endsWith(github.ref, '-win') }}   # the old questions: not again for each change of the driver
         shell: pwsh
         env:
           OUT: C:\desk\out
@@ -51,7 +69,7 @@ jobs:
           C:\desk\desk-spike.exe
           Get-Content C:\desk\out\results.md
       - name: The table
-        if: always()
+        if: ${{ always() && !endsWith(github.ref, '-win') }}
         shell: pwsh
         run: Get-Content C:\desk\out\results.md | Add-Content $env:GITHUB_STEP_SUMMARY
       - if: always()
@@ -61,6 +79,7 @@ jobs:
           path: C:\desk\out
 
   wsl:
+    if: ${{ !endsWith(github.ref, '-win') }}
     runs-on: windows-2025   # this image runs WSL 2 distributions
     timeout-minutes: 20
     steps:
@@ -89,6 +108,7 @@ jobs:
           path: C:\desk\results.md
 
   x11:
+    if: ${{ !endsWith(github.ref, '-win') }}
     strategy:
       fail-fast: false
       matrix:
@@ -127,6 +147,7 @@ jobs:
           path: ${{ runner.temp }}/out
 
   packages:
+    if: ${{ !endsWith(github.ref, '-win') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -161,6 +182,7 @@ jobs:
           path: ${{ runner.temp }}/out
 
   gnome:
+    if: ${{ !endsWith(github.ref, '-win') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -197,6 +219,7 @@ jobs:
           path: ${{ runner.temp }}/out
 
   pipewire-name:
+    if: ${{ !endsWith(github.ref, '-win') }}
     strategy:
       fail-fast: false
       matrix:

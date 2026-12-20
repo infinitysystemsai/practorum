@@ -1,6 +1,6 @@
 // The app the live tests of desk/win build (with the csc.exe of Windows, so C# 5), look at and act in. It prints one line
 // for each thing that happens to it and never puts itself in front. Started with "front x y width height" it is the app the
-// user works in: one text area, in front, over that place.
+// user works in: one text area, in front, over that place. Started with "hang" it answers nobody from the fifth second on.
 using System;
 using System.Drawing;
 using System.Windows.Forms;
@@ -29,6 +29,11 @@ class DeskApp : Form
 
     DeskApp(string[] a)
     {
+        if (a.Length == 1 && a[0] == "hang")
+        {
+            var wait = new Timer { Interval = 5000, Enabled = true };
+            wait.Tick += delegate { wait.Stop(); Say("hangs"); System.Threading.Thread.Sleep(20000); Say("goes on"); };
+        }
         front = a.Length == 5 && a[0] == "front";
         StartPosition = FormStartPosition.Manual;
         Activated += delegate { Say("activated"); };

@@ -2,33 +2,13 @@ use std::time::{Duration, Instant};
 
 use super::super::driver::{Effect, NO_DIALOG_TEXT};
 use super::super::risk::{risk, Risk};
-use super::read::{all_names, covered, name_of, words};
+use super::read::{all_names, name_of};
 use super::*;
 
 mod arrow;
 use arrow::{ax_win, Host};
 
 const NEVER: AtomicBool = AtomicBool::new(false);
-const SCREEN: [Frame; 1] = [[0.0, 0.0, 1000.0, 800.0]];
-
-#[test]
-fn a_window_is_covered_only_when_no_part_on_a_screen_is_left() {
-    let win = [100.0, 100.0, 400.0, 300.0];
-    let c = |above: &[Frame]| covered(win, &SCREEN, above);
-    assert!(!c(&[]));
-    assert!(c(&[win]));
-    assert!(c(&[[0.0, 0.0, 1000.0, 800.0]]));
-    assert!(!c(&[[100.0, 100.0, 399.0, 300.0]]), "one point of it shows");
-    assert!(c(&[[100.0, 100.0, 200.0, 300.0], [300.0, 50.0, 300.0, 400.0]]), "two windows together");
-    assert!(!c(&[[100.0, 100.0, 200.0, 300.0], [301.0, 50.0, 300.0, 400.0]]), "a gap between two windows");
-    assert!(!c(&[[200.0, 150.0, 100.0, 100.0]]), "a hole in the middle leaves a frame");
-    assert!(!c(&[[600.0, 100.0, 200.0, 300.0]]), "beside it");
-    // the part off every screen does not show
-    let half = [900.0, 100.0, 400.0, 300.0];
-    assert!(covered(half, &SCREEN, &[[900.0, 0.0, 100.0, 800.0]]));
-    assert!(!covered(half, &[SCREEN[0], [1000.0, 0.0, 1000.0, 800.0]], &[[900.0, 0.0, 100.0, 800.0]]));
-}
-
 #[test]
 fn a_field_with_no_value_is_empty_and_an_odd_answer_is_not() {
     let obj = |o: objc2::rc::Retained<NSString>| objc2::rc::Retained::into_super(objc2::rc::Retained::into_super(o));
@@ -61,19 +41,6 @@ fn which_flag_wakes_which_app() {
     }
     for id in ["com.apple.Safari", "com.apple.TextEdit", "org.mozilla.firefox", "com.google.drivefs", ""] {
         assert_eq!(wake_flag(id, false), None, "{id}");
-    }
-}
-
-#[test]
-fn an_identifier_is_read_as_words() {
-    for (id, want) in [("sendButton", "send button"), ("send_button", "send button"), ("btn-delete-all", "btn delete all"),
-                       ("SendButton", "send button"), ("URLField", "url field"), ("payNOW", "pay now"), ("toolbar.share", "toolbar share"),
-                       ("send2Button", "send 2 button"), ("обришиСве", "обриши све")] {
-        assert_eq!(words(id), want, "{id}");
-    }
-    // made by the system or a number: says nothing, so the control stays without a name
-    for id in ["_NS:87", "42", "", "--", "a1", ":r1:"] {
-        assert_eq!(words(id), "", "{id}");
     }
 }
 
