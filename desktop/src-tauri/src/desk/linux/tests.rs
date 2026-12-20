@@ -22,9 +22,9 @@ pub struct World {
     /// What an empty field shows, and the element that is the label of one.
     labels: HashMap<String, String>,
     label_of: HashMap<String, Obj>,
-    /// What lies over everything else, and the element it belongs to.
-    over: Option<Obj>,
-    parents: HashMap<Obj, Obj>,
+    /// GTK 4: what was never drawn, and what the tabs open.
+    never_drawn: HashSet<String>,
+    pages: HashMap<String, Obj>,
     procs: Vec<Proc>,
     installed: Vec<Installed>,
     no_bus: bool,
@@ -116,28 +116,13 @@ impl Bus for Fake {
         let w = self.awake()?;
         Ok(of.iter().map(|o| (w.label_of.get(&o.path).cloned(), w.labels.get(&o.path).cloned().unwrap_or_default())).collect())
     }
-    fn hits(&self, win: &Obj, points: &[[i32; 2]], _: &Clock) -> Result<Vec<Option<Obj>>, Miss> {
+    fn drawn(&self, of: &[(Obj, Rect)], _: &Clock) -> Result<Vec<bool>, Miss> {
         let w = self.awake()?;
-        Ok(points.iter().map(|p| {
-            let on = |o: &Obj| w.els.get(o)?.place.0.filter(|r| p[0] >= r[0] && p[1] >= r[1] && p[0] < r[0] + r[2] && p[1] < r[1] + r[3]);
-            if let Some(o) = w.over.as_ref().filter(|o| on(o).is_some()) {
-                return Some(o.clone());
-            }
-            // the last and innermost one that is there
-            let (mut at, mut open) = (None, vec![win.clone()]);
-            while let Some(o) = open.pop() {
-                if on(&o).is_some() {
-                    open.clear();
-                    open.extend(w.els[&o].kids.iter().cloned());
-                    at = Some(o);
-                }
-            }
-            at
-        }).collect())
+        Ok(of.iter().map(|(o, _)| !w.never_drawn.contains(&o.path)).collect())
     }
-    fn parents(&self, of: &[Obj], _: &Clock) -> Result<Vec<Option<Obj>>, Miss> {
+    fn pages(&self, of: &[Obj], _: &Clock) -> Result<Vec<Option<Obj>>, Miss> {
         let w = self.awake()?;
-        Ok(of.iter().map(|o| w.parents.get(o).cloned()).collect())
+        Ok(of.iter().map(|o| w.pages.get(&o.path).cloned()).collect())
     }
     fn press(&self, el: &Obj, action: usize, _: &Clock) -> Result<bool, Miss> {
         self.awake()?.touch(&format!("press {action}"), &el.path)
@@ -691,10 +676,17 @@ fn nothing_of_another_process_is_read_or_touched() {
     assert!(names(&d).0.contains(&"pressed none".to_string()));
     // an address that can change hands is nobody's
     let given = Obj { bus: "org.notes".into(), path: "/app".into() };
-    let app_said = bus.st().els[&obj("/app")].clone();
-    bus.st().els.insert(given.clone(), app_said);
-    bus.st().apps[0].0 = given;
+    {
+        let mut w = bus.st();
+        let (mut top, mut win) = (w.els[&obj("/app")].clone(), w.els[&obj("/win")].clone());
+        win.kids = vec![];
+        top.kids = vec![Obj { path: "/win".into(), ..given.clone() }];
+        w.els.insert(top.kids[0].clone(), win);
+        w.els.insert(given.clone(), top);
+        w.apps[0].0 = given;
+    }
     assert!(matches!(d.see(&app), Err(Fail::Other(_))));
+    assert!(d.copies("notes")[0].1.is_none());
     assert!(bus.touched().is_empty());
 }
 
@@ -772,6 +764,10 @@ fn a_click_counts_only_in_a_window_of_the_same_size() {
 #[test]
 fn a_menu_is_not_opened_on_x11_where_it_takes_the_keys() {
     let (bus, d, app) = desk();
+    // GTK 3: a button does not say that it opens a menu, but has it in it
+    bus.st().add("/box", "/list button", said("toggle button", "List", ON, [300, 10, 20, 20], &["click"], &["Action"]));
+    bus.st().add("/list button", "/its menu", said("menu", "", 0, [0; 4], &[], &[]));
+    is_mouse(run(&d, &app, "List", Act::Press));
     for (i, (role, states)) in [("combo box", ON), ("menu", ON), ("toggle button", ON | state::HAS_POPUP)].into_iter().enumerate() {
         bus.st().add("/box", &format!("/m{i}"), said(role, &format!("M{i}"), states, [300, 10, 20, 20], &["press"], &["Action"]));
         is_mouse(run(&d, &app, &format!("M{i}"), Act::Press));
@@ -807,6 +803,15 @@ fn an_app_cannot_make_a_reading_endless() {
     assert_eq!(d.idle_in(&app), Some(Duration::ZERO));
     bus.st().el("/win").states &= !state::ACTIVE;
     assert_eq!(d.idle_in(&app), Some(Duration::ZERO), "one that was not read may be the active one");
+    // what is not in sight is no node, but is asked too
+    let (bus, _, app) = desk();
+    let mut d = LinuxDriver::new(System::X11, bus.clone(), None);
+    d.max_nodes = 50;
+    for i in 0..2500 {
+        bus.st().add("/box", &format!("/h{i}"), said("label", "x", 0, [0, 0, 9, 9], &[], &[]));
+    }
+    assert!(d.see(&app).unwrap().left_out);
+    assert!(bus.st().asked < 1000, "{}", bus.st().asked);
     // a name is read to a limit, and what is cut is not all that was said
     let (bus, d, app) = desk();
     {
@@ -857,27 +862,36 @@ fn gtk_4_lists_only_what_is_really_there() {
         let mut w = bus.st();
         w.kit = Some(Kit::Gtk4);
         w.el("/box").kids.clear();
-        // the open tab lies over the others, in the same place
-        w.add("/box", "/closed", said("panel", "", ON, [0, 200, 400, 200], &[], &[]));
-        w.add("/closed", "/hidden", button("Hidden", [10, 210, 80, 20]));
-        w.add("/box", "/open", said("panel", "", ON, [0, 200, 400, 200], &[], &[]));
-        w.add("/open", "/there", button("There", [10, 210, 80, 20]));
-        w.add("/there", "/word", label("There", [40, 215, 20, 10]));
-        w.add("/open", "/field", field("Field", "x", [10, 240, 80, 20]));
-        let nowhere = Said { place: (None, None), ..button("Nowhere", [0; 4]) };
-        w.add("/open", "/nowhere", nowhere);
-        // the text in the field is hit, which is in no list of children
-        w.els.insert(obj("/inner text"), label("", [12, 242, 70, 16]));
-        (w.over, w.parents) = (Some(obj("/inner text")), [(obj("/inner text"), obj("/field"))].into());
+        for (i, tab) in ["first", "second", "third"].into_iter().enumerate() {
+            let states = if i == 0 { ON | state::SELECTED } else { ON };
+            w.add("/box", &format!("/{tab} tab"), said("page tab", tab, states, [100 * i as i32, 0, 90, 20], &["click"], &["Action"]));
+            w.add("/box", &format!("/{tab}"), said("panel", "", ON, [0, 200, 400, 200], &[], &[]));
+            w.pages.insert(format!("/{tab} tab"), obj(&format!("/{tab}")));
+            w.add(&format!("/{tab}"), &format!("/in {tab}"), button(&format!("In {tab}"), [10, 210, 80, 20]));
+        }
+        // a page without a tab, and one that says no place
+        w.add("/box", "/wizard", button("Later", [10, 210, 80, 20]));
+        w.never_drawn.insert("/wizard".into());
+        w.add("/box", "/nowhere", Said { place: (None, None), ..button("Nowhere", [0; 4]) });
+        // a long page that is scrolled, with a button below it, and a list
+        w.add("/first", "/scroller", said("generic", "", ON, [0, 240, 400, 60], &[], &[]));
+        w.add("/scroller", "/long", said("generic", "", ON, [0, 140, 400, 2000], &[], &[]));
+        for (name, y) in [("Above", 200), ("Line", 250), ("Below", 340)] {
+            w.add("/long", &format!("/{name}"), button(name, [0, y, 80, 20]));
+        }
+        w.add("/first", "/ok", button("OK", [10, 340, 80, 20]));
+        w.add("/first", "/rows", said("list", "", ON, [200, 340, 100, 40], &[], &["Selection"]));
+        w.add("/rows", "/row 1", said("list item", "row 1", ON, [200, 340, 100, 20], &[], &[]));
+        w.add("/rows", "/row 9", said("list item", "row 9", ON, [200, 500, 100, 20], &[], &[]));
+        // what is open over the window lies beside its button
+        w.add("/ok", "/pop", said("generic", "", ON, [0, 365, 200, 30], &[], &[]));
+        w.add("/pop", "/sure", button("Sure", [10, 370, 80, 20]));
     }
-    let names = |d: &LinuxDriver| d.see(&app).unwrap().controls.into_iter().map(|c| c.name).collect::<Vec<_>>();
-    assert_eq!(names(&d), ["There", "Field"]);
-    assert_eq!(d.target(&app, &Act::Click(15.0, 215.0)).unwrap().control.unwrap().name, "There");
-    // what another process says lies there proves nothing
-    bus.st().over = Some(foreign("/inner text"));
-    bus.st().els.insert(foreign("/inner text"), label("", [12, 242, 70, 16]));
-    bus.st().parents = [(foreign("/inner text"), obj("/field"))].into();
-    assert_eq!(names(&d), ["There"]);
+    let names: Vec<_> = d.see(&app).unwrap().controls.into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["first", "In first", "Line", "OK", "Sure", "row 1", "second", "third"]);
+    // the last one in a place is on top only when it is there
+    assert_eq!(d.target(&app, &Act::Click(15.0, 215.0)).unwrap().control.unwrap().name, "In first");
+    assert_eq!(d.target(&app, &Act::Click(15.0, 345.0)).unwrap().control.unwrap().name, "OK");
 }
 
 #[test]

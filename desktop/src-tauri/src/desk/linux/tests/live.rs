@@ -61,7 +61,14 @@ struct Typist<'a> {
     front: &'a App,
     before: String,
     stop: Arc<AtomicBool>,
-    types: std::thread::JoinHandle<String>,
+    types: Option<std::thread::JoinHandle<String>>,
+}
+
+impl Drop for Typist<'_> {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);   // a test that failed types no more
+        let _ = self.types.take().map(std::thread::JoinHandle::join);
+    }
 }
 
 impl<'a> Typist<'a> {
@@ -77,15 +84,15 @@ impl<'a> Typist<'a> {
             }
             sent
         });
-        Typist { front, before: Self::text(front), stop, types }
+        Typist { front, before: Self::text(front), stop, types: Some(types) }
     }
     fn text(front: &App) -> String {
         lock(&front.said).iter().rev().find_map(|l| l.strip_prefix("text Typing=").map(str::to_string)).unwrap_or_default()
     }
     /// How many were sent, and how many of them did not arrive.
-    fn end(self) -> (usize, usize) {
+    fn end(mut self) -> (usize, usize) {
         self.stop.store(true, Relaxed);
-        let all = self.before + &self.types.join().unwrap();
+        let all = std::mem::take(&mut self.before) + &self.types.take().unwrap().join().unwrap();
         let at = Instant::now();
         while Self::text(self.front) != all && at.elapsed() < Duration::from_secs(3) {
             sleep(Duration::from_millis(50));
@@ -295,6 +302,12 @@ fn opens_menus(kit: &str, cmd: &[&str]) {
     let read = || d.read(&d.enter(&app, true).unwrap(), true).unwrap();
     let all: Vec<Obj> = read().nodes.iter().filter(|n| n.press).map(|n| n.obj.clone()).collect();
     assert!(!all.is_empty());
+    // a tab that was open once and is not now
+    let tab = |name: &str| run(&d, &app, name, Act::Press);
+    if tab("Second").is_ok() && has(&d, "In the other tab") {
+        assert!(!has(&d, "In this tab"));
+        assert!(tab("First").is_ok() && has(&d, "In this tab") && !has(&d, "In the other tab"));
+    }
     let mut bad = vec![];
     for el in all {
         to_front();

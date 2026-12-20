@@ -117,9 +117,10 @@ pub trait Bus: Send + Sync {
     fn actions(&self, of: &[Obj], clock: &Clock) -> Result<Vec<Vec<String>>, Miss>;
     /// What else names them: the element that is their label, and what an empty field shows.
     fn labels(&self, of: &[Obj], clock: &Clock) -> Result<Vec<(Option<Obj>, String)>, Miss>;
-    /// What a click at these points of a window would hit. None: nothing.
-    fn hits(&self, win: &Obj, points: &[[i32; 2]], clock: &Clock) -> Result<Vec<Option<Obj>>, Miss>;
-    fn parents(&self, of: &[Obj], clock: &Clock) -> Result<Vec<Option<Obj>>, Miss>;
+    /// GTK 4: whether these elements are drawn at all. `1`: where they are in their window.
+    fn drawn(&self, of: &[(Obj, Rect)], clock: &Clock) -> Result<Vec<bool>, Miss>;
+    /// What these tabs open.
+    fn pages(&self, of: &[Obj], clock: &Clock) -> Result<Vec<Option<Obj>>, Miss>;
     fn press(&self, el: &Obj, action: usize, clock: &Clock) -> Result<bool, Miss>;
     fn set_text(&self, el: &Obj, text: &str, clock: &Clock) -> Result<bool, Miss>;
     fn select(&self, list: &Obj, item: &Obj, clock: &Clock) -> Result<bool, Miss>;
@@ -165,8 +166,10 @@ pub struct Node {
     unsaid: bool,
     /// Its name is longer than what was read.
     long: bool,
-    /// Something else is where it should be: it is in a tab that is not open, or scrolled away.
+    /// GTK 4: it is in a tab that is not open, or scrolled away.
     hidden: bool,
+    /// It has a menu in it, open or not.
+    menu: bool,
 }
 
 impl Node {
@@ -222,6 +225,7 @@ struct Raw {
     web: bool,
     page: bool,
     in_field: bool,
+    menu: bool,
 }
 
 /// The window to work in: the active one, one that asks something, the one of the last look, the first one.
@@ -309,7 +313,7 @@ pub fn snap(bus: &dyn Bus, name: &str, roots: &[Obj], sys: System, noted: Option
                 }
             }
         }
-        raw.push(Raw { obj, up, said, web, page, in_field });
+        raw.push(Raw { obj, up, said, web, page, in_field, menu: false });
     };
     for (o, s) in order {
         add(&mut raw, &mut queue, o.clone(), None, s.clone(), (false, false, false));
@@ -323,6 +327,7 @@ pub fn snap(bus: &dyn Bus, name: &str, roots: &[Obj], sys: System, noted: Option
         let some: Vec<_> = queue.drain(..queue.len().min(AT_ONCE)).collect();
         let objs: Vec<Obj> = some.iter().map(|s| s.0.clone()).collect();
         for (said, (o, up, web, page, in_field)) in bus.ask(&objs, kit, clock).map_err(miss)?.into_iter().zip(some) {
+            raw[up].menu |= said.as_ref().is_some_and(|s| matches!(s.role.as_str(), "menu" | "popup menu"));
             match said {
                 None => cut = true,
                 Some(s) if shown(kit, s.states, page) => add(&mut raw, &mut queue, o, Some(up), s, (web, page, in_field)),
@@ -380,49 +385,53 @@ pub fn snap(bus: &dyn Bus, name: &str, roots: &[Obj], sys: System, noted: Option
         }
     }
     if kit == Kit::Gtk4 {
-        for top in (0..nodes.len()).filter(|i| nodes[*i].up.is_none()).collect::<Vec<_>>() {
-            hide(bus, top, roots, &mut nodes, clock).map_err(miss)?;
-        }
+        hide(bus, &mut nodes, clock).map_err(miss)?;
     }
     let first = nodes.iter().position(|n| n.obj == win.0).ok_or(Fail::LookAgain)?;
     lines.extend(nodes.iter().filter(|n| n.up.is_some()).map(|n| (n.obj.clone(), n.line())));
     Ok(Snap { kit, win: win.0, nodes, first, lines, partial, cut })
 }
 
-/// GTK 4 says of everything that it is in sight, also of what is in a tab that is not open or scrolled away. So it is asked what is
-/// at the middle of each element: the element itself, or something in it.
-fn hide(bus: &dyn Bus, top: usize, roots: &[Obj], nodes: &mut [Node], clock: &Clock) -> Result<(), Miss> {
-    let (win, ours) = (nodes[top].obj.clone(), top + 1..nodes[top].end);
-    let places: Vec<(usize, [i32; 2])> = ours.clone().filter_map(|i| nodes[i].place.map(|p| (i, [(p[0] + p[2] / 2.0) as i32, (p[1] + p[3] / 2.0) as i32]))).collect();
-    let mut open: Vec<(usize, Obj)> = vec![];
-    for some in places.chunks(AT_ONCE) {
-        let hits = bus.hits(&win, &some.iter().map(|p| p.1).collect::<Vec<_>>(), clock)?;
-        open.extend(some.iter().zip(hits).filter_map(|(p, h)| Some((p.0, h?))));
-    }
-    let at: HashMap<Obj, usize> = nodes.iter().enumerate().map(|(i, n)| (n.obj.clone(), i)).collect();
-    let mut seen = HashSet::new();
-    // what is hit may be a part that is not in the tree, like the text of a field
-    for _ in 0..8 {
-        open.retain(|(i, o)| match at.get(o) {
-            Some(n) => {
-                if (*i..nodes[*i].end).contains(n) { seen.insert(*i); }
-                false
+/// GTK 4 says of everything that it is in sight, also of what is in a tab that is not open or scrolled away.
+/// shortcut: a page without a tab that was open once still counts from 4.8 on, as GTK tells nobody; ask it when it does.
+fn hide(bus: &dyn Bus, nodes: &mut [Node], clock: &Clock) -> Result<(), Miss> {
+    let tabs: Vec<Obj> = nodes.iter().filter(|n| n.role == "AXTab" && n.states & state::SELECTED == 0).map(|n| n.obj.clone()).collect();
+    for some in tabs.chunks(AT_ONCE) {
+        for page in bus.pages(some, clock)?.into_iter().flatten() {
+            if let Some(i) = nodes.iter().position(|n| n.obj == page) {
+                let end = nodes[i].end;
+                nodes[i..end].iter_mut().for_each(|n| n.hidden = true);
             }
-            None => own(roots, o),
-        });
-        if open.is_empty() {
-            break;
         }
-        let mut up = vec![];
-        for some in open.chunks(AT_ONCE) {
-            up.extend(bus.parents(&some.iter().map(|o| o.1.clone()).collect::<Vec<_>>(), clock)?);
-        }
-        open = open.into_iter().zip(up).filter_map(|((i, _), o)| Some((i, o?))).collect();
     }
-    for i in ours {
-        if !seen.contains(&i) {
-            (nodes[i].hidden, nodes[i].press, nodes[i].writes) = (true, false, false);
+    let middle = |p: [f64; 4]| (p[0] + p[2] / 2.0, p[1] + p[3] / 2.0);
+    let on = |p: [f64; 4], (x, y): (f64, f64)| x >= p[0] && y >= p[1] && x < p[0] + p[2] && y < p[1] + p[3];
+    // what is around it cuts it off where the content lies over all of that; what opens over a window lies beside its button
+    let cut_off = |i: usize| {
+        let (Some(me), mut at) = (nodes[i].place, i) else { return true };
+        while let Some(up) = nodes[at].up {
+            if let (Some(p), Some(c)) = (nodes[up].place, nodes[at].place) {
+                if !on(p, middle(me)) && (on(c, middle(p)) || matches!(nodes[at].role, "AXRow" | "AXCell")) {
+                    return true;
+                }
+            }
+            at = up;
         }
+        false
+    };
+    let off: Vec<bool> = (0..nodes.len()).map(cut_off).collect();
+    for (n, off) in nodes.iter_mut().zip(off).filter(|(n, _)| n.up.is_some()) {
+        n.hidden |= off;
+    }
+    let left: Vec<usize> = (0..nodes.len()).filter(|i| nodes[*i].up.is_some() && !nodes[*i].hidden).collect();
+    for some in left.chunks(AT_ONCE) {
+        let of: Vec<(Obj, Rect)> = some.iter().map(|i| (nodes[*i].obj.clone(), nodes[*i].place.unwrap_or_default().map(|v| v as i32))).collect();
+        for (i, drawn) in some.iter().zip(bus.drawn(&of, clock)?) {
+            nodes[*i].hidden = !drawn;
+        }
+    }
+    for n in nodes.iter_mut().filter(|n| n.hidden) {
+        (n.press, n.writes) = (false, false);
     }
     Ok(())
 }
@@ -497,7 +506,7 @@ fn node(r: Raw, up: Option<usize>, before: &[Node], place: impl Fn(&Said) -> Opt
         writes: has("EditableText") && s.states & state::EDITABLE != 0,
         lists: has("Selection"),
         dialog: is_dialog(&s.role) || (up.is_none() && s.states & state::MODAL != 0),
-        web: r.web, in_field: r.in_field, unsaid: s.description.is_none(), long, hidden: false,
+        web: r.web, in_field: r.in_field, unsaid: s.description.is_none(), long, hidden: false, menu: r.menu,
     }
 }
 
@@ -547,7 +556,7 @@ impl Snap {
     /// A press on it opens a menu or a list over the window. On X11 that takes all keys of the user until it is closed.
     pub fn opens_menu(&self, i: usize) -> bool {
         // what a web page opens is in the page, but for the list of a drop-down
-        let menu = |n: &Node| n.role == "AXPopUpButton" || (!n.web && (n.role == "AXMenuBarItem" || n.states & state::HAS_POPUP != 0));
+        let menu = |n: &Node| n.role == "AXPopUpButton" || (!n.web && (n.role == "AXMenuBarItem" || n.menu || n.states & state::HAS_POPUP != 0));
         // the part of a drop-down that is pressed may be a button in it
         menu(&self.nodes[i]) || self.nodes[i].up.is_some_and(|u| matches!(self.nodes[u].role, "AXPopUpButton" | "AXComboBox"))
     }

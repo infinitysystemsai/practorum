@@ -118,9 +118,12 @@ pub const PASSWORD_TEXT: u32 = 40;
 /// say the role, and an app can choose the sign: of letters and digits four count, as "11" and "00" are real.
 pub fn secret(role_name: &str, number: u32, text: &str) -> bool {
     const DOTS: &str = "•●*∗⁎✱✺·∙◦⬤⚫■▪";
+    const FIELDS: [&str; 7] = ["text", "entry", "text box", "editbar", "spin button", "search box", "combo box"];
+    let field = FIELDS.contains(&role_name);
     let sign = || {
         let first = text.chars().next().filter(|d| text.chars().all(|c| c == *d));
-        first.is_some_and(|d| DOTS.contains(d) || text.chars().nth(if d.is_alphanumeric() { 3 } else { 1 }).is_some())
+        // a browser writes U+FFFC for each thing in a text, so a page is nothing but that
+        first.is_some_and(|d| DOTS.contains(d) || (field && d != '\u{fffc}') && text.chars().nth(if d.is_alphanumeric() { 3 } else { 1 }).is_some())
     };
     role_name == "password text" || number == PASSWORD_TEXT || sign()
 }
@@ -323,6 +326,8 @@ mod tests {
         for text in ["", " ", "one", "* one", "•●", "-", "11", "00", "aaa", "1000"] {
             assert!(!secret("text box", 61, text), "{text}");
         }
+        // a page with two things in it, and a line
+        assert!(!secret("document web", 82, "\u{fffc}\u{fffc}") && !secret("entry", 79, "\u{fffc}\u{fffc}") && !secret("label", 29, "-----") && secret("label", 29, "••"));
     }
 
     #[test]

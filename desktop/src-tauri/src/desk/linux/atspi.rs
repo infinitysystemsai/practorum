@@ -196,6 +196,16 @@ fn objs(m: &Message, max: usize) -> Option<Vec<Obj>> {
     Some(all.iter().take(max + 1).filter_map(|(bus, path)| obj(bus, path.as_str())).collect())
 }
 
+const LABELLED_BY: u32 = 2;
+const CONTROLLER_FOR: u32 = 3;
+
+// The first element an element has this relation to.
+fn related(m: &Option<Message>, how: u32) -> Option<Obj> {
+    let body = m.as_ref()?.body();
+    let sets: Vec<(u32, Vec<(&str, ObjectPath)>)> = body.deserialize().ok()?;
+    sets.iter().find(|s| s.0 == how)?.1.first().and_then(|(bus, path)| obj(bus, path.as_str()))
+}
+
 // On the thread that connects.
 fn session_wire() -> Option<Wire> {
     Wire::make(Builder::session().ok()?)
@@ -332,36 +342,25 @@ impl Bus for Atspi {
     }
 
     fn labels(&self, of: &[Obj], clock: &Clock) -> Result<Vec<(Option<Obj>, String)>, Miss> {
-        const LABELLED_BY: u32 = 2;
         let all = self.wire(clock)?.all(of.iter().flat_map(|o| ["GetRelationSet", "GetAttributes"].map(|name| on(o, ELEMENT, name, &()))).collect(), clock)?;
-        let label = |m: &Option<Message>| {
-            let body = m.as_ref()?.body();
-            let sets: Vec<(u32, Vec<(&str, ObjectPath)>)> = body.deserialize().ok()?;
-            sets.iter().find(|s| s.0 == LABELLED_BY)?.1.first().and_then(|(bus, path)| obj(bus, path.as_str()))
-        };
         let hint = |m: &Option<Message>| {
             let body = m.as_ref()?.body();
             let all: HashMap<&str, &str> = body.deserialize().ok()?;
             all.get("placeholder-text").map(|t| cut(t, MAX_NAME + 1).to_string())
         };
-        Ok(all.chunks(2).map(|a| (label(&a[0]), hint(&a[1]).unwrap_or_default())).collect())
+        Ok(all.chunks(2).map(|a| (related(&a[0], LABELLED_BY), hint(&a[1]).unwrap_or_default())).collect())
     }
 
-    fn hits(&self, win: &Obj, points: &[[i32; 2]], clock: &Clock) -> Result<Vec<Option<Obj>>, Miss> {
+    fn drawn(&self, of: &[(Obj, Rect)], clock: &Clock) -> Result<Vec<bool>, Miss> {
         const FROM_WINDOW: u32 = 1;
-        let all = self.wire(clock)?.all(points.iter().map(|p| on(win, COMPONENT, "GetAccessibleAtPoint", &(p[0], p[1], FROM_WINDOW))).collect(), clock)?;
-        Ok(all.iter().map(|m| read::<((String, OwnedObjectPath),)>(m.as_ref()?).and_then(|(o,)| obj(&o.0, o.1.as_str()))).collect())
+        // up to 4.6 it is about the point, and a button has round corners; later it compares the point with the wrong numbers, but says
+        // yes to the corner of all that was ever drawn
+        let calls = of.iter().flat_map(|(o, r)| [[r[0] + r[2] / 2, r[1] + r[3] / 2], [r[0], r[1]]].map(|p| on(o, COMPONENT, "Contains", &(p[0], p[1], FROM_WINDOW))));
+        Ok(self.wire(clock)?.all(calls.collect(), clock)?.chunks(2).map(|a| a.iter().flatten().any(|m| read::<bool>(m) == Some(true))).collect())
     }
 
-    fn parents(&self, of: &[Obj], clock: &Clock) -> Result<Vec<Option<Obj>>, Miss> {
-        let all = self.wire(clock)?.all(of.iter().map(|o| get(&o.bus, &o.path, ELEMENT, "Parent")).collect(), clock)?;
-        Ok(all.iter().map(|m| match &*read::<OwnedValue>(m.as_ref()?)? {
-            Value::Structure(s) => match s.fields() {
-                [Value::Str(bus), Value::ObjectPath(path)] => obj(bus, path.as_str()),
-                _ => None,
-            },
-            _ => None,
-        }).collect())
+    fn pages(&self, of: &[Obj], clock: &Clock) -> Result<Vec<Option<Obj>>, Miss> {
+        Ok(self.wire(clock)?.all(of.iter().map(|o| on(o, ELEMENT, "GetRelationSet", &())).collect(), clock)?.iter().map(|m| related(m, CONTROLLER_FOR)).collect())
     }
 
     fn press(&self, el: &Obj, action: usize, clock: &Clock) -> Result<bool, Miss> {
