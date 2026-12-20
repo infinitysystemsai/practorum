@@ -144,7 +144,7 @@ fn a_press_with_the_pointer_lands_only_on_what_was_judged() {
 fn each_permission_that_is_missing_is_named() {
     assert_eq!(about(true, true), About { look: true, act: true, mouse: true, missing: vec![] });
     let none = about(false, false);
-    assert!(!none.look && !none.act && none.missing.len() == 2, "{none:?}");
+    assert!(none.look && none.act && none.mouse && none.missing.len() == 2, "{none:?}");
     for (a, what) in [(about(false, true), "Screen Recording"), (about(true, false), "Accessibility")] {
         assert_eq!(a.missing, [format!("macOS does not allow Practorum {what}. Ask the user to allow it in System Settings.")]);
     }

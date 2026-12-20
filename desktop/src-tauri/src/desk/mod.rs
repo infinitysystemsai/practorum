@@ -308,7 +308,9 @@ fn check(sys: System, r: &Value, at: Option<f64>, turn: Option<&Turn>, open: usi
     let Some(at) = at.filter(|at| *at >= turn.since && (now - at).abs() <= OLD) else {
         return Err("This request is too old. Ask again.".into());
     };
-    let until = clock + DEADLINE - Duration::from_secs_f64((now - at).max(0.0));
+    // the tool counts from its call. On Windows the time here is the one when it filed: up to 45 s behind another call later
+    let waited = if sys == System::Windows { Duration::from_secs(60) } else { Duration::ZERO };
+    let until = clock + DEADLINE - waited - Duration::from_secs_f64((now - at).max(0.0));
     if open >= OPEN_MAX {
         return Err("Too many requests wait already. Wait for their answers.".into());
     }

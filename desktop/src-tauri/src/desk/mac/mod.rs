@@ -121,11 +121,11 @@ fn run(program: &str, args: &[&str], limit: Duration, ended: &AtomicBool) -> Res
     }
 }
 
-/// With the two permissions of macOS. Without them the mouse can still be asked for: the act then says what is missing.
+/// With the two permissions of macOS. Without them nothing is refused at once: the look or the act itself says what is missing.
 fn about(screen: bool, accessibility: bool) -> About {
     let missing = [(screen, "Screen Recording"), (accessibility, "Accessibility")].into_iter().filter(|p| !p.0)
         .map(|p| format!("macOS does not allow Practorum {}. Ask the user to allow it in System Settings.", p.1)).collect();
-    About { look: screen && accessibility, act: accessibility, mouse: true, missing }
+    About { look: true, act: true, mouse: true, missing }
 }
 
 // ---------- keys ----------
@@ -1073,7 +1073,7 @@ impl Driver for MacDriver {
             }
             let jpeg = picture(&w, n, &o.ended);
             o.alive()?;
-            let seen = Seen { jpeg: jpeg?, controls: controls.iter().map(|(c, _)| c.clone()).collect(), covered: w.covered, left_out, no_page: no_page && w.covered };
+            let seen = Seen { jpeg: jpeg?, controls: controls.iter().map(|(c, _)| c.clone()).collect(), covered: w.covered, left_out, no_page: no_page && w.covered, no_picture: None };
             self.note(&o, |x| (x.controls, x.win, x.other, x.lines) = (controls, Some(w), vec![], lines))?;
             Ok(seen)
         })
@@ -1160,5 +1160,9 @@ impl Driver for MacDriver {
     fn about(&self) -> About {
         let (screen, accessibility) = granted();
         about(screen, accessibility)
+    }
+
+    fn is_web(&self, _: &AppId) -> bool {
+        true   // not asked on a Mac
     }
 }

@@ -215,10 +215,41 @@ static STARTS: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .unwrap()
 });
+// The same by words: in a file manager ("Open in new window", "Go to file"), and beside a download ("Keep dangerous file").
+static LEADS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(open|go to)\b").unwrap());
+static LETS_IN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(keep|open|run)\b.*\bfiles?\b|\banyway\b").unwrap());
+static DANGER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"\b(dangerous|suspicious|unsafe|insecure|unverified|harmful|malicious|untrusted|blocked|gefährlich|verdächtig|unsicher|",
+        r"dangereu|suspect|peligros|sospechos|pericolos|sospett|perigos|suspeit|опасн|подозрительн)|",
+        "危险|可疑|危険|不審|위험|의심"
+    ))
+    .unwrap()
+});
+static FILE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(keep|files?|downloads?|datei|fichier|archivo|arquivo|ficheiro|файл)\b|文件|ファイル|파일|下载|ダウンロード|다운로드").unwrap()
+});
 
 // Only a text field takes typed letters. The drivers of all systems use the names macOS has for roles.
 pub(super) fn is_text(c: &Control) -> bool {
     matches!(c.role.as_str(), "AXTextField" | "AXTextArea" | "AXComboBox" | "AXSearchField")
+}
+
+// A file in a file manager.
+fn is_item(c: &Control) -> bool {
+    matches!(c.role.as_str(), "AXRow" | "AXCell")
+}
+
+// Whether this act changes the text of a field that has the focus.
+fn writes(act: &Act, sys: System) -> bool {
+    match act {
+        Act::SetText(..) | Act::Type(_) => true,
+        Act::Key(k) => parse_combo(sys, k).is_some_and(|c| match c.key.as_str() {
+            "space" | "delete" | "forwarddelete" | "v" | "x" | "z" => true,
+            k => !c.cmd && k.chars().count() == 1,
+        }),
+        _ => false,
+    }
 }
 
 // What a field for a secret is called. "Key" alone is none: "Key points".
@@ -263,7 +294,10 @@ fn control(c: &Control, p: Place) -> Risk {
     let dialog = dialog_risky(p.dialog);
     // before "Keep" counts as backing out: beside a download it is what lets the program in
     let download = p.sys == System::Windows && p.sys.browser(p.app);
-    if (p.opens() && c.role == "AXMenuItem") || ((p.opens() || download) && STARTS.is_match(name)) {
+    let lets_in = || STARTS.is_match(name) || LETS_IN.is_match(name) || (DANGER.is_match(name) && FILE.is_match(name));
+    // a press on a file itself only selects it, whatever it is called
+    let opens = p.opens() && !is_item(c) && (c.role == "AXMenuItem" || STARTS.is_match(name) || LEADS.is_match(name));
+    if opens || (download && lets_in()) {
         return Risk::Risky("this may open a file or start a program");
     }
     if !name.chars().any(char::is_alphanumeric) {
@@ -291,7 +325,9 @@ fn enter(target: Option<&Control>, p: Place) -> Risk {
         None => top(r, Risk::Unsure("the focus is not known")),
         Some(c) if c.secure => top(r, Risk::Risky("this may sign in")),
         Some(c) if is_text(c) => {
-            if p.sends() || p.sys.editor(p.app) { r } else { top(r, Risk::Unsure("Return may send or run something here")) }
+            // elsewhere the dialogs of the system are open in the editor's own name, and Return may press their button
+            let free = p.sys.editor(p.app) && (p.sys == System::Mac || p.dialog.is_empty());
+            if p.sends() || free { r } else { top(r, Risk::Unsure("Return may send or run something here")) }
         }
         Some(c) => top(r, control(c, p)),
     }
@@ -408,8 +444,11 @@ pub fn risk(sys: System, act: &Act, t: &Target, effect: Effect, app_id: &str) ->
         },
         _ => Risk::Plain,
     };
-    let writes = matches!(act, Act::SetText(..) | Act::Type(_)) && target.is_some_and(|c| is_text(c) && c.role != "AXSearchField");
-    let by_act = if writes && p.explorer() { top(by_act, ADDRESS_BAR) } else { by_act };
+    let address = p.explorer() && writes(act, sys) && target.is_some_and(|c| is_text(c) && c.role != "AXSearchField");
+    let by_act = if address { top(by_act, ADDRESS_BAR) } else { by_act };
+    // one click may open a file, as the user has set it, and two do; what is not known may be a file
+    let opens = p.opens() && matches!(act, Act::Click(..)) && (target.is_none() || target.iter().copied().chain(&t.under).any(is_item));
+    let by_act = if opens { top(by_act, Risk::Risky("a click may open a file or start a program here")) } else { by_act };
     // an element with no name says nothing about what the click does; the control itself was judged above
     let named = |c: &&Control| c.name.chars().any(char::is_alphanumeric);
     let by_act = t.under.iter().filter(named).fold(by_act, |r, c| top(r, control(c, p)));
@@ -958,13 +997,18 @@ mod tests {
             (k("enter"), "AXRow", "setup.exe"), (k("ctrl+enter"), "AXRow", "Photos"), (k("enter"), "AXTextField", "Name"), (Act::Type("a\nb".into()), "AXTextField", "Name"),
             (k("ctrl+l"), "AXRow", "Photos"), (k("cmd+l"), "AXRow", "Photos"), (Act::SetText("c1".into(), "cmd".into()), "AXTextField", "Adresse"),
             (Act::Type("cmd".into()), "AXComboBox", "Address"), (push(), "AXMenuItem", "Otvori"), (push(), "AXButton", "Open"), (push(), "AXButton", "Öffnen"),
-            (push(), "AXButton", "Run as administrator"), (Act::Click(1.0, 1.0), "AXMenuItem", "Edit"), (k("space"), "AXMenuItem", ""),
+            (push(), "AXButton", "Run as administrator"), (Act::Click(1.0, 1.0), "AXMenuItem", "Edit"), (Act::Click(1.0, 1.0), "AXRow", "Photos"),
+            (push(), "AXButton", "Open in new window"), (push(), "AXButton", "Go to file location"), (k("a"), "AXTextField", "Adresse"), (k("shift+a"), "AXComboBox", "Address"),
+            (k("ctrl+v"), "AXTextField", "Adresse"), (k("ctrl+z"), "AXTextField", "Adresse"), (k("ctrl+shift+z"), "AXTextField", "Adresse"), (k("backspace"), "AXTextField", "Adresse"),
+            (k("space"), "AXTextField", "Adresse"), (k("space"), "AXMenuItem", ""),
             (k("delete"), "AXRow", "Photos"),
         ] {
             assert!(is_risky(on(act.clone(), role, name)), "{act:?} {role} {name}");
         }
         for (act, role, name) in [
-            (push(), "AXRow", "Photos"), (push(), "AXButton", "Back"), (k("down"), "AXRow", "Photos"), (k("ctrl+down"), "AXRow", "Photos"), (k("ctrl+c"), "AXRow", "Photos"),
+            (push(), "AXRow", "Photos"), (push(), "AXRow", "Open source"), (push(), "AXRow", "run notes.txt"), (push(), "AXButton", "Opening hours"), (push(), "AXButton", "Back"),
+            (Act::Click(1.0, 1.0), "AXButton", "Back"), (k("left"), "AXTextField", "Adresse"), (k("tab"), "AXTextField", "Adresse"), (k("ctrl+c"), "AXTextField", "Adresse"),
+            (k("a"), "AXSearchField", "Search"), (k("ctrl+v"), "AXSearchField", "Search"), (k("down"), "AXRow", "Photos"), (k("ctrl+down"), "AXRow", "Photos"), (k("ctrl+c"), "AXRow", "Photos"),
             (Act::SetText("c1".into(), "cat".into()), "AXSearchField", "Search"),
         ] {
             assert_eq!(on(act.clone(), role, name), Risk::Plain, "{act:?} {role} {name}");
@@ -974,18 +1018,30 @@ mod tests {
             let on = |act, role, name| super::tests::on(sys, "org.gnome.Nautilus", act, role, name, "");
             assert!(is_risky(on(k("enter"), "AXRow", "run.sh")) && is_risky(on(push(), "AXMenuItem", "Open")));
             assert_eq!(on(k("ctrl+l"), "AXRow", "Photos"), Risk::Plain);
+            assert!(is_risky(on(Act::Click(1.0, 1.0), "AXRow", "run.sh")) && is_risky(on(push(), "AXButton", "Open With…")));
+            assert_eq!(on(push(), "AXRow", "run.sh"), Risk::Plain);
         }
+        // a click on the name or picture inside a file, and one on nothing known
+        let click = |sys, app: &str, control: Option<&str>, under: &[&str]| {
+            let c = |role: &&str| Control { role: role.to_string(), ..ctl("Photos") };
+            super::risk(sys, &Act::Click(1.0, 1.0), &Target { control: control.as_ref().map(c), under: under.iter().map(c).collect(), ..Default::default() }, Effect::None, app)
+        };
+        assert!(is_risky(click(System::Windows, "explorer.exe", Some("AXStaticText"), &["AXRow"])) && is_risky(click(System::X11, "nautilus", None, &[])));
+        assert_eq!(click(System::Windows, "notepad.exe", Some("AXRow"), &[]), Risk::Plain);
+        assert_eq!(click(System::Mac, "com.apple.finder", Some("AXRow"), &[]), Risk::Plain, "as before");
     }
 
     #[test]
     fn a_download_is_not_started_or_kept_without_a_question_on_windows() {
         for app in ["msedge.exe", "chrome.exe", "firefox.exe"] {
-            for n in ["Run", "Run anyway", "Open file", "Keep", "Keep anyway", "Behalten", "Open file…"] {
+            for n in ["Run", "Run anyway", "Open file", "Keep", "Keep anyway", "Behalten", "Open file…",
+                      "Keep dangerous file", "Download suspicious file", "Download unverified file", "Always open files of this type", "Continue anyway",
+                      "Gefährliche Datei behalten", "Télécharger le fichier dangereux", "保留危险文件"] {
                 for dialog in ["", DELETE_DIALOG] {
                     assert!(is_risky(on(System::Windows, app, push(), "AXButton", n, dialog)), "{app} {n} {dialog}");
                 }
             }
-            for n in ["Next", "Opening hours", "Keep me posted", "Running shoes"] {
+            for n in ["Next", "Opening hours", "Keep me posted", "Running shoes", "Download file", "Dangerous animals", "Files"] {
                 assert_eq!(on(System::Windows, app, push(), "AXButton", n, ""), Risk::Plain, "{app} {n}");
             }
         }
@@ -1004,6 +1060,8 @@ mod tests {
                 assert_eq!(key(browser, combo), Risk::Risky("this may send something"), "{sys:?} {combo}");
             }
             assert_eq!(key(editor, "enter"), Risk::Plain, "{sys:?}");
+            assert!(is_risky(on(sys, editor, k("enter"), "AXTextField", "File name", "Save as")), "{sys:?}: not while a dialog is open");
+            assert!(is_risky(on(sys, editor, Act::Type("a\nb".into()), "AXTextField", "File name", "Save as")), "{sys:?}");
             assert!(is_risky(key("code", "enter")), "{sys:?}");
             assert_eq!((key(browser, "ctrl+r"), key(editor, "ctrl+s"), key(editor, "ctrl+v")), (Risk::Plain, Risk::Plain, Risk::Plain), "{sys:?}");
             assert!(is_unsure(key(mail, "ctrl+r")));

@@ -128,8 +128,17 @@ fn on_windows_the_time_of_the_file_counts_and_elsewhere_the_one_in_it() {
         if !taken {
             assert!(p.refused(1).contains("old"));
         } else if sys == System::Windows {
-            let left = Duration::from_secs(600 - file);
-            assert!(got[0].job.until <= p.app.now() + left, "its time runs from then too");
+            let left = Duration::from_secs(540 - file);
+            assert!(got[0].job.until <= p.app.now() + left, "its time runs from then too, less what the tool may have waited before");
+        }
+        // a file from the future: the tool gives up 630 s after its call, which was up to 55 s before this
+        if sys == System::Windows {
+            let p = place_on(sys);
+            p.ask(3, "setup", json!({}));
+            let f = fs::File::options().write(true).open(p.dir.join(format!("desk/requests/{}.json", rid(3)))).unwrap();
+            f.set_modified(SystemTime::now() + Duration::from_secs(50)).unwrap();
+            drop(f);
+            assert!(p.app.take()[0].job.until <= p.app.now() + Duration::from_secs(630 - 55 - 30));
         }
         // filed in an earlier turn, a moment ago
         let p = place_on(sys);
@@ -420,7 +429,7 @@ fn a_chat_is_served_in_order_and_a_panic_ends_only_its_request() {
     let p = place();
     let notes = AppId { name: "Notes".into(), id: "com.apple.Notes".into(), pid: 100, started: 7 };
     let d = Arc::new(FakeDriver::default().with_app(notes.clone()));
-    d.set_seen(&notes, Seen { jpeg: vec![1], controls: vec![], covered: false, left_out: false, no_page: false });
+    d.set_seen(&notes, Seen { jpeg: vec![1], controls: vec![], covered: false, left_out: false, no_page: false, no_picture: None });
     let desk = Arc::new(Desk::new(System::Mac, d.clone(), p.app.clone()));
     p.ask(1, "see", json!({"app": "Notes"}));
     p.ask(2, "setup", json!({}));
@@ -447,7 +456,7 @@ fn a_stop_needs_no_folder() {
     for chat in [Some("ab12"), None] {
         let p = place();
         let d = Arc::new(FakeDriver::default().with_app(notes.clone()));
-        d.set_seen(&notes, Seen { jpeg: vec![1], controls: vec![], covered: false, left_out: false, no_page: false });
+        d.set_seen(&notes, Seen { jpeg: vec![1], controls: vec![], covered: false, left_out: false, no_page: false, no_picture: None });
         let desk = Arc::new(Desk::new(System::Mac, d, p.app.clone()));
         p.ask(1, "see", json!({"app": "Notes"}));
         let mut open = p.app.take();
