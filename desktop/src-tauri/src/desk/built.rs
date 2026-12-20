@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use super::system::System;
 
@@ -150,6 +151,8 @@ pub trait Started: Send {
 /// Programs of one job at the same time.
 const MOST: usize = 3;
 const OVER: &str = "This job is over.";
+/// How long the end of a job waits for a start that is under way; most take less than a second.
+const UNDER_WAY: Duration = Duration::from_secs(10);
 
 struct Run {
     plan: Plan,
@@ -159,20 +162,35 @@ struct Run {
 #[derive(Default)]
 struct Job {
     over: bool,
+    /// Calls that start or end programs of this job just now. These are not all in `runs` meanwhile, so nobody may say that all is gone.
+    busy: usize,
     runs: Vec<Run>,
 }
 
 /// What runs for which job, by the job's id.
 #[derive(Default)]
-pub struct Runs(Mutex<HashMap<String, Job>>);
+pub struct Runs {
+    jobs: Mutex<HashMap<String, Job>>,
+    less_busy: Condvar,
+}
+
+/// One of `Job::busy`, also when the call that holds it fails or panics.
+struct Busy<'a>(&'a Runs, &'a str);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.with(self.1, |j| j.busy -= 1);
+        self.0.less_busy.notify_all();
+    }
+}
 
 impl Runs {
     fn with<T>(&self, job: &str, f: impl FnOnce(&mut Job) -> T) -> T {
-        f(super::lock(&self.0).entry(job.into()).or_default())
+        f(super::lock(&self.jobs).entry(job.into()).or_default())
     }
 
     /// Starts a program for a job: its process and when that began. The same program again ends the first one. `go` takes seconds;
-    /// nothing is locked meanwhile, so a Stop does not wait for it, and what starts after the Stop is ended here.
+    /// nothing is locked meanwhile. What a Stop then finds under way it waits for (`end`), and what starts after it is ended here.
     pub fn start(&self, job: &str, plan: Plan, go: impl FnOnce(&Plan) -> Result<Box<dyn Started>, String>) -> Result<(i32, u64), String> {
         let mut old = self.with(job, |j| {
             if j.over {
@@ -183,15 +201,20 @@ impl Runs {
             // with no place left, also those whose own process has ended
             let (old, keep): (Vec<_>, _) = std::mem::take(&mut j.runs).into_iter().partition(|r| same(r) || full && !r.is.mine(r.is.pid()));
             j.runs = keep;
+            j.busy += 1;
             Ok(old)
         })?;
+        let _busy = Busy(self, job);
         // one that did not end goes back to the others: it is still this job's, and is ended again with it
         old.retain_mut(|r| r.is.end() != End::Gone);
         let stuck = !old.is_empty();
-        let full = self.with(job, |j| {
+        let (over, full) = self.with(job, |j| {
             j.runs.append(&mut old);
-            j.runs.len() >= MOST
+            (j.over, j.runs.len() >= MOST)
         });
+        if over {
+            return Err(OVER.into());
+        }
         if stuck {
             return Err("The program that was started before did not end, so nothing was started.".into());
         }
@@ -202,34 +225,60 @@ impl Runs {
         let is = (new.is.pid(), new.is.started());
         let mut new = Some(new);
         self.with(job, |j| if !j.over { j.runs.extend(new.take()) });
-        if new.is_some() {   // dropped here, so it ends
-            return Err(OVER.into());
+        let Some(mut late) = new else { return Ok(is) };
+        if late.is.end() != End::Gone {
+            self.with(job, |j| j.runs.push(late));
         }
-        Ok(is)
+        Err(OVER.into())
     }
 
     /// Whether a process is a program of this job, or something one of them started.
     pub fn mine(&self, job: &str, pid: i32) -> bool {
-        super::lock(&self.0).get(job).is_some_and(|j| j.runs.iter().any(|r| r.is.mine(pid)))
+        super::lock(&self.jobs).get(job).is_some_and(|j| j.runs.iter().any(|r| r.is.mine(pid)))
     }
 
-    /// The job is over or was stopped: all of it ends, and nothing starts for it any more. What is not surely gone is kept: called
-    /// again, this tries again.
+    /// The job is over or was stopped: all of it ends, and nothing starts for it any more. `Gone` also speaks for what was being
+    /// started or ended by another call just then. What is not surely gone is kept: called again, this tries again.
     pub fn end(&self, job: &str) -> End {
-        let mut runs = self.with(job, |j| {
-            j.over = true;
-            std::mem::take(&mut j.runs)
-        });
-        let ends = end_all(&mut runs);
-        let mut ends_of = ends.iter();
-        runs.retain(|_| ends_of.next() != Some(&End::Gone));
-        self.with(job, |j| j.runs.append(&mut runs));
-        sum(&ends)
+        self.end_within(job, UNDER_WAY)
+    }
+
+    fn end_within(&self, job: &str, limit: Duration) -> End {
+        let until = Instant::now() + limit;
+        loop {
+            let mut runs = {
+                let mut jobs = super::lock(&self.jobs);
+                loop {
+                    let j = jobs.entry(job.into()).or_default();
+                    j.over = true;
+                    if !j.runs.is_empty() {
+                        j.busy += 1;
+                        break std::mem::take(&mut j.runs);
+                    }
+                    if j.busy == 0 {
+                        return End::Gone;
+                    }
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return End::NotSure;
+                    }
+                    jobs = self.less_busy.wait_timeout(jobs, left).unwrap_or_else(|e| e.into_inner()).0;
+                }
+            };
+            let _busy = Busy(self, job);
+            let ends = end_all(&mut runs);
+            let mut ends_of = ends.iter();
+            runs.retain(|_| ends_of.next() != Some(&End::Gone));
+            if !runs.is_empty() {
+                self.with(job, |j| j.runs.append(&mut runs));
+                return sum(&ends);
+            }
+        }
     }
 
     /// The same for every job there is.
     pub fn end_every(&self) -> End {
-        let jobs: Vec<String> = super::lock(&self.0).keys().cloned().collect();
+        let jobs: Vec<String> = super::lock(&self.jobs).keys().cloned().collect();
         sum(&std::thread::scope(|s| {
             let all: Vec<_> = jobs.iter().map(|j| s.spawn(|| self.end(j))).collect();
             all.into_iter().map(|t| t.join().unwrap_or(End::NotSure)).collect::<Vec<_>>()
@@ -251,5 +300,4 @@ fn sum(ends: &[End]) -> End {
 }
 
 #[cfg(test)]
-#[path = "built/tests.rs"]
 mod tests;

@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use super::*;
@@ -233,7 +234,7 @@ fn one_that_does_not_end_stays_the_jobs_and_is_told() {
         }
         assert!(runs.mine(&job, pid) && !runs.mine(&job, pid + 50));
         assert_eq!(runs.end_every(), says);
-        std::mem::take(&mut *super::super::lock(&runs.0));
+        std::mem::take(&mut *super::super::lock(&runs.jobs));
     }
 }
 
@@ -244,11 +245,11 @@ fn after_the_end_nothing_runs_and_nothing_starts_also_not_what_was_starting() {
     let (other, m) = (runs.clone(), Arc::default());
     let late = go(11, &m, End::Gone);
     let r = runs.start("j", a_plan("/b"), move |p| {
-        assert_eq!(other.end("j"), End::Gone);   // Stop, while it starts
+        assert_eq!(other.end_within("j", Duration::ZERO), End::NotSure);   // Stop, while it starts
         late(p)
     });
     assert_eq!(r, Err(OVER.into()));
-    assert!(m.load(SeqCst) == 1 && !runs.mine("j", 10) && !runs.mine("j", 11));
+    assert!(m.load(SeqCst) >= 1 && !runs.mine("j", 10) && !runs.mine("j", 11));
     assert_eq!(runs.start("j", a_plan("/a"), |_| panic!("it starts")), Err(OVER.into()));
     runs.start("k", a_plan("/a"), go(12, &n, End::Gone)).unwrap();
     assert_eq!(runs.end_every(), End::Gone);
@@ -259,5 +260,149 @@ fn after_the_end_nothing_runs_and_nothing_starts_also_not_what_was_starting() {
 fn one_that_does_not_start_leaves_nothing() {
     let runs = Runs::default();
     assert_eq!(runs.start("j", a_plan("/a"), |_| Err("why".into())), Err("why".into()));
-    assert!(super::super::lock(&runs.0)["j"].runs.is_empty());
+    assert!(super::super::lock(&runs.jobs)["j"].runs.is_empty());
+}
+
+// ---------- a Stop while something is under way ----------
+
+/// Its end says that it began, waits for a word and answers with it; with nobody left to give one, it is gone.
+struct Asked {
+    began: Sender<()>,
+    answer: Receiver<End>,
+}
+
+impl Started for Asked {
+    fn pid(&self) -> i32 { 10 }
+    fn started(&self) -> u64 { 5 }
+    fn mine(&self, pid: i32) -> bool { pid == 10 }
+    fn end(&mut self) -> End {
+        let _ = self.began.send(());
+        self.answer.recv().unwrap_or(End::Gone)
+    }
+}
+
+fn asked() -> (Asked, Receiver<()>, Sender<End>) {
+    let ((began, b), (a, answer)) = (channel(), channel());
+    (Asked { began, answer }, b, a)
+}
+
+const LONG: Duration = Duration::from_secs(10);
+
+/// The answer of a Stop, given in a thread of its own. It is sure to have begun.
+fn stop(runs: &Arc<Runs>) -> Receiver<End> {
+    let (tx, rx) = channel();
+    let r = runs.clone();
+    std::thread::spawn(move || tx.send(r.end("j")));
+    while !runs.with("j", |j| j.over) {
+        std::thread::yield_now();
+    }
+    rx
+}
+
+#[track_caller]
+fn not_yet(answer: &Receiver<End>) {
+    assert_eq!(answer.recv_timeout(Duration::from_millis(200)).ok(), None, "it answers while one may still live");
+}
+
+fn start_again(runs: &Arc<Runs>) -> Receiver<Result<(i32, u64), String>> {
+    let (tx, rx) = channel();
+    let r = runs.clone();
+    std::thread::spawn(move || tx.send(r.start("j", a_plan("/a"), |_| panic!("it starts after the Stop"))));
+    rx
+}
+
+#[test]
+fn a_stop_waits_for_a_program_that_a_start_is_ending() {
+    let runs = Arc::new(Runs::default());
+    let (first, began, say) = asked();
+    runs.start("j", a_plan("/a"), |_| Ok(Box::new(first))).unwrap();
+    let started = start_again(&runs);
+    began.recv_timeout(LONG).unwrap();
+    let answer = stop(&runs);
+    not_yet(&answer);
+    say.send(End::Gone).unwrap();
+    assert_eq!(answer.recv_timeout(LONG), Ok(End::Gone));
+    assert_eq!(started.recv_timeout(LONG), Ok(Err(OVER.into())));
+}
+
+#[test]
+fn a_stop_tries_again_what_a_start_could_not_end_and_never_calls_it_gone() {
+    let runs = Arc::new(Runs::default());
+    let (first, began, say) = asked();
+    runs.start("j", a_plan("/a"), |_| Ok(Box::new(first))).unwrap();
+    let started = start_again(&runs);
+    began.recv_timeout(LONG).unwrap();
+    let answer = stop(&runs);
+    say.send(End::NotSure).unwrap();   // to the start
+    began.recv_timeout(LONG).expect("the Stop tries it again");
+    say.send(End::Left(vec![10])).unwrap();
+    assert_eq!(answer.recv_timeout(LONG), Ok(End::Left(vec![10])));
+    assert_eq!(started.recv_timeout(LONG), Ok(Err(OVER.into())));
+    let answer = stop(&runs);
+    began.recv_timeout(LONG).expect("so does the next one");
+    say.send(End::Gone).unwrap();
+    assert_eq!(answer.recv_timeout(LONG), Ok(End::Gone));
+}
+
+#[test]
+fn a_stop_waits_for_what_is_starting_and_its_end_counts() {
+    for (says, then) in [(End::Gone, None), (End::NotSure, Some(End::NotSure)), (End::NotSure, Some(End::Gone))] {
+        let runs = Arc::new(Runs::default());
+        let (new, began, say) = asked();
+        let ((here, is_here), (go_on, on)) = (channel(), channel::<()>());
+        let (r, (tx, started)) = (runs.clone(), channel());
+        std::thread::spawn(move || tx.send(r.start("j", a_plan("/a"), move |_| {
+            here.send(()).unwrap();
+            on.recv().unwrap();
+            Ok(Box::new(new))
+        })));
+        is_here.recv_timeout(LONG).unwrap();
+        let answer = stop(&runs);
+        not_yet(&answer);
+        go_on.send(()).unwrap();
+        began.recv_timeout(LONG).unwrap();
+        not_yet(&answer);
+        say.send(says).unwrap();
+        if let Some(then) = &then {
+            began.recv_timeout(LONG).expect("the Stop tries it again");
+            say.send(then.clone()).unwrap();
+        }
+        assert_eq!(answer.recv_timeout(LONG), Ok(then.unwrap_or(End::Gone)));
+        assert_eq!(started.recv_timeout(LONG), Ok(Err(OVER.into())));
+    }
+}
+
+#[test]
+fn a_second_stop_waits_for_the_first_one() {
+    let runs = Arc::new(Runs::default());
+    let (one, began, say) = asked();
+    runs.start("j", a_plan("/a"), |_| Ok(Box::new(one))).unwrap();
+    let first = stop(&runs);
+    began.recv_timeout(LONG).unwrap();
+    let second = stop(&runs);
+    not_yet(&second);
+    say.send(End::Gone).unwrap();
+    assert_eq!((first.recv_timeout(LONG), second.recv_timeout(LONG)), (Ok(End::Gone), Ok(End::Gone)));
+}
+
+#[test]
+fn a_start_that_failed_or_panicked_keeps_no_stop_waiting_and_one_that_hangs_is_not_called_gone() {
+    let runs = Arc::new(Runs::default());
+    assert_eq!(runs.start("j", a_plan("/a"), |_| Err("why".into())), Err("why".into()));
+    let r = runs.clone();
+    assert!(std::thread::spawn(move || r.start("j", a_plan("/a"), |_| panic!("on purpose"))).join().is_err());
+    assert_eq!(runs.with("j", |j| j.busy), 0);
+    assert_eq!(stop(&runs).recv_timeout(LONG / 2), Ok(End::Gone));
+    let (hold, held) = channel::<()>();
+    let (r, (here, is_here)) = (runs.clone(), channel());
+    let t = std::thread::spawn(move || r.start("k", a_plan("/a"), move |_| {
+        here.send(()).unwrap();
+        let _ = held.recv();
+        Err("late".into())
+    }));
+    is_here.recv_timeout(LONG).unwrap();
+    assert_eq!(runs.end_within("k", Duration::from_millis(50)), End::NotSure);
+    drop(hold);
+    assert_eq!(t.join().unwrap(), Err("late".into()));
+    assert_eq!(runs.end("k"), End::Gone);
 }
