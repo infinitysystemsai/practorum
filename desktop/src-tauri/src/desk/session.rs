@@ -3,6 +3,7 @@
 // The lock guards short reads and writes only: it is never held while the driver runs or a question is open.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -29,6 +30,8 @@ const LATE: Duration = Duration::from_millis(300);
 /// Before an act with the mouse after an answer: the user just used it.
 const SETTLED: Duration = Duration::from_secs(3);
 const ASKS_MAX: u8 = 3;
+/// So often the same act may change nothing; then it is not done again.
+const VAIN_MAX: u8 = 3;
 const TEXT_MAX: usize = 8 * 1024;
 pub const PICTURE_MAX: usize = 1_500_000;
 const CONTROLS_MAX: usize = 500;
@@ -394,6 +397,42 @@ pub struct Picture {
     pub app: String,
 }
 
+fn hash(of: impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    of.hash(&mut h);
+    h.finish()
+}
+
+/// An act that changed nothing the driver can see, and how often.
+struct Vain {
+    app: AppId,
+    act: Act,
+    target: Target,
+    front_mode: bool,
+    times: u8,
+}
+
+impl Vain {
+    /// What makes an act the same one: no ids, since each look gives new ones, and a text only as its hash, it may be a secret.
+    fn bare(act: &Act) -> Act {
+        match act {
+            Act::Press(_) => Act::Press(String::new()),
+            Act::SetText(_, t) => Act::SetText(String::new(), hash(t).to_string()),
+            Act::Type(t) => Act::Type(hash(t).to_string()),
+            Act::Scroll(_, to, _) => Act::Scroll(None, *to, 0),
+            a => a.clone(),
+        }
+    }
+    fn is(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> bool {
+        let thing = |t: &Target| t.control.as_ref().map(|c| (c.role.clone(), c.name.clone(), c.frame));
+        let act = match (&self.act, Vain::bare(act)) {
+            (Act::Click(x, y), Act::Click(u, v)) => (x - u).hypot(y - v) < 8.0,
+            (a, b) => *a == b,
+        };
+        act && same(&self.app, app) && self.front_mode == front_mode && self.target.dialog == target.dialog && thing(&self.target) == thing(target)
+    }
+}
+
 /// A look at an app.
 struct Look {
     app: AppId,
@@ -405,6 +444,8 @@ struct Look {
     scale: f64,
     /// Another one for each look.
     n: u64,
+    /// The hash of the picture and the controls, without their ids.
+    shows: u64,
 }
 
 /// What one chat has: the yes of the user (until Stop, a changed list, or the end of the app), and what its turn uses.
@@ -423,6 +464,8 @@ struct Session {
     arrow: Option<(AppId, [f64; 2])>,
     question: Option<Question>,
     waits: Option<AppId>,
+    /// What changed nothing, since an act may last have worked or a look showed something new.
+    vain: Vec<Vain>,
     /// Front mode: where the user left the mouse to us. None after each answer, which they gave with it.
     pointer: Option<(f64, f64)>,
 }
@@ -945,12 +988,17 @@ impl Desk {
         let seen = seen.map_err(|f| self.failed(app, f))?;
         static N: AtomicU64 = AtomicU64::new(1);
         let (jpeg, n) = (Arc::new(if seen.no_picture.is_some() { vec![] } else { seen.jpeg }), N.fetch_add(1, Ordering::Relaxed));
+        let shows = hash((&jpeg, seen.controls.iter().map(|c| (&c.role, &c.name, c.frame.map(f64::to_bits))).collect::<Vec<_>>()));
         let pictured = !jpeg.is_empty() && jpeg.len().div_ceil(3) * 4 <= PICTURE_MAX;
         {
             let mut st = self.lock();
             let s = st.mine(job)?;
+            // the driver reads the controls for about a second: a drawing, a map or a slow page changes without them
+            if !s.seen.iter().any(|l| same(&l.app, app) && l.shows == shows) {
+                s.vain.retain(|v| !same(&v.app, app));
+            }
             s.seen.retain(|l| !same(&l.app, app));
-            s.seen.push(Look { app: app.clone(), ids: seen.controls.iter().map(|c| c.id.clone()).collect(), jpeg: jpeg.clone(), pictured, scale: seen.scale, n });
+            s.seen.push(Look { app: app.clone(), ids: seen.controls.iter().map(|c| c.id.clone()).collect(), jpeg: jpeg.clone(), pictured, scale: seen.scale, n, shows });
             s.arrow = None;
         }
         self.world.changed();
@@ -1039,6 +1087,13 @@ impl Desk {
         }
         if front_mode {
             self.mouse_is_ours(job)?;
+        }
+        // before anybody is asked about it
+        if self.lock().mine(job)?.vain.iter().any(|v| v.times >= VAIN_MAX && v.is(&app, act, &target, front_mode)) {
+            let what = describe(self.sys, act, &target, effect, &app, true);
+            self.world.note(&job.chat, &format!("Tried to {what}: not done again, nothing visible changed {VAIN_MAX} times"));
+            let next = if !front_mode && self.driver.about().mouse { "ask the user for the mouse with ask_for_mouse, " } else { "" };
+            return Err(no(format!("You did this {VAIN_MAX} times and nothing visible changed, so it was not done again. Look with see: if the window shows something new, you may go on. Else try another way, {next}or tell the user what does not work.")));
         }
         let arrow = match (act, &target.control) {
             (Act::Click(x, y), _) => Some([*x, *y]),
@@ -1131,6 +1186,16 @@ impl Desk {
             Err(Fail::Partly(..)) => format!("Tried to {what}: it did not work, or only in part"),
             Err(_) => format!("Tried to {what}: not done"),
         };
+        if let Ok(s) = self.lock().mine(job) {
+            match &result {
+                Ok(Outcome::Done | Outcome::NotKnown | Outcome::NotKnownBecause(_)) | Err(Fail::Partly(..)) => s.vain.clear(),
+                Ok(Outcome::NoVisibleChange) => match s.vain.iter_mut().find(|v| v.is(&app, act, target, front_mode)) {
+                    Some(v) => v.times += 1,
+                    None => s.vain.push(Vain { app: app.clone(), act: Vain::bare(act), target: target.clone(), front_mode, times: 1 }),
+                },
+                _ => {}
+            }
+        }
         let came_to = came_to(&result);
         let mut reply = match result {
             Ok(Outcome::Done) => yes("Done."),

@@ -268,6 +268,10 @@ each request, asks you, acts and answers. macOS only for now.
   clicks and keys** lets those go in that app until you press Stop; a Return or Space that may press or send something still
   asks each time, and so does all that sends, deletes or pays. A yes counts for exactly what the question shows: if the target changes, the app asks again. No answer within ten minutes is
   a no. Codex can give up sooner, after about five. The judgement goes by words and can be wrong.
+- **A stuck agent is stopped.** When the same act on the same control changed nothing three times, the app does not do it again. It
+  tells the agent to look or to try another way, and the chat shows it. The count starts anew when an act worked or may have
+  worked, with the first look, when a new look shows anything else than the last one, and with each turn. So an agent that repeats itself in a
+  window where something always moves, such as a clock, is not noticed.
 - **Your own use of an app comes first.** While you work in the same app, the agent waits. If an act brings an app to the
   front, your app is put back. One chat at a time works in an app. An act that runs stops too, also in the middle of a text: when
   you use that app, when you move the mouse while the agent has it, and when the screen is locked.
