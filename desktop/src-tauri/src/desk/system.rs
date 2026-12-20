@@ -236,9 +236,14 @@ const LINUX_NEVER_PARTS: &[&str] = &["terminal", "terminator", "terminology", "k
     "wezterm", "ghostty", "settings", "control-center", "control center", "dconf", "seahorse", "keyring", "kwallet",
     "pinentry", "askpass", "gcr-prompter", "polkit", "policykit", "xdg-desktop-portal", "gnome-shell", "kwin", "plasmashell", "kcmshell",
     "gnome-software", "org.gnome.software", "plasma-discover", "org.kde.discover", "snap-store", "software-center", "software center",
-    "ubuntu software", "appcenter", "app center", "pamac", "mintinstall", "synaptic", "packagekit", "gdebi", "software-properties"];
+    "ubuntu software", "appcenter", "app center", "pamac", "mintinstall", "synaptic", "packagekit", "gdebi", "software-properties",
+    // the kinds of the Windows lists: remote shells and desktops, virtual machines, disks, the task manager, automation
+    "putty", "remmina", "freerdp", "vncviewer", "remote desktop", "gnome-connections", "org.gnome.connections", "virt-viewer", "remote-viewer",
+    "virt-manager", "virtual machine", "gnome-boxes", "org.gnome.boxes", "virtualbox", "vmware", "qemu-system", "gparted", "gnome-disks",
+    "diskutility", "partitionmanager", "partition manager", "system-monitor", "systemmonitor", "system monitor", "ksysguard", "autokey"];
 const LINUX_NEVER: &[&str] = &["console", "org.gnome.console", "kgx", "foot", "footclient", "org.codeberg.dnkl.foot", "st", "stterm", "hyper", "tabby", "org.tabby.tabby", "tilda", "termite", "zutty", "nu", "warp", "dev.warp.",
-    "com.raggesilver.blackbox", "blackbox", "contour", "rio", "sakura", "software", "discover", "krunner", "rofi", "wofi", "dmenu", "ulauncher"];
+    "com.raggesilver.blackbox", "blackbox", "contour", "rio", "sakura", "software", "discover", "krunner", "rofi", "wofi", "dmenu", "ulauncher",
+    "ssh", "telnet", "plink", "pterm", "krdc", "org.kde.krdc", "vinagre", "connections", "boxes", "disks"];
 // Programs that run other programs: one yes would count for all of these. Some have a version in the name.
 const INTERPRETERS: &[&str] = &["python", "java", "wine", "luajit", "autoit3", "mono-"];
 
@@ -347,6 +352,32 @@ mod tests {
         for (name, id) in [("Notepad", "notepad.exe"), ("Notepad", "Microsoft.WindowsNotepad_8wekyb3d8bbwe"), ("File Explorer", "explorer.exe"),
                            ("Microsoft Edge", "msedge.exe"), ("Visual Studio Code", "Code.exe"), ("Excel", "EXCEL.EXE"), ("Photos", "Microsoft.Windows.Photos_8wekyb3d8bbwe")] {
             assert!(!never(Windows, name, id) && !never(Windows, name, name), "{name} {id}");
+        }
+    }
+
+    #[test]
+    fn each_kind_that_windows_never_gives_linux_never_gives_either() {
+        for (kind, windows, linux) in [
+            ("remote shell", &["ssh.exe", "putty.exe", "plink.exe", "telnet.exe"][..], &["ssh", "putty", "pterm", "plink", "telnet"][..]),
+            ("remote desktop", &["mstsc.exe", "msrdc.exe"], &["remmina", "org.remmina.Remmina", "krdc", "org.kde.krdc", "vinagre", "gnome-connections",
+                "org.gnome.Connections", "xfreerdp", "wlfreerdp", "sdl-freerdp", "sdl-freerdp3", "xtigervncviewer", "remote-viewer", "virt-viewer"]),
+            ("virtual machine", &["CanonicalGroupLimited.Ubuntu_79rhkp1fndgsc", "wsl.exe"], &["virt-manager", "gnome-boxes", "org.gnome.Boxes",
+                "VirtualBox", "VirtualBoxVM", "vmware", "vmplayer-vmware", "qemu-system-x86_64"]),
+            ("system", &["regedit.exe", "control.exe", "mmc.exe", "msconfig.exe"], &["gparted", "gparted-pkexec", "gnome-disks", "org.gnome.DiskUtility",
+                "partitionmanager", "org.kde.partitionmanager", "dconf-editor", "gnome-control-center"]),
+            ("task manager", &["Taskmgr.exe"], &["gnome-system-monitor", "org.gnome.SystemMonitor", "plasma-systemmonitor", "ksysguard"]),
+            ("automation", &["AutoHotkey64.exe", "Microsoft.PowerAutomateDesktop_8wekyb3d8bbwe"], &["autokey-gtk", "autokey-qt"]),
+            ("installer", &["msiexec.exe", "appinstaller.exe"], &["gdebi-gtk", "gnome-software", "plasma-discover"]),
+            ("credential question", &["CredentialUIBroker.exe", "consent.exe"], &["pinentry-gnome3", "ssh-askpass", "gcr-prompter", "polkit-gnome-authentication-agent-1"]),
+            ("launcher", &["SearchHost.exe"], &["krunner", "rofi", "ulauncher"]),
+        ] {
+            assert!(windows.iter().all(|id| never(Windows, "x", id)), "{kind} on Windows");
+            for id in linux {
+                assert!(LINUX.iter().all(|s| never(*s, "x", id)), "{kind}: {id}");
+            }
+        }
+        for name in ["Remote Desktop Viewer", "Connections", "Boxes", "Virtual Machine Manager", "Disks", "GParted", "KDE Partition Manager", "System Monitor", "Remmina"] {
+            assert!(LINUX.iter().all(|s| never(*s, name, "x")), "{name}");
         }
     }
 

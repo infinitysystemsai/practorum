@@ -17,7 +17,7 @@ import { toastError, errorText } from "@/lib/errors"
 
 // what an agent never operates, in words (the lists in desktop/src-tauri/src/desk/system.rs decide), and apps to name
 const NEVER = MAC ? "Terminal and other terminals, System Settings, Keychain Access, password managers, Script Editor, Automator and Practorum itself"
-  : LINUX ? "Terminal and other terminals, Settings, keyrings and password managers, software stores, app launchers, apps run by an interpreter, such as Python scripts, and Practorum itself"
+  : LINUX ? "Terminal and other terminals, Settings, System Monitor, disk tools, remote desktops, virtual machines, keyrings and password managers, software stores, app launchers, apps run by an interpreter, such as Python scripts, and Practorum itself"
   : "Terminal, Command Prompt, PowerShell and other terminals, Settings, Control Panel, Task Manager, Registry Editor, password managers, apps that run as administrator and Practorum itself"
 const EXAMPLES = MAC ? "Safari or Notes" : LINUX ? "Text Editor or Firefox" : "Notepad or Edge"
 
