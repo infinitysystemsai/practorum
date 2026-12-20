@@ -244,6 +244,21 @@ fn window(title: &str) -> Option<i32> {
     windows().into_iter().find(|(t, _)| t == title).map(|(_, p)| p)
 }
 
+/// What the program said that Windows answered when it started the others (tests-live/built-win.c).
+fn said(w: &Work) -> String {
+    let all = fs::read_dir(copies(&w.state, "job-1")).into_iter().flatten().flatten();
+    all.filter_map(|e| fs::read_to_string(e.path().join("built.exe.log")).ok()).collect::<Vec<_>>().join(", ").replace('\n', ", ")
+}
+
+#[track_caller]
+fn all_shown(w: &Work, titles: &[&str]) {
+    let t = Instant::now();
+    while !titles.iter().all(|t| window(t).is_some()) && t.elapsed() < Duration::from_secs(20) {
+        sleep(Duration::from_millis(100));
+    }
+    assert!(titles.iter().all(|t| window(t).is_some()), "after {:?} there are {:?}; Windows said to the program: {}", t.elapsed(), windows(), said(w));
+}
+
 /// Ends what WMI started for a test: nobody else does.
 fn end_outside(pid: Option<i32>) {
     if let Some(p) = pid {
@@ -257,14 +272,14 @@ fn live_a_program_built_in_wsl_shows_its_window_and_all_it_starts_in_its_job_is_
     let runs = Arc::new(Runs::default());
     let (pid, _) = w.start(&runs, "job-1", w.plan(&wt, "built.exe", "bin", &[]).unwrap()).unwrap();
     until(10.0, "its window", || window("Built main") == Some(pid));
-    until(15.0, "the windows of what it starts", || ["Built child", "Built shell", "Built service"].iter().all(|t| window(t).is_some()));
+    all_shown(&w, &["Built child", "Built shell", "Built service"]);
     let service = window("Built service");
     let is = |title: &str| {
         let p = proc_of(window(title).unwrap(), &|p| runs.mine("job-1", p)).unwrap();
         own(&p, &copies(&w.state, "job-1"), &Ids::new(None, ""), &|_| false)
     };
-    let said = fs::read_dir(copies(&w.state, "job-1")).unwrap().flatten().find_map(|e| fs::read_to_string(e.path().join("built.exe.log")).ok()).unwrap_or_default();
-    println!("what Windows said to the program: {}", said.replace('\n', ", "));
+    let said = said(&w);
+    println!("what Windows said to the program: {said}");
     for t in ["Built main", "Built child", "Built shell"] {
         assert_eq!(is(t), Own::IdNotKnown, "{t}");
     }
@@ -286,7 +301,7 @@ fn live_a_stop_and_a_killed_app_end_a_program_built_in_wsl_and_its_children() {
     let Some((w, wt, _alone)) = live() else { return };
     let runs = Runs::default();
     w.start(&runs, "job-1", w.plan(&wt, "built.exe", "bin", &[]).unwrap()).unwrap();
-    until(15.0, "its windows", || ["Built main", "Built child", "Built shell", "Built service"].iter().all(|t| window(t).is_some()));
+    all_shown(&w, &["Built main", "Built child", "Built shell", "Built service"]);
     end_outside(window("Built service"));   // it is outside the job and holds the copy
     let held: Vec<i32> = windows().iter().map(|(_, p)| *p).filter(|p| runs.mine("job-1", *p)).collect();
     let t = Instant::now();
@@ -294,7 +309,7 @@ fn live_a_stop_and_a_killed_app_end_a_program_built_in_wsl_and_its_children() {
     assert!(held.len() == 3 && held.iter().all(|p| !runs_now(*p)) && t.elapsed() < Duration::from_secs(2), "{held:?} {:?}", t.elapsed());
     assert!(w.copies("job-1").is_empty());
     the_app_is_killed(&w, Some(&wt), || {
-        until(15.0, "its children", || ["Built child", "Built shell", "Built service"].iter().all(|t| window(t).is_some()));
+        all_shown(&w, &["Built child", "Built shell", "Built service"]);
         end_outside(window("Built service"));
         vec![window("Built child").unwrap(), window("Built shell").unwrap()]
     });

@@ -40,7 +40,7 @@ impl Disk {
 impl Files for Disk {
     fn real(&self, p: &Path) -> Option<PathBuf> {
         let p = p.to_str().unwrap().replace('\\', "/");   // on Windows a join puts its own separator
-        self.0.iter().find(|(at, _)| at.trim_end_matches(['/', '*']) == p.trim_end_matches('/'))?.1.map(|to| PathBuf::from(to.trim_end_matches(['/', '*'])))
+        self.0.iter().find(|(at, _)| at.trim_end_matches(['/', '*']) == p.trim_end_matches('/'))?.1.map(|to| PathBuf::from(to.trim_end_matches(['/', '*']).replace('/', std::path::MAIN_SEPARATOR_STR)))
     }
     fn is_dir(&self, p: &Path) -> bool { self.is(p, '/') }
     fn can_run(&self, p: &Path) -> bool { self.is(p, '*') }

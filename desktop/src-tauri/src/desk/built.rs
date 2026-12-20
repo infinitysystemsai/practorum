@@ -474,7 +474,8 @@ fn is_link(m: &std::fs::Metadata) -> bool {
 const WINDOWS_ENV: &[&str] = &["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE",
     "HOMEPATH", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "APPDATA", "LOCALAPPDATA", "ProgramData", "ALLUSERSPROFILE", "PUBLIC", "ProgramFiles",
     "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432", "OS", "PROCESSOR_ARCHITECTURE",
-    "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION", "NUMBER_OF_PROCESSORS", "LANG", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
+    "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION", "NUMBER_OF_PROCESSORS", "PSModulePath", "SESSIONNAME", "LOGONSERVER", "USERDOMAIN_ROAMINGPROFILE",
+    "DriverData", "LANG", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
 
 pub fn windows_env(all: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>, ports: &[(String, u16)]) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     let mut env: Vec<_> = all.filter(|(k, _)| k.to_str().is_some_and(|k| WINDOWS_ENV.iter().any(|w| w.eq_ignore_ascii_case(k)))).collect();
