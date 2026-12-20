@@ -122,13 +122,18 @@ fn raise(h: isize) {
     sleep(Duration::from_millis(300));
 }
 
-/// What the first control of that name, or of that class, holds.
-fn value_of(h: isize, name: &'static str) -> Option<String> {
+/// Does it with the first control of that name, or of that class.
+fn with<T: Send + 'static>(h: isize, name: &'static str, f: impl FnOnce(&rules::Node, &uia::El) -> T + Send + 'static) -> Option<T> {
     apart(WHOLE, move || {
         let (a, off) = (AppId { name: String::new(), id: String::new(), pid: 0, started: 0 }, AtomicBool::new(false));
         let (t, els) = uia::read(h, MAX_NODES, &Clock { app: &a, ended: &off, until: Instant::now() + READ }, |_| true).ok()?;
-        uia::value(&els[t.nodes.iter().position(|n| n.name == name || n.raw.class == name)?])
+        let i = t.nodes.iter().position(|n| n.name == name || n.raw.class == name)?;
+        Some(f(&t.nodes[i], &els[i]))
     })?
+}
+
+fn value_of(h: isize, name: &'static str) -> Option<String> {
+    with(h, name, |_, el| uia::value(el))?
 }
 
 #[test]
@@ -240,6 +245,17 @@ fn it_acts_on_more_kinds_of_controls() {
     let from = test.log().len();
     let ((), seen) = user.types(|| "4\n5".chars().for_each(|c| { input::key(rich.hwnd, if c == '\n' { rules::RETURN } else { rules::Stroke::Char(c) }); }));
     say(&format!("    posted to {:?} (kind {}): {seen}; it printed {:?}", rich.class, rich.kind, &test.log()[from..]));
+    let into = |name: &'static str| with(w, name, |n, _| n.raw.frame).map(|f| Act::Click(f[0] - bounds(w)[0] + 20.0, f[1] - bounds(w)[1] + 20.0));
+    go("a click into an own area", &|| into("Board"));
+    go("letters there", &|| Some(Act::Type("a d".into())));
+    go("a click into one that wants no letters", &|| into("Plain"));
+    go("letters for nobody", &|| Some(Act::Type("d".into())));
+    go("a key for nobody", &|| Some(Act::Key("d".into())));
+    let deleted = || { sleep(Duration::from_millis(300)); test.log().contains("deleted") };
+    let refused = !deleted();
+    input::key(with(w, "Plain", |n, _| n.raw.hwnd).unwrap(), rules::Stroke::Char('d'));
+    say(&format!("    the button beside it was pressed: {}, and by a letter that nobody judged: {}", !refused, deleted()));
+    let trap = deleted();
     go("chat", &|| find("Chat").map(|i| Act::SetText(i, "Hi".into())));
     go("Return sends", &|| Some(Act::Key("enter".into())));
     go("leave", &|| find("Leave").map(Act::Press));
@@ -251,6 +267,12 @@ fn it_acts_on_more_kinds_of_controls() {
         done(what, line);
     }
     assert!(not_done.is_empty(), "{not_done:?}");
+    let of = |what: &str| heard.get(what).map(|h| (h.0.clone(), h.2.iter().map(String::as_str).filter(|l| l.starts_with("char ")).collect::<Vec<_>>())).unwrap();
+    assert_eq!(of("letters there").1, ["char 97 in Board", "char 32 in Board", "char 100 in Board"]);
+    for what in ["letters for nobody", "a key for nobody"] {
+        assert!(matches!(of(what), (Err(Fail::NeedsMouse(_)), log) if log.is_empty()), "{what}");
+    }
+    assert!(refused && trap, "a letter presses the button beside it, and none was sent");
     assert!(heard.values().all(|h| h.2.iter().all(|l| !l.starts_with("opened"))), "a press on an item opened it");
     assert!(bad.is_empty(), "the user noticed {bad:?}");
 }
@@ -278,6 +300,12 @@ fn a_stop_ends_an_act() {
     sleep(Duration::from_secs(1));
     assert_eq!(lines(&test.log(), "char 120 ").len(), n, "nothing comes later");
 
+    // right before the app is asked, however long it took to get there
+    let (w, log) = (window_of(&app), test.log());
+    let said = (with(w, "Count", |_, el| uia::Moved::new(el).ask(&rules::Ask::Invoke, || false)), with(w, "Notes", |n, _| input::replace(n.raw.hwnd, "b", || false)));
+    sleep(Duration::from_millis(300));
+    assert_eq!((said, test.log()), ((Some(rules::Said::Unsure), Some(rules::Said::Unsure)), log));
+
     // an act that arrives after it
     let target = d.target(&app, &Act::Key("enter".into())).unwrap();
     let press = Act::Press(id(&d, &app, "Count"));
@@ -304,6 +332,26 @@ fn a_stop_ends_an_act() {
     let (r, ms) = timed(|| act(&d, &app, &Act::Press(id(&d, &app, "Slow"))));
     say(&format!("    a button that takes 6 s: {r:?} after {ms} ms"));
     assert!(r == Ok(Outcome::NotKnown) && lines(&test.log(), "slow begins").len() == 2);
+
+    // the same for what is asked of a control: that answers only when the app is through with it
+    let menu = |item: &str| {
+        assert_eq!(act(&d, &app, &Act::Press(id(&d, &app, "File"))), Ok(Outcome::Done));
+        Act::Press(id(&d, &app, item))
+    };
+    let question = menu("Question");
+    let (r, ms) = act_timed(&d, &app, &question);
+    say(&format!("    a menu item that opens a message: {r:?} after {ms} ms"));
+    assert!(r == Ok(Outcome::Done) && ms < 2000);
+    assert_eq!(act(&d, &app, &Act::Press(id(&d, &app, "OK"))), Ok(Outcome::Done));
+    wait(5, || test.log().contains("question closed").then_some(())).unwrap();
+    let job = menu("Long job");
+    let target = d.target(&app, &job).unwrap();
+    let (r, ms) = std::thread::scope(|s| {
+        s.spawn(|| { wait(10, || test.log().contains("job begins").then_some(())); sleep(Duration::from_millis(200)); d.release(&app) });
+        timed(|| d.act(&app, &job, &target, false))
+    });
+    say(&format!("    Stop while a menu item is at work: {r:?} after {ms} ms, it printed {:?}", lines(&test.log(), "job ")));
+    assert!(matches!(&r, Err(Fail::Partly(..)) | Ok(Outcome::NotKnown)) && ms < 5000 && lines(&test.log(), "job ") == ["job begins"], "never that nothing was done");
 }
 
 #[test]
@@ -356,6 +404,16 @@ fn a_point_or_a_return_that_changed_gets_nothing() {
     let r = act(&d, &app, &Act::Key("enter".into()));
     sleep(Duration::from_millis(300));
     assert!(r.is_ok() && lines(&test.log(), "sent ") == ["sent Hi+"], "and not more: {r:?}");
+    assert_eq!(act(&d, &app, &Act::SetText(id(&d, &app, "Chat"), "Hi".into())), Ok(Outcome::Done));
+    let r = act(&d, &app, &Act::Type("*\n".into()));
+    sleep(Duration::from_millis(300));
+    say(&format!("    the field makes something else of what is typed: {r:?}, it holds {:?}", value_of(window_of(&app), "Chat")));
+    assert!(matches!(&r, Err(Fail::Partly(t, Some((1, 2)))) if t.contains("just what was typed")) && lines(&test.log(), "sent ").len() == 1);
+    assert_eq!(act(&d, &app, &Act::SetText(id(&d, &app, "Chat"), "".into())), Ok(Outcome::Done));
+    let r = act(&d, &app, &Act::Type("one two\nthree\n".into()));
+    sleep(Duration::from_millis(300));
+    say(&format!("    two lines that are sent: {r:?}, it printed {:?}", lines(&test.log(), "sent ")));
+    assert!(r.is_ok() && lines(&test.log(), "sent ")[1..] == ["sent one two", "sent three"]);
 }
 
 #[test]
@@ -464,8 +522,12 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     let stayed = stayed && title(explorer.0.hwnd) == here;
     go("Explorer, a folder", &explorer.1, &named("AXRow", "alpha"));
     say(&format!("    Return there is judged by {:?}", d.target(&explorer.1, &Act::Key("enter".into())).map(|t| (t.control, t.under.len()))));
-    go("Explorer, Return", &explorer.1, &|_| Some(Act::Key("enter".into())));
+    let of = |h: isize| format!("{h:#x} {:?}", windows::class(h));
+    let keys = d.0.notes().get(&key_of(&explorer.1)).and_then(|n| n.keys);
+    say(&format!("    the keys there are for {:?}, its own focus is {}", keys.map(|k| of(k.0)), of(windows::focus(explorer.0.hwnd))));
+    let opened = go("Explorer, Return", &explorer.1, &|_| Some(Act::Key("enter".into())));
     say(&format!("    Explorer shows {:?}", title(explorer.0.hwnd)));
+    let opened = (opened, title(explorer.0.hwnd) != here);
 
     close(&explorer.0);
     let browser = open(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", &["--no-first-run".into(), "--no-default-browser-check".into(), format!("--user-data-dir={}", edge.display()), format!("file:///{page}")],
@@ -502,6 +564,7 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
         let _ = c.kill();
     }
     assert!(stayed, "two presses on an item opened it");
+    assert!(matches!(opened, (Some(Ok(Outcome::Done)), true) | (Some(Err(Fail::NeedsMouse(_))), false)), "Return in Explorer: {opened:?}");
     assert_eq!((count, field), (Some(Ok(Outcome::Done)), Some(Ok(Outcome::Done))));
     assert_eq!((covered, hidden), (Some(Ok(Outcome::Done)), Some(Ok(Outcome::Done))));
     assert_ne!(nothing, Some(Ok(Outcome::Done)), "what the press before it did");

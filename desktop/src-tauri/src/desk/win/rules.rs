@@ -418,7 +418,7 @@ impl Node {
     }
     /// Still the one that was read, right before something is done to it. It may have moved.
     pub fn still(&self, now: &Node) -> bool {
-        let who = |n: &Node| (n.raw.pid, n.role, n.name.clone(), n.raw.name.is_none(), n.raw.password, n.raw.enabled);
+        let who = |n: &Node| (n.raw.pid, n.role, n.name.clone(), n.raw.name.is_none(), n.raw.password, n.raw.enabled, n.raw.can.write);
         // one without a number is known by its place among the others, which it does not say when it is asked alone
         (now.raw.key.is_empty() || self.raw.key == now.raw.key) && who(self) == who(now)
     }
@@ -706,7 +706,8 @@ impl Tree {
 // ---------- acts ----------
 
 /// Whether an act may still send something. The one who does it and the one who waits for it share this: who gives up knows then
-/// whether something was sent, and nothing is sent after that.
+/// whether something was sent, and nothing is posted after that. A control that is asked to do something may take long to answer, so
+/// this is not held then: it is looked at right before, see `uia::Moved::ask`.
 #[derive(Default)]
 pub struct Go(Mutex<Stage>);
 
@@ -759,6 +760,8 @@ pub struct Takes {
     pub click: bool,
     /// It is a button that tells the window around it when it is pressed, or a drop-down, and that can be posted.
     pub button: bool,
+    /// Keys do something there only while the app itself has its focus there.
+    pub focused: bool,
 }
 
 /// Only what was tried, see `tests.rs`. Never a window of a web engine, where a click takes the front, and never a console.
@@ -773,8 +776,21 @@ pub fn takes(class: &str, files: bool) -> Takes {
         "listbox" | "combolbox" => Takes { keys: true, click: true, ..no },
         "systabcontrol32" => Takes { click: true, ..no },
         "button" | "combobox" => Takes { button: true, ..no },
-        "directuihwnd" if files => Takes { keys: true, ..no },
+        "directuihwnd" if files => Takes { keys: true, focused: true, ..no },
         _ => no,
+    }
+}
+
+/// What speaks against posting something to a window now. `on`: it takes input; `theirs`: it gets what the user types.
+pub fn against(on: bool, theirs: bool, stranger: impl FnOnce() -> bool) -> Option<&'static str> {
+    if !on {
+        Some("its window takes no input now")
+    } else if theirs {
+        Some("the user types there now")
+    } else if stranger() {
+        Some("another app shows something in this window")
+    } else {
+        None
     }
 }
 
@@ -852,6 +868,8 @@ pub enum Said {
     Unsure,
     /// It is switched off.
     Off,
+    /// It says that this does not work now. It may say so also after it did something.
+    Cannot,
     /// It does not do that.
     No,
 }
@@ -861,7 +879,8 @@ pub fn answer(code: Option<u32>) -> Said {
     match code {
         Some(0) => Said::Yes,
         Some(0x8004_0200) => Said::Off,
-        None | Some(0x8004_0204 | 0x8013_1509) => Said::No,
+        Some(0x8013_1509) => Said::Cannot,
+        None | Some(0x8004_0204) => Said::No,
         Some(_) => Said::Unsure,
     }
 }
@@ -872,6 +891,7 @@ pub fn verdict(changed: Option<bool>, said: Said, hidden: bool, refused: &str) -
         (Some(true), _) => Ok(Outcome::Done),
         (_, Said::No) => Err(needs_mouse(refused)),
         (_, Said::Off) => Err(Fail::Other("it is switched off now".into())),
+        (Some(false), Said::Cannot) if !hidden => Err(needs_mouse(refused)),
         (Some(false), Said::Yes) if !hidden => Ok(Outcome::NoVisibleChange),
         _ => Ok(Outcome::NotKnown),
     }
@@ -1387,8 +1407,16 @@ mod tests {
         assert_eq!(t("WindowsForms10.SysTabControl32.app.0.1"), (false, false, true));
         assert!(takes("Button", false).button && takes("WindowsForms10.BUTTON.app.0.1", false).button && !takes("Edit", false).button);
         assert!(is_edit("Edit") && is_edit("WindowsForms10.EDIT.app.0.1") && !is_edit("WindowsForms10.RichEdit20W.app.0.1"));
-        assert_eq!(takes("DirectUIHWND", true), Takes { keys: true, ..Takes::default() }, "the files of Explorer");
+        assert_eq!(takes("DirectUIHWND", true), Takes { keys: true, focused: true, ..Takes::default() }, "the files of Explorer");
         assert_eq!(takes("Chrome_WidgetWin_1", true), Takes::default());
+    }
+
+    #[test]
+    fn nothing_is_posted_where_the_user_types_or_another_app_is() {
+        assert_eq!(against(true, false, || false), None);
+        assert_eq!(against(true, true, || false), Some("the user types there now"));
+        assert!(against(true, false, || true).unwrap().contains("another app"));
+        assert!(against(false, false, || false).unwrap().contains("no input"));
     }
 
     #[test]
@@ -1436,19 +1464,21 @@ mod tests {
     #[test]
     fn done_needs_a_change_and_no_change_needs_a_clear_yes() {
         let v = |changed, said, hidden| verdict(changed, said, hidden, "no");
-        for said in [Said::Yes, Said::Unsure, Said::Off, Said::No] {
+        for said in [Said::Yes, Said::Unsure, Said::Cannot, Said::Off, Said::No] {
             assert_eq!(v(Some(true), said, true), Ok(Outcome::Done), "{said:?}: it was read");
         }
         assert_eq!(v(Some(false), Said::Yes, false), Ok(Outcome::NoVisibleChange));
         assert_eq!(v(Some(false), Said::Yes, true), Ok(Outcome::NotKnown), "a web page that nobody sees");
         assert_eq!(v(Some(false), Said::Unsure, false), Ok(Outcome::NotKnown), "no answer in time");
         assert_eq!(v(None, Said::Yes, false), Ok(Outcome::NotKnown));
+        assert_eq!(v(Some(false), Said::Cannot, false), Err(Fail::NeedsMouse("no".into())), "it said that it cannot, and nothing changed");
+        assert_eq!([v(Some(false), Said::Cannot, true), v(None, Said::Cannot, false)], [Ok(Outcome::NotKnown), Ok(Outcome::NotKnown)]);
         for changed in [Some(false), None] {
             assert_eq!(v(changed, Said::No, false), Err(Fail::NeedsMouse("no".into())));
             assert!(matches!(v(changed, Said::Off, false), Err(Fail::Other(_))));
         }
         assert_eq!([Some(0), Some(0x80131505), Some(0x80040201), Some(0x80131509), Some(0x80040204), Some(0x80040200), None].map(answer),
-                   [Said::Yes, Said::Unsure, Said::Unsure, Said::No, Said::No, Said::Off, Said::No]);
+                   [Said::Yes, Said::Unsure, Said::Unsure, Said::Cannot, Said::No, Said::Off, Said::No]);
     }
 
     #[test]
@@ -1468,7 +1498,7 @@ mod tests {
         let now = |f: fn(&mut Raw)| { let mut r = raw(BUTTON, "Send"); f(&mut r); n().still(&Node::new(r, None)) };
         assert!(now(|_| ()) && now(|r| r.frame[0] += 9.0));
         for f in [|r: &mut Raw| r.name = Some("Delete".into()), |r: &mut Raw| r.kind = LINK, |r: &mut Raw| r.password = true, |r: &mut Raw| r.pid = 8,
-                  |r: &mut Raw| r.key = vec![9], |r: &mut Raw| r.enabled = false, |r: &mut Raw| r.name = None] {
+                  |r: &mut Raw| r.key = vec![9], |r: &mut Raw| r.enabled = false, |r: &mut Raw| r.name = None, |r: &mut Raw| r.can.write = !r.can.write] {
             assert!(!now(f));
         }
     }

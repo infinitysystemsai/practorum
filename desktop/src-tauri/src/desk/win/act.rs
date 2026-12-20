@@ -5,7 +5,7 @@
 use std::sync::mpsc::Receiver;
 
 use super::input;
-use super::rules::{has_caret, is_edit, kind, letters, masked, needs_mouse, pages, press, stroke, takes, verdict, Ask, Go, Node, Said, Stroke, NO_KEYS, NO_PRESS, NO_SET, RETURN};
+use super::rules::{against, has_caret, is_edit, kind, letters, masked, needs_mouse, pages, press, stroke, takes, verdict, Ask, Go, Node, Said, Stroke, NO_KEYS, NO_PRESS, NO_SET, RETURN};
 use super::*;
 use crate::desk::driver::{undisturbed, Control};
 use crate::desk::evidence::{at_rest, bare, evidence, one_break, renamed, set_changed, shows, typed_changed, Lines};
@@ -18,6 +18,8 @@ const TICK: Duration = Duration::from_millis(1100);
 const CALM: Duration = Duration::from_millis(400);
 /// For the answer of the app before its window is read. One that opens a dialog answers when that is closed.
 const ANSWER: Duration = Duration::from_millis(300);
+/// For what was typed to arrive.
+const ARRIVE: Duration = Duration::from_millis(50);
 /// Between two letters, so that the app can keep up.
 const PACE: Duration = Duration::from_millis(5);
 
@@ -84,21 +86,15 @@ impl Acting<'_> {
     /// The same before something is posted to a window: whose it is says Windows and not the app.
     fn may_post(&self, r: &Read, h: isize, fits: fn(&rules::Takes) -> bool) -> Result<(), Fail> {
         self.may(r)?;
-        if thread_and_pid(h).1 != self.app.pid || !windows::is_in(r.win.root, h) || !fits(&takes(&windows::class(h), self.files())) {
+        let takes = takes(&windows::class(h), self.files());
+        if thread_and_pid(h).1 != self.app.pid || !windows::is_in(r.win.root, h) || !fits(&takes) || (takes.focused && windows::focus(r.win.root) != h) {
             return Err(Fail::LookAgain);
         }
-        let why = if !windows::is_on(h) || !windows::is_on(r.win.hwnd) {
-            "its window takes no input now"
-        } else if windows::user_focus() == h {
-            "the user types there now"
-        } else if stranger(self.app, r.win.hwnd) {
-            "another app shows something in this window"
-        } else if !answers(h) {
-            return Err(no_answer(self.app));
-        } else {
-            return Ok(());
-        };
-        Err(Fail::Other(why.into()))
+        let on = windows::is_on(h) && windows::is_on(r.win.hwnd);
+        if let Some(why) = against(on, windows::user_focus() == h, || stranger(self.app, r.win.hwnd)) {
+            return Err(Fail::Other(why.into()));
+        }
+        if answers(h) { Ok(()) } else { Err(no_answer(self.app)) }
     }
 
     /// Refuses what cannot work here.
@@ -144,7 +140,7 @@ impl Acting<'_> {
                 let (web, can) = (t.focus.is_some_and(|i| t.nodes[i].is_web()), takes(t.keys));
                 match (act, key) {
                     (Act::Type(text), _) if can.text && !web => Ok(Way::Type(t.keys, letters(text))),
-                    (Act::Key(_), Some(k)) if can.keys && !web => Ok(Way::Key(t.keys, k)),
+                    (Act::Key(_), Some(k)) if can.keys && !web && (!can.focused || windows::focus(r.win.root) == t.keys) => Ok(Way::Key(t.keys, k)),
                     _ => Err(needs_mouse(NO_KEYS)),
                 }
             }
@@ -166,7 +162,7 @@ impl Acting<'_> {
 
     pub fn act(&self, act: &Act, judged: &Target) -> Result<Outcome, Fail> {
         let key = if let Act::Key(k) = act { Some(stroke(k)?) } else { None };
-        let mut r = self.me().read(self.app, self.ended)?;
+        let mut r = self.me().read(self.app, self.ended, true)?;
         let (at, target) = self.me().find(self.app, self.ended, act, &mut r)?;
         if !judged.holds(&target) {
             return Err(Fail::LookAgain);
@@ -190,7 +186,7 @@ impl Acting<'_> {
 
     /// All that was judged, read once more: it still holds, in a window that did not move.
     fn same(&self, act: &Act, judged: &Target, r: &Read) -> Result<Read, Fail> {
-        let mut now = self.me().read(self.app, self.ended)?;
+        let mut now = self.me().read(self.app, self.ended, true)?;
         let target = self.me().find(self.app, self.ended, act, &mut now)?.1;
         if judged.holds(&target) && now.bounds() == r.bounds() { Ok(now) } else { Err(Fail::LookAgain) }
     }
@@ -231,8 +227,8 @@ impl Acting<'_> {
             }
             Way::Replace(_, h, text) => {
                 self.may_post(r, *h, |t| t.text)?;
-                let (h, text) = (*h, text.clone());
-                Box::new(move || input::replace(h, &text))
+                let (h, text, go) = (*h, text.clone(), self.go.clone());
+                Box::new(move || input::replace(h, &text, || !go.is_over()))
             }
             Way::Click(i, h, p) => {
                 let [x, y, w, hh] = r.tree.nodes[*i].raw.frame;
@@ -242,12 +238,20 @@ impl Acting<'_> {
                 return if self.go.send(None, || input::click(*h, p))? { Ok((Said::Yes, None)) } else { Err(refused()) };
             }
             Way::Button(_, h) => {
+                let open = input::is_open(*h);
                 self.may_post(r, *h, |t| t.button)?;
-                return if self.go.send(None, || input::button(*h))? { Ok((Said::Yes, None)) } else { Err(refused()) };
+                return if self.go.send(None, || input::button(*h, open))? { Ok((Said::Yes, None)) } else { Err(refused()) };
             }
             Way::Key(h, k) => {
+                if matches!(k, Stroke::Char(_)) && !input::takes_letters(*h) {
+                    return Err(needs_mouse(NO_KEYS));
+                }
                 self.may_post(r, *h, |t| t.keys)?;
-                return if self.go.send(None, || input::key(*h, *k))? { Ok((Said::Yes, None)) } else { Err(refused()) };
+                return match self.go.send(None, || input::key(*h, *k))? {
+                    Said::Yes => Ok((Said::Yes, None)),
+                    Said::No => Err(refused()),
+                    _ => Err(refused().began(None)),
+                };
             }
             Way::Type(h, text) => return self.type_text(act, *h, text, judged, r).map(|()| (Said::Yes, None)),
         };
@@ -263,21 +267,42 @@ impl Acting<'_> {
 
     fn type_text(&self, act: &Act, h: isize, text: &[char], judged: &Target, r: &Read) -> Result<(), Fail> {
         let (n, focus) = (text.len(), windows::focus(r.win.root));
-        let one = |i: usize, c: char| {
+        let (stays, in_field) = (input::keeps_return(h), judged.control.as_ref().is_some_and(is_text));
+        let other = |why: &str| Fail::Other(why.into());
+        let held = || r.tree.focus.and_then(|i| self.field(i, r));
+        // since the last Return that did not stay: which letter was the first, and what the field held before it
+        let mut line: Option<(usize, _)> = None;
+        let mut one = |i: usize, c: char| {
             self.may_post(r, h, |t| t.text)?;
             if i > 0 && windows::focus(r.win.root) != focus {
-                return Err(Fail::Other("the focus moved".into()));
+                return Err(other("the focus moved"));
             }
-            // what was typed so far may have opened something or switched a button on
-            if c == '\n' && !input::keeps_return(h) {
-                if i > 0 {
-                    self.took(r)?;
+            if line.is_none() {
+                line = Some((i, if i > 0 { self.took(held)? } else { held() }));
+            }
+            if c != '\n' && !input::takes_letters(h) {
+                return Err(if i > 0 { other(NO_KEYS) } else { needs_mouse(NO_KEYS) });
+            }
+            // what was typed so far may have opened something, switched a button on, or been made into something else
+            let sends = c == '\n' && !stays;
+            if sends || (c == ' ' && !in_field) {
+                if let Some((from, was)) = line.as_ref().filter(|l| sends && l.0 < i) {
+                    let (now, typed) = (self.took(held)?, text[*from..i].iter().collect::<String>());
+                    if !was.as_ref().zip(now).is_some_and(|(was, now)| typed_changed(&was.0, was.1, &now.0, &typed) == Some(true)) {
+                        return Err(other("the field does not show just what was typed, so Return was not pressed"));
+                    }
                 }
                 self.same_keys(act, judged, r, h)?;
                 self.may_post(r, h, |t| t.text)?;
             }
-            let sent = self.go.send(Some((i + 1, n)), || input::key(h, if c == '\n' { RETURN } else { Stroke::Char(c) }))?;
-            if sent { Ok(()) } else { Err(Fail::Other("Windows did not let the app have it".into())) }
+            if sends {
+                line = None;
+            }
+            match self.go.send(Some((i + 1, n)), || input::key(h, if c == '\n' { RETURN } else { Stroke::Char(c) }))? {
+                Said::Yes => Ok(()),
+                Said::No => Err(other("Windows did not let the app have it")),
+                _ => Err(other("Windows let the app have only half of a letter").began(Some((i, n)))),
+            }
         };
         text.iter().enumerate().try_for_each(|(i, c)| {
             one(i, *c).map_err(|f| if i > 0 { f.began(Some((i, n))) } else { f })?;
@@ -286,13 +311,13 @@ impl Acting<'_> {
         })
     }
 
-    /// Waits until what was typed has arrived: messages that are posted wait in a line, and a question passes them.
-    fn took(&self, r: &Read) -> Result<(), Fail> {
-        let held = || { sleep(Duration::from_millis(50)); r.tree.focus.and_then(|i| self.field(i, r)) };
+    /// What the field holds once that stands still: messages that are posted wait in a line, and a question passes them.
+    fn took<T: PartialEq>(&self, held: impl Fn() -> T) -> Result<T, Fail> {
+        let held = || { sleep(ARRIVE); held() };
         let (until, mut was) = (Instant::now() + SETTLE, held());
         while Instant::now() < until {
             let now = held();
-            if now == was { return Ok(()) }
+            if now == was { return Ok(now) }
             was = now;
         }
         Err(Fail::Other("the app has not taken all of it yet".into()))
@@ -334,6 +359,7 @@ impl Acting<'_> {
         let then: Vec<_> = then.into_iter().map(|t| renamed(&before, t)).collect();
         let (then_bare, before_bare) = (then.iter().map(bare).collect::<Vec<_>>(), bare(&before));
         let focus_counts = matches!(way, Way::Click(..) | Way::Key(..));
+        let opens = returns(act) && self.files();
         let t = Instant::now();
         // since when only numbers differ, and how they stood a moment later, when a scroll has come to its end
         let (mut ticked, mut stood): (Option<Instant>, Option<(Instant, Lines<Vec<i32>>)>) = (None, None);
@@ -341,7 +367,7 @@ impl Acting<'_> {
             // what changes while a reading is made may be missing in it, so one that began later has the last word
             let settled = t.elapsed() >= SETTLE;
             if text.is_some() && self.hidden(r) {
-                let _ = self.me().read(self.app, self.ended);   // else the field says what it held before
+                let _ = self.me().read(self.app, self.ended, true);   // else the field says what it held before
             }
             let field = text.as_ref().and_then(|(i, was)| self.field(*i, r).map(|now| (was, now)));
             if let Act::SetText(_, want) = act {
@@ -414,6 +440,9 @@ impl Acting<'_> {
             }
             let over = ticked.map_or(settled, |at| at.elapsed() >= CALM + TICK + Duration::from_millis(400));
             if changed == Some(true) || over || matches!(said, Said::No | Said::Off) {
+                if opens && changed != Some(true) && said == Said::Yes {
+                    return Ok(Outcome::NotKnownBecause("what it opened may be in another app"));
+                }
                 return verdict(changed, said, changed == Some(false) && self.hidden(r), NO_PRESS);
             }
             if self.ended.load(Relaxed) {
@@ -438,7 +467,7 @@ impl Acting<'_> {
         if other != r.win.hwnd {
             return (!r.all.iter().any(|w| w.hwnd == other && w.on_screen())).then_some(None);
         }
-        let now = self.me().read(self.app, self.ended).ok().filter(|n| n.win.hwnd == other)?;
+        let now = self.me().read(self.app, self.ended, true).ok().filter(|n| n.win.hwnd == other)?;
         // what is missing from a reading would look like a change
         (!r.tree.partial && !now.tree.partial && !before.is_empty()).then(|| Some(now.tree.lines()))
     }

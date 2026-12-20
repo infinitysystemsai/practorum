@@ -7,6 +7,19 @@ using System;
 using System.Drawing;
 using System.Windows.Forms;
 
+// draws nothing and takes the focus when it is clicked. Only with `letters` it says that letters are for it
+class Area : Control
+{
+    readonly bool letters;
+    public Area(bool letters) { this.letters = letters; SetStyle(ControlStyles.Selectable, true); BackColor = Color.LightGray; }
+    protected override void OnMouseDown(MouseEventArgs e) { Focus(); base.OnMouseDown(e); }
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (letters && m.Msg == 0x87) m.Result = (IntPtr)0x80;
+    }
+}
+
 class DeskApp : Form
 {
     readonly bool front;
@@ -88,6 +101,8 @@ class DeskApp : Form
         file.DropDownOpened += delegate { Say("menu opened"); };
         file.DropDownClosed += delegate { Say("menu closed"); };
         file.DropDownItems.Add("New report", null, delegate { Say("menu New report"); });
+        file.DropDownItems.Add("Question", null, delegate { Say("menu Question"); MessageBox.Show(this, "Delete Report 13?", "Sure"); Say("question closed"); });
+        file.DropDownItems.Add("Long job", null, delegate { Say("job begins"); System.Threading.Thread.Sleep(6000); Say("job ends"); });
         menu.Items.Add(file);
         Controls.Add(menu);
         var size = Add(new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList }, "Size", 20, 40, 120, 24);
@@ -119,8 +134,15 @@ class DeskApp : Form
         var send = Add(new Button { Text = "Send" }, "Send", 290, 330, 80, 24);
         send.Click += delegate { Say("sent " + chat.Text); chat.Clear(); };
         AcceptButton = send;
-        // the field says something else of itself as soon as that is typed
-        chat.TextChanged += delegate { chat.AccessibleName = chat.Text.EndsWith("+") ? "Chat with everyone" : "Chat"; };
+        // the field says something else of itself as soon as "+" is typed, and makes a name of "*"
+        chat.TextChanged += delegate
+        {
+            chat.AccessibleName = chat.Text.EndsWith("+") ? "Chat with everyone" : "Chat";
+            if (chat.Text.EndsWith("*")) chat.Text = "Everyone";
+        };
+        Add(new Area(false), "Plain", 20, 370, 100, 60);
+        Add(new Area(true), "Board", 130, 370, 100, 60);
+        Add(new Button { Text = "&Delete" }, "Delete", 290, 370, 80, 24).Click += delegate { Say("deleted"); };
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetProcessDPIAware();

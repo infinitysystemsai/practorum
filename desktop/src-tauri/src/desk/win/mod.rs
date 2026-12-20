@@ -163,7 +163,8 @@ impl Inner {
         Ok((all, win))
     }
 
-    fn read(&self, app: &AppId, ended: &Arc<AtomicBool>) -> Result<Read, Fail> {
+    /// `acts`: it is for an act, which may ask a page that nobody sees to show itself.
+    fn read(&self, app: &AppId, ended: &Arc<AtomicBool>, acts: bool) -> Result<Read, Fail> {
         let (all, win) = self.window(app)?;
         if !answers(win.root) {
             return Err(no_answer(app));
@@ -194,9 +195,9 @@ impl Inner {
             self.note(app, ended, |n| n.woke = r.0.has_page())?;
         }
         // a page that nobody sees says what changed only once it is asked for something; to show itself changes nothing in it
-        if web && covered(win.frame, &screens(), &above(&all, win.hwnd)) {
+        if acts && web && covered(win.frame, &screens(), &above(&all, win.hwnd)) {
             if let Some(i) = r.0.nodes.iter().position(|n| n.role == "AXWebArea" && n.raw.can.show) {
-                uia::Moved::new(&r.1[i]).ask(&rules::Ask::Show, || true);
+                uia::Moved::new(&r.1[i]).ask(&rules::Ask::Show, || !ended.load(Relaxed));
                 sleep(SHOWN);
                 r = again(r, clock.left(), read);
             }
@@ -219,7 +220,7 @@ impl Inner {
     }
 
     fn look(&self, app: &AppId, ended: &Arc<AtomicBool>) -> Result<Seen, Fail> {
-        let Read { all, win, web, tree, .. } = self.read(app, ended)?;
+        let Read { all, win, web, tree, .. } = self.read(app, ended, false)?;
         // as base64 it is a third larger
         let shot = picture::shot(win.hwnd, win.frame).and_then(|s| picture::jpeg(&s, PICTURE_MAX / 4 * 3).map_err(|_| "Windows made no JPEG of it"));
         let shot = shot.and_then(|s| if stranger(app, win.hwnd) { Err("another app shows something in this window") } else { Ok(s) });
@@ -245,7 +246,7 @@ impl Inner {
         if *act == Act::Open {
             return Ok(Target::default());
         }
-        let mut r = self.read(app, ended)?;
+        let mut r = self.read(app, ended, false)?;
         let target = self.find(app, ended, act, &mut r)?.1;
         self.note(app, ended, |n| {
             n.lines.truncate(1);

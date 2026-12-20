@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::sync::OnceLock;
 
 use windows::core::{Interface, Result, BSTR};
+use windows::Win32::Foundation::E_ABORT;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Ole::SafeArrayDestroy;
 use windows::Win32::UI::Accessibility::*;
@@ -226,7 +227,7 @@ impl Moved {
     pub fn new(el: &El) -> Moved {
         Moved(el.clone())
     }
-    /// Asks the control to do something. `go_on`: looked at before each page.
+    /// Asks the control to do something. `go_on`: looked at right before it is asked, and before each page.
     pub fn ask(self, what: &Ask, go_on: impl Fn() -> bool) -> Said {
         fn with<P: Interface>(el: &El, id: UIA_PATTERN_ID, f: impl FnOnce(P) -> Result<()>) -> Said {
             // the error of a control without it is no error of the act
@@ -234,17 +235,21 @@ impl Moved {
             answer(Some(f(p).map_or_else(|e| e.code().0 as u32, |()| 0)))
         }
         let el = &self.0;
+        // the app may take long for each answer before it
+        let go = || -> Result<()> { if go_on() { Ok(()) } else { Err(E_ABORT.into()) } };
         unsafe {
             match what {
-                Ask::Invoke => with(el, UIA_InvokePatternId, |p: IUIAutomationInvokePattern| p.Invoke()),
-                Ask::Toggle => with(el, UIA_TogglePatternId, |p: IUIAutomationTogglePattern| p.Toggle()),
-                Ask::Select => with(el, UIA_SelectionItemPatternId, |p: IUIAutomationSelectionItemPattern| p.Select()),
+                Ask::Invoke => with(el, UIA_InvokePatternId, |p: IUIAutomationInvokePattern| { go()?; p.Invoke() }),
+                Ask::Toggle => with(el, UIA_TogglePatternId, |p: IUIAutomationTogglePattern| { go()?; p.Toggle() }),
+                Ask::Select => with(el, UIA_SelectionItemPatternId, |p: IUIAutomationSelectionItemPattern| { go()?; p.Select() }),
                 Ask::Expand => with(el, UIA_ExpandCollapsePatternId, |p: IUIAutomationExpandCollapsePattern| {
-                    if p.CurrentExpandCollapseState()? == ExpandCollapseState_Expanded { p.Collapse() } else { p.Expand() }
+                    let open = p.CurrentExpandCollapseState()? == ExpandCollapseState_Expanded;
+                    go()?;
+                    if open { p.Collapse() } else { p.Expand() }
                 }),
-                Ask::Default => with(el, UIA_LegacyIAccessiblePatternId, |p: IUIAutomationLegacyIAccessiblePattern| p.DoDefaultAction()),
-                Ask::Set(t) => with(el, UIA_ValuePatternId, |p: IUIAutomationValuePattern| p.SetValue(&BSTR::from(t))),
-                Ask::Show => with(el, UIA_ScrollItemPatternId, |p: IUIAutomationScrollItemPattern| p.ScrollIntoView()),
+                Ask::Default => with(el, UIA_LegacyIAccessiblePatternId, |p: IUIAutomationLegacyIAccessiblePattern| { go()?; p.DoDefaultAction() }),
+                Ask::Set(t) => with(el, UIA_ValuePatternId, |p: IUIAutomationValuePattern| { go()?; p.SetValue(&BSTR::from(t)) }),
+                Ask::Show => with(el, UIA_ScrollItemPatternId, |p: IUIAutomationScrollItemPattern| { go()?; p.ScrollIntoView() }),
                 Ask::Pages { across, back, n } => with(el, UIA_ScrollPatternId, |p: IUIAutomationScrollPattern| {
                     let step = if *back { ScrollAmount_LargeDecrement } else { ScrollAmount_LargeIncrement };
                     let (x, y) = if *across { (step, ScrollAmount_NoAmount) } else { (ScrollAmount_NoAmount, step) };
