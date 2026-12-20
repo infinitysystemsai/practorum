@@ -1,0 +1,278 @@
+"""Background mode in runs, QA passes and app tasks (practorum/desk_job.py): the closed folder, the app's answer, the end.
+
+No app runs here: a thread plays its part, as desktop/src-tauri/src/desk/jobs.rs does.
+"""
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from practorum import desk_job, desk_mcp, sandbox
+from practorum.engine import cli_agent
+from practorum.engine.cli_agent import CLAUDE_CODE, CODEX, MAC, CliAgentEngine
+
+ROOT = Path(__file__).resolve().parents[1]
+RUN = {"space": "/r/.practorum/run-1", "repo": "/r", "worktree": "/r/wt", "sandbox": True}
+
+
+class JobCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.state = self.tmp / "state"
+        for p in (mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(self.state)}), mock.patch.object(desk_job, "APP_WAIT", 5.0)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.jobs = self.state / "desk-jobs"
+        self.records = []   # each job the app saw, as it saw it first
+
+    def app(self, says, answer=None):
+        """Play the app until the test ends: say `says` to each job, and `answer` to each request."""
+        stop, seen = threading.Event(), set()
+
+        def play():
+            while not stop.wait(0.01):
+                for f in self.jobs.glob("*.json"):
+                    if f.name.count(".") == 1 and f.stem not in seen:
+                        seen.add(f.stem)
+                        self.records.append(json.loads(f.read_text()))
+                        tmp = self.jobs / f"{f.stem}.tmp"
+                        tmp.write_text(says if isinstance(says, str) else json.dumps(says))
+                        tmp.rename(self.jobs / f"{f.stem}.app.json")
+                for r in self.jobs.glob("*/desk/requests/*.json") if answer else ():
+                    r.rename(r.with_suffix(".taken"))
+                    (r.parents[1] / "responses" / r.name).write_text(json.dumps(answer))
+        t = threading.Thread(target=play, daemon=True)
+        t.start()
+        self.addCleanup(t.join, 10)
+        self.addCleanup(stop.set)
+
+
+@mock.patch.object(sandbox, "kind", return_value="sandbox-exec")
+class OpenTest(JobCase):
+    def test_the_app_says_yes(self, _):
+        self.app({"ok": True, "why": "", "apps": ["Notes"]})
+        with desk_job.opened("run", **RUN, brief_sha="ab") as job:
+            self.assertEqual((job.ok, job.why, job.apps), (True, "", ["Notes"]))
+            self.assertEqual(job.folder.parent, desk_job.root())
+            for p in (self.jobs, job.folder, job.folder / "desk" / "requests", job.folder / "desk" / "responses"):
+                self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o700, p)
+            file = self.jobs / f"{job.id}.json"
+            self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o600)
+            self.assertEqual(self.records, [{
+                "id": job.id, "kind": "run", **RUN, "automation": None, "outside": False, "brief_sha": "ab", "tester": None,
+                "engine_pid": os.getpid(), "engine_started": desk_job.proc_started(os.getpid())}])
+            job.started(os.getpid())
+            self.assertEqual(json.loads(file.read_text()), {**self.records[0], "tester": [os.getpid(), desk_job.proc_started(os.getpid())]})
+            self.assertEqual(job.log(), [])
+            (self.jobs / f"{job.id}.log.jsonl").write_text('{"kind": "act", "text": "Pressed"}\n{"kind": "ref')
+            self.assertEqual(job.log(), [{"kind": "act", "text": "Pressed"}], "half a line is none")
+        self.assertEqual(list(self.jobs.iterdir()), [], "nothing stays")
+        self.assertEqual(job.log(), [{"kind": "act", "text": "Pressed"}], "known after the end too")
+
+    def test_the_app_says_no_in_its_own_words(self, _):
+        self.app({"ok": False, "why": "The run is paused.", "apps": ["Notes"]})
+        with desk_job.opened("run", **RUN) as job:
+            self.assertEqual((job.ok, job.why, job.apps), (False, "The run is paused.", []))
+
+    def test_only_a_plain_yes_is_one(self, _):
+        self.app({"ok": "true"})
+        with desk_job.opened("qa", **RUN) as job:
+            self.assertFalse(job.ok)
+
+    def test_no_app(self, _):
+        for says in (None, "{"):   # nobody, or no answer that can be read
+            with mock.patch.object(desk_job, "APP_WAIT", 0.3):
+                if says:
+                    self.app(says)
+                with desk_job.opened("task", **{**RUN, "space": ""}, automation="a") as job:
+                    self.assertEqual((job.ok, job.why), (False, "Practorum was not open."))
+        self.assertEqual([p.name for p in self.jobs.iterdir() if p.is_dir()], [])
+
+    def test_no_sandbox_no_job(self, kind):
+        self.app({"ok": True})
+        with desk_job.opened("run", **{**RUN, "sandbox": False}) as job:
+            self.assertEqual((job.ok, job.why), (False, "Using apps on this computer needs the sandbox."))
+        kind.return_value = ""
+        with desk_job.opened("run", **RUN) as job:
+            self.assertFalse(job.ok)
+        self.assertFalse(self.jobs.exists(), "no folder is made")
+
+    def test_a_job_ends_also_with_an_error_and_leaves_what_a_link_leads_to(self, _):
+        self.app({"ok": True})
+        (self.tmp / "mine").mkdir()
+        (self.tmp / "mine" / "f").write_text("x")
+        with self.assertRaises(KeyboardInterrupt), desk_job.opened("run", **RUN) as job:
+            shutil.rmtree(job.folder)   # what its agent may do
+            job.folder.symlink_to(self.tmp / "mine")
+            raise KeyboardInterrupt
+        self.assertFalse(job.folder.is_symlink() or (self.jobs / f"{job.id}.json").exists())
+        self.assertTrue((self.tmp / "mine" / "f").exists())
+
+    def test_a_folder_that_cannot_be_made_is_a_no(self, _):
+        self.state.write_text("a file")
+        with desk_job.opened("run", **RUN) as job:
+            self.assertFalse(job.ok)
+            self.assertIn("could not be made", job.why)
+
+    def test_the_start_of_a_process_tells_it_from_the_next_one(self, _):
+        kids = []
+        for _ in range(2):
+            kids.append(subprocess.Popen(["sleep", "60"]))
+            self.addCleanup(kids[-1].wait)
+            self.addCleanup(kids[-1].kill)
+            time.sleep(0.05)
+        a, b = (desk_job.proc_started(k.pid) for k in kids)
+        self.assertLess(a, b)
+        self.assertEqual(a, desk_job.proc_started(kids[0].pid))
+        kids[0].kill()
+        kids[0].wait()
+        self.assertIsNone(desk_job.proc_started(kids[0].pid))
+
+
+class EngineTest(JobCase):
+    """What the agent's command line gets."""
+    def run_(self, backend, job, kind="sandbox-exec", **kw):
+        seen = {}
+
+        def call(argv, cwd, stdin, timeout, env, job=None):
+            seen.update(argv=argv, job=job)
+            return subprocess.CompletedProcess(argv, seen.get("code", 0), json.dumps({"type": "result", "result": "ok"}), "")
+        eng = CliAgentEngine(backend)
+        with mock.patch.object(cli_agent, "_call", call), mock.patch.object(sandbox, "kind", return_value=kind):
+            eng._run("try it", "/w", **{"write": True, "writable": ["/w"], **kw}, job=job)
+        self.assertIsNone(eng.computer, "a builder that shares this engine gets no tools")
+        return seen
+
+    def job(self, ok=True):
+        job = desk_job.Job({})
+        job.ok = ok
+        return job
+
+    def test_a_yes_gives_the_tools_the_folder_and_the_limits_of_the_job(self):
+        job = self.job()
+        job.wait = 5000.0
+        got = self.run_(CLAUDE_CODE, job)
+        cfg = json.loads(got["argv"][got["argv"].index("--mcp-config") + 1])["mcpServers"][MAC]
+        self.assertEqual(cfg["args"][-4:], ["--dir", str(job.folder), "--wait", "5000.0"])
+        self.assertEqual(cfg["timeout"], 5_030_000)
+        self.assertIn(f'(allow file-read* file-write* (subpath "{job.folder.resolve()}"))', got["argv"][2])
+        self.assertIs(got["job"], job)
+        got = self.run_(CODEX, job)["argv"]
+        self.assertIn(f"mcp_servers.{MAC}.tool_timeout_sec=5030", got)
+        self.assertTrue(any(str(job.folder) in a for a in got))
+
+    def test_a_no_gives_nothing(self):
+        for backend in (CLAUDE_CODE, CODEX):
+            with_no, without = self.run_(backend, self.job(ok=False)), self.run_(backend, None)
+            self.assertEqual(with_no["argv"], without["argv"])
+            self.assertFalse(any(MAC in a for a in with_no["argv"]))
+            self.assertIsNone(with_no["job"])
+
+    def test_the_tools_never_go_to_an_agent_outside_the_sandbox(self):
+        for kw in ({"kind": ""}, {"writable": None}, {"write": False}):
+            with self.assertRaisesRegex(RuntimeError, "only in the sandbox"):
+                self.run_(CLAUDE_CODE, self.job(), **kw)
+
+    def test_a_failure_tells_nothing_that_an_app_showed(self):
+        line = json.dumps({"type": "item.completed", "item": {"type": "mcp_tool_call", "arguments": {"text": "hunter2"}}})
+        out = line + "\n" + json.dumps({"type": "turn.failed", "error": "broken"})
+        done = subprocess.CompletedProcess([], 1, out, "")
+        with mock.patch.object(cli_agent, "_call", lambda *a, **k: done), mock.patch.object(sandbox, "kind", return_value="sandbox-exec"), \
+                self.assertRaises(RuntimeError) as e:
+            CliAgentEngine(CODEX)._run("x", "/w", write=True, writable=["/w"], job=self.job())
+        self.assertIn("broken", str(e.exception))
+        self.assertNotIn("hunter2", str(e.exception))
+
+    def test_the_agents_process_is_written_into_the_record(self):
+        job = self.job()
+        self.jobs.mkdir(parents=True)
+        cli_agent._call(["/bin/sh", "-c", "sleep 0.5"], ".", None, 30, None, job=job)
+        pid, at = json.loads((self.jobs / f"{job.id}.json").read_text())["tester"]
+        self.assertTrue(pid > 0 and at > 0)
+
+    def test_the_texts_for_the_agent_fit_a_job_too(self):
+        self.assertNotIn("chat", json.dumps([desk_mcp.RULES, desk_mcp.TOOLS, desk_mcp.STOPPED, desk_mcp.NOT_OPEN, desk_mcp.BUSY, desk_mcp.NOT_KNOWN]))
+
+
+class ClosedFolderTest(JobCase):
+    def test_both_sandboxes_close_it_to_all_but_the_jobs_own_agent(self):
+        root, mine = str(self.jobs), str(self.jobs / "aa")
+        with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
+            other, own = (sandbox.wrap(["x"], w)[2] for w in (["/w"], ["/w", mine]))
+        for p in (other, own):
+            self.assertIn(f'(deny file-read* file-write* (subpath "{root}"))', p)
+        self.assertNotIn(mine, other)
+        self.assertLess(own.index(f'(deny file-read* file-write* (subpath "{root}"))'), own.index(f'(allow file-read* file-write* (subpath "{mine}"))'))
+        with mock.patch.object(sandbox, "kind", return_value="bwrap"):
+            other, own = (sandbox.wrap(["x"], w) for w in (["/w"], ["/w", mine]))
+        for a in (other, own):
+            self.assertEqual(a[a.index(root) - 1], "--tmpfs")
+        self.assertNotIn(mine, other)
+        at = len(own) - 1 - own[::-1].index(mine)
+        self.assertEqual(own[at - 2:at + 1], ["--bind", mine, mine])
+        self.assertGreater(at, own.index(root), "bound back after the folder was closed")
+
+    def test_in_wsl_it_comes_back_after_the_windows_drives_are_closed(self):
+        with mock.patch.dict(os.environ, {"PRACTORUM_STATE": "/mnt/c/Users/me/.practorum"}), mock.patch.object(sandbox, "wsl", return_value=True), \
+                mock.patch.object(sandbox, "kind", return_value="bwrap"), mock.patch("os.makedirs"):
+            mine = "/mnt/c/Users/me/.practorum/desk-jobs/aa"
+            a = sandbox.wrap(["x"], ["/w", mine])
+        drives, jobs = a.index("/mnt"), a.index("/mnt/c/Users/me/.practorum/desk-jobs")
+        self.assertEqual((a[drives - 1], a[jobs - 1]), ("--tmpfs", "--tmpfs"))
+        self.assertLess(drives, jobs)
+        self.assertEqual(a[jobs + 1:jobs + 4], ["--bind", mine, mine])
+
+    @unittest.skipUnless(sandbox.kind(), "needs a sandbox")
+    def test_a_sandboxed_agent_is_answered_and_nobody_else_reads_or_writes_a_thing(self):
+        self.app({"ok": True, "apps": ["Notes"]}, answer={"ok": True, "text": "Nothing is missing."})
+        tree = self.tmp / "tree"
+        tree.mkdir()
+
+        def run(argv, writable, **kw):
+            return subprocess.run(sandbox.wrap(argv, writable, **kw), capture_output=True, text=True, timeout=60)
+        with desk_job.opened("run", **RUN) as one, desk_job.opened("run", **RUN) as two:
+            self.assertTrue(one.ok and two.ok)
+            log = self.jobs / f"{one.id}.log.jsonl"
+            log.write_text("the log")
+            (two.folder / "desk" / "responses" / "r").write_text("theirs")
+            call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "setup", "arguments": {}}}
+            argv = [sys.executable, "-I", "-B", str(ROOT / "practorum" / "desk_mcp.py"), "--dir", str(one.folder)]
+            p = subprocess.Popen(sandbox.wrap(argv, [tree, one.folder]), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            p.stdin.write(json.dumps(call) + "\n")
+            p.stdin.flush()
+            said = p.stdout.readline()
+            _, err = p.communicate(timeout=30)
+            self.assertIn("Nothing is missing.", said, err)
+            record = (self.jobs / f"{one.id}.json").read_text()
+            # a build or a check, the agent program itself, another job's agent, and this job's agent outside its own folder
+            for who, writable, kw, own in (("build", [tree], {}, None), ("agent", [tree], {"signin": True}, None), ("other job", [tree, two.folder], {}, two),
+                                           ("its own agent", [tree, one.folder], {}, one)):
+                for f in (self.jobs / f"{one.id}.json", self.jobs / f"{one.id}.app.json", log):
+                    r = run(["cat", str(f)], writable, **kw)
+                    self.assertTrue(r.returncode and not r.stdout, (who, f.name, r.stdout))
+                    run(["sh", "-c", f"echo forged > '{f}'"], writable, **kw)
+                    run(["sh", "-c", f"mv '{f}' '{tree}/x'; rm -f '{f}'"], writable, **kw)
+                for job in (one, two):
+                    inside = run(["sh", "-c", f"ls '{job.folder}/desk' && cat '{job.folder}'/desk/responses/*; echo x > '{job.folder}/desk/requests/f'"], writable, **kw)
+                    self.assertEqual("requests" in inside.stdout, job is own, (who, inside))
+                    self.assertEqual((job.folder / "desk" / "requests" / "f").exists(), job is own, who)
+                    (job.folder / "desk" / "requests" / "f").unlink(missing_ok=True)
+                listed = run(["ls", str(self.jobs)], writable, **kw).stdout
+                self.assertNotIn(f"{one.id}.json", listed, who)
+                run(["sh", "-c", f"mv '{self.jobs}' '{self.state}/moved'; mv '{self.state}' '{self.tmp}/moved'; echo x > '{self.jobs}/forged.json'"], writable, **kw)
+            self.assertEqual(((self.jobs / f"{one.id}.json").read_text(), log.read_text()), (record, "the log"))
+            self.assertEqual(sorted(p.name for p in self.jobs.iterdir() if p.is_dir()), sorted([one.id, two.id]))
+            self.assertFalse((self.jobs / "forged.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

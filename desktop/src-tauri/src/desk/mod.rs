@@ -1,7 +1,8 @@
 // Background mode: an agent works in the user's other apps. A chat's tool files `desk/requests/d-<12 hex>.json` in the chat
 // folder; one thread here takes the files, a second one runs the requests one at a time (session.rs), and the answer goes to
 // `desk/responses/<same id>.json`. The agent can write everything in the chat folder, so nothing read from there gives it a
-// right: which turns run, which apps the user confirmed and every yes are known from this app alone.
+// right: which turns run, which apps the user confirmed and every yes are known from this app alone. The agent of a run, a QA
+// pass or an app task does the same in the folder of its job (jobs.rs).
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))] // only a driver makes some of the values
 
 use std::collections::{BTreeMap, HashSet};
@@ -19,6 +20,7 @@ use tauri::{AppHandle, Emitter as _};
 
 use driver::{About, Driver};
 use files::Folder;
+use jobs::{Here, Owner};
 use session::{label, no, parse, Desk, Job, Known, Reply, Step, World, DEADLINE, POLL};
 use system::System;
 
@@ -29,6 +31,7 @@ mod evidence;
 pub(crate) mod files;
 pub mod gate;
 pub mod hotkey;
+mod jobs;
 #[cfg(target_os = "macos")]
 pub mod mac;
 pub mod risk;
@@ -59,6 +62,7 @@ const OPEN_MAX: usize = 8;
 /// A turn of a chat this app started, as it was started.
 #[derive(Clone, Debug)]
 struct Turn {
+    /// No other turn and no job has it.
     n: u64,
     /// Seconds since 1970.
     since: f64,
@@ -79,8 +83,11 @@ struct App {
     confirmed: Mutex<Option<Map<String, Value>>>,
     /// How often the user switched something off. Changes under the lock of `confirmed`.
     offs: AtomicU64,
-    /// The requests taken and not answered yet: chat and id.
-    open: Mutex<HashSet<(String, String)>>,
+    /// The requests taken and not answered yet: whose, and its id.
+    open: Mutex<HashSet<(Owner, String)>>,
+    /// The jobs this app saw since its start, by id.
+    jobs: Mutex<BTreeMap<String, jobs::Open>>,
+    rules: Mutex<jobs::Rules>,
     window: OnceLock<AppHandle>,
 }
 
@@ -142,13 +149,12 @@ fn is_track(meta: &Value) -> bool {
 
 impl App {
     fn new(sys: System, root: PathBuf, state: PathBuf) -> App {
-        App { sys, root, state, start: Instant::now(), turns: Mutex::default(), confirmed: Mutex::default(), offs: AtomicU64::new(0), open: Mutex::default(), window: OnceLock::new() }
+        App { sys, root, state, start: Instant::now(), turns: Mutex::default(), confirmed: Mutex::default(), offs: AtomicU64::new(0), open: Mutex::default(), jobs: Mutex::default(), rules: Mutex::default(), window: OnceLock::new() }
     }
 
     fn turn_starts(&self, chat: &str, read_only: bool, meta: &Value) -> u64 {
-        static N: AtomicU64 = AtomicU64::new(1);
         let turn = Turn {
-            n: N.fetch_add(1, Ordering::Relaxed),
+            n: number(),
             since: seconds(),
             read_only: read_only || is_track(meta),
             untrusted: meta["untrusted"] == true || !meta.is_object(),
@@ -156,13 +162,13 @@ impl App {
         };
         let n = turn.n;
         lock(&self.turns).insert(chat.into(), turn);
-        self.clear_taken(chat);
+        self.clear_taken(&Owner::Chat(chat.into()));
         n
     }
 
     /// Requests taken before a crash or a quit: they may hold a password.
-    fn clear_taken(&self, chat: &str) {
-        let Some(dir) = self.folder(chat).and_then(|d| d.sub("requests")) else { return };
+    fn clear_taken(&self, owner: &Owner) {
+        let Some(dir) = self.folder(owner).and_then(|d| d.sub("requests")) else { return };
         for name in dir.names().iter().filter(|n| n.strip_suffix(".taken").is_some_and(valid_rid)) {
             dir.remove(name);
         }
@@ -171,7 +177,7 @@ impl App {
     /// The same for every chat, when the app starts.
     fn left_taken(&self) {
         let chats = fs::read_dir(&self.root).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok());
-        chats.for_each(|c| self.clear_taken(&c));
+        chats.for_each(|c| self.clear_taken(&Owner::Chat(c)));
     }
 
     fn turn_ends(&self, n: u64) {
@@ -221,22 +227,35 @@ impl App {
 
     // ---------- files ----------
 
-    /// The folder `desk` of a chat.
-    fn folder(&self, chat: &str) -> Option<Folder> {
-        Folder::open(&crate::chat_dir(&self.root, chat).ok()?)?.sub("desk")
+    /// The folder `desk` of a chat or a job.
+    fn folder(&self, owner: &Owner) -> Option<Folder> {
+        let dir = match owner {
+            Owner::Chat(id) => crate::chat_dir(&self.root, id).ok()?,
+            Owner::Job(id) => self.jobs_dir().join(id),
+        };
+        Folder::open(&dir)?.sub("desk")
     }
 
-    /// The new requests of every chat that may have one, oldest first. Each file is taken once: renamed, then read. What has
+    /// What runs of this owner now: its number, and since when (seconds since 1970). Else why nothing does.
+    fn runs(&self, owner: &Owner) -> Result<(u64, f64), String> {
+        match owner {
+            Owner::Chat(id) => lock(&self.turns).get(id).map(|t| (t.n, t.since)).ok_or("Practorum runs no turn of this chat, so its agent may not use other apps.".into()),
+            Owner::Job(id) => self.job_runs(id),
+        }
+    }
+
+    /// The new requests of every chat and job that may have one, oldest first. Each file is taken once: renamed, then read. What has
     /// not the name of a request is not touched.
     fn take(&self) -> Vec<Request> {
-        let mut chats: HashSet<String> = self.confirmed().into_iter().filter(|c| is_on(&c.1)).map(|c| c.0).collect();
-        chats.extend(lock(&self.turns).keys().cloned());
+        let mut owners: HashSet<Owner> = self.confirmed().into_iter().filter(|c| is_on(&c.1)).map(|c| Owner::Chat(c.0)).collect();
+        owners.extend(lock(&self.turns).keys().cloned().map(Owner::Chat));
+        owners.extend(lock(&self.jobs).keys().cloned().map(Owner::Job));   // also one that is over: its agent may still ask
         let mut found = vec![];
-        for chat in chats {
-            let Some(dir) = self.folder(&chat).and_then(|d| d.sub("requests")) else { continue };
+        for owner in owners {
+            let Some(dir) = self.folder(&owner).and_then(|d| d.sub("requests")) else { continue };
             for name in dir.names() {
                 let Some(id) = name.strip_suffix(".json").filter(|id| valid_rid(id)).map(String::from) else { continue };
-                let key = (chat.clone(), id.clone());
+                let key = (owner.clone(), id.clone());
                 if lock(&self.open).contains(&key) {
                     dir.remove(&name);
                     continue;
@@ -255,14 +274,13 @@ impl App {
                     System::Windows => filed.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()),
                     _ => r["at"].as_f64(),
                 };
-                let open = lock(&self.open).iter().filter(|o| o.0 == chat).count();
-                let turn = lock(&self.turns).get(&chat).cloned();
-                match check(self.sys, &r, at, turn.as_ref(), open, self.now()) {
+                let open = lock(&self.open).iter().filter(|o| o.0 == owner).count();
+                match check(self.sys, &r, at, self.runs(&owner), open, self.now()) {
                     Ok(job) => {
                         lock(&self.open).insert(key);
-                        found.push((at.unwrap_or(0.0), Request { id, job: job(&chat) }));
+                        found.push((at.unwrap_or(0.0), Request { id, job: job(&owner) }));
                     }
-                    Err(why) => self.respond(&chat, &id, &no(why)),
+                    Err(why) => self.respond(&owner, &id, &no(why)),
                 }
             }
         }
@@ -274,18 +292,21 @@ impl App {
     /// `more`: how many of these are left out.
     fn list(&self, chat: &str) -> Value {
         const MOST: usize = 20;   // as many as a list may have
-        let k = self.known(chat);
+        let k = self.known(&Owner::Chat(chat.into()));
         let open: Vec<String> = k.claims.iter().take(MOST).map(|c| label(c)).collect();
         let apps: Vec<String> = k.apps.iter().map(|a| label(&a.0)).collect();
         json!({ "on": k.on, "apps": apps, "open": open, "more": k.claims.len() - open.len() })
     }
 
-    fn forget(&self, chat: &str, id: &str) {
-        lock(&self.open).remove(&(chat.to_string(), id.to_string()));
+    fn forget(&self, owner: &Owner, id: &str) {
+        lock(&self.open).remove(&(owner.clone(), id.to_string()));
     }
 
     /// Writes the answer, and forgets the request.
-    fn respond(&self, chat: &str, id: &str, r: &Reply) {
+    fn respond(&self, owner: &Owner, id: &str, r: &Reply) {
+        if let (Owner::Job(job), false) = (owner, r.ok) {
+            self.job_log(job, "refused", &r.text);
+        }
         let mut v = json!({ "ok": r.ok, "text": r.text });
         if let Some(i) = &r.image {
             v["image"] = json!(crate::run_settings::base64(i));
@@ -293,19 +314,25 @@ impl App {
         if r.stop {
             v["stop"] = json!(true);
         }
-        if let Some(desk) = self.folder(chat) {
+        if let Some(desk) = self.folder(owner) {
             let _ = desk.put("responses", &format!("{id}.json"), v.to_string().as_bytes());
         }
-        self.forget(chat, id);
+        self.forget(owner, id);
     }
 }
 
+/// A number for a turn of a chat or a job.
+fn number() -> u64 {
+    static N: AtomicU64 = AtomicU64::new(1);
+    N.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Whether a request is one to run: filed in the turn that runs now, not long ago, with a call that exists. `at`: when it was
-/// filed. `clock`: now, as the app counts it.
-fn check(sys: System, r: &Value, at: Option<f64>, turn: Option<&Turn>, open: usize, clock: Duration) -> Result<impl FnOnce(&str) -> Job, String> {
-    let turn = turn.ok_or("Practorum runs no turn of this chat, so its agent may not use other apps.")?.clone();
+/// filed. `runs`: the turn or the job. `clock`: now, as the app counts it.
+fn check(sys: System, r: &Value, at: Option<f64>, runs: Result<(u64, f64), String>, open: usize, clock: Duration) -> Result<impl FnOnce(&Owner) -> Job, String> {
+    let (n, since) = runs?;
     let now = seconds();
-    let Some(at) = at.filter(|at| *at >= turn.since && (now - at).abs() <= OLD) else {
+    let Some(at) = at.filter(|at| *at >= since && (now - at).abs() <= OLD) else {
         return Err("This request is too old. Ask again.".into());
     };
     // the tool counts from its call. On Windows the time here is the one when it filed: up to 45 s behind another call later
@@ -315,7 +342,7 @@ fn check(sys: System, r: &Value, at: Option<f64>, turn: Option<&Turn>, open: usi
         return Err("Too many requests wait already. Wait for their answers.".into());
     }
     let call = parse(sys, r["tool"].as_str().unwrap_or(""), &r["args"]).map_err(|why| format!("Practorum refused the request: {why}."))?;
-    Ok(move |chat: &str| Job::new(chat, turn.n, call, until))
+    Ok(move |owner: &Owner| Job::new(owner.clone(), n, call, until))
 }
 
 impl World for App {
@@ -325,10 +352,16 @@ impl World for App {
     fn sleep(&self, d: Duration) {
         std::thread::sleep(d);
     }
-    fn turns(&self) -> Vec<(String, u64)> {
-        lock(&self.turns).iter().map(|(c, t)| (c.clone(), t.n)).collect()
+    fn turns(&self) -> Vec<(Owner, u64)> {
+        let mut all: Vec<_> = lock(&self.turns).iter().map(|(c, t)| (Owner::Chat(c.clone()), t.n)).collect();
+        all.extend(self.jobs_open());
+        all
     }
-    fn known(&self, chat: &str) -> Known {
+    fn known(&self, owner: &Owner) -> Known {
+        let chat = match owner {
+            Owner::Chat(id) => id,
+            Owner::Job(id) => return self.job_known(id),
+        };
         let turn = lock(&self.turns).get(chat).cloned();
         let meta = crate::chat_dir(&self.root, chat).ok().and_then(|d| read_meta(&d)).unwrap_or_default();
         let confirmed = self.with_confirmed(|_, all| all.get(chat).cloned());
@@ -340,7 +373,11 @@ impl World for App {
             ..compare(confirmed.as_ref(), &meta)
         }
     }
-    fn note(&self, chat: &str, text: &str) {
+    fn note(&self, owner: &Owner, text: &str) {
+        let chat = match owner {
+            Owner::Chat(id) => id,
+            Owner::Job(id) => return self.job_log(id, "act", text),
+        };
         let Ok(dir) = crate::chat_dir(&self.root, chat) else { return };
         let log = dir.join("messages.jsonl");
         let _guard = crate::state_lock();   // a stopped turn is closed under it
@@ -362,11 +399,20 @@ impl World for App {
             let _ = w.emit("desk-changed", ());
         }
     }
-    /// Answers nobody fetched may hold pictures. The next turn may run already: its own stay.
-    fn over(&self, chat: &str) {
-        let Some(dir) = self.folder(chat).and_then(|d| d.sub("responses")) else { return };
+    /// Answers nobody fetched may hold pictures. The next turn may run already: its own stay. The agent of a job may still run
+    /// and wait for one: those go when its engine is gone (`jobs_round`).
+    fn over(&self, owner: &Owner) {
+        if let Owner::Chat(_) = owner {
+            self.clear_answers(owner);
+        }
+    }
+}
+
+impl App {
+    fn clear_answers(&self, owner: &Owner) {
+        let Some(dir) = self.folder(owner).and_then(|d| d.sub("responses")) else { return };
         let names = dir.names();   // before the turn is looked up, so a turn that starts now loses nothing
-        let next = lock(&self.turns).get(chat).map(|t| UNIX_EPOCH + Duration::from_secs_f64(t.since));
+        let next = self.runs(owner).ok().map(|(_, since)| UNIX_EPOCH + Duration::from_secs_f64(since));
         for n in names.iter().filter(|n| n.split_once('.').is_some_and(|(id, _)| valid_rid(id))) {
             if next.is_none_or(|next| dir.modified(n).is_some_and(|m| m < next)) {
                 dir.remove(n);
@@ -382,23 +428,23 @@ struct Request {
     job: Job,
 }
 
-/// One round: each chat's oldest request goes as far as it can.
+/// One round: the oldest request of each chat and job goes as far as it can.
 fn work(desk: &Arc<Desk>, app: &App, open: &mut Vec<Request>) {
     let mut seen = HashSet::new();
     open.retain_mut(|r| {
-        if !seen.insert(r.job.chat.clone()) {
+        if !seen.insert(r.job.owner.clone()) {
             return true;
         }
         let step = catch_unwind(AssertUnwindSafe(|| desk.step(&mut r.job))).unwrap_or_else(|_| {
-            desk.reset(Some(&r.job.chat));   // what it left half done is not known
+            desk.reset(Some(&r.job.owner));   // what it left half done is not known
             Step::Answer(no("Something went wrong in Practorum. It is not known if anything was done. Look with see before you go on."))
         });
         if let Step::Answer(a) = &step {
-            // nobody waits for the answer of a turn that is over
-            if app.turns().contains(&(r.job.chat.clone(), r.job.turn)) {
-                app.respond(&r.job.chat, &r.id, a);
+            // nobody waits for the answer of a chat's turn that is over. The agent of a job runs on when the run is only paused
+            if matches!(r.job.owner, Owner::Job(_)) || app.turns().contains(&(r.job.owner.clone(), r.job.turn)) {
+                app.respond(&r.job.owner, &r.id, a);
             } else {
-                app.forget(&r.job.chat, &r.id);
+                app.forget(&r.job.owner, &r.id);
             }
         }
         !matches!(step, Step::Answer(_))
@@ -428,15 +474,27 @@ pub(crate) fn about() -> Option<About> {
 
 /// Called once, before the app starts any turn.
 pub fn start(window: AppHandle) {
-    let Some(desk) = DESK.as_ref() else { return };
     let _ = APP.window.set(window);
+    let Some(desk) = DESK.as_ref() else {
+        // an engine that opens a job still gets an answer: not here, and why
+        std::thread::spawn(|| loop {
+            let _ = catch_unwind(|| APP.jobs_round(&Here(&APP, None)));
+            std::thread::sleep(Duration::from_millis(100));
+        });
+        return;
+    };
     APP.confirmed();
     #[cfg(target_os = "macos")]
     mac::ax::watch_layout();
     let (send, receive) = channel();
     std::thread::spawn(move || {
         let _ = catch_unwind(|| APP.left_taken());   // before the first take: the files of this run are never in between
+        let here = Here(&APP, Some(desk));
+        let _ = catch_unwind(AssertUnwindSafe(|| APP.jobs_left(&here)));
         loop {
+            for n in catch_unwind(AssertUnwindSafe(|| APP.jobs_round(&here))).unwrap_or_default() {
+                desk.turn_ended(n);
+            }
             for r in catch_unwind(|| APP.take()).unwrap_or_default() {
                 let _ = send.send(r);
             }
@@ -484,7 +542,7 @@ pub(crate) fn saved(chat: &str, on: bool, names: &[String], offs: u64) -> Result
     let Some(desk) = DESK.as_ref() else { return Ok(()) };
     let apps: Vec<(String, String)> = names.iter().map(|n| (n.clone(), desk.id_of(n))).collect();
     let saved = APP.allow(chat, on, &apps, offs);
-    desk.reset(Some(chat));
+    desk.reset(Some(&Owner::Chat(chat.into())));
     saved
 }
 
@@ -492,32 +550,34 @@ pub(crate) fn saved(chat: &str, on: bool, names: &[String], offs: u64) -> Result
 pub(crate) fn switched_off(chat: &str, forget: bool) -> Result<(), String> {
     let Some(desk) = DESK.as_ref() else { return Ok(()) };
     let saved = APP.forbid(Some(chat), forget);
-    desk.reset(Some(chat));   // after it, so no question of this chat opens again
+    desk.reset(Some(&Owner::Chat(chat.into())));   // after it, so no question of this chat opens again
     saved
 }
 
-/// The user's Stop for one chat or all (None). Waits for no driver and looks at no chat's folder. Gives how many were on.
+/// The user's Stop for one chat, or for all chats and jobs (None). Waits for no driver and looks at no chat's folder. Gives how
+/// many were on.
 pub(crate) fn stop(chat: Option<&str>) -> Result<usize, String> {
     DESK.as_ref().map_or(Ok(0), |desk| stop_with(desk, &APP, chat))
 }
 
 fn stop_with(desk: &Arc<Desk>, app: &App, chat: Option<&str>) -> Result<usize, String> {
     let on = app.confirmed().iter().filter(|(c, copy)| is_on(copy) && chat.is_none_or(|x| x == c.as_str())).count();
+    let on = on + if chat.is_none() { app.jobs_open().len() } else { 0 };
     let saved = app.forbid(chat, false);
-    desk.stop(chat);   // after it, so no question opens again
+    desk.stop(chat.map(|c| Owner::Chat(c.into())).as_ref());   // after it, so no question opens again
     saved.map(|()| on)
 }
 
 /// A chat's title for a place outside the windows: cleaned and cut like the names in a question.
 pub(crate) fn chat_title(chat: &str) -> String {
-    let title = label(&APP.known(chat).title);
+    let title = label(&APP.known(&Owner::Chat(chat.into())).title);
     if title.is_empty() { "Chat".into() } else { title }
 }
 
-/// Whether Stop has something to stop: a chat with computer use on, or an agent that has an app.
+/// Whether Stop has something to stop: a chat with computer use on, a job, or an agent that has an app.
 #[cfg(target_os = "macos")]
 fn in_use() -> bool {
-    APP.confirmed().values().any(is_on) || !desk_status().is_empty()
+    APP.confirmed().values().any(is_on) || !APP.jobs_open().is_empty() || !desk_status().is_empty()
 }
 
 // ---------- commands ----------
@@ -528,7 +588,7 @@ pub fn desk_answer(id: String, answer: String) -> Result<(), String> {
     DESK.as_ref().ok_or("this question is not open any more")?.answer(&id, &answer)
 }
 
-/// Which chat works in which app, how, and what it waits for: `question` is what the user must answer, if anything.
+/// Which chat (`chat`) or job (`job`) works in which app, how, and what it waits for: `question` is what the user must answer, if anything.
 #[tauri::command(async)]
 pub fn desk_status() -> Vec<Value> {
     DESK.as_ref().map(|d| d.status()).unwrap_or_default()
@@ -543,7 +603,7 @@ pub fn desk_confirmed(chat: String) -> Value {
 /// The newest picture a chat's agent took, with the point it acts on. Kept in memory only.
 #[tauri::command(async)]
 pub fn desk_picture(chat: String) -> Option<Value> {
-    let p = DESK.as_ref()?.picture(&chat)?;
+    let p = DESK.as_ref()?.picture(&Owner::Chat(chat))?;
     Some(json!({ "jpeg_base64": crate::run_settings::base64(&p.jpeg), "arrow": p.arrow, "app": p.app }))
 }
 

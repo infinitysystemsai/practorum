@@ -329,12 +329,18 @@ pub(crate) fn alive(pid: i32, exe: &str) -> bool {
     }
 }
 
+/// `/proc/<pid>/<name>` of the default distribution, as text.
+#[cfg(windows)]
+pub(crate) fn linux_proc(pid: i32, name: &str) -> Option<String> {
+    let d = distro()?;
+    let got = ["wsl.localhost", "wsl$"].iter().find_map(|s| std::fs::read(windows_path(&format!("/proc/{pid}/{name}"), &d.name, s)).ok())?;
+    Some(String::from_utf8_lossy(&got).into_owned())
+}
+
 /// Linux process `pid` of the default distribution is alive and is an engine.
 #[cfg(windows)]
 pub(crate) fn linux_engine(pid: i32) -> bool {
-    distro().is_some_and(|d| ["wsl.localhost", "wsl$"].iter()
-        .find_map(|s| std::fs::read(windows_path(&format!("/proc/{pid}/cmdline"), &d.name, s)).ok())
-        .is_some_and(|c| { let c = String::from_utf8_lossy(&c); c.contains("practorum.cli") || c.contains("practorum.qa") }))
+    linux_proc(pid, "cmdline").is_some_and(|c| c.contains("practorum.cli") || c.contains("practorum.qa"))
 }
 
 /// Stop an engine: SIGTERM to its process group inside WSL (`linux`: its pid there; one that leads no group is signalled

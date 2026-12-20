@@ -262,9 +262,9 @@ class NetworkLimitTest(unittest.TestCase):
         self.assertEqual(sandbox.settings()["network"], "open")
         with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             argv = sandbox.wrap(["true"], ["/w"], hosts=["api.example.com"])
-        qa = os.path.realpath(sandbox.qa_root())   # the one rule: no socket of a QA pass's browser
+        closed = [os.path.realpath(p) for p in (sandbox.qa_root(), sandbox.desk_jobs_root())]   # the only rules: no socket of a QA pass's browser, or in a job
         self.assertEqual([r for r in argv[2].splitlines() if "network-outbound" in r],
-                         [f'(deny network-outbound (remote unix-socket (subpath "{qa}")))'])
+                         [f'(deny network-outbound (remote unix-socket (subpath "{p}")))' for p in closed])
         self.assertEqual(argv[3:], ["true"])
 
     def test_a_bad_settings_file_is_refused_not_read_as_open(self):

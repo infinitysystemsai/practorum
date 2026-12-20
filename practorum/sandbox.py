@@ -17,7 +17,8 @@ What may be written besides the roots a caller gives (see docs/safety.md, Sandbo
                 reads any item that tool saved; nor may the agent CLI when the user saved a long-lived sign-in token,
                 which it then gets in its environment, or when it runs on a model source with an address of its own.
 A QA pass's recording and its browser's socket (`qa_root()`) are closed to every command but that pass's own, even
-where the state folder is under a temp folder. So is the key that signs merge records (`merge_key_dir()`), to all.
+where the state folder is under a temp folder. So are the jobs for the user's other apps (`desk_jobs_root()`), to all but a
+job's own agent. So is the key that signs merge records (`merge_key_dir()`), to all.
 ~/.claude and ~/.claude.json are left out on purpose: the CLI runs without saving to them, and the settings
 and hooks there run unsandboxed later.
 """
@@ -382,6 +383,18 @@ def qa_root() -> Path:
     return state_dir() / "qa-rec"
 
 
+def desk_jobs_root() -> Path:
+    """Where the jobs are that let an agent work in the user's other apps (practorum/desk_job.py): no sandboxed command may read,
+    write or connect there but a job's own agent, in that job's folder."""
+    from .worker import state_dir
+    return state_dir() / "desk-jobs"
+
+
+def _private_roots() -> list[str]:
+    """Closed to every command wrapped here, but for its own folder inside."""
+    return [os.path.realpath(p) for p in (qa_root(), desk_jobs_root())]
+
+
 def merge_key_dir() -> Path:
     """Where the key that signs merge records is kept (evidence.py): no command wrapped here may read or write there. An agent
     outside this sandbox (an engine that brings its own, a chat with full access) can read it: docs/safety.md, Merge record."""
@@ -522,7 +535,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     closed = [merge_key, os.path.realpath(connectors.hidden_dir())]   # the keys of merge records and of hidden run secrets
     fixed = [d for h in [*protect, *closed] for d in _on_the_way(h, roots, prefixes)]
     hide = _hidden(Path.home()) + net["hidden"] + closed
-    qa = os.path.realpath(qa_root())
+    private = _private_roots()
     keychains = _real(Path.home() / "Library/Keychains")
     hide += [] if signin or not os.path.isdir(keychains) else [keychains]
     claude_home, codex_home = _agent_homes()
@@ -550,7 +563,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
             via = ["/usr/bin/env", f"HTTPS_PROXY={proxy}", f"https_proxy={proxy}", f"HTTP_PROXY={proxy}",
                    f"http_proxy={proxy}", "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1"]
         return [SANDBOX_EXEC, "-p", profile(folders, prefixes, protect + net["hidden"] + closed, hide, limited, net["writable"], own, ports, fixed,
-                                            [] if signin else [SECURITY], launch, [qa],
+                                            [] if signin else [SECURITY], launch, private,
                                             [*own, run_temp()] if runsecrets.HIDING else []), *via, *argv]
     inside = [p for f in net["writable"] for p in _git_inside(f, names=(".git", ".practorum"))]
     protect += [p for p in inside if os.path.basename(p) == ".git"]   # a checkout in an extra folder keeps its .git
@@ -600,9 +613,10 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     for p in hide + secrets:
         out += ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/dev/null", p] if os.path.exists(p) else []
     out += [] if signin_bus else ["--unsetenv", "DBUS_SESSION_BUS_ADDRESS"]
-    # the QA recordings: only a pass's own folder in them comes back. Made now if missing: bwrap hides only what
-    # exists, and a pass may start while this command runs
-    os.makedirs(qa, mode=0o700, exist_ok=True)
-    out += ["--tmpfs", qa] + [x for f in own if _within(f, qa) for x in ("--bind", f, f)]
+    # the QA recordings and the jobs: only a pass's or a job's own folder in them comes back. Made now if missing: bwrap
+    # hides only what exists, and one may start while this command runs
+    for q in private:
+        os.makedirs(q, mode=0o700, exist_ok=True)
+        out += ["--tmpfs", q] + [x for f in own if _within(f, q) for x in ("--bind", f, f)]
     out += ["--unshare-pid", "--proc", "/proc"]   # another process's /proc/<pid>/root would still show what is hidden
     return out + ["--die-with-parent", "--", *argv]
