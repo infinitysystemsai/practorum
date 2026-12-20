@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
@@ -110,7 +110,6 @@ pub struct Rules {
 }
 
 /// Who asks for a list. A project is the folder `project_of` gives.
-#[allow(dead_code)] // automations do not ask yet
 pub enum Scope<'a> {
     /// `project` None: a chat in no project, which always has its own list.
     Chat { own: &'a [App], project: Option<&'a Path> },
@@ -122,6 +121,8 @@ impl Rules {
     pub fn apps_for(&self, o: &Scope) -> Vec<App> {
         let of = |p: &Path| self.projects.get(p).map(|p| p.apps.clone()).unwrap_or_default();
         match (self.lists, o) {
+            // one the user set nothing for was in no dialog, so no mode gives it a list
+            (_, Scope::Automation { name, .. }) if !self.automations.contains_key(*name) => vec![],
             (Lists::All, _) => self.all.clone(),
             (Lists::Own, Scope::Chat { own, .. }) | (_, Scope::Chat { own, project: None }) => own.to_vec(),
             (Lists::Own, Scope::Automation { name, .. }) => self.automations.get(*name).map(|a| a.apps.clone()).unwrap_or_default(),
@@ -130,7 +131,6 @@ impl Rules {
     }
 
     /// The switches of a project; all off when the user set none.
-    #[allow(dead_code)] // for the jobs of runs
     pub fn project(&self, p: &Path) -> Project {
         self.projects.get(p).cloned().unwrap_or_default()
     }
@@ -140,12 +140,12 @@ impl Rules {
         automation.and_then(|a| self.automations.get(a)?.nobody.clone()).unwrap_or_else(|| self.nobody.clone())
     }
 
-    /// Whether a run, a QA pass or an automation gets an app. (Also an automation that has no rule of its own.)
+    /// Whether a run, a QA pass or an automation gets an app.
     fn beyond_chats(&self) -> bool {
         let some = |o: Scope| !self.apps_for(&o).is_empty();
-        let (none, nameless) = (Path::new(""), "".to_string());
-        self.projects.iter().any(|(project, p)| p.testers && some(Scope::Run { project }) || some(Scope::Automation { name: "", project }))
-            || self.automations.keys().chain([&nameless]).any(|name| some(Scope::Automation { name, project: none }))
+        let places = || self.projects.keys().map(PathBuf::as_path).chain([Path::new("")]);
+        self.projects.iter().any(|(project, p)| p.testers && some(Scope::Run { project }))
+            || self.automations.keys().any(|name| places().any(|project| some(Scope::Automation { name, project })))
     }
 
     /// What a chat may use. `k`: by its own switch and list. `copy`: the app's own copy of them, with what `beside` gave when the
@@ -171,7 +171,6 @@ impl Rules {
     }
 
     /// What the app's own copy of a chat holds beside the switch and the list, when the user saves these. `old`: the copy until now.
-    #[allow(dead_code)] // for chats
     pub(super) fn beside(&self, old: Option<&Value>, cwd: &str) -> Value {
         json!({ "project": project_for(old, cwd), "closed": self.closed })
     }
@@ -189,8 +188,9 @@ impl Rules {
         }).collect::<Vec<_>>().join(", ")
     }
 
-    /// Who gets which apps, for the dialog: those who get the same in one paragraph.
-    fn together(&self, one: &str, many: &str, owners: Vec<(String, Vec<App>)>) -> Vec<String> {
+    /// Who gets which apps, for the dialog: those who get the same in one paragraph. `all`: a list the dialog has named already.
+    fn together(&self, one: &str, many: &str, all: &[App], owners: Vec<(String, Vec<App>)>) -> Vec<String> {
+        let whole = |apps: &[App]| !all.is_empty() && gains(apps, all).is_empty();
         let mut groups: Vec<(Vec<App>, Vec<String>)> = vec![];
         for (who, mut apps) in owners.into_iter().filter(|o| !o.1.is_empty()) {
             apps.sort_by(|a, b| a.1.cmp(&b.1));
@@ -200,7 +200,7 @@ impl Rules {
                 None => groups.push((apps, vec![who])),
             }
         }
-        groups.iter().map(|(apps, who)| format!("{} {} may also use: {}.", if who.len() == 1 { one } else { many }, who.join(", "), self.names(apps))).collect()
+        groups.iter().map(|(apps, who)| format!("{} {} may also use: {}.", if who.len() == 1 { one } else { many }, who.join(", "), if whole(apps) { "all of these".into() } else { self.names(apps) })).collect()
     }
 
     fn list(&mut self, project: Option<PathBuf>) -> &mut Vec<App> {
@@ -292,6 +292,7 @@ pub fn wider(sys: System, old: &Rules, new: &Rules, chats: &[Chat]) -> Vec<Strin
     for (n, now) in &new.automations {
         added(format!("New on the list of the automation “{}”", label(n)), &old.automations.get(n).cloned().unwrap_or_default().apps, &now.apps);
     }
+    let all: &[App] = if new.lists == Lists::All && old.lists != Lists::All { &new.all } else { &[] };   // named at the top then
     if new.lists != old.lists {
         let runs = new.projects.iter().filter(|p| p.1.testers).map(|(p, _)| {
             let run = Scope::Run { project: p };
@@ -306,10 +307,10 @@ pub fn wider(sys: System, old: &Rules, new: &Rules, chats: &[Chat]) -> Vec<Strin
             });
             (format!("“{}”", label(n)), more.collect())
         });
-        out.extend(new.together("Runs of the project", "Runs of the projects", runs.collect()));
-        out.extend(new.together("The automation", "The automations", automations.collect()));
+        out.extend(new.together("Runs of the project", "Runs of the projects", all, runs.collect()));
+        out.extend(new.together("The automation", "The automations", all, automations.collect()));
     }
-    out.extend(new.together("The chat", "The chats", chats.iter().map(|c| (format!("“{}”", label(&c.title)), c.gains(old, new))).collect()));
+    out.extend(new.together("The chat", "The chats", all, chats.iter().map(|c| (format!("“{}”", label(&c.title)), c.gains(old, new))).collect()));
     let any = !out.is_empty();
     if any { out.push(EDITOR.into()) }
     if any && new.lists > old.lists {
@@ -354,7 +355,8 @@ fn fitting(sys: System, old: &Rules, new: &Rules, chats: &[Chat]) -> Result<(Vec
         text
     };
     let fits = |n: &usize| says(*n).iter().map(|p| p.chars().count().div_ceil(50) + 1).sum::<usize>() <= LINES;
-    let sizes: Vec<usize> = (0..=more.len()).collect();
+    if fits(&more.len()) { return Ok((says(more.len()), vec![])) }
+    let sizes: Vec<usize> = (0..more.len()).collect();   // with the sentence about the others
     let n = sizes.partition_point(fits).checked_sub(1).ok_or("this gives agents more than one dialog can show, so nothing changed: first take apps off a list, or turn testers off in some projects")?;
     Ok((says(n), more[n..].to_vec()))
 }
@@ -406,20 +408,20 @@ pub enum Change {
     Forget { project: String },
 }
 
-struct Loaded {
-    rules: Rules,
+pub(super) struct Loaded {
+    pub(super) rules: Rules,
     /// Why the file does not count: "broken" or "new". It stays as it is until the user changes something.
     problem: Option<&'static str>,
 }
 
-struct Store {
+pub(super) struct Store {
     sys: System,
     file: PathBuf,
     now: Mutex<Option<Loaded>>,
 }
 
 impl Store {
-    fn new(sys: System, state: &Path) -> Store {
+    pub(super) fn new(sys: System, state: &Path) -> Store {
         Store { sys, file: state.join("desk-rules.json"), now: Mutex::default() }
     }
 
@@ -445,20 +447,34 @@ impl Store {
         Loaded { rules, problem: None }
     }
 
-    fn with<T>(&self, f: impl FnOnce(&mut Loaded) -> T) -> T {
+    pub(super) fn with<T>(&self, f: impl FnOnce(&mut Loaded) -> T) -> T {
         f(lock(&self.now).get_or_insert_with(|| self.read()))
     }
 
-    fn rules(&self) -> Rules {
+    pub(super) fn rules(&self) -> Rules {
         self.with(|l| l.rules.clone())
+    }
+
+    /// Before any agent runs: from then on the file counts for nothing.
+    fn start(&self) {
+        let _ = self.mark(&self.rules());   // a start that cannot write it opens no job
+    }
+
+    fn jobs_file(&self) -> PathBuf {
+        self.file.with_file_name("desk-jobs-on")
+    }
+
+    /// Whether `mark` was ever needed here, and could be written.
+    pub(super) fn marked(&self) -> bool {
+        self.jobs_file().exists()
     }
 
     /// The engine closes the folder of the jobs to every agent from when this file is there (practorum/desk_job.py `wanted`), and
     /// opens no job before. It costs the agents something, so it is made when jobs get their first app. It is never removed: a
     /// job may still run when the last app goes.
     fn mark(&self, rules: &Rules) -> Result<(), String> {
-        let file = self.file.with_file_name("desk-jobs-on");
-        if !rules.beyond_chats() || file.exists() { return Ok(()) }
+        let file = self.jobs_file();
+        if !rules.beyond_chats() || self.marked() { return Ok(()) }
         fs::write(&file, "").map_err(|e| format!("{}: {e}", file.display()))
     }
 
@@ -531,15 +547,18 @@ impl Store {
         Ok(new)
     }
 
-    /// `ask`: the user's yes to what gets wider, which no page can give. Nothing is locked while it is open. `close`: turns
-    /// computer use off in a chat that the dialog had no room for.
-    fn set(&self, change: Change, chats: &[Chat], find: impl Fn(&str) -> Option<App>, close: impl Fn(&str) -> Result<(), String>, ask: impl FnOnce(&[String]) -> bool) -> Result<(), String> {
+    /// `ask`: the user's yes to what gets wider, which no page can give. Nothing is locked while it is open. `chats`: those with
+    /// computer use on now. `close`: turns it off in one that the dialog had no room for.
+    fn set(&self, change: Change, chats: impl Fn() -> Vec<Chat>, find: impl Fn(&str) -> Option<App>, close: impl Fn(&str) -> Result<(), String>, ask: impl FnOnce(&[String]) -> bool) -> Result<(), String> {
         let old = self.rules();
         let new = self.changed(&old, change, find)?;
         if new == old { return Ok(()) }
-        let (more, left) = fitting(self.sys, &old, &new, chats)?;
-        if !more.is_empty() && !ask(&more) {
-            return Err("nothing changed: the user did not agree".into());
+        let before = chats();
+        let (more, left) = fitting(self.sys, &old, &new, &before)?;
+        if !more.is_empty() {
+            if !ask(&more) { return Err("nothing changed: the user did not agree".into()) }
+            let on = |c: Vec<Chat>| c.into_iter().map(|c| (c.id, c.copy)).collect::<Vec<_>>();
+            if on(chats()) != on(before) { return Err("the chats changed while you were asked, so nothing was saved: try again".into()) }
         }
         left.iter().try_for_each(|c| close(&c.id))?;   // before anything gets wider
         self.with(|l| {
@@ -554,22 +573,15 @@ impl Store {
     }
 }
 
-static STORE: LazyLock<Store> = LazyLock::new(|| Store::new(System::here(), &crate::state_dir()));
-
-/// Called before any agent runs: from then on the file counts for nothing.
+/// Called when the app starts.
 pub fn load() {
-    let _ = STORE.mark(&STORE.rules());   // a start that cannot write it opens no job
-}
-
-#[allow(dead_code)] // for chats and jobs
-pub(crate) fn rules() -> Rules {
-    STORE.rules()
+    super::APP.rules.start();
 }
 
 /// Whether a chat uses a list that is not its own, and then the project it is the list of (null: the one for everything).
 fn shared(chat: &str) -> Option<Value> {
     let meta = || crate::chat_dir(&super::APP.root, chat).ok().and_then(|d| read_meta(&d)).unwrap_or_default();
-    match STORE.rules().lists {
+    match super::APP.rules.rules().lists {
         Lists::Own => None,
         Lists::All => Some(Value::Null),
         Lists::Project => Some(project_for(super::APP.confirmed().get(chat), meta()["cwd"].as_str().unwrap_or(""))).filter(|p| !p.is_null()),
@@ -612,7 +624,7 @@ fn view(rules: &Rules, problem: Option<&str>, saved: &[Value]) -> Value {
 /// The page's rules, and what works on this system. With `chat`: also whether that chat uses a shared list.
 #[tauri::command(async)]
 pub fn desk_rules(chat: Option<String>) -> Value {
-    let (rules, problem) = STORE.with(|l| (l.rules.clone(), l.problem));
+    let (rules, problem) = super::APP.rules.with(|l| (l.rules.clone(), l.problem));
     let mut v = view(&rules, problem, &crate::projects::load_or_empty(&crate::state_dir()));
     let sys = System::here();
     v["system"] = json!({ "name": sys.name(), "windows": sys == System::Windows, "linux": matches!(sys, System::X11 | System::Wayland) });
@@ -627,11 +639,13 @@ pub fn desk_rules(chat: Option<String>) -> Value {
 
 #[tauri::command(async)]
 pub fn set_desk_rules(app: AppHandle, change: Change) -> Result<Value, String> {
-    let chats: Vec<Chat> = super::APP.confirmed().into_iter().filter(|c| is_on(&c.1)).map(|(id, copy)| Chat { title: super::chat_title(&id), id, copy }).collect();
+    let chats = || super::APP.confirmed().into_iter().filter(|c| is_on(&c.1)).map(|(id, copy)| Chat { title: super::chat_title(&id), id, copy }).collect();
     let find = |name: &str| super::DESK.as_ref()?.app_of(name);
-    STORE.set(change, &chats, find, |chat| super::switched_off(chat, false), |more| {
+    let saved = super::APP.rules.set(change, chats, find, |chat| super::switched_off(chat, false), |more| {
         crate::permissions::ask_native(&app, "Give agents more access?", &more.join("\n\n"), "Allow", None) == Some(true)
-    })?;
+    });
+    // also when it failed: less counts already, and a chat may be off
+    if let Some(desk) = super::DESK.as_ref() { desk.lists_changed() }
     super::APP.changed();
-    Ok(desk_rules(None))
+    saved.map(|()| desk_rules(None))
 }

@@ -684,7 +684,7 @@ impl Desk {
     /// Whether the agent may use this app, and the hold on it. Some: the user is asked first.
     fn enter(&self, job: &mut Job, app: &AppId, open: bool) -> Result<Option<Step>, Reply> {
         let (known, now) = self.now(job, app, false);
-        let ids: Vec<String> = known.apps.iter().map(|a| a.1.clone()).filter(|id| !id.is_empty()).collect();
+        let ids = ids(&known);
         let (verdict, gone) = {
             let mut st = self.lock();
             let s = st.sessions.entry(job.owner.clone()).or_default();
@@ -881,6 +881,17 @@ impl Desk {
     pub fn reset(self: &Arc<Self>, owner: Option<&Owner>) {
         self.release_soon(self.end(owner));
         self.world.changed();
+    }
+
+    /// The rules changed: whoever has another list now, or none, loses every yes, question and app at once.
+    pub fn lists_changed(self: &Arc<Self>) {
+        let owners: Vec<Owner> = self.lock().sessions.keys().cloned().collect();
+        for o in owners {
+            let known = self.world.known(&o);
+            if !known.on || !self.lock().sessions.get(&o).is_some_and(|s| s.gate.is_for(&ids(&known))) {
+                self.reset(Some(&o));
+            }
+        }
     }
 
     /// A turn is over. What still runs of it stops; a yes for work in the background stays.
@@ -1215,6 +1226,11 @@ impl Desk {
         let next = if times < 2 { String::new() } else { format!(" {}", self.needs_mouse(app, "it comes to the front")) };
         Some(format!(" {} came to the front, and {done}.{next}", quoted(&app.name)))
     }
+}
+
+/// What a yes is for: the apps on the list that were found.
+fn ids(known: &Known) -> Vec<String> {
+    known.apps.iter().map(|a| a.1.clone()).filter(|id| !id.is_empty()).collect()
 }
 
 fn off(known: &Known, whose: &str) -> String {

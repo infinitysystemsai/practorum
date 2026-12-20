@@ -422,7 +422,8 @@ def _point_computer(store: ChatStore, cid: str, engine, spec: bool, autonomy: st
     engine.computer = {"dir": str(store._dir(cid))}
     apps = ", ".join(meta["computer"].get("apps") or []) or "none yet"
     return ("\n\n(You may use the practorum_mac tools to see and work in these apps on the user's Mac: " + apps
-            + ". You work in the background, so the user keeps the mouse and the app in front. Practorum asks the user at "
+            + ". When you need another one, setup names the apps on the list now. You work in the background, so the user keeps the "
+            "mouse and the app in front. Practorum asks the user at "
             "the first use of each app and before each risky act, and some apps are never allowed.)")
 
 

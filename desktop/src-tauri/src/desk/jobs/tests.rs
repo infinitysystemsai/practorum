@@ -3,6 +3,7 @@ use std::cell::{Cell, RefCell};
 use super::*;
 use crate::desk::driver::fake::FakeDriver;
 use crate::desk::driver::{AppId, Control, Seen};
+use crate::desk::rules::{Auto, Lists, Project};
 
 const ID: &str = "00000000000a";
 const OTHER: &str = "00000000000b";
@@ -60,7 +61,7 @@ fn notes() -> AppId {
 }
 
 fn rules(repo: &Path) -> Rules {
-    Rules { projects: [(repo.to_path_buf(), vec![("Notes".to_string(), "com.apple.Notes".to_string())])].into() }
+    Rules { projects: [(repo.to_path_buf(), Project { apps: vec![("Notes".into(), "com.apple.Notes".into())], testers: true, ..Default::default() })].into(), ..Default::default() }
 }
 
 struct Place {
@@ -82,8 +83,9 @@ fn place() -> Place {
     fs::create_dir_all(base.join("repo")).unwrap();
     let repo = base.join("repo").canonicalize().unwrap();
     crate::permissions::set_trust_in(&base.join("state"), repo.to_str().unwrap(), Some(true)).unwrap();
-    let app = Arc::new(App::new(System::Mac, base.join("chats"), base.join("state")));
-    *lock(&app.rules) = rules(&repo);
+    fs::write(base.join("state/desk-jobs-on"), "").unwrap();
+    let app = Arc::new(App { jobs_on: true, ..App::new(System::Mac, base.join("chats"), base.join("state")) });
+    app.rules.with(|l| l.rules = rules(&repo));
     let d = Arc::new(FakeDriver::default().with_app(notes()).with_app(AppId { name: "Mail".into(), id: "com.apple.mail".into(), pid: 101, started: 7 }));
     let bold = Control { id: "1-1".into(), role: "AXButton".into(), name: "Bold".into(), secure: false, can_press: true, frame: [0.0, 0.0, 9.0, 9.0] };
     d.set_seen(&notes(), Seen { jpeg: vec![1, 2, 3], controls: vec![bold], covered: false, left_out: false, no_page: false, no_picture: None });
@@ -139,10 +141,11 @@ fn text(v: &Value) -> &str {
 #[test]
 fn each_thing_that_must_be_so_refuses_with_its_own_words() {
     let file = |f: fn(&mut Value)| { let mut v = record(ID); f(&mut v); serde_json::from_value::<JobFile>(v).unwrap() };
-    let judge = |j: &JobFile, w: &World_| check(j, &rules(Path::new("/r")), w);
+    let auto = Auto { apps: vec![("Notes".into(), "com.apple.Notes".into())], nobody: None };
+    let judge = |j: &JobFile, w: &World_| check(j, &Rules { automations: [("a".to_string(), auto.clone())].into(), ..rules(Path::new("/r")) }, w);
     for kind in ["run", "qa", "task"] {
         let mut j = file(|_| {});
-        j.kind = kind.into();
+        (j.kind, j.automation) = (kind.into(), Some("a".into()));
         assert_eq!(judge(&j, &World_::default()), Ok("/r".into()), "{kind}");
     }
     let mut texts = vec![];
@@ -184,6 +187,84 @@ fn each_thing_that_must_be_so_refuses_with_its_own_words() {
     assert!(judge(&file(|_| {}), &w).is_ok());
     // without a word in the rules nobody may do anything: this is what the app starts with
     assert!(check(&file(|_| {}), &Rules::default(), &World_::default()).unwrap_err().contains("in this project"));
+}
+
+#[test]
+fn no_job_opens_while_jobs_are_off_or_the_mark_is_missing() {
+    let p = place();
+    let off = App::new(System::Mac, p.app.root.clone(), p.app.state.clone());
+    assert!(!off.jobs_on, "until a job knows what happens when nobody answers");
+    off.rules.with(|l| l.rules = rules(&p.w.repo));
+    p.job(ID);
+    off.jobs_round(&p.w);
+    assert_eq!(p.says(ID), json!({ "ok": false, "why": "Only chats may use apps on this computer.", "apps": [] }));
+    let q = place();
+    fs::remove_file(q.app.state.join("desk-jobs-on")).unwrap();
+    q.job(ID);
+    q.round();
+    assert_eq!((q.says(ID)["ok"].clone(), q.says(ID)["why"].clone()), (json!(false), json!("Only chats may use apps on this computer.")));
+    assert!(off.turns().is_empty() && q.app.turns().is_empty());
+}
+
+#[test]
+fn each_mode_says_which_apps_a_job_gets() {
+    let app = |n: &str| (n.to_string(), format!("com.example.{n}"));
+    let mut r = rules(Path::new("/r"));
+    r.all = vec![app("all")];
+    let file = |kind: &str, name: Value| { let mut v = record(ID); (v["kind"], v["automation"]) = (json!(kind), name); serde_json::from_value::<JobFile>(v).unwrap() };
+    let got = |r: &Rules, j: &JobFile| apps_of(r, j, Path::new("/r")).map(|a| a.into_iter().map(|a| a.0).collect::<Vec<_>>().join(","));
+    r.automations = [("a".to_string(), Auto { apps: vec![app("its own")], nobody: None })].into();
+    for (lists, run, task) in [(Lists::Own, "Notes", "its own"), (Lists::Project, "Notes", "Notes"), (Lists::All, "all", "all")] {
+        r.lists = lists;
+        for kind in ["run", "qa"] {
+            assert_eq!(got(&r, &file(kind, json!("a"))).unwrap(), run, "{lists:?} {kind}");
+            let off = Rules { projects: [("/r".into(), Project { testers: false, ..r.project(Path::new("/r")) })].into(), ..r.clone() };
+            assert!(got(&off, &file(kind, json!("a"))).unwrap_err().contains("Testers may not"), "{lists:?} {kind}");
+        }
+        assert_eq!(got(&r, &file("task", json!("a"))).unwrap(), task, "{lists:?}");
+        for none in [json!("b"), Value::Null] {
+            assert!(got(&r, &file("task", none)).unwrap_err().contains("No app is on the list"), "{lists:?}");
+        }
+    }
+    let damaged = Rules { closed: Some(1), ..Default::default() };
+    assert!(got(&damaged, &file("run", Value::Null)).is_err() && got(&damaged, &file("task", json!("a"))).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worktree_uses_the_rules_of_its_repo() {
+    let p = place();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"]).args(args)
+        .current_dir(&p.w.repo).output().unwrap().status.success(), "{args:?}");
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "a"]);
+    git(&["worktree", "add", "-q", "../tree"]);
+    let tree = p.w.repo.with_file_name("tree");
+    let w = World_ { repo: tree.clone(), own: RefCell::new(Some(own(tree.to_str().unwrap()))), ..Default::default() };
+    crate::permissions::set_trust_in(&p.app.state, tree.to_str().unwrap(), Some(true)).unwrap();
+    p.job(ID);
+    p.app.jobs_round(&w);
+    assert_eq!(p.says(ID)["ok"], true, "{}", p.says(ID));
+    assert!(p.app.known(&Owner::Job(ID.into())).on);
+    assert_eq!(p.done(ID, 1, "see", json!({"app": "Notes"}))["ok"], true);
+}
+
+#[test]
+fn what_the_user_takes_off_a_list_ends_at_once_in_a_job_that_runs() {
+    let cases: [fn(&mut Rules); 3] = [|r| *r = Rules::default(), |r| r.projects.values_mut().for_each(|p| p.testers = false), |r| r.projects.values_mut().for_each(|p| p.apps.clear())];
+    for f in cases {
+        let p = place();
+        p.job(ID);
+        p.round();
+        assert_eq!(p.done(ID, 1, "see", json!({"app": "Notes"}))["ok"], true);
+        p.desk.lists_changed();
+        assert_eq!(p.desk.status().len(), 1, "a change that is not for it takes nothing");
+        p.app.rules.with(|l| f(&mut l.rules));
+        p.desk.lists_changed();
+        assert!(p.desk.status().is_empty() && p.desk.picture(&Owner::Job(ID.into())).is_none());
+        assert_eq!(p.done(ID, 2, "press", json!({"id": "1-1"}))["ok"], false);
+        assert!(p.d.acts().is_empty());
+    }
 }
 
 #[test]
@@ -255,7 +336,7 @@ fn the_agent_of_a_job_works_in_its_listed_app_and_the_log_tells_it() {
     p.round();
     let busy = p.done(OTHER, 1, "see", json!({"app": "Notes"}));
     assert!(text(&busy).starts_with("The job “run” uses “Notes” now."), "{busy}");
-    *lock(&p.app.rules) = Rules::default();
+    p.app.rules.with(|l| l.rules = Rules::default());
     for (n, tool) in [(2, "setup"), (3, "see")] {
         let a = p.done(OTHER, n, tool, if tool == "see" { json!({"app": "Notes"}) } else { json!({}) });
         assert!(text(&a).contains("is off") && !text(&a).contains("chat"), "{a}");
@@ -302,9 +383,10 @@ fn when_the_engine_closes_the_job_all_of_it_ends() {
 
 #[test]
 fn an_open_job_is_judged_again_each_second() {
-    let cases: [(&str, fn(&Place)); 6] = [
+    let cases: [(&str, fn(&Place)); 7] = [
         ("over", |p| p.w.alive.set(false)), ("paused", |p| p.w.state.set("paused")), ("not trusted", |p| p.w.trusted.set(false)),
-        ("in this project", |p| *lock(&p.app.rules) = Rules::default()),
+        ("in this project", |p| p.app.rules.with(|l| l.rules = Rules::default())),
+        ("Only chats", |p| fs::remove_file(p.app.state.join("desk-jobs-on")).unwrap()),
         ("could not read", |p| { let mut v = record(ID); v["repo"] = json!("/other"); p.file(ID, &v) }),
         ("could not read", |p| fs::write(p.jobs.join(format!("{ID}.json")), "{").unwrap()),
     ];
@@ -332,7 +414,8 @@ fn an_open_job_is_judged_again_each_second() {
         assert_eq!(p.says(ID)["ok"], gone, "{why}: the engine learns it too");
         // it never comes back
         (p.w.alive.set(true), p.w.state.set("running"), p.w.trusted.set(true));
-        *lock(&p.app.rules) = rules(&p.w.repo);
+        p.app.rules.with(|l| l.rules = rules(&p.w.repo));
+        fs::write(p.app.state.join("desk-jobs-on"), "").unwrap();
         p.file(ID, &record(ID));
         p.round();
         assert!(p.app.turns().is_empty(), "{why}");

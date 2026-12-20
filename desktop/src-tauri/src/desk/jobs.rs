@@ -9,6 +9,7 @@ use std::collections::HashSet;
 
 use serde::Deserialize;
 
+use super::rules::{project_of, App as Listed, Rules, Scope};
 use super::*;
 
 /// Whose agent it is: a chat's, or a job's. With the id.
@@ -72,19 +73,19 @@ pub struct JobFile {
     pub tester: Option<(i32, u64)>,
 }
 
-/// Who may use what.
-/// shortcut: nothing fills it, so every job is refused, until the user's rules (rules.rs) take its place.
-#[derive(Clone, Default)]
-pub struct Rules {
-    /// A project where testers may use apps on this computer, and its apps: name and id.
-    pub projects: BTreeMap<PathBuf, Vec<(String, String)>>,
+/// The apps on the list for this job, or why its agent may not use any app. `project`: as `project_for_rules` gives it.
+fn apps_of(rules: &Rules, j: &JobFile, project: &Path) -> Result<Vec<Listed>, String> {
+    if j.kind != "task" {
+        let testers = rules.project(project).testers;
+        return if testers { Ok(rules.apps_for(&Scope::Run { project })) } else { Err("Testers may not use apps on this computer in this project.".into()) };
+    }
+    let apps = rules.apps_for(&Scope::Automation { name: j.automation.as_deref().unwrap_or(""), project });
+    if apps.is_empty() { Err("No app is on the list for this automation.".into()) } else { Ok(apps) }
 }
 
-impl Rules {
-    /// The apps on the list for this job, or why its agent may not use any app. `repo`: its project, as the app knows it.
-    pub fn apps(&self, _j: &JobFile, repo: &Path) -> Result<Vec<(String, String)>, String> {
-        self.projects.get(repo).cloned().ok_or("Testers may not use apps on this computer in this project.".into())
-    }
+/// The rules know a project by the main folder of its repo.
+fn project_for_rules(repo: &Path) -> PathBuf {
+    project_of(repo).unwrap_or_else(|| repo.into())
 }
 
 /// What this app knows of a run, a QA pass or an app task from its own notes.
@@ -156,7 +157,7 @@ fn still(j: &JobFile, rules: &Rules, w: &dyn Facts) -> Result<PathBuf, String> {
     if !w.trusted(&own.repo) {
         return no("The folder of this project is not trusted.");
     }
-    rules.apps(j, &own.repo)?;
+    apps_of(rules, j, &project_for_rules(&own.repo))?;
     Ok(own.repo)
 }
 
@@ -393,6 +394,7 @@ pub(super) struct Open {
 struct Live {
     file: JobFile,
     repo: PathBuf,
+    project: PathBuf,
     title: String,
 }
 
@@ -433,7 +435,7 @@ impl App {
     /// One look at the records: new jobs are judged and answered, open ones judged again. Gives the numbers of those that ended.
     /// Only one thread calls it, and no lock is held while `w` is asked.
     pub(super) fn jobs_round(&self, w: &dyn Facts) -> Vec<u64> {
-        let (there, now, rules) = (self.job_records(), self.now(), lock(&self.rules).clone());
+        let (there, now, rules) = (self.job_records(), self.now(), self.rules.rules());
         let known: Vec<_> = lock(&self.jobs).iter()
             .map(|(id, o)| (id.clone(), o.n, o.is.as_ref().ok().map(|l| l.file.clone()), now >= o.next, o.engine)).collect();
         for id in there.iter().filter(|id| !known.iter().any(|k| k.0 == **id)) {
@@ -462,7 +464,7 @@ impl App {
                 // the engine may add the agent's process, and nothing else
                 let same = |now: &JobFile| JobFile { tester: None, ..now.clone() } == JobFile { tester: None, ..file.clone() };
                 let judged = match self.job_file(&id).filter(same) {
-                    Some(now) => still(&now, &rules, w).map(|_| now),
+                    Some(now) => self.jobs_may().and_then(|()| still(&now, &rules, w)).map(|_| now),
                     None => Err(UNREADABLE.into()),
                 };
                 match judged {
@@ -492,6 +494,11 @@ impl App {
         ended
     }
 
+    /// Whether any job may use apps on this computer. The mark: without it the engine leaves the folder open to some agents.
+    fn jobs_may(&self) -> Result<(), String> {
+        if self.jobs_on && self.rules.marked() { Ok(()) } else { Err("Only chats may use apps on this computer.".into()) }
+    }
+
     fn job_opens(&self, id: &str, rules: &Rules, w: &dyn Facts) {
         let stops = || self.halts.load(Ordering::Relaxed);
         let before = stops();
@@ -499,9 +506,9 @@ impl App {
         let engine = file.as_ref().map(|f| (f.engine_pid, f.engine_started));
         let mut is = match file {
             None => Err(UNREADABLE.into()),
-            Some(file) => check(&file, rules, w).map(|repo| {
+            Some(file) => self.jobs_may().and_then(|()| check(&file, rules, w)).map(|repo| {
                 let title = if file.kind == "run" { crate::run_title(Path::new(&crate::wsl::from_wsl(&file.space))) } else { file.automation.clone().unwrap_or_default() };
-                Live { title: if title.is_empty() { file.kind.clone() } else { title }, file, repo }
+                Live { title: if title.is_empty() { file.kind.clone() } else { title }, file, project: project_for_rules(&repo), repo }
             }),
         };
         let owner = Owner::Job(id.into());
@@ -542,7 +549,7 @@ impl App {
     /// Read from the rules each time: what the user takes away ends with the next act.
     pub(super) fn job_known(&self, id: &str) -> Known {
         let Some(live) = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok().cloned()) else { return Known::default() };
-        let apps = lock(&self.rules).apps(&live.file, &live.repo);
+        let apps = apps_of(&self.rules.rules(), &live.file, &live.project);
         Known { title: live.title, trusted: crate::permissions::trusted(&self.state, &live.repo), on: apps.is_ok(), apps: apps.unwrap_or_default(), ..Default::default() }
     }
 

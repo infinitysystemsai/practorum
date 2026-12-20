@@ -58,7 +58,7 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
   const unconfirmed = !!known && (open_.length > 0 || more > 0 || (on && !known.on)), rules = useDeskRules(open, chat), shared = rules?.shared
   const held = busy || !known || unconfirmed || rules === undefined
   const { signs } = useStopKeys()
-  const top = useRef<HTMLDivElement>(null), box = useRef<HTMLDivElement>(null), { armed, all, now } = useArmed(JSON.stringify([on, known ?? null]), box, open && unconfirmed)
+  const top = useRef<HTMLDivElement>(null), box = useRef<HTMLDivElement>(null), { armed, all, now } = useArmed(JSON.stringify([on, known ?? null, shared ?? null]), box, open && unconfirmed)
   async function save(next: { on: boolean; apps: string[] }) {
     setBusy(true)
     try { await invoke("set_chat_computer", { id: chat, ...next }); onChanged(); return true }

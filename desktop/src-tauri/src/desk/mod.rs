@@ -88,7 +88,9 @@ struct App {
     open: Mutex<HashSet<(Owner, String)>>,
     /// The jobs this app saw since its start, by id.
     jobs: Mutex<BTreeMap<String, jobs::Open>>,
-    rules: Mutex<jobs::Rules>,
+    rules: rules::Store,
+    /// Whether jobs may open at all.
+    jobs_on: bool,
     /// The QA passes this app started, by token.
     passes: Mutex<BTreeMap<String, jobs::Pass>>,
     stops: Mutex<Option<jobs::Stops>>,
@@ -155,7 +157,9 @@ fn is_track(meta: &Value) -> bool {
 
 impl App {
     fn new(sys: System, root: PathBuf, state: PathBuf) -> App {
-        App { sys, root, state, start: Instant::now(), turns: Mutex::default(), confirmed: Mutex::default(), offs: AtomicU64::new(0), open: Mutex::default(), jobs: Mutex::default(), rules: Mutex::default(), passes: Mutex::default(), stops: Mutex::default(), halts: AtomicU64::new(0), window: OnceLock::new() }
+        // a job has no user who answers: off until the gate says what happens then, by `Rules::nobody_for`. With that, true
+        let jobs_on = false;
+        App { rules: rules::Store::new(sys, &state), jobs_on, sys, root, state, start: Instant::now(), turns: Mutex::default(), confirmed: Mutex::default(), offs: AtomicU64::new(0), open: Mutex::default(), jobs: Mutex::default(), passes: Mutex::default(), stops: Mutex::default(), halts: AtomicU64::new(0), window: OnceLock::new() }
     }
 
     fn turn_starts(&self, chat: &str, read_only: bool, meta: &Value) -> u64 {
@@ -203,12 +207,15 @@ impl App {
     /// The user saved the switch and these apps for a chat: the name as typed, and the id. `offs`: the count when the
     /// user did that; a Stop since then wins over on.
     fn allow(&self, chat: &str, on: bool, apps: &[(String, String)], offs: u64) -> Result<(), String> {
+        let meta = crate::chat_dir(&self.root, chat).ok().and_then(|d| read_meta(&d)).unwrap_or_default();
+        let mut copy = self.rules.rules().beside(self.confirmed().get(chat), meta["cwd"].as_str().unwrap_or(""));
         self.with_confirmed(|file, all| {
             if on && self.offs.load(Ordering::Relaxed) != offs {
                 return Err("computer use was switched off in the meantime".into());
             }
             let apps: Vec<Value> = apps.iter().map(|(name, id)| json!({ "name": name, "id": id })).collect();
-            all.insert(chat.into(), json!({ "on": on, "apps": apps }));
+            (copy["on"], copy["apps"]) = (json!(on), json!(apps));
+            all.insert(chat.into(), copy);
             let saved = crate::permissions::write_json(file, &Value::Object(all.clone()));
             saved.inspect_err(|_| _ = all.remove(chat))
         })
@@ -375,12 +382,13 @@ impl World for App {
         let turn = lock(&self.turns).get(chat).cloned();
         let meta = crate::chat_dir(&self.root, chat).ok().and_then(|d| read_meta(&d)).unwrap_or_default();
         let confirmed = self.with_confirmed(|_, all| all.get(chat).cloned());
+        let own = compare(confirmed.as_ref(), &meta);
         let trusted = |t: &Turn| !t.untrusted && crate::permissions::chat_untrusted_in(&self.state, &t.cwd, false) == Ok(false);
         Known {
             title: meta["title"].as_str().unwrap_or("").into(),
             read_only: turn.as_ref().is_none_or(|t| t.read_only) || is_track(&meta),
             trusted: turn.as_ref().is_some_and(trusted) && meta["untrusted"] != true,
-            ..compare(confirmed.as_ref(), &meta)
+            ..self.rules.rules().chat(confirmed.as_ref().unwrap_or(&Value::Null), meta["cwd"].as_str().unwrap_or(""), own)
         }
     }
     fn note(&self, owner: &Owner, text: &str) {

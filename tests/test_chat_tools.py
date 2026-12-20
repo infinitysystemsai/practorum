@@ -829,6 +829,16 @@ class ChatPreambleTest(unittest.TestCase):
             self.assertEqual(eng.calls[0]["autonomy"], "off")
             self.assertIsNone(eng.computer, "no computer use in a read-only turn")
 
+    def test_a_turn_with_computer_use_learns_where_the_list_of_now_is(self):
+        with tempfile.TemporaryDirectory() as d:
+            store, eng = ChatStore(d), _Recorder()
+            cid = store.new("claude-code")
+            store.set_meta(cid, computer={"on": True, "apps": ["Notes"]})
+            eng.computer = None
+            chat_turn(store, cid, "go", eng, autonomy="high")
+            self.assertEqual(eng.computer, {"dir": str(store._dir(cid))})
+            self.assertIn("setup names the apps on the list now", eng.calls[0]["prompt"])   # the chat's own list may not be the one that counts
+
 
 class SideQuestionTest(unittest.TestCase):
     def test_a_side_question_forks_read_only_and_never_touches_the_thread(self):

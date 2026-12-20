@@ -66,12 +66,12 @@ fn keep(chat: &str) -> Result<(), String> {
 /// Saves, and gives what the user was asked (they say yes).
 fn asked(s: &Store, c: Change) -> Vec<String> {
     let seen = RefCell::new(vec![]);
-    s.set(c, &[], find, keep, |more| { *seen.borrow_mut() = more.to_vec(); true }).unwrap();
+    s.set(c, Vec::new, find, keep, |more| { *seen.borrow_mut() = more.to_vec(); true }).unwrap();
     seen.into_inner()
 }
 
 fn quiet(s: &Store, c: Change) {
-    s.set(c, &[], find, keep, |more| panic!("asked: {more:?}")).unwrap();
+    s.set(c, Vec::new, find, keep, |more| panic!("asked: {more:?}")).unwrap();
 }
 
 fn on_disk(s: &Store) -> Value {
@@ -105,7 +105,7 @@ fn a_broken_or_too_new_file_counts_for_nothing_and_stays_until_a_change_is_saved
         assert_eq!((s.with(|l| l.problem), r.voice), (Some(why), Voice::Practorum), "{body}");
         assert_eq!(Rules { closed: None, voice: Voice::Click, ..r.clone() }, Rules::default(), "{body}");
         assert!(r.closed.is_some());
-        assert!(s.set(Change::Nobody(Nobody::Wait), &[], find, keep, |_| false).is_err());
+        assert!(s.set(Change::Nobody(Nobody::Wait), Vec::new, find, keep, |_| false).is_err());
         assert_eq!(fs::read_to_string(&s.file).unwrap(), body, "not overwritten");
         asked(&s, Change::Nobody(Nobody::Wait));
         assert_eq!(on_disk(&s)["nobody"], "wait");
@@ -151,7 +151,7 @@ fn a_damaged_file_closes_each_chat_until_it_is_confirmed_again_or_the_page_is_sa
     // the page is saved, also with the same choice: what the chats get back is asked
     let chats = [Chat { id: "ab12".into(), title: "One".into(), copy: json!({"on": true, "apps": [{"name": "Notes", "id": "com.apple.Notes"}]}) }];
     let seen = RefCell::new(vec![]);
-    s.set(Change::Lists(Lists::Own), &chats, find, keep, |more| { *seen.borrow_mut() = more.to_vec(); true }).unwrap();
+    s.set(Change::Lists(Lists::Own), || chats.to_vec(), find, keep, |more| { *seen.borrow_mut() = more.to_vec(); true }).unwrap();
     assert_eq!(seen.borrow()[0], "The chat “One” may also use: “Notes” (com.apple.Notes).");
     assert!(s.rules().chat(&chats[0].copy, "", k()).on);
     assert_eq!(s.rules().voice, Voice::Practorum, "more needs a choice of the user");
@@ -170,23 +170,27 @@ fn the_first_app_beyond_the_chats_is_marked_before_it_counts_and_the_mark_stays(
     assert!(!marked(&s));
     let before = s.rules();
     let saved = Store::new(MAC, &tmp("mark-less"));
-    for (n, c) in [Change::Testers { project: text(&a), on: true }, add(Some(&b), "Mail"), Change::Lists(Lists::Project), Change::Lists(Lists::All)].into_iter().enumerate() {
+    let auto = |apps| Rules { automations: [("n".to_string(), Auto { apps, nobody: None })].into(), ..Default::default() };
+    let with_auto = Rules { automations: auto(vec![]).automations, ..before.clone() };
+    assert!(!with_auto.beyond_chats());
+    for (n, (before, c)) in [(&before, Change::Testers { project: text(&a), on: true }), (&before, add(Some(&b), "Mail")), (&before, Change::Lists(Lists::All)),
+                             (&with_auto, Change::Lists(Lists::Project)), (&with_auto, Change::Lists(Lists::All))].into_iter().enumerate() {
         let s = Store::new(MAC, &tmp(&format!("mark-{n}")));
         s.with(|l| l.rules = before.clone());
         // it cannot be written: nothing is saved, and nothing counts
         let file = s.file.with_file_name("desk-jobs-on");
         let dir = s.file.parent().unwrap().to_path_buf();
         fs::remove_dir(&dir).unwrap();
-        assert!(s.set(c.clone(), &[], find, keep, |_| true).is_err(), "{n}");
-        assert!(s.rules() == before && !s.file.exists() && !file.exists(), "{n}");
+        assert!(s.set(c.clone(), Vec::new, find, keep, |_| true).is_err(), "{n}");
+        assert!(s.rules() == *before && !s.file.exists() && !file.exists(), "{n}");
         fs::create_dir_all(&dir).unwrap();
         // it is there before the rules are written
         fs::create_dir(&s.file).unwrap();
-        assert!(s.set(c.clone(), &[], find, keep, |_| true).is_err() && marked(&s), "{n}");
+        assert!(s.set(c.clone(), Vec::new, find, keep, |_| true).is_err() && marked(&s), "{n}");
         s.with(|l| l.rules = before.clone());
         fs::remove_dir(&s.file).unwrap();
         fs::remove_file(&file).unwrap();
-        s.set(c, &[], find, keep, |_| true).unwrap();
+        s.set(c, Vec::new, find, keep, |_| true).unwrap();
         assert!(marked(&s), "{n}");
         for p in [&a, &b] {
             quiet(&s, Change::Forget { project: text(p) });
@@ -195,20 +199,20 @@ fn the_first_app_beyond_the_chats_is_marked_before_it_counts_and_the_mark_stays(
         assert!(marked(&s) && !s.rules().beyond_chats(), "{n}: it is never removed");
     }
     // an automation with a list of its own
-    let auto = Rules { automations: [("n".to_string(), Auto { apps: vec![app("Notes")], nobody: None })].into(), ..Default::default() };
-    assert!(auto.beyond_chats() && !Rules { automations: [("n".to_string(), Auto::default())].into(), ..Default::default() }.beyond_chats());
+    let auto = auto(vec![app("Notes")]);
+    assert!(auto.beyond_chats());
     // less counts also where it is missing and cannot be written
     saved.with(|l| l.rules = auto);
     saved.with(|l| l.rules.all = vec![app("Notes")]);
     fs::remove_dir(saved.file.parent().unwrap()).unwrap();
-    assert!(saved.set(Change::Remove { project: None, app: "Notes".into() }, &[], find, keep, |_| panic!()).is_err());
+    assert!(saved.set(Change::Remove { project: None, app: "Notes".into() }, Vec::new, find, keep, |_| panic!()).is_err());
     assert!(saved.rules().all.is_empty());
     // a start with rules of before there was a mark
     fs::create_dir_all(saved.file.parent().unwrap()).unwrap();
-    saved.mark(&Rules::default()).unwrap();
-    assert!(!marked(&saved));
-    saved.mark(&saved.rules()).unwrap();
-    assert!(marked(&saved));
+    let none = Store::new(MAC, &tmp("mark-none"));
+    none.start();
+    saved.start();
+    assert!(!none.marked() && saved.marked());
 }
 
 #[test]
@@ -249,9 +253,12 @@ fn each_mode_says_whose_list_counts() {
         assert_eq!(r.apps_for(&Scope::Run { project: &p }), of(run), "{lists:?}: a run");
         assert_eq!(r.apps_for(&Scope::Automation { name: "n", project: &p }), of(auto), "{lists:?}: an automation");
     }
-    for lists in [Lists::Own, Lists::Project] {
+    for lists in [Lists::Own, Lists::Project, Lists::All] {
         r.lists = lists;
-        assert!(r.apps_for(&Scope::Run { project: &other }).is_empty() && r.apps_for(&Scope::Automation { name: "x", project: &other }).is_empty());
+        assert_eq!(r.apps_for(&Scope::Run { project: &other }).is_empty(), lists != Lists::All);
+        for project in [&p, &other] {
+            assert!(r.apps_for(&Scope::Automation { name: "x", project }).is_empty(), "{lists:?}: no dialog named this one");
+        }
     }
 }
 
@@ -334,7 +341,7 @@ fn what_gives_more_asks_and_what_takes_away_does_not() {
     let win = |name: &str| Some((name.into(), format!("{name}.exe")));
     let set = |c: Change| {
         let seen = RefCell::new(vec![]);
-        s.set(c, &[], win, keep, |more| { *seen.borrow_mut() = more.to_vec(); true }).unwrap();
+        s.set(c, Vec::new, win, keep, |more| { *seen.borrow_mut() = more.to_vec(); true }).unwrap();
         seen.into_inner().join("\n")
     };
     let says = |c: Change, words: &[&str]| {
@@ -391,7 +398,7 @@ fn a_new_mode_names_each_chat_that_gets_an_app_by_it() {
     };
     let who = |from, to| go(from, to, &r).into_iter().filter(|l| l.starts_with("The chat") && l.contains("may also use")).collect::<Vec<_>>();
     assert_eq!(who(Lists::Own, Lists::Project), ["The chat “One” may also use: “Mail” (com.apple.mail)."]);
-    assert_eq!(who(Lists::Own, Lists::All), ["The chats “Two”, “Free” may also use: “Notes” (com.apple.Notes)."]);
+    assert_eq!(who(Lists::Own, Lists::All), ["The chats “Two”, “Free” may also use: all of these."]);
     assert_eq!(who(Lists::Project, Lists::Own), ["The chat “One” may also use: “Notes” (com.apple.Notes)."], "narrower, but its old list comes back");
     assert_eq!(who(Lists::All, Lists::Project), ["The chats “One”, “Two” may also use: “Mail” (com.apple.mail).", "The chat “Free” may also use: “Safari” (com.apple.Safari)."]);
     assert!(!go(Lists::Own, Lists::Project, &r).iter().any(|l| l.contains("Runs and")), "the testers of /p use no app");
@@ -399,7 +406,7 @@ fn a_new_mode_names_each_chat_that_gets_an_app_by_it() {
     assert!(go(Lists::Own, Lists::All, &r)[0].starts_with("Every chat, automation and run uses one list. On it now: “Notes”"));
     r.automations.insert("nightly".into(), Auto { apps: vec![app("Code")], nobody: None });
     assert!(go(Lists::All, Lists::Own, &r).iter().any(|l| l == "The automation “nightly” may also use: “Code” (com.microsoft.VSCode)."));
-    assert!(go(Lists::Own, Lists::All, &r).iter().any(|l| l == "The automation “nightly” may also use: “Notes” (com.apple.Notes)."));
+    assert!(go(Lists::Own, Lists::All, &r).iter().any(|l| l == "The automation “nightly” may also use: all of these."));
     // a mode that gives nobody an app is not asked
     for to in [Lists::Project, Lists::All] {
         assert!(wider(MAC, &Rules::default(), &Rules { lists: to, ..Default::default() }, &chats).is_empty(), "{to:?}");
@@ -442,7 +449,7 @@ fn from_each_mode_to_each_other_all_that_anybody_gets_is_asked() {
             let (Some((kind, name)), had) = (who(o), old.apps_for(o)) else { continue };
             for a in new.apps_for(o).iter().filter(|a| !had.contains(a)) {
                 seen += 1;
-                assert!(lines.iter().any(|l| l.starts_with(kind) && l.contains(&name) && l.contains(&a.1)), "{from:?} to {to:?}: {kind} {name} gets {}: {lines:#?}", a.0);
+                assert!(lines.iter().any(|l| l.starts_with(kind) && l.contains(&name) && (l.contains(&a.1) || l.ends_with("all of these.") && lines[0].starts_with("Every chat") && lines[0].contains(&a.1))), "{from:?} to {to:?}: {kind} {name} gets {}: {lines:#?}", a.0);
             }
         }
         assert!(from != to || lines.is_empty());
@@ -462,7 +469,7 @@ fn nothing_gets_wider_that_the_dialog_has_no_room_for() {
     let save = |s: &Store, chats: &[Chat], fails: bool| {
         let (shown, closed) = (RefCell::new(vec![]), RefCell::new(vec![]));
         let close = |c: &str| { closed.borrow_mut().push(c.to_string()); if fails { Err("disk".into()) } else { Ok(()) } };
-        let done = s.set(Change::Lists(Lists::Own), chats, find, close, |m| { assert!(closed.borrow().is_empty()); *shown.borrow_mut() = m.to_vec(); true });
+        let done = s.set(Change::Lists(Lists::Own), || chats.to_vec(), find, close, |m| { assert!(closed.borrow().is_empty()); *shown.borrow_mut() = m.to_vec(); true });
         (done, shown.into_inner(), closed.into_inner())
     };
     // the same apps: one paragraph, and all of them fit
@@ -479,6 +486,14 @@ fn nothing_gets_wider_that_the_dialog_has_no_room_for() {
     for c in &chats {
         assert_eq!(shown.iter().any(|l| l.contains(&format!("“{}”", c.title))), !closed.contains(&c.id), "{}", c.title);
     }
+    // the sentence about others takes no room from chats that all fit
+    let chats: Vec<Chat> = chats.iter().enumerate().map(|(n, c)| Chat { title: format!("C{n}"), ..c.clone() }).collect();   // one line each
+    for n in 1..60 {
+        let (done, shown, closed) = save(&damaged("exact"), &chats[..n], false);
+        let old = Rules { closed: Some(1), ..Default::default() };
+        let all = tall(&wider(MAC, &old, &Rules::default(), &chats[..n])) <= 40;
+        assert!(done.is_ok() && closed.is_empty() == all && shown.iter().any(|l| l.starts_with("Chats that do not fit")) != all, "{n}");
+    }
     // a chat that could not be closed: nothing opens
     let s = damaged("fails");
     assert!(save(&s, &chats, true).0.is_err() && s.rules().closed.is_some());
@@ -488,7 +503,7 @@ fn nothing_gets_wider_that_the_dialog_has_no_room_for() {
         l.rules.all = vec![app("Notes")];
         for n in 0..60 { l.rules.projects.insert(format!("/work/project-{n}").into(), Project { testers: true, ..Default::default() }); }
     });
-    let e = s.set(Change::Lists(Lists::All), &[], find, keep, |_| panic!()).unwrap_err();
+    let e = s.set(Change::Lists(Lists::All), Vec::new, find, keep, |_| panic!()).unwrap_err();
     assert!(e.contains("more than one dialog can show") && s.rules().lists == Lists::Own, "{e}");
 }
 
@@ -503,7 +518,7 @@ fn a_confirmed_name_stays_the_app_it_was_as_long_as_that_is_there() {
     assert_eq!(app_by("Tool", &had, there(&["com.example.installed"])).unwrap().1, "com.example.installed", "the first one is gone");
     let s = Store::new(MAC, &tmp("stays"));
     s.with(|l| { l.rules.all = had.to_vec(); l.rules.found.insert(had[0].1.clone(), "Tool".into()); });
-    s.set(add(None, "Tool"), &[], both, keep, |m| panic!("{m:?}")).unwrap();
+    s.set(add(None, "Tool"), Vec::new, both, keep, |m| panic!("{m:?}")).unwrap();
     assert_eq!(s.rules().all, had);
 }
 
@@ -527,7 +542,7 @@ fn a_no_changes_nothing_and_a_save_never_takes_in_what_stands_in_the_file() {
     asked(&s, add(None, "Notes"));
     let (before, file) = (s.rules(), fs::read(&s.file).unwrap());
     for c in [add(None, "Mail"), Change::Nobody(Nobody::Allow(vec![Kind::Pay])), Change::Nobody(Nobody::Wait)] {
-        let e = s.set(c, &[], find, keep, |_| false).unwrap_err();
+        let e = s.set(c, Vec::new, find, keep, |_| false).unwrap_err();
         assert!(e.contains("the user did not agree"), "{e}");
         assert_eq!((s.rules(), fs::read(&s.file).unwrap()), (before.clone(), file.clone()));
     }
@@ -546,9 +561,24 @@ fn a_no_changes_nothing_and_a_save_never_takes_in_what_stands_in_the_file() {
 fn a_change_while_the_dialog_is_open_is_not_lost() {
     let s = Store::new(MAC, &tmp("twice"));
     asked(&s, add(None, "Notes"));
-    let e = s.set(add(None, "Mail"), &[], find, keep, |_| { quiet(&s, Change::Remove { project: None, app: "Notes".into() }); true }).unwrap_err();
+    let e = s.set(add(None, "Mail"), Vec::new, find, keep, |_| { quiet(&s, Change::Remove { project: None, app: "Notes".into() }); true }).unwrap_err();
     assert!(e.contains("in the meantime"), "{e}");
     assert!(s.rules().all.is_empty());
+}
+
+#[test]
+fn a_chat_that_changes_while_the_dialog_is_open_was_not_in_it() {
+    let chat = |title: &str, on: &str| Chat { id: "c".into(), title: title.into(), copy: json!({"on": true, "apps": [{"name": on, "id": id(on)}]}) };
+    let s = Store::new(MAC, &tmp("meanwhile"));
+    let save = |c: Change, then: Vec<Chat>| {
+        let now = RefCell::new(vec![chat("One", "Notes")]);
+        s.set(c, || now.borrow().clone(), find, keep, |_| { *now.borrow_mut() = then.clone(); true })
+    };
+    for then in [vec![], vec![chat("One", "Mail")], vec![chat("One", "Notes"), Chat { id: "d".into(), ..chat("Two", "Notes") }]] {
+        assert!(save(add(None, "Safari"), then).unwrap_err().contains("the chats changed"));
+        assert!(s.rules().all.is_empty() && !s.file.exists());
+    }
+    save(add(None, "Safari"), vec![chat("Its new title", "Notes")]).unwrap();
 }
 
 #[test]
@@ -558,9 +588,9 @@ fn less_counts_also_when_the_file_cannot_be_written_and_more_does_not() {
     asked(&s, add(None, "Notes"));
     fs::remove_dir_all(&state).unwrap();
     fs::write(&state, "no folder").unwrap();
-    assert!(s.set(add(None, "Mail"), &[], find, keep, |_| true).is_err());
+    assert!(s.set(add(None, "Mail"), Vec::new, find, keep, |_| true).is_err());
     assert_eq!(s.rules().all, [app("Notes")]);
-    assert!(s.set(Change::Remove { project: None, app: "Notes".into() }, &[], find, keep, |_| panic!()).is_err());
+    assert!(s.set(Change::Remove { project: None, app: "Notes".into() }, Vec::new, find, keep, |_| panic!()).is_err());
     assert!(s.rules().all.is_empty());
     let _ = fs::remove_file(&state);
 }
@@ -568,7 +598,7 @@ fn less_counts_also_when_the_file_cannot_be_written_and_more_does_not() {
 #[test]
 fn an_app_no_agent_may_use_is_refused_with_the_reason() {
     let s = Store::new(MAC, &tmp("never"));
-    let no = |name: &str| s.set(add(None, name), &[], find, keep, |_| panic!("asked for {name}")).unwrap_err();
+    let no = |name: &str| s.set(add(None, name), Vec::new, find, keep, |_| panic!("asked for {name}")).unwrap_err();
     for name in ["Terminal", "Secrets", "Practorum", "1Password", "com.apple.Terminal", "System Settings"] {
         assert!(no(name).contains("is on the deny list"), "{name}: {}", no(name));
     }
@@ -577,12 +607,12 @@ fn an_app_no_agent_may_use_is_refused_with_the_reason() {
     assert!(no("  ").contains("type the name"));
     assert!(s.rules().all.is_empty() && !s.file.exists());
     for n in 0..MAX_APPS { asked(&s, add(None, &format!("App {n}"))); }
-    assert!(s.set(add(None, "Notes"), &[], find, keep, |_| panic!()).unwrap_err().contains("at most 20"));
+    assert!(s.set(add(None, "Notes"), Vec::new, find, keep, |_| panic!()).unwrap_err().contains("at most 20"));
     // a code editor is allowed, and the dialog says what that means
     let s = Store::new(MAC, &tmp("editor"));
     assert!(asked(&s, add(None, "Code")).iter().any(|l| l.contains("has a terminal inside")));
     // by what the app calls itself, too
-    let e = s.set(add(None, "Tool"), &[], |_| Some(("iTerm2".into(), "com.example.tool".into())), keep, |_| panic!()).unwrap_err();
+    let e = s.set(add(None, "Tool"), Vec::new, |_| Some(("iTerm2".into(), "com.example.tool".into())), keep, |_| panic!()).unwrap_err();
     assert!(e.contains("is on the deny list"), "{e}");
 }
 
@@ -617,7 +647,7 @@ fn windows_programs_are_there_on_windows_only() {
         fs::write(&s.file, &body).unwrap();
         let p = s.rules().project(&a);
         assert_eq!((p.testers, p.windows_programs), (true, counts), "{sys:?}");
-        let on = s.set(Change::WindowsPrograms { project: text(&a), on: true }, &[], find, keep, |_| true);
+        let on = s.set(Change::WindowsPrograms { project: text(&a), on: true }, Vec::new, find, keep, |_| true);
         assert_eq!(on.is_ok(), counts, "{sys:?}");
     }
 }
@@ -628,7 +658,7 @@ fn a_project_comes_from_a_known_repo_and_one_that_is_gone_can_still_be_taken_bac
     let s = Store::new(MAC, &tmp("gone-state"));
     let on = |p: &Path, on| Change::Testers { project: text(p), on };
     for bad in [&plain, &PathBuf::from("/"), &PathBuf::from(""), &a.join("none")] {
-        assert!(s.set(on(bad, true), &[], find, keep, |_| panic!()).is_err(), "{}", bad.display());
+        assert!(s.set(on(bad, true), Vec::new, find, keep, |_| panic!()).is_err(), "{}", bad.display());
     }
     fs::create_dir_all(a.join("src")).unwrap();
     asked(&s, on(&a.join("src"), true));
@@ -673,7 +703,7 @@ fn nothing_in_a_repo_gives_a_list_or_a_switch() {
         }
     }
     found.sort();
-    assert_eq!(found, ["src/desk/rules.rs", "src/desk/rules/tests.rs"]);
+    assert_eq!(found, ["src/desk/rules.rs", "src/desk/rules/tests.rs", "src/desk/tests.rs"]);
 }
 
 #[test]

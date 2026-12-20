@@ -238,7 +238,7 @@ fn what_the_user_confirmed_outlives_the_app_but_not_an_edit_while_it_runs() {
     let p = place();
     let file = p.app.state.join("desk-confirmed.json");
     let again = || App::new(System::Mac, p.app.root.clone(), p.app.state.clone());
-    assert_eq!(again().confirmed().get("ab12"), Some(&json!({"on": true, "apps": [{"name": "Notes", "id": "com.apple.Notes"}]})));
+    assert_eq!(again().confirmed().get("ab12"), Some(&json!({"on": true, "apps": [{"name": "Notes", "id": "com.apple.Notes"}], "project": null, "closed": null})));
     fs::write(&file, json!({"ab12": {"apps": [{"name": "Safari", "id": "com.apple.Safari"}]}}).to_string()).unwrap();
     assert_eq!(p.app.known(&"ab12".into()).apps, [("Notes".to_string(), "com.apple.Notes".to_string())]);
     p.app.allow("cd34", true, &[], 0).unwrap();
@@ -313,6 +313,104 @@ fn the_turn_says_whether_it_may_write_and_where_it_works() {
     p.meta(json!({"cwd": "", "untrusted": true, "track": "x", "computer": {"on": true, "apps": ["Notes"]}}));
     let k = p.app.known(&"ab12".into());
     assert!(!k.trusted && k.read_only);
+}
+
+/// A trusted repo with Mail on its list, Safari on the list for everything, and Notes on the chat's own, which works in the repo.
+fn three_lists() -> (Place, Arc<FakeDriver>, Arc<Desk>) {
+    let app = |name: &str, id: &str, pid| AppId { name: name.into(), id: id.into(), pid, started: 7 };
+    let apps = [app("Notes", "com.apple.Notes", 100), app("Mail", "com.apple.mail", 101), app("Safari", "com.apple.Safari", 102)];
+    let p = place();
+    let repo = p.app.state.with_file_name("repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    let repo = repo.canonicalize().unwrap();
+    crate::permissions::set_trust_in(&p.app.state, repo.to_str().unwrap(), Some(true)).unwrap();
+    let meta = json!({"id": "ab12", "title": "T", "cwd": repo, "computer": {"on": true, "apps": ["Notes"]}});
+    p.meta(meta.clone());
+    p.app.forbid(Some("ab12"), true).unwrap();
+    p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], p.app.offs.load(Ordering::Relaxed)).unwrap();
+    p.app.turn_starts("ab12", false, &meta);
+    let listed = |n: usize| vec![(apps[n].name.clone(), apps[n].id.clone())];
+    p.app.rules.with(|l| {
+        l.rules.all = listed(2);
+        l.rules.projects.insert(repo, rules::Project { apps: listed(1), ..Default::default() });
+    });
+    let mut d = FakeDriver::default();
+    for a in &apps {
+        d = d.with_app(a.clone());
+        d.set_seen(a, Seen { jpeg: vec![1, 2, 3], controls: vec![], covered: false, left_out: false, no_page: false, no_picture: None });
+    }
+    let d = Arc::new(d);
+    let desk = Arc::new(Desk::new(System::Mac, d.clone(), p.app.clone()));
+    (p, d, desk)
+}
+
+/// The agent looks at an app, and the user says yes to it when asked. Gives the answer.
+fn looks(p: &Place, desk: &Arc<Desk>, n: u32, app: &str) -> Value {
+    p.ask(n, "see", json!({"app": app}));
+    let mut open = p.app.take();
+    work(desk, &p.app, &mut open);
+    if let Some(q) = desk.status().iter().find_map(|s| s["question"]["id"].as_str().map(String::from)) {
+        desk.answer(&q, "allow_app").unwrap();
+        work(desk, &p.app, &mut open);
+    }
+    p.answer(n).unwrap_or_else(|| panic!("no answer to {n}"))
+}
+
+#[test]
+fn in_each_mode_a_chat_works_in_the_apps_of_that_list_only() {
+    use rules::Lists;
+    let (p, _, desk) = three_lists();
+    let mut n = 0;
+    for (lists, may) in [(Lists::Own, "Notes"), (Lists::Project, "Mail"), (Lists::All, "Safari"), (Lists::Own, "Notes")] {
+        p.app.rules.with(|l| l.rules.lists = lists);
+        desk.lists_changed();
+        assert_eq!(p.app.list("ab12"), json!({"on": true, "apps": [may], "open": [], "more": 0}), "what the window shows");
+        for app in ["Notes", "Mail", "Safari"] {
+            n += 1;
+            let a = looks(&p, &desk, n, app);
+            assert_eq!(a["ok"], app == may, "{lists:?} {app}: {a}");
+            assert!(app == may || a["text"].as_str().unwrap().contains("not on this chat's app list"), "{lists:?} {app}: {a}");
+        }
+    }
+}
+
+#[test]
+fn an_app_the_user_takes_off_a_shared_list_is_refused_at_the_next_act_of_the_turn() {
+    let (p, d, desk) = three_lists();
+    p.app.rules.with(|l| l.rules.lists = rules::Lists::All);
+    assert_eq!(looks(&p, &desk, 1, "Safari")["ok"], true);
+    desk.lists_changed();
+    assert_eq!(desk.status().len(), 1, "a change that is not for this chat takes nothing");
+    p.app.rules.with(|l| l.rules.all.clear());
+    desk.lists_changed();
+    assert!(desk.status().is_empty() && desk.picture(&"ab12".into()).is_none(), "the app is free at once");
+    p.ask(2, "press_key", json!({"app": "Safari", "key": "a"}));
+    work(&desk, &p.app, &mut p.app.take());
+    assert!(!p.refused(2).is_empty() && d.acts().is_empty(), "{}", p.refused(2));
+    // a question that was open ends too, and a yes to it comes too late
+    p.app.rules.with(|l| l.rules.all = vec![("Safari".into(), "com.apple.Safari".into())]);
+    p.ask(3, "see", json!({"app": "Safari"}));
+    let mut open = p.app.take();
+    work(&desk, &p.app, &mut open);
+    let q = desk.status()[0]["question"]["id"].as_str().unwrap().to_string();
+    p.app.rules.with(|l| l.rules.all.clear());
+    desk.lists_changed();
+    assert!(desk.status().is_empty() && desk.answer(&q, "allow_app").is_err());
+    work(&desk, &p.app, &mut open);
+    assert!(open.is_empty() && !p.refused(3).is_empty());
+}
+
+#[test]
+fn a_damaged_rules_file_gives_no_chat_an_app_until_the_user_confirms_it_again() {
+    let (p, _, _) = three_lists();
+    fs::write(p.app.state.join("desk-rules.json"), "{").unwrap();
+    let app = Arc::new(App::new(System::Mac, p.app.root.clone(), p.app.state.clone()));
+    app.turn_starts("ab12", false, &read_meta(&p.dir).unwrap());
+    let k = app.known(&"ab12".into());
+    assert!(!k.on && k.claims_on && k.apps.is_empty() && k.claims == ["Notes"], "{k:?}");
+    app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], 0).unwrap();
+    let k = app.known(&"ab12".into());
+    assert!(k.on && k.apps.len() == 1 && k.claims.is_empty(), "{k:?}");
 }
 
 #[test]
