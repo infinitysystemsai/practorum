@@ -1087,6 +1087,28 @@ fn a_look_without_a_picture_gives_the_reason_and_the_controls() {
 }
 
 #[test]
+fn a_click_is_refused_while_the_newest_look_has_no_picture() {
+    let r = rig_on(System::Wayland);
+    let click = || json!({"app": "Notes", "x": 5, "y": 6});
+    r.look("a", "Notes");
+    r.d.set_target(Target::default());
+    let mut j = r.job("a", "click", click());
+    assert_eq!(r.desk.step(&mut j), Step::Ask);
+    r.say("a", "allow_unnamed").unwrap();
+    assert!(r.reply(&mut j).ok);
+    // the point is one of the older picture, and unclear clicks are allowed
+    r.d.set_seen(&notes(), Seen { jpeg: vec![], no_picture: Some("no window was picked".into()), ..seen(controls()) });
+    r.look("a", "Notes");
+    let t = r.done("a", "click", click());
+    assert!(!t.ok && t.text.contains("no picture") && t.text.contains("press with an id"), "{}", t.text);
+    assert_eq!(r.d.acts().len(), 1);
+    assert!(r.done("a", "press", press("1-1")).ok);
+    r.d.set_seen(&notes(), seen(controls()));
+    r.look("a", "Notes");
+    assert!(r.done("a", "click", click()).ok, "a picture again");
+}
+
+#[test]
 fn on_wayland_an_act_that_brings_the_app_forward_is_told() {
     let r = rig_on(System::Wayland);
     r.d.set_front(None);   // another app: which one is not known
