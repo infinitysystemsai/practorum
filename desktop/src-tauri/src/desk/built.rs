@@ -57,7 +57,7 @@ pub trait Files {
 /// Programs that run the file named first in their arguments, without the endings and versions a name may have.
 const RUN_A_FILE: &[&str] = &["python", "pythonw", "pypy", "node", "nodejs", "bun", "ruby", "perl", "lua", "luajit", "wish", "dotnet", "mono", "java", "electron"];
 
-fn plain(program: &Path) -> String {
+pub fn plain(program: &Path) -> String {
     let name = program.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
     name.strip_suffix(".exe").unwrap_or(&name).trim_end_matches(|c: char| c.is_ascii_digit() || ".-".contains(c)).into()
 }

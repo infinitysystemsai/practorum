@@ -507,9 +507,94 @@ fn a_native_program_runs_from_a_copy_and_a_script_by_its_interpreter() {
     assert!(e.contains("names its interpreter"), "{e}");
     fs::write(w.wt.join("text"), format!("#!{}\n", w.wt.join("bare").display())).unwrap();
     let e = runs.start("0a1d", w.plan("text", &[]).unwrap(), &Disk, |p| start(w.job("0a1d"), p)).err().expect("it started");
-    assert!(e.contains("interpreter"), "an interpreter of the worktree: {e}");
+    assert!(e.contains("may write"), "an interpreter of the worktree: {e}");
     assert_eq!(runs.end_every(), End::Gone);
     assert!(w.copies("0a1b").is_empty());
+}
+
+#[test]
+fn a_script_starts_only_by_a_checked_interpreter_with_no_more_than_its_plain_options() {
+    let w = Work::new();
+    let tmp = Path::new("/private/tmp").join(format!("practorum-test-{}", std::process::id()));
+    fs::create_dir_all(&tmp).unwrap();
+    fs::copy("/bin/sh", tmp.join("sh")).unwrap();
+    struct Gone(PathBuf);
+    impl Drop for Gone { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+    let _gone = Gone(tmp.clone());
+    fs::copy("/bin/sh", w.state.join("sh")).unwrap_or_else(|_| { fs::create_dir_all(&w.state).unwrap(); fs::copy("/bin/sh", w.state.join("sh")).unwrap() });
+    let script = |line: &str| -> Result<(), String> {
+        let runs = Runs::default();
+        fs::write(w.wt.join("s"), format!("#!{line}\nsleep 60\n")).unwrap();
+        fs::set_permissions(w.wt.join("s"), fs::Permissions::from_mode(0o755)).unwrap();
+        let r = runs.start("0a1b", w.plan("s", &[]).unwrap(), &Disk, |p| start(w.job("0a1b"), p)).map(|_| ());
+        runs.end("0a1b");
+        r
+    };
+    // what the arguments of an interpreter could start
+    for line in ["/usr/bin/env /bin/sh", "/usr/bin/env -S sh -c id", "/usr/bin/env FOO=1 sh", "/usr/bin/env sh x", "/bin/sh -c id",
+                 "/usr/bin/python3 -c print(1)", "/usr/bin/env"] {
+        let e = script(line).expect_err(line);
+        assert!(e.contains("#!"), "{line}: {e}");
+    }
+    // an interpreter where a sandboxed command may write: a temp folder, the app's state
+    for at in [tmp.join("sh"), w.state.join("sh")] {
+        let e = script(&at.display().to_string()).expect_err(&at.display().to_string());
+        assert!(e.contains("may write"), "{at:?}: {e}");
+    }
+    // and one in a folder that the user's sandbox settings let commands write; settings not valid refuse all
+    let theirs = w.dir.join("theirs");
+    fs::create_dir_all(&theirs).unwrap();
+    fs::copy("/bin/sh", theirs.join("sh")).unwrap();
+    let line = theirs.join("sh").display().to_string();
+    fs::write(w.state.join("sandbox.json"), serde_json::json!({"writable": [theirs]}).to_string()).unwrap();
+    assert!(script(&line).unwrap_err().contains("may write"));
+    fs::write(w.state.join("sandbox.json"), "{").unwrap();
+    assert!(script("/bin/sh").unwrap_err().contains("not valid"));
+    fs::remove_file(w.state.join("sandbox.json")).unwrap();
+    for line in ["/bin/sh", "/usr/bin/env sh", "/bin/sh"] {
+        script(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+    }
+    // python ends at once on this script; what counts is that the line was taken
+    if let Err(e) = script("/usr/bin/python3 -I -u") {
+        assert!(!e.contains("#!") && !e.contains("may write"), "{e}");
+    }
+}
+
+#[test]
+fn an_interpreter_counts_only_from_where_no_sandboxed_command_writes_and_not_from_a_bundle() {
+    let w = Work::new();
+    let app = w.dir.join("I.app/Contents/MacOS");
+    fs::create_dir_all(&app).unwrap();
+    fs::copy("/bin/sh", app.join("sh")).unwrap();
+    let run = w.dir.join("repo/.practorum/run-1");
+    fs::create_dir_all(&run).unwrap();
+    fs::copy("/bin/sh", run.join("sh")).unwrap();
+    let roots = writable(&w.state, &w.wt).unwrap();
+    // the bundle and the other run's folder are where no root is: refused for what they are
+    assert!(interpreter_refused(&app.join("sh").canonicalize().unwrap(), &[]).unwrap().contains("bundle"));
+    assert!(interpreter_refused(&run.join("sh").canonicalize().unwrap(), &[]).unwrap().contains("may write"));
+    // each root of the sandbox, also by another spelling of it
+    for p in [w.wt.join("x"), w.state.join("x"), "/private/var/folders/x".into(), "/tmp/x".into(), "/PRIVATE/TMP/x".into()] {
+        assert!(interpreter_refused(&p, &roots).is_some_and(|why| why.contains("may write")), "{p:?}");
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap();
+    for d in [".cache", "Library/Caches", ".npm", ".cargo/registry", ".cargo/git"] {
+        assert!(roots.contains(&home.join(d)), "{d}");
+    }
+    let mut fine = vec![PathBuf::from("/usr/bin/python3"), "/bin/sh".into()];
+    fine.extend(fs::read_dir("/opt/homebrew/bin").into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.ends_with("python3") || p.ends_with("node")));
+    for p in fine {
+        let p = p.canonicalize().unwrap();
+        assert_eq!(interpreter_refused(&p, &roots), None, "{p:?}");
+    }
+}
+
+#[test]
+fn the_folders_an_interpreter_may_not_be_in_are_those_the_sandbox_lets_commands_write() {
+    let py = include_str!("../../../../../../practorum/sandbox.py");
+    assert!(py.contains(r#"[os.environ.get("TMPDIR") or "/tmp", "/tmp", "/private/tmp", "/private/var/folders"]"#));
+    assert!(py.contains(r#"home / ".cache", home / "Library/Caches", home / ".npm", home / ".cargo/registry", home / ".cargo/git"]"#));
+    assert!(py.contains(r#"p = state_dir() / "sandbox.json""#) && py.contains(r#""writable": [f for f in map(_as_saved, data.get("writable") or []) if f]"#));
 }
 
 #[test]

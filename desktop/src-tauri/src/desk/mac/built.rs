@@ -154,7 +154,7 @@ fn from(f: For, plan: &Plan, copied: bool) -> Result<Box<dyn Started>, String> {
         let _ = fs::remove_file(&note);
         why
     };
-    let mut head = if copied { what_runs(plan, &wt, &copy).map_err(gone)? } else { vec![plan.program.clone()] };
+    let mut head = if copied { what_runs(plan, &wt, &copy, f.state).map_err(gone)? } else { vec![plan.program.clone()] };
     let mut cmd = helper(f.state);
     cmd.arg("--worktree").arg(f.worktree).arg("--folder").arg(&plan.folder).args(["--mark", &mark, "--hidden", hidden, "--home"]).arg(home);
     for (name, port) in f.ports {
@@ -177,14 +177,22 @@ fn from(f: For, plan: &Plan, copied: bool) -> Result<Box<dyn Started>, String> {
 /// What the helper starts, looked at again now, as the worktree may have changed since `plan`: the arguments before the program's own.
 /// A program planned in a bundle runs from a checked copy of the bundle and a native program from a checked copy of its file, both
 /// in `copy`; a script by the interpreter its #! line names, which only reads it; an interpreter's script only from the worktree and
-/// outside any bundle. What no longer agrees with the plan is refused.
-fn what_runs(plan: &Plan, wt: &Path, copy: &Path) -> Result<Vec<PathBuf>, String> {
+/// outside any bundle. What no longer agrees with the plan is refused. An interpreter only from where no sandboxed command writes.
+fn what_runs(plan: &Plan, wt: &Path, copy: &Path, state: &Path) -> Result<Vec<PathBuf>, String> {
     let changed = || format!("{} has changed since it was checked: start it again.", plan.program.display());
     let real = |p: &Path| p.canonicalize().ok();
     let plain = |p: &Path| real(p).as_deref() == Some(p);   // no link on the way to it
     if let Some(script) = &plan.script {
         let ok = real(&plan.program).is_some_and(|r| !r.starts_with(wt)) && plain(script) && script.starts_with(wt) && bundle_root(script, wt).is_none();
-        return if ok { Ok(vec![plan.program.clone()]) } else { Err(changed()) };
+        if !ok {
+            return Err(changed());
+        }
+        // run by the path plan saw, a venv's link: that link leads where the check below looked
+        let it = real(&plan.program).ok_or_else(changed)?;
+        return match interpreter_refused(&it, &writable(state, wt)?) {
+            None => Ok(vec![plan.program.clone()]),
+            Some(why) => Err(format!("{} ({}) {why}", plan.program.display(), it.display())),
+        };
     }
     match (&plan.bundle, bundle_root(&plan.program, wt)) {
         (Some(app), Some(now)) if app == now => {
@@ -201,17 +209,82 @@ fn what_runs(plan: &Plan, wt: &Path, copy: &Path) -> Result<Vec<PathBuf>, String
                 let inside = real(copy).is_some_and(|c| to.starts_with(c));
                 return if inside && plain(&to) && fs::symlink_metadata(&to).is_ok_and(|m| m.is_file()) && mach_o(&to) { Ok(vec![to]) } else { Err(changed()) };
             }
-            let mut head = shebang(&plan.program).ok_or_else(|| format!(
+            let words = shebang(&plan.program).ok_or_else(|| format!(
                 "{} is neither a program nor a script whose first line names its interpreter (#!).", plan.program.display()))?;
-            let of_wt = |p: &Path| p.starts_with(wt) || real(p).is_none_or(|r| r.starts_with(wt));
-            if !head[0].is_absolute() || of_wt(&head[0]) {
-                return Err(format!("The interpreter that {} names is not one from outside the worktree.", plan.program.display()));
-            }
+            let mut head = interpreter(&words, &writable(state, wt)?).map_err(|why| format!("The #! line of {}: {why}", plan.program.display()))?;
             head.push(plan.program.clone());
             Ok(head)
         }
         _ => Err(changed()),
     }
+}
+
+/// Where `/usr/bin/env NAME` on a #! line may find NAME: the system's folders and Homebrew's, never the PATH a tester or agent set.
+const ENV_PATH: [&str; 4] = ["/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin"];
+
+/// The options an interpreter may have on a #! line: none that runs something other than the script (`-c`, `-m`, `-S` of env).
+fn options_of(interpreter: &str) -> &'static [&'static str] {
+    if interpreter == "python" { &["-u", "-E", "-s", "-I"] } else { &[] }
+}
+
+/// What starts a script whose #! line has `words`: the interpreter's real path and its options, all checked. Err: why not.
+fn interpreter(words: &[PathBuf], writable: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let (first, rest) = words.split_first().ok_or("it names no interpreter.")?;
+    let real = |p: &Path| p.canonicalize().ok().filter(|r| fs::metadata(r).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0));
+    let mut it = real(first).filter(|_| first.is_absolute()).ok_or(format!("{} is not a program that is there.", first.display()))?;
+    let mut options = rest;
+    if it == Path::new("/usr/bin/env") {
+        let [name] = rest else { return Err("/usr/bin/env may only be given the bare name of an interpreter.".into()) };
+        let n = name.to_str().filter(|n| !n.starts_with('-') && !n.contains(['/', '='])).ok_or("/usr/bin/env may only be given the bare name of an interpreter.")?;
+        it = ENV_PATH.iter().find_map(|d| real(&Path::new(d).join(n))).ok_or(format!("{n} is in none of {}.", ENV_PATH.join(", ")))?;
+        options = &[];
+    }
+    if let Some(why) = interpreter_refused(&it, writable) {
+        return Err(format!("{} {why}", it.display()));
+    }
+    let allowed = options_of(&crate::desk::built::plain(&it));
+    if let Some(o) = options.iter().find(|o| !o.to_str().is_some_and(|o| allowed.contains(&o))) {
+        return Err(format!("{} is not an option that {} may be given there.", o.display(), it.display()));
+    }
+    Ok([&[it][..], options].concat())
+}
+
+/// Why `interpreter`, a real path, may not run a script: in a folder a sandboxed command may write (`writable`, a run's folder) it
+/// could be anything an agent made, and in an app bundle the system would keep what the bundle holds. Asked of the disk, so that
+/// no spelling of a path gets past it.
+fn interpreter_refused(interpreter: &Path, writable: &[PathBuf]) -> Option<String> {
+    let id = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    let roots: Vec<_> = writable.iter().filter_map(|r| id(r)).collect();
+    let runs = interpreter.iter().any(|c| c.eq_ignore_ascii_case(".practorum"));
+    if runs || interpreter.ancestors().skip(1).any(|a| id(a).is_some_and(|a| roots.contains(&a))) {
+        return Some("is in a folder that a sandboxed command may write, so it could be anything an agent made.".into());
+    }
+    bundle_root(interpreter, Path::new("/")).is_some().then(|| "is in an app bundle: start it as one.".into())
+}
+
+/// The folders that a sandboxed command may write (sandbox.py `_defaults` and `settings`), besides the folders of runs. Err: the
+/// user's sandbox settings are not valid, so what they allow is not known.
+fn writable(state: &Path, wt: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut roots: Vec<PathBuf> = [wt, state, Path::new("/tmp"), Path::new("/private/tmp"), Path::new("/private/var/folders")].map(PathBuf::from).into();
+    roots.extend(std::env::var_os("TMPDIR").map(PathBuf::from));
+    for home in [account_home(), std::env::var_os("HOME").map(PathBuf::from)].into_iter().flatten() {
+        roots.extend([".cache", "Library/Caches", ".npm", ".cargo/registry", ".cargo/git"].map(|d| home.join(d)));
+    }
+    let file = state.join("sandbox.json");
+    let bad = |e: String| format!("{} is not valid ({e}), so where a sandboxed command may write is not known.", file.display());
+    match fs::read(&file) {
+        Ok(text) => {
+            let v: Value = serde_json::from_slice(&text).map_err(|e| bad(e.to_string()))?;
+            match &v["writable"] {
+                Value::Null => {}
+                Value::Array(a) => roots.extend(a.iter().map(|f| f.as_str().map(PathBuf::from).ok_or_else(|| bad("a folder that is not text".into()))).collect::<Result<Vec<_>, _>>()?),
+                _ => return Err(bad("writable is not a list".into())),
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(bad(e.to_string())),
+    }
+    Ok(roots)
 }
 
 /// The interpreter and its arguments on the #! line of a script, split as macOS splits them. None: no such line.
