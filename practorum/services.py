@@ -28,7 +28,7 @@ import urllib.request
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from . import procs, runsecrets, sandbox as sandboxing
+from . import gitutil, procs, runsecrets, sandbox as sandboxing
 from .worker import project_repo, state_dir
 
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
@@ -138,7 +138,7 @@ def _stop(proc: subprocess.Popen, s: dict, wt: Path, env: dict, sandbox: bool, o
                 p.wait()
                 raise
             out.write(runsecrets.mask(got.decode("utf-8", "replace")).encode())
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):   # RuntimeError: refused to start; the service ends below
             pass
         finally:
             if p:
@@ -164,7 +164,7 @@ def running(repo: Path, wt: Path, logs: Path, record, sandbox: bool = False):
     if not services:
         yield {}
         return
-    wt = Path(wt).resolve()
+    wt = Path(gitutil.real(wt))
     env_out: dict[str, str] = {}
     started: list[tuple] = []
     with ExitStack() as ports:   # the services' ports, reachable from a limited sandbox while they run

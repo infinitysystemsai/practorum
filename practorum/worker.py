@@ -118,7 +118,7 @@ def copy_into(repo: Path, wt: Path, patterns: list[str]) -> list[str]:
 
     A path outside the repo is refused, never followed: a link in the repo could point anywhere.
     """
-    root, dest = repo.resolve(), wt.resolve()
+    root, dest = repo.resolve(), Path(gitutil.real(wt))
     copied: list[str] = []
     for pat in patterns:
         if not pat.strip() or Path(pat).is_absolute() or ".." in Path(pat).parts:
@@ -237,6 +237,7 @@ def run_worker(feature: Feature, *, repo: str | Path, base: str,
         reply = engine.execute(feature, start, sink=sink, **({"env": env} if env and takes_env else {}))
     summary, feature.handoff = read_handoff(reply)
     # git below runs unsandboxed in the worktree: a build that redirected `.git` could make it run code
+    gitutil.real(wt_dir)
     dot_git = wt_dir / ".git"
     if dot_git.is_symlink() or not dot_git.is_file() or dot_git.read_bytes() != pointer:
         raise RuntimeError(f"the build changed {dot_git}, so its work is not committed")

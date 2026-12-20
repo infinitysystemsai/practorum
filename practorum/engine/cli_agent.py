@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .. import connectors, gateway, permissions as perms, prices, procs, providers, runsecrets, sandbox as sandboxing, skills as skill_list
+from .. import connectors, gateway, gitutil, permissions as perms, prices, procs, providers, runsecrets, sandbox as sandboxing, skills as skill_list
 from ..contract import Contract, Feature, Check, test_files_error
 from . import UsageLimit
 
@@ -1742,7 +1742,7 @@ class CliAgentEngine:
             stdin_data = prompt
         if self.build_sandbox() not in ("", "codex"):   # Codex keeps its own sandbox: one cannot run inside another
             # the ask server runs inside too and appends to the session's log
-            root = Path(self.write_root or cwd).resolve()
+            root = gitutil.real(self.write_root or cwd)
             argv = sandboxing.wrap(argv, [root] + ([self.ask["log"]] if self.ask else []), self.model_hosts(), signin=self._signin(), source=self._on_source())
         else:
             argv = self._codex_network(argv, self.sandbox, sink)
@@ -1794,7 +1794,7 @@ class CliAgentEngine:
         extra = ("These services are running for you (their ports): "
                  + ", ".join(f"{k}={v}" for k, v in env.items()) + ".\n") if env else ""
         out = self._run(_USER_TEST_PROMPT.format(scenarios=listing, extra=extra, shots=SHOTS), cwd, write=True,
-                        sink=sink, writable=[Path(cwd).resolve()] if sandbox else None, timeout=self.build_timeout, env=env)
+                        sink=sink, writable=[gitutil.real(cwd)] if sandbox else None, timeout=self.build_timeout, env=env)
         return user_test_results(out, scenarios)
 
     def chat(self, message: str, cwd=None, sink=None, resume_id: str | None = None,

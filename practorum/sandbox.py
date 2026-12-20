@@ -43,7 +43,7 @@ import urllib.parse
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from . import connectors, gateway, runsecrets
+from . import connectors, gateway, gitutil, runsecrets
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 
@@ -253,14 +253,20 @@ def _bare_inside(folder: str, depth: int = 6, budget: float = 3.0) -> list[str]:
 
 
 def _on_the_way(p: str, roots: list[str], prefixes: list[str]) -> list[str]:
-    """The folders above `p` that a sandboxed command may rename (inside one of `roots`, or under one of `prefixes`; a
-    root no other root covers cannot be): renaming one would move `p` out from under a rule that names its path."""
+    """The folders above `p` that a sandboxed command may rename (inside one of `roots`, or under one of `prefixes`; the
+    roots themselves are not among them): renaming one would move `p` out from under a rule that names its path."""
     out, d = [], os.path.dirname(p)
     while d not in ("/", ""):
         if any(_within(d, r) and d != r for r in roots) or any(d.startswith(x) for x in prefixes):
             out.append(d)
         d = os.path.dirname(d)
     return out
+
+
+def _through_a_link(p: str, folders: list[str]) -> bool:
+    """Does the path `p` go through a link that lies inside one of `folders`?"""
+    here = Path(os.path.abspath(p))
+    return any(os.path.islink(d) and any(_within(os.path.realpath(d.parent), f) for f in folders) for d in (here, *here.parents))
 
 
 def settings() -> dict:
@@ -275,8 +281,10 @@ def settings() -> dict:
         net = data.get("network", "open")
         if net not in ("open", "limited"):
             raise ValueError(f"network is {net!r}, not open or limited")
+        named = [(x, f) for x in data.get("writable") or [] if (f := _user_folder(x, True))]
         return {"network": net, "hosts": [host_port(x) for x in data.get("hosts") or []],
-                "writable": [f for f in (_user_folder(x, True) for x in data.get("writable") or []) if f],
+                # a link inside another of them may be a command's own work (the folder was not there before): not followed
+                "writable": [f for x, f in named if not _through_a_link(x, [g for _, g in named])],
                 "hidden": [_user_folder(x, False) for x in data.get("hidden") or []]}
     except (ValueError, AttributeError, TypeError, OSError) as e:
         raise ValueError(f"{p} is not valid: {e}") from None
@@ -376,11 +384,12 @@ def service_port(port: int):
 
 
 def _real(p) -> str:
-    """The resolved absolute path; a relative path or one with control characters is refused."""
+    """The resolved absolute path; a relative path or one with control characters is refused, and so is a folder of the
+    engine that is not where it was made (gitutil.Moved)."""
     s = str(p)
     if not os.path.isabs(s) or any(ord(ch) < 32 or ord(ch) == 127 for ch in s):
         raise ValueError(f"cannot sandbox with the path {s!r}: it must be absolute, on one line")
-    return os.path.realpath(s)
+    return gitutil.real(s)
 
 
 def _defaults(home: Path, signin: bool = False) -> tuple[list[str], list[str]]:
@@ -516,7 +525,8 @@ def run_temp() -> str:
         if not _temp:   # a short path: a socket's name has room for about 100 characters
             _temp = os.path.realpath(tempfile.mkdtemp(prefix="pr-", dir="/tmp"))
             atexit.register(shutil.rmtree, _temp, True)
-        return _temp
+            gitutil.keep(_temp)
+        return gitutil.real(_temp)   # a command of another run may write in /tmp
 
 
 def _temps() -> list[str]:
@@ -538,7 +548,8 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
     program (a docker socket, ssh-agent, a local proxy) and no name lookup, which could carry data out.
     `git_under`: folders in which no `.git` and no `.practorum` (a run's settings and overrides, read outside) may be
     written, at any depth; `own`, the command's own roots, stay writable inside a `.practorum` (a build's worktree).
-    `fixed`: folders that may not be renamed or removed themselves (what is inside them stays writable).
+    `fixed`: places that may not be renamed, removed or made a link (what is inside them stays writable, and they still take
+    new times and modes, as tar and rsync set).
     `noexec`: programs that may not be started. `launch`: the one LaunchServices name an app-bundle browser needs to
     start (it still cannot start other apps: the other names stay closed). `private`: folders no command may read,
     write or connect to a socket in (even under a default writable folder), but for its `own` roots inside them.
@@ -570,7 +581,10 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
     deny += "".join(f"(allow file-write* (subpath {_quote(f)}))\n" for f in own) if git_under else ""
     deny += "".join(f"(deny file-write* (subpath {_quote(p)}))\n" for p in dict.fromkeys([*protect, *doors]))
     deny += "".join(f"(deny network-outbound (remote unix-socket (subpath {_quote(d)})))\n" for d in dict.fromkeys(doors))
-    deny += "".join(f"(deny file-write* (literal {_quote(p)}))\n" for p in dict.fromkeys(fixed))
+    places = lambda ps: " ".join(f"(literal {_quote(p)})" for p in dict.fromkeys(ps))   # noqa: E731
+    deny += f"(deny file-write-unlink {places(fixed)})\n" if fixed else ""
+    # no link where nothing is yet either, nor over the one file a save replaces (the keychain's, `prefixes`)
+    deny += f"(deny file-write-create (require-all (vnode-type SYMLINK) (require-any {places([*fixed, *prefixes])})))\n" if fixed or prefixes else ""
     deny += "".join(f'(deny file-write* (regex #"{_git_regex(f)}"))\n' for f in git_under)
     deny += "".join(f"(deny file-read* (subpath {_quote(p)}))\n" for p in hide)
     deny += "".join(f"(deny process-exec (literal {_quote(p)}))\n" for p in noexec)
@@ -609,12 +623,12 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     # a checkout's `.git` points git at its data: a build that changed it could make later git run code
     protect = [os.path.join(f, ".git") for f in mine if os.path.lexists(os.path.join(f, ".git"))]
     protect += [h for f in net["writable"] for h in _outside_hooks(f) + _bare_inside(f) if not any(_within(h, o) for o in own)]
-    # shortcut: bwrap gets no such rule (a read-only bind of a folder on the way would make all of it read-only)
     roots = list(dict.fromkeys(folders))
     merge_key = os.path.realpath(merge_key_dir())
     closed = [merge_key, os.path.realpath(connectors.hidden_dir())]   # the keys of merge records and of hidden run secrets
     terminals = _shut(_terminals(), roots)
-    fixed = [d for h in [*protect, *closed, *terminals] for d in _on_the_way(h, roots, prefixes)]
+    # a later command is given these folders again, by their paths: none may move one, or a folder above it, and leave a link there
+    above = [d for h in [*roots, *protect, *closed, *terminals, *net["hidden"]] for d in _on_the_way(h, roots, prefixes)]
     hide = _hidden(Path.home()) + net["hidden"] + closed
     qa = os.path.realpath(qa_root())
     keychains = _real(Path.home() / "Library/Keychains")
@@ -643,7 +657,8 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
             proxy = f"http://127.0.0.1:{ports[0]}"
             via = ["/usr/bin/env", f"HTTPS_PROXY={proxy}", f"https_proxy={proxy}", f"HTTP_PROXY={proxy}",
                    f"http_proxy={proxy}", "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1"]
-        return [SANDBOX_EXEC, "-p", profile(folders, prefixes, protect + net["hidden"] + closed, hide, limited, net["writable"], own, ports, fixed,
+        return [SANDBOX_EXEC, "-p", profile(folders, prefixes, protect + net["hidden"] + closed, hide, limited, net["writable"], own, ports,
+                                            [*(f for f in roots if f != "/dev"), run_temp(), *above],
                                             [] if signin else [SECURITY], launch, [qa],
                                             [*own, run_temp()] if runsecrets.HIDING else [], terminals),
                 # its own tmux and screen keep their sockets elsewhere
@@ -660,7 +675,9 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     temps = [t for t in _temps() if os.path.isdir(t)] if runsecrets.HIDING else []
     for t in temps:
         out += ["--bind-try", run_temp(), t]
-    for f in dict.fromkeys(folders):
+    # Linux moves or removes no mount point: so the folders above are bound too, each before what is in it. Not those in a temp
+    # folder that was replaced: they are not there
+    for f in sorted({*folders, *(d for d in above if not any(_within(d, t) for t in temps))}):
         if f != "/dev" and f not in temps:
             out += ["--bind-try", f, f]   # a folder that does not exist is skipped
     if opening and temps:   # it may be in one of them

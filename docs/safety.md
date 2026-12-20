@@ -131,6 +131,12 @@ boundary: do not run work you do not trust with the sandbox as your only guard.
   [Linux](#linux-your-desktop-session).
 - **Both**: an open `tmux` or `screen` is closed to every command in this sandbox. One that a command starts itself keeps its
   sockets in a temp folder of the run.
+- **Both**: the folders of the list stay where they are. A command cannot move, remove or replace one, or a folder above it, and it cannot
+  make a link where one is not there yet. What is inside stays writable: `rm -rf ~/.npm` empties the folder and then says that it
+  cannot remove the folder itself. On Linux a move between such a folder and the one above it is a copy.
+- **Every run**, also one with Codex or without a sandbox: before a command or the run's own git starts in a worktree, Practorum looks whether it
+  is still the folder it made. If not, that step fails and nothing is done there. A project that you keep behind a link works.
+  Without the sandbox above, a process that goes on after its command could still change the folder after this look.
 - **Off**: `run --no-sandbox` (saved with the run, so `approve` and the app's Resume keep it; `resume`
   takes the flag too), or the switch in
   **Settings → General**. Each builder's `worker_start` record says which sandbox it used

@@ -348,6 +348,7 @@ class Practorum:
             self.budget.start()
             self._space = space
             self._no_price_said = False
+            gitutil.keep(space.root)   # the worktrees in it, those of an earlier process too, are judged by this
             self.budget.used_usd, self.budget.estimated = _spent(space)   # what this run folder already cost (planning, earlier builds)
             # and the steps it used: a resume goes on counting (only the time budget starts again)
             self.budget.used_steps = _int((space.meta() or {}).get("used_steps"))
@@ -381,7 +382,7 @@ class Practorum:
                       if "step" in str(e) else
                       f"{e}: resume to go on with a new time budget, or raise --budget-seconds")
         except gitutil.GitError as e:
-            reason = f"git error: {e}"
+            reason = str(e) if isinstance(e, gitutil.Moved) else f"git error: {e}"
         except KeyboardInterrupt:
             reason = "interrupted"
         except Exception as e:

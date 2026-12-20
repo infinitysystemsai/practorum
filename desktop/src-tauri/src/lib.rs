@@ -1565,8 +1565,22 @@ pub(crate) fn git_ok() -> Result<(), String> {
     Ok(())
 }
 
+/// Everything in a project's `.practorum` folder was made by the app or the engine, so no link is followed there: a command that
+/// worked in such a checkout could have left one in its place. Above it a link is the user's own (gitutil.py `real`).
+fn still_there(dir: &Path) -> Result<(), String> {
+    let state = state_dir();   // the app's own folder: a link in it is the user's
+    let Some(base) = dir.ancestors().filter(|d| d.file_name().is_some_and(|n| n == ".practorum") && *d != state).last() else { return Ok(()) };
+    let (Ok(now), Ok(top), Ok(rest)) = (dir.canonicalize(), base.canonicalize(), dir.strip_prefix(base)) else { return Ok(()) };
+    let made = if rest.as_os_str().is_empty() { top } else { top.join(rest) };
+    if now.to_string_lossy().eq_ignore_ascii_case(&made.to_string_lossy()) {
+        return Ok(());
+    }
+    Err(format!("{} is not the folder that was made here: it was moved or replaced by a link, so nothing is done in it", dir.display()))
+}
+
 fn git_in(dir: &Path, args: &[&str], trusted: bool) -> Result<String, String> {
     git_ok()?;
+    still_there(dir)?;
     // with its filters off, a write would store files unfiltered (an encrypted or cleaned file in the clear)
     const WRITES: [&str; 14] = ["add", "commit", "worktree", "switch", "checkout", "reset", "stash", "merge", "rebase",
                                 "cherry-pick", "apply", "restore", "revert", "pull"];
@@ -4609,6 +4623,27 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         let plan = read_json(&dir.join("documents").join("features.json")).unwrap();
         assert_eq!(plan["features"][0]["id"], "only");
         assert!(!repo.join("only.txt").exists(), "a new plan builds nothing");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_runs_in_no_checkout_that_became_a_link() {
+        let root = std::env::temp_dir().join(format!("practorum-moved-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = fs::remove_dir_all(&root);
+        let (repo, other, link) = (root.join("repo"), root.join("other"), root.join("link"));
+        for d in [&repo, &other] {
+            fs::create_dir_all(d).unwrap();
+            assert!(Command::new("git").arg("-C").arg(d).args(["init", "-q"]).status().unwrap().success());
+        }
+        std::os::unix::fs::symlink(&repo, &link).unwrap();
+        let wt = link.join(".practorum/chat-1");
+        fs::create_dir_all(&wt).unwrap();
+        assert!(git_dir(&wt.to_string_lossy()).is_ok(), "a project behind a link of the user's own works");
+        fs::remove_dir(&wt).unwrap();
+        std::os::unix::fs::symlink(&other, &wt).unwrap();
+        assert!(git_in(&wt, &["status"], true).unwrap_err().contains("is not the folder that was made here"));
+        assert!(git_in(&wt.join("sub"), &["status"], true).is_err());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
