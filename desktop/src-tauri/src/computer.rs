@@ -16,11 +16,17 @@ use super::chat_tools::update_meta;
 use super::desk::{self, system::{never, System}};
 use super::{chat_dir, chats_root, permissions, read_json, state_dir};
 
-const MAX_APPS: usize = 20;
+pub(crate) const MAX_APPS: usize = 20;
 
 /// `app` is what the user typed: a name or an id.
 pub(crate) fn denied(app: &str) -> bool {
     !app.is_empty() && never(System::here(), app, app)
+}
+
+/// An app's name as the user typed it, on one line.
+pub(crate) fn app_name(a: &str) -> Result<String, String> {
+    let a = a.split_whitespace().collect::<Vec<_>>().join(" ");
+    if a.len() > 64 || a.contains('/') || a.chars().any(char::is_control) { Err(format!("{a:?} is not an app name")) } else { Ok(a) }
 }
 
 /// Turn computer use on or off for a chat and set the apps it may operate. Any change ends every yes the user gave.
@@ -29,6 +35,7 @@ pub fn set_chat_computer(id: String, on: bool, apps: Vec<String>) -> Result<Valu
     let offs = desk::offs();
     // off counts first, whatever happens to the chat's file; on counts only once that file took it
     let off = if on { Ok(()) } else { desk::switched_off(&id, false) };
+    let apps = desk::rules::own_list(&id).unwrap_or(apps);
     let c = set_in(&chats_root(), &state_dir(), &id, on, apps)?;
     let names: Vec<String> = c["apps"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect();
     desk::saved(&id, on, &names, offs)?;
@@ -40,12 +47,9 @@ pub(crate) fn set_in(root: &Path, state: &Path, id: &str, on: bool, apps: Vec<St
     let meta = read_json(&dir.join("meta.json")).ok_or("no such chat")?;
     let mut list: Vec<String> = Vec::new();
     for a in apps {
-        let a = a.split_whitespace().collect::<Vec<_>>().join(" ");
+        let a = app_name(&a)?;
         if a.is_empty() || list.iter().any(|x| x.eq_ignore_ascii_case(&a)) {
             continue;
-        }
-        if a.len() > 64 || a.contains('/') || a.chars().any(char::is_control) {
-            return Err(format!("{a:?} is not an app name"));
         }
         if denied(&a) {
             // switching off always works, also with an app saved before it came on the never list

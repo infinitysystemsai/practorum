@@ -30,6 +30,13 @@ fn a_window_is_covered_only_when_no_part_on_a_screen_is_left() {
 }
 
 #[test]
+fn an_installed_app_comes_before_a_running_one_that_only_calls_itself_so() {
+    let app = |id: &str, pid| Some(AppId { name: "Notes".into(), id: id.into(), pid, started: 1 });
+    assert_eq!(of_name(|| app("com.apple.Notes", 0), || app("com.example.other", 7)), app("com.apple.Notes", 0));
+    assert_eq!(of_name(|| None, || app("com.example.other", 7)), app("com.example.other", 7));
+}
+
+#[test]
 fn a_field_with_no_value_is_empty_and_an_odd_answer_is_not() {
     let obj = |o: objc2::rc::Retained<NSString>| objc2::rc::Retained::into_super(objc2::rc::Retained::into_super(o));
     assert_eq!(ax::value_text(Err(-25212)), Some(String::new()));
