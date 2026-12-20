@@ -487,6 +487,8 @@ def _install_locked(kind, repo, brief, engine, name, schedule, trigger, ask, opt
     if opts.get("does") == "app-task" and kind in app_task.OUTSIDE:   # also an edit that keeps `does`
         raise ValueError("an app task never starts from outside text (a webhook, GitHub or Slack): pick a schedule, "
                          "a folder that changes, a commit or another automation")
+    if opts.get("does") == "app-task" and engine != "claude-code":
+        raise ValueError(app_task.CLAUDE_ONLY)
     if opts.get("track") and not (_home(home) / "tracks" / opts["track"] / "meta.json").is_file():
         raise ValueError(f"track: no track {opts['track']}")
     paused = reg.get(name, {}).get("paused", False)

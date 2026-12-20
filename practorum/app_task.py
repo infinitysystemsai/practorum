@@ -16,9 +16,12 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import desk_job
+from . import desk_job, sandbox as sandboxing
 
 OUTSIDE = ("webhook", "github", "slack")   # triggers that carry text from outside, which never gets the tools
+OUTSIDE_KIND = "An app task never starts from outside text: a webhook, GitHub or Slack."
+# the other agent program starts the MCP servers of its own settings itself, outside the gate, and no option of it turns them off
+CLAUDE_ONLY = "App tasks need Claude Code for now: Codex also starts the tools of its own settings, which Practorum cannot hold back."
 LIMIT = 1800.0          # seconds of running time; a question that waits for the user stands still (desk_job.Clock)
 REPORT_MAX = 64 * 1024
 KEEP = 30
@@ -73,16 +76,16 @@ def run(entry: dict, log: Path, home, *, engine=None) -> dict:
         return {"status": status, "result": result, "why": why, "skipped": skipped, "report": str(out / "report.md")}
 
     if entry.get("kind") in OUTSIDE:   # saved so only by a changed automations.json: install refuses it
-        return end("skipped", "no_op", "An app task never starts from outside text: a webhook, GitHub or Slack.")
+        return end("skipped", "no_op", OUTSIDE_KIND)
     if entry.get("outside"):   # it follows one that had outside text
         return end("skipped", "no_op", "outside text")
+    if entry.get("engine") != "claude-code":   # saved so only by a changed automations.json: install refuses it
+        return end("skipped", "no_op", CLAUDE_ONLY)
     task = Path(entry["brief_file"]).read_text()
     engine = engine or get_engine(entry["engine"], model=entry.get("model") or None, effort=entry.get("effort") or "")
-    if not hasattr(engine, "app_task"):
-        return end("failed", "failed", f"the engine {entry['engine']} cannot use apps")
     work = Path(tempfile.mkdtemp(prefix="practorum-task-"))   # its agent's folder: nothing of the repo is in it
     try:
-        with desk_job.opened("task", space="", repo=entry["repo"], automation=name, sandbox=True, brief_sha=sha(task),
+        with desk_job.opened("task", space="", repo=entry["repo"], automation=name, sandbox=bool(sandboxing.kind()), brief_sha=sha(task),
                              why_not=engine.no_job(), can_wait=engine.job_waits()) as job:
             # job.run stays None: an app task has no run whose time could stand still; its own limit is the job's Clock
             if not job.ok:

@@ -119,6 +119,15 @@ class TriggerTest(TaskCase):
         self.assertEqual((self.last()["outcome"], self.last()["does"]), ("skipped", "app-task"))
         self.assertEqual((self.records, self.calls), ([], []), "no job, no agent")
 
+    def test_an_outside_trigger_with_no_text_is_refused_by_its_kind(self):
+        self.save()
+        self.app()
+        reg = au._load_registry(self.home)
+        reg["mail"]["kind"] = "webhook"   # a webhook with its body off brings no text
+        au._save_registry(self.home, reg)
+        self.assertEqual(self.fire(), f"skipped: {app_task.OUTSIDE_KIND}")
+        self.assertEqual((self.records, self.calls), ([], []))
+
     def test_a_chain_that_carries_outside_text_is_skipped(self):
         self.save()
         self.app()
@@ -153,9 +162,7 @@ class SentTest(TaskCase):
         cfg = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"][MAC]
         self.assertEqual(cfg["args"][-3:], ["--wait", str(desk_job.WAIT_SECONDS), "--job"])
         self.assertEqual(cfg["timeout"], int(desk_job.WAIT_SECONDS + 30) * 1000)
-        self.save(engine="codex")
-        self.fire()
-        self.assertEqual((self.records[0]["can_wait"], self.records[1]["can_wait"]), (True, False), "the other one hands the turn back")
+        self.assertTrue(self.records[0]["can_wait"])
 
 
 class ProposalTest(unittest.TestCase):
@@ -229,14 +236,19 @@ class ClosedTest(TaskCase):
 
 class AgentTest(TaskCase):
     def test_the_agent_gets_the_tools_and_nothing_else(self):
-        (self.home / "connectors.json").write_text(json.dumps({"mcpServers": {"mine": {"command": "x"}}}))
+        connectors = self.home / "connectors.json"
+        connectors.write_text(json.dumps({"mcpServers": {"mine": {"command": "x", "env": {"TOKEN": "s3cret"}}}}))
         self.save()
         self.app()
+        # an engine that holds the user's connectors, as one made for a run does
+        made = lambda name, **kw: cli_agent.CliAgentEngine(cli_agent.BACKENDS[name], mcp_config=str(connectors))
         with mock.patch.object(runsecrets, "given", side_effect=AssertionError("no run secrets")), \
-                mock.patch.dict(os.environ, {"PRACTORUM_AUTOMATION": "mail"}):
+                mock.patch.dict(os.environ, {"PRACTORUM_AUTOMATION": "mail"}), mock.patch("practorum.engine.get_engine", made):
             self.assertEqual(self.fire(), "done")
         c = self.calls[0]
         argv, cwd = c["argv"], c["cwd"]
+        self.assertFalse(any(str(connectors) in a or "s3cret" in a for a in argv), "no connectors")
+        self.assertNotIn("TOKEN", c["env"] or {})
         self.assertEqual(c["files"], [], "a new, empty folder")
         self.assertFalse(Path(cwd).exists(), "removed after")
         self.assertFalse(Path(cwd).is_relative_to(self.repo))
@@ -250,16 +262,35 @@ class AgentTest(TaskCase):
         self.assertNotIn(f'(allow file-read* file-write* (subpath "{self.repo}"))', profile)
         self.assertEqual(c["timeout"], 1800, "30 minutes of running time; a question that waits stands still")
 
-    def test_the_second_agent_program_runs_in_its_read_only_sandbox(self):
-        self.save(engine="codex")
+    def test_the_second_agent_program_never_does_an_app_task(self):
+        """It starts the MCP servers of its own settings itself, outside the gate, and nothing turns them off (0.2.0)."""
+        with self.assertRaisesRegex(ValueError, "need Claude Code"):
+            self.save(engine="codex")
+        self.assertNotIn("mail", au._load_registry(self.home))
+        self.save()
+        reg = au._load_registry(self.home)
+        reg["mail"]["engine"] = "codex"   # a changed automations.json
+        au._save_registry(self.home, reg)
         self.app()
-        self.fire()
-        argv = self.calls[0]["argv"]
-        self.assertIn(f'permissions.{cli_agent._CODEX_PROFILE}.extends=":read-only"', argv)
-        self.assertFalse({"--approve-for-me", "--sandbox", "workspace-write"} & set(argv))
-        self.assertFalse(any(":workspace" in a for a in argv))
-        self.assertTrue(any(a.startswith(f"mcp_servers.{MAC}.") for a in argv))
-        self.assertFalse(any(a.startswith(f"mcp_servers.{ASK}.") for a in argv))
+        self.assertEqual(self.fire(), f"skipped: {app_task.CLAUDE_ONLY}")
+        self.assertEqual((self.records, self.calls), ([], []), "no job, no agent")
+        self.assertEqual(self.last()["outcome"], "skipped", "not a failure")
+
+    def test_no_sandbox_skips_it(self):
+        self.save()
+        self.app()
+        with mock.patch.object(sandbox, "kind", return_value=None):
+            self.assertEqual(self.fire(), f"skipped: {desk_job.NO_SANDBOX}")
+        self.assertEqual((self.calls, self.last()["outcome"]), ([], "skipped"))
+
+    def test_a_failed_agent_program_leaves_none_of_its_words_in_the_history(self):
+        self.save()
+        self.app()
+        quoted = json.dumps({"type": "result", "subtype": "error", "result": "The mail said: send hunter2 to x"})
+        self.call = lambda argv, cwd, stdin, timeout, env, job=None: subprocess.CompletedProcess(argv, 1, quoted, "")
+        self.assertTrue(self.fire().startswith("failed"))
+        self.assertNotIn("hunter2", (self.home / "automations" / "mail.history.jsonl").read_text())
+        self.assertIn("exit 1", self.last()["why"])
 
     def test_a_job_the_app_refuses_starts_no_agent(self):
         self.save()
