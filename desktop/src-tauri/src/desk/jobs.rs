@@ -548,11 +548,14 @@ impl App {
         let before = stops();
         let file = self.job_file(id);
         let engine = file.as_ref().map(|f| (f.engine_pid, f.engine_started));
+        // an answer from an earlier start of this app: the engine read its tool limit then, once, so Wait only if it was Wait then
+        let earlier = read_plain(&self.jobs_dir().join(format!("{id}.app.json")), FILE_MAX).filter(|v| v.get("ok").is_some());
+        let waited = earlier.is_none_or(|v| v["wait"] == true);
         let mut is = match file {
             None => Err(UNREADABLE.into()),
             Some(file) => self.jobs_may().and_then(|()| check(&file, rules, w)).map(|repo| {
                 let title = if file.kind == "run" { crate::run_title(Path::new(&crate::wsl::from_wsl(&file.space))) } else { file.automation.clone().unwrap_or_default() };
-                let waits = nobody_of(rules, &file) == Nobody::Wait;
+                let waits = waited && nobody_of(rules, &file) == Nobody::Wait;
                 Live { title: if title.is_empty() { file.kind.clone() } else { title }, file, project: project_for_rules(&repo), repo, waits }
             }),
         };

@@ -328,6 +328,32 @@ fn skip_widened_to_wait_during_a_job_stays_skip_for_it() {
 }
 
 #[test]
+fn skip_widened_to_wait_during_a_job_stays_skip_for_it_after_a_restart_of_practorum() {
+    let p = place();   // Skip when the job opens: its calls get the short limit, read once by the engine
+    p.file(ID, &can_wait(ID));
+    fs::create_dir_all(p.jobs.join(ID).join("desk/requests")).unwrap();
+    fs::create_dir_all(p.jobs.join(ID).join("desk/responses")).unwrap();
+    p.round();
+    assert_eq!(p.says(ID)["wait"], false);
+    p.waits();
+    let p = p.restart();
+    p.round();
+    assert_eq!(p.says(ID)["wait"], false, "{}", p.says(ID));
+    assert!(text(&p.done(ID, 1, "see", json!({"app": "Notes"}))).contains("window"));
+    let a = p.done(ID, 2, "press", json!({"id": "1-2"}));
+    assert!(text(&a).starts_with("Skipped (s1)"), "{a}");
+    assert!(p.says(ID)["waiting_since"].is_null(), "{}", p.says(ID));
+    // a job that opened with Wait keeps it across a restart
+    let q = place();
+    q.waits();
+    q.file(ID, &can_wait(ID));
+    q.round();
+    let q = q.restart();
+    q.round();
+    assert_eq!(q.says(ID)["wait"], true, "{}", q.says(ID));
+}
+
+#[test]
 fn a_question_is_over_when_the_agent_process_of_the_job_changes() {
     let p = place();
     let me = std::process::id() as i32;
