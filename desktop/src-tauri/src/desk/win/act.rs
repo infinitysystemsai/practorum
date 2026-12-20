@@ -5,8 +5,8 @@
 use std::sync::mpsc::Receiver;
 
 use super::input::{self, Hand};
-use super::rules::{against, astray, chord, has_caret, is_edit, kind, letters, masked, middle, needs_mouse, pages, press, stroke, takes, verdict, Ask, Chord, Go, Node, Said, Stroke, NO_KEYS, NO_PRESS, NO_SET,
-    RETURN};
+use super::rules::{against, astray, chord, has_caret, is_edit, kind, letters, masked, middle, mnemonics, needs_mouse, pages, press, return_checkable, stroke, takes, types, verdict, Ask, Chord, Go, Node, Said,
+    Stroke, NO_KEYS, NO_PRESS, NO_SET, RETURN};
 use super::*;
 use crate::desk::driver::{undisturbed, Control};
 use crate::desk::evidence::{at_rest, bare, evidence, one_break, renamed, set_changed, shows, typed_changed, Lines};
@@ -112,35 +112,50 @@ impl Acting<'_> {
     /// The user is not there. `pointer`: where it must be, when it is ours.
     fn alone(&self, pointer: Option<(f64, f64)>) -> Result<(), Fail> {
         undisturbed(self.user, self.app, self.front, pointer, self.since)?;
-        // what we send is known here, so a key of the user shows too. The clock of input has steps of 16 ms
-        if self.front && user::idle() + Duration::from_millis(20) < self.since.elapsed() { Err(Fail::Other("the user used the mouse or the keyboard".into())) } else { Ok(()) }
-    }
-
-    /// The same before real input, which Windows gives to whatever is there. `at`: the point of a click.
-    fn may_touch(&self, r: &Read, at: Option<(f64, f64)>, pointer: Option<(f64, f64)>) -> Result<(), Fail> {
-        self.there(r)?;
-        self.alone(pointer)?;
-        // for an app with more rights Windows drops it and says nothing
-        same_rights(rights(std::process::id() as i32), rights(self.app.pid), &self.app.name)?;
-        if let Some(why) = astray(r.win.hwnd, windows::front_window(), at.map(windows::hit)) {
-            return Err(Fail::Other(why.into()));
+        if !self.front {
+            return Ok(());
         }
         if user::holds() {
             return Err(Fail::Other("the user holds a key or a mouse button".into()));
         }
+        if self.touched() { Err(Fail::Other("the user used the mouse or the keyboard".into())) } else { Ok(()) }
+    }
+
+    /// Since the act began. What we send is known here, so a key of the user shows too. The clock of input has steps of 16 ms.
+    fn touched(&self) -> bool {
+        user::idle() + Duration::from_millis(20) < self.since.elapsed()
+    }
+
+    /// The same before real input, which Windows gives to whatever is there: first what asks the app or takes long, then `last`.
+    fn may_touch(&self, r: &Read, at: Option<(f64, f64)>, pointer: Option<(f64, f64)>, keys: Option<isize>) -> Result<(), Fail> {
+        self.there(r)?;
+        // for an app with more rights Windows drops it and says nothing
+        same_rights(rights(std::process::id() as i32), rights(self.app.pid), &self.app.name)?;
         if !windows::is_on(r.win.hwnd) || stranger(self.app, r.win.hwnd) {
             return Err(Fail::Other("its window takes no input now, or another app shows something in it".into()));
         }
-        if answers(r.win.root) { Ok(()) } else { Err(no_answer(self.app)) }
+        if !answers(r.win.root) {
+            return Err(no_answer(self.app));
+        }
+        self.last(r, at, pointer, keys)
+    }
+
+    /// The last look before real input, right before it goes out and while a Stop waits for it: only what Windows knows at once,
+    /// nothing that asks the app. `at`: the point of a click; `keys`: the window that must get them.
+    fn last(&self, r: &Read, at: Option<(f64, f64)>, pointer: Option<(f64, f64)>, keys: Option<isize>) -> Result<(), Fail> {
+        self.there(r)?;
+        if let Some(why) = astray(r.win.hwnd, windows::front_window(), at.map(windows::hit)) {
+            return Err(Fail::Other(why.into()));
+        }
+        if keys.is_some_and(|h| windows::user_focus() != h) {
+            return Err(Fail::Other("the focus moved".into()));
+        }
+        self.alone(pointer)
     }
 
     /// The same before a letter or a key: they go to what has the focus.
     fn may_type(&self, r: &Read, h: isize) -> Result<(), Fail> {
-        if !self.front {
-            return self.may_post(r, h, |t| t.text);
-        }
-        self.may_touch(r, None, self.left)?;
-        if windows::focus(r.win.root) == h { Ok(()) } else { Err(Fail::Other("the focus moved".into())) }
+        if self.front { self.may_touch(r, None, self.left, Some(h)) } else { self.may_post(r, h, |t| t.text) }
     }
 
     /// The same before something is posted to a window: whose it is says Windows and not the app.
@@ -277,11 +292,9 @@ impl Acting<'_> {
         let done = self.once(act, judged);
         // an app that was not in front may not have said where its keys go, so this one stays there for the next look
         let keys = matches!((act, &done), (Act::Type(_) | Act::Key(_), Err(Fail::LookAgain)));
-        // not when the user went on to a third app
-        if done.is_err() && !keys && old != 0 && windows::front_window() == win {
-            windows::bring(old);
-        }
-        done
+        // not when something was done, and not under the hands of a user who took over or went on to a third app
+        let back = done.is_err() && !keys && !matches!(done, Err(Fail::Partly(..))) && old != 0 && !self.touched() && windows::front_window() == win && windows::bring(old);
+        done.map_err(|f| if back || windows::front_window() != win { f } else { told(f, &format!("; “{}” was left in front", self.app.name)) })
     }
 
     fn once(&self, act: &Act, judged: &Target) -> Result<Outcome, Fail> {
@@ -368,27 +381,35 @@ impl Acting<'_> {
                     return self.hand(r, p, Hand::Click);
                 }
                 self.may_post(r, *h, |t| t.click)?;
-                return if self.go.send(None, || input::click(*h, p))? { Ok((Said::Yes, None)) } else { Err(refused()) };
+                return if self.go.send(None, || self.may(r).map(|()| input::click(*h, p)))?? { Ok((Said::Yes, None)) } else { Err(refused()) };
             }
             Way::Button(_, h) => {
                 let open = input::is_open(*h);
                 self.may_post(r, *h, |t| t.button)?;
-                return if self.go.send(None, || input::button(*h, open))? { Ok((Said::Yes, None)) } else { Err(refused()) };
+                return if self.go.send(None, || self.may(r).map(|()| input::button(*h, open)))?? { Ok((Said::Yes, None)) } else { Err(refused()) };
             }
             Way::Key(h, k) => {
                 if matches!(k, Stroke::Char(_)) && !input::takes_letters(*h) {
                     return Err(needs_mouse(NO_KEYS));
                 }
                 self.may_post(r, *h, |t| t.keys)?;
-                return match self.go.send(None, || input::key(*h, *k))? {
+                return match self.go.send(None, || self.may(r).map(|()| input::key(*h, *k)))?? {
                     Said::Yes => Ok((Said::Yes, None)),
                     Said::No => Err(refused()),
                     _ => Err(refused().began(None)),
                 };
             }
             Way::Chord(h, keys) => {
+                let letter = types(keys);
+                if letter && mnemonics(&windows::class(*h)) && !input::takes_letters(*h) {
+                    return Err(Fail::Other(NO_LETTERS.into()));
+                }
                 self.may_type(r, *h)?;
-                return if self.go.send(None, || input::chord(keys))? { Ok((Said::Yes, None)) } else { Err(refused()) };
+                return match self.go.send(None, || self.last_key(r, *h, letter).map(|()| input::chord(keys)))?? {
+                    Said::Yes => Ok((Said::Yes, None)),
+                    Said::No => Err(refused()),
+                    _ => Err(refused().began(None)),
+                };
             }
             Way::Wheel(_, p, hand) => return self.hand(r, *p, *hand),
             Way::Type(h, text) => return self.type_text(act, *h, text, judged, r).map(|()| (Said::Yes, None)),
@@ -405,10 +426,21 @@ impl Acting<'_> {
 
     /// The real mouse at a point of the window in front.
     fn hand(&self, r: &Read, p: (f64, f64), what: Hand) -> Result<(Said, Option<Receiver<Said>>), Fail> {
-        self.may_touch(r, Some(p), self.left)?;
-        // the same again when the pointer has come there
-        let done = self.go.send(None, || input::at(p, what, || self.may_touch(r, Some(p), Some(p))))??;
-        if done { Ok((Said::Yes, None)) } else { Err(Fail::Other("Windows did not let the app have it".into())) }
+        self.may_touch(r, Some(p), self.left, None)?;
+        // the last look again when the pointer has come there
+        let done = input::at(p, what, |inputs| self.go.send(None, || self.last(r, Some(p), Some(p), None).map(|()| user::send(inputs)))?)?;
+        let refused = || Fail::Other("Windows did not let the app have it".into());
+        match done {
+            Said::Yes => Ok((Said::Yes, None)),
+            Said::No => Err(refused()),
+            _ => Err(refused().began(None)),
+        }
+    }
+
+    /// The last look before a key of the real keyboard. A letter would choose in a menu that is open there.
+    fn last_key(&self, r: &Read, h: isize, letter: bool) -> Result<(), Fail> {
+        self.last(r, None, self.left, Some(h))?;
+        if letter && windows::in_menu(r.win.root) { Err(Fail::Other("a menu is open there, and a letter would choose in it".into())) } else { Ok(()) }
     }
 
     fn type_text(&self, act: &Act, h: isize, text: &[char], judged: &Target, r: &Read) -> Result<(), Fail> {
@@ -416,6 +448,14 @@ impl Acting<'_> {
         let (stays, in_field) = (input::keeps_return(h), judged.control.as_ref().is_some_and(is_text));
         let other = |why: &str| Fail::Other(why.into());
         let held = || r.tree.focus.and_then(|i| self.field(i, r));
+        let first = held();
+        // never half a text: what cannot be checked before its Return sends is refused before anything is typed
+        if !return_checkable(text, stays, first.as_ref().map(|f| (f.0.is_empty(), f.1.is_some()))) {
+            return Err(other("a Return in this text cannot be checked before it sends, as the field cannot be read back with its caret: type the text without Return, look, and then press Return as a key"));
+        }
+        let letters_press = !self.front || mnemonics(&windows::class(h));
+        // in a page all elements share one window, whose focus says nothing of theirs
+        let shared = self.front && r.tree.focus.is_some_and(|i| r.tree.nodes[i].raw.hwnd == 0);
         // since the last Return that did not stay: which letter was the first, and what the field held before it
         let mut line: Option<(usize, _)> = None;
         let mut one = |i: usize, c: char| {
@@ -423,11 +463,14 @@ impl Acting<'_> {
             if i > 0 && windows::focus(r.win.root) != focus {
                 return Err(other("the focus moved"));
             }
+            if shared && i > 0 && i % 16 == 0 {
+                self.same_keys(act, judged, r, h)?;
+            }
             if line.is_none() {
-                line = Some((i, if i > 0 { self.took(held)? } else { held() }));
+                line = Some((i, if i > 0 { self.took(held)? } else { first.clone() }));
             }
             // the keyboard itself asks that too, but a window that was not tried may not know the question
-            if c != '\n' && (!self.front || takes(&windows::class(h)).text) && !input::takes_letters(h) {
+            if c != '\n' && letters_press && !input::takes_letters(h) {
                 return Err(if i > 0 { other(NO_KEYS) } else { needs_mouse(NO_KEYS) });
             }
             // what was typed so far may have opened something, switched a button on, or been made into something else
@@ -435,7 +478,9 @@ impl Acting<'_> {
             if sends || (c == ' ' && !in_field) {
                 if let Some((from, was)) = line.as_ref().filter(|l| sends && l.0 < i) {
                     let (now, typed) = (self.took(held)?, text[*from..i].iter().collect::<String>());
-                    if !was.as_ref().zip(now).is_some_and(|(was, now)| typed_changed(&was.0, was.1, &now.0, &typed) == Some(true)) {
+                    // an empty field has its caret at the start
+                    let at = |(v, caret): &(String, Option<(usize, usize)>)| caret.or(v.is_empty().then_some((0, 0)));
+                    if !was.as_ref().zip(now).is_some_and(|(was, now)| typed_changed(&was.0, at(was), &now.0, &typed) == Some(true)) {
                         return Err(other("the field does not show just what was typed, so Return was not pressed"));
                     }
                 }
@@ -450,17 +495,19 @@ impl Acting<'_> {
                 Stroke::Key(k, far) => input::chord(&Chord::Keys(vec![(k, far)])),
                 Stroke::Char(c) => input::chord(&Chord::Char(c)),
             };
-            match self.go.send(Some((i + 1, n)), || if !self.front { input::key(h, key) } else if real() { Said::Yes } else { Said::No })? {
+            let send = || if self.front { self.last_key(r, h, c != '\n').map(|()| real()) } else { self.may(r).map(|()| input::key(h, key)) };
+            match self.go.send(Some((i + 1, n)), send)?? {
                 Said::Yes => Ok(()),
                 Said::No => Err(other("Windows did not let the app have it")),
                 _ => Err(other("Windows let the app have only half of a letter").began(Some((i, n)))),
             }
         };
-        text.iter().enumerate().try_for_each(|(i, c)| {
+        let mut all = || text.iter().enumerate().try_for_each(|(i, c)| {
             one(i, *c).map_err(|f| if i > 0 { f.began(Some((i, n))) } else { f })?;
             sleep(if self.front { TOGETHER } else { PACE });
             Ok(())
-        })
+        });
+        if self.front { user::hearing_keys(all) } else { all() }
     }
 
     /// What the field holds once that stands still: messages that are posted wait in a line, and a question passes them.
@@ -623,5 +670,17 @@ impl Acting<'_> {
         let now = self.me().read(self.app, self.ended, true).ok().filter(|n| n.win.hwnd == other)?;
         // what is missing from a reading would look like a change
         (!r.tree.partial && !now.tree.partial && !before.is_empty()).then(|| Some(now.tree.lines()))
+    }
+}
+
+const NO_LETTERS: &str = "what has the focus there takes no letters, and a letter would press a button of its window";
+
+/// The same failure, with more said.
+fn told(f: Fail, more: &str) -> Fail {
+    match f {
+        Fail::Other(t) => Fail::Other(t + more),
+        Fail::Partly(t, n) => Fail::Partly(t + more, n),
+        Fail::NeedsMouse(t) => Fail::NeedsMouse(t + more),
+        f => f,
     }
 }

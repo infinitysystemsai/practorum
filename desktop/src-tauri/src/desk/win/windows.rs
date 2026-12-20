@@ -442,6 +442,12 @@ pub fn focus(h: isize) -> isize {
     unsafe { GetGUIThreadInfo(thread_and_pid(h).0, &mut g) }.map_or(0, |()| g.hwndFocus.0 as isize)
 }
 
+/// Whether a menu is open in the thread of `h`, as a classic one is.
+pub fn in_menu(h: isize) -> bool {
+    let mut g = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    unsafe { GetGUIThreadInfo(thread_and_pid(h).0, &mut g) }.is_ok_and(|()| g.flags.0 & (GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0 | GUI_SYSTEMMENUMODE.0) != 0)
+}
+
 /// The window that gets what the user types now.
 pub fn user_focus() -> isize {
     let mut g = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };

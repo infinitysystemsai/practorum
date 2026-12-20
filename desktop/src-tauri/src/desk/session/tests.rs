@@ -692,6 +692,17 @@ fn on_windows_a_third_app_that_an_act_brings_is_put_back_only_when_the_user_touc
     let (back, t) = after(System::Windows, None, false);
     assert!(back && t.contains("Another app came to the front, and the app of the user was put back"), "{t}");
     assert!(!t.contains("Photos"), "the agent may not use it: {t}");
+    // where the system does not let it, the agent hears why, and the user hears it too
+    let r = rig_on(System::Windows);
+    r.look("a", "Notes");
+    r.d.on("act", |d| {
+        d.set_front(Some(app("Photos", 102)));
+        d.set_idle(None);
+        d.lock_front();
+    });
+    let t = r.done("a", "press", press("1-1")).text;
+    assert!(t.contains("could not be put back: Windows does not let Practorum take the front from an app that Practorum did not start"), "{t}");
+    assert!(r.w.notes.lock().unwrap().iter().any(|n| n.1 == "Another app came to the front, and Windows did not let Practorum put your app back"), "{:?}", r.w.notes.lock().unwrap());
     for (sys, idle, clicked) in [(System::Windows, Some(Duration::ZERO), false), (System::Windows, None, true), (System::Mac, None, false)] {
         assert_eq!(after(sys, idle, clicked), (false, "Done.".into()), "{sys:?} {idle:?} {clicked}");
     }

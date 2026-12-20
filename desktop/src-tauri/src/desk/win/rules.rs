@@ -726,6 +726,10 @@ impl Hands {
     pub fn sent(&mut self, last: u32) {
         self.ours = Some(last);
     }
+    /// While ours goes out: the newest input of the user before it.
+    pub fn before(&self) -> Option<u32> {
+        self.user
+    }
     /// The mouse did something that has no mark of ours.
     pub fn mouse(&mut self, at: u32) {
         if self.user.is_none_or(|u| at.wrapping_sub(u) as i32 > 0) {
@@ -788,6 +792,41 @@ pub fn chord(k: &str, find: impl Fn(char) -> Option<(u16, u8)>) -> Result<Chord,
     };
     let held = [(cmd, CONTROL), (c.alt, ALT), (shift, SHIFT)];
     Ok(Chord::Keys(held.into_iter().filter(|h| h.0).map(|h| (h.1, false)).chain([key]).collect()))
+}
+
+/// A key that types something: no Ctrl or Alt with it, and none of those that move, delete or press.
+pub fn types(c: &Chord) -> bool {
+    match c {
+        Chord::Char(_) => true,
+        Chord::Keys(k) => {
+            !k.iter().any(|(v, _)| *v == CONTROL || *v == ALT) && k.last().is_some_and(|(v, _)| matches!(v, 0x30..=0x39 | 0x41..=0x5A | 0x60..=0x6F | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2))
+        }
+    }
+}
+
+/// A window of Windows itself or of Windows Forms: around it, a letter that it does not take presses the button with that letter.
+pub fn mnemonics(class: &str) -> bool {
+    let (class, forms) = plain(class);
+    forms
+        || matches!(class.as_str(), "edit" | "richedit20w" | "richeditd2dpt" | "button" | "combobox" | "listbox" | "combolbox" | "static" | "systabcontrol32" | "syslistview32" | "systreeview32" | "msctls_trackbar32" | "msctls_updown32" | "scrollbar" | "#32770")
+}
+
+/// Whether each Return that sends can wait until the field shows just what was typed before it. `field`: whether it was empty, and
+/// whether it says where its caret is; None: it cannot be read. Without a caret only an empty field is sure, so only the first line.
+pub fn return_checkable(text: &[char], stays: bool, field: Option<(bool, bool)>) -> bool {
+    let (mut typed, mut first) = (false, true);
+    for c in text {
+        if *c != '\n' {
+            typed = true;
+            continue;
+        }
+        let sure = field.is_some_and(|(empty, caret)| caret || (empty && first));
+        if typed && !stays && !sure {
+            return false;
+        }
+        (typed, first) = (false, false);
+    }
+    true
 }
 
 /// The part of a control that is inside its window, and the middle of that.
@@ -1804,6 +1843,42 @@ mod tests {
         h.sent(5);
         h.mouse(3);
         assert_eq!(h.user(5), 3);
+    }
+
+    #[test]
+    fn while_ours_goes_out_the_newest_input_of_the_user_is_the_one_before() {
+        let mut h = Hands::default();
+        h.mouse(90);
+        h.sends(100);
+        assert_eq!(h.before(), Some(100));
+        h.sent(120);
+        assert_eq!((h.before(), h.user(120)), (Some(100), 100));
+    }
+
+    #[test]
+    fn a_return_that_sends_goes_only_where_what_was_typed_before_it_can_be_read_back() {
+        let t = |s: &str| s.chars().collect::<Vec<_>>();
+        let (caret, empty, full, none) = (Some((false, true)), Some((true, false)), Some((false, false)), None);
+        for field in [caret, empty, full, none] {
+            assert!(return_checkable(&t("no return"), false, field));
+            assert!(return_checkable(&t("\nfirst a return"), false, field), "nothing typed before it");
+            assert!(return_checkable(&t("a\nb\nc"), true, field), "it stays in the field");
+        }
+        assert!(return_checkable(&t("a\nb\n"), false, caret));
+        assert!(return_checkable(&t("hello\n"), false, empty), "an empty field has its caret at the start");
+        assert!(return_checkable(&t("hello\nthere"), false, empty));
+        assert!(!return_checkable(&t("one\ntwo\n"), false, empty), "what the field holds after the first is not known");
+        assert!(!return_checkable(&t("hello\n"), false, full));
+        assert!(!return_checkable(&t("hello\n"), false, none));
+    }
+
+    #[test]
+    fn a_letter_that_no_control_takes_may_press_a_button_in_classic_windows() {
+        assert!(mnemonics("Button") && mnemonics("Edit") && mnemonics("WindowsForms10.Window.8.app.0.2bf8098_r6_ad1") && mnemonics("#32770"));
+        assert!(!mnemonics("Chrome_RenderWidgetHostHWND") && !mnemonics("HwndWrapper[app;;1]") && !mnemonics("Windows.UI.Core.CoreWindow"));
+        let k = |keys: &[u16]| Chord::Keys(keys.iter().map(|k| (*k, false)).collect());
+        assert!(types(&k(&[0x44])) && types(&k(&[SHIFT, 0x44])) && types(&k(&[0x35])) && types(&k(&[0xBE])) && types(&Chord::Char('ж')));
+        assert!(!types(&k(&[CONTROL, 0x44])) && !types(&k(&[ALT, 0x44])) && !types(&k(&[0x0D])) && !types(&k(&[0x28])) && !types(&k(&[0x20])));
     }
 
     #[test]

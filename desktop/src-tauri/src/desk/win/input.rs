@@ -143,12 +143,12 @@ pub enum Hand {
     Wheel { across: bool, by: i32 },
 }
 
-/// Moves the pointer there, does it, and puts the pointer back. `may`: asked when the pointer is there, right before.
-pub fn at((x, y): (f64, f64), what: Hand, may: impl Fn() -> Result<(), Fail>) -> Result<bool, Fail> {
+/// Moves the pointer there, does it, and puts the pointer back. `send`: sends it, when the pointer is there, after a last look.
+pub fn at((x, y): (f64, f64), what: Hand, send: impl FnOnce(&[INPUT]) -> Result<Said, Fail>) -> Result<Said, Fail> {
     let place = |(x, y): (f64, f64)| unsafe { SetCursorPos(x as i32, y as i32) }.is_ok();
     let old = pointer().filter(|_| place((x, y))).ok_or(Fail::LookAgain)?;
     sleep(HELD);
-    let r = may().map(|()| user::send(&match what {
+    let r = send(&match what {
         Hand::Click => {
             // the user may have changed the buttons, and Windows counts them as they are on the mouse
             let left = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } == 0;
@@ -157,8 +157,8 @@ pub fn at((x, y): (f64, f64), what: Hand, may: impl Fn() -> Result<(), Fail>) ->
         }
         // Windows counts to the right
         Hand::Wheel { across, by } => vec![if across { mouse(MOUSEEVENTF_HWHEEL, -by * WHEEL_DELTA as i32) } else { mouse(MOUSEEVENTF_WHEEL, by * WHEEL_DELTA as i32) }],
-    }));
-    if r.is_ok() {
+    });
+    if r.as_ref().is_ok_and(|s| *s != Said::No) {
         sleep(TAKEN);
     }
     // moved from there by the user: it stays where they have it, and the caller sees that
@@ -175,7 +175,7 @@ pub fn find(h: isize, c: char) -> Option<(u16, u8)> {
     (found != -1).then_some((found as u16 & 0xff, (found >> 8) as u8))
 }
 
-pub fn chord(c: &Chord) -> bool {
+pub fn chord(c: &Chord) -> Said {
     let all: Vec<INPUT> = match c {
         Chord::Keys(keys) => {
             let one = |(key, far): &(u16, bool), up: bool| {

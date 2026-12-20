@@ -1,19 +1,21 @@
 // What the user does with the mouse and the keyboard, as far as an agent must know it: when they last used one of them, and where
 // they last clicked. Windows says when there was any input, ours too, so the time of ours is kept. The mouse is also heard as raw
-// input, in the background, and ours carries a mark. Nothing here ever asks for the keyboard, neither with a hook nor as raw input:
-// Practorum does not see what the user types.
+// input, in the background, and ours carries a mark. The keyboard is heard only while an agent types with the real keyboard, and then
+// only that a key without our mark came, never which key: Practorum does not see what the user types.
 
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, Once};
 use std::time::Duration;
 
 use windows::core::w;
-use windows::Win32::Foundation::LPARAM;
+use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::rules::Hands;
+use super::rules::{Hands, Said};
 use super::windows::{pointer, start};
 
 /// In all input of ours. What another program sends has none, and counts as the user's: they may use this computer through it.
@@ -24,9 +26,13 @@ struct Heard {
     hands: Hands,
     /// The last click: when, and where the pointer was.
     click: Option<(u32, (f64, f64))>,
+    /// Ours goes out now, so the newest input may be ours.
+    sending: bool,
 }
 
-static HEARD: Mutex<Heard> = Mutex::new(Heard { hands: Hands::NONE, click: None });
+static HEARD: Mutex<Heard> = Mutex::new(Heard { hands: Hands::NONE, click: None, sending: false });
+/// When the newest key without our mark came, while the keyboard was heard; 0: none.
+static KEY: AtomicU32 = AtomicU32::new(0);
 
 fn heard() -> MutexGuard<'static, Heard> {
     HEARD.lock().unwrap_or_else(|e| e.into_inner())
@@ -45,7 +51,9 @@ fn ago(at: u32) -> Duration {
 /// Since the user did something. Not known: as if it was right now.
 pub fn idle() -> Duration {
     let h = heard();   // before the question, so that nothing of ours comes between
-    last().map_or(Duration::ZERO, |l| ago(h.hands.user(l)))
+    let user = if h.sending { h.hands.before() } else { last().map(|l| h.hands.user(l)) };
+    let key = KEY.load(Relaxed);
+    user.map_or(Duration::ZERO, |u| ago(if key != 0 && key.wrapping_sub(u) as i32 > 0 { key } else { u }))
 }
 
 /// Since the last click of the user, and where it was.
@@ -58,22 +66,72 @@ pub fn holds() -> bool {
     [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(k.0.into()) } < 0)
 }
 
-/// Real input, all of it at once, so nothing of the user comes between. False: Windows took none or not all of it, and nothing
-/// stays held.
-pub fn send(inputs: &[INPUT]) -> bool {
-    let mut h = heard();
-    let Some(before) = last() else { return false };
-    h.hands.sends(before);
+/// Real input, all of it at once, so nothing of the user comes between. No: Windows took none of it; Unsure: only a part, and what went
+/// down was let go again.
+pub fn send(inputs: &[INPUT]) -> Said {
+    {
+        let mut h = heard();
+        let Some(before) = last() else { return Said::No };
+        h.hands.sends(before);
+        h.sending = true;   // and not held while it goes out: a slow hook of another program would hold up all who ask
+    }
     let size = size_of::<INPUT>() as i32;
     let n = unsafe { SendInput(inputs, size) } as usize;
     if n > 0 && n < inputs.len() {
-        let ups: Vec<_> = inputs.iter().filter(|i| i.r#type == INPUT_KEYBOARD && unsafe { i.Anonymous.ki.dwFlags }.contains(KEYEVENTF_KEYUP)).copied().collect();
+        let up = |i: &&INPUT| unsafe {
+            (i.r#type == INPUT_KEYBOARD && i.Anonymous.ki.dwFlags.contains(KEYEVENTF_KEYUP))
+                || (i.r#type == INPUT_MOUSE && i.Anonymous.mi.dwFlags.0 & (MOUSEEVENTF_LEFTUP.0 | MOUSEEVENTF_RIGHTUP.0 | MOUSEEVENTF_MIDDLEUP.0) != 0)
+        };
+        let ups: Vec<_> = inputs[n..].iter().filter(up).copied().collect();
         unsafe { SendInput(&ups, size) };
     }
+    let mut h = heard();
     if let Some(after) = last() {
         h.hands.sent(after);
     }
-    n == inputs.len()
+    h.sending = false;
+    match n {
+        0 => Said::No,
+        n if n == inputs.len() => Said::Yes,
+        _ => Said::Unsure,
+    }
+}
+
+/// Hears the keyboard while `f` runs. Windows tells only of the newest input, so a single key of the user right after one of ours
+/// would be missed. Only when a key without our mark came is kept, and each key goes on as it came.
+pub fn hearing_keys<T>(f: impl FnOnce() -> T) -> T {
+    struct Off(Option<u32>);
+    impl Drop for Off {
+        fn drop(&mut self) {
+            if let Some(t) = self.0 {
+                let _ = unsafe { PostThreadMessageW(t, WM_QUIT, WPARAM(0), LPARAM(0)) };
+            }
+        }
+    }
+    let (tell, told) = std::sync::mpsc::channel();
+    let _ = start(move || unsafe {
+        let mut m = MSG::default();
+        let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);   // its line of messages, for the one that ends it
+        let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_came), None, 0);
+        let _ = tell.send(hook.is_ok().then(|| GetCurrentThreadId()));
+        if let Ok(hook) = hook {
+            while GetMessageW(&mut m, None, 0, 0).0 > 0 {}
+            let _ = UnhookWindowsHookEx(hook);
+        }
+    });
+    let _off = Off(told.recv_timeout(Duration::from_millis(500)).ok().flatten());
+    f()
+}
+
+/// Must be quick: Windows waits for it with every key.
+unsafe extern "system" fn key_came(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let k = unsafe { &*(l.0 as *const KBDLLHOOKSTRUCT) };
+        if k.dwExtraInfo != MARK {
+            KEY.store(k.time.max(1), Relaxed);
+        }
+    }
+    unsafe { CallNextHookEx(None, code, w, l) }
 }
 
 /// Listens to the mouse as long as the app runs. One listener for each program: a later one would take its place.

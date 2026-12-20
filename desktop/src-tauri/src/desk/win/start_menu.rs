@@ -26,13 +26,14 @@ fn text(p: windows::core::Result<PWSTR>) -> Option<String> {
     t.filter(|t| !t.trim().is_empty())
 }
 
-fn each<T>(mut f: impl FnMut(&IShellItem) -> Option<T>) -> windows::core::Result<Vec<T>> {
+/// `one`: the first that `f` gives is enough.
+fn each<T>(one: bool, mut f: impl FnMut(&IShellItem) -> Option<T>) -> windows::core::Result<Vec<T>> {
     unsafe {
         let all: IShellItem = SHCreateItemFromParsingName(windows::core::w!("shell:AppsFolder"), None)?;
         let all: IEnumShellItems = all.BindToHandler(None, &BHID_EnumItems)?;
-        let (mut found, mut one) = (vec![], [None]);
-        while all.Next(&mut one, None).is_ok() {
-            let Some(item) = one[0].take() else { break };
+        let (mut found, mut next) = (vec![], [None]);
+        while !(one && !found.is_empty()) && all.Next(&mut next, None).is_ok() {
+            let Some(item) = next[0].take() else { break };
             found.extend(f(&item));
         }
         Ok(found)
@@ -50,7 +51,7 @@ pub fn all() -> Vec<Entry> {
     if let Some((_, all)) = known().as_ref().filter(|k| k.0.elapsed() < FRESH) {
         return all.clone();
     }
-    let read = || each(|i| {
+    let read = || each(false, |i| {
         let (name, place) = (name(i, SIGDN_NORMALDISPLAY)?, name(i, SIGDN_PARENTRELATIVEPARSING)?);
         let more: IShellItem2 = i.cast().ok()?;
         let (target, with) = (text(unsafe { more.GetString(&TARGET) }), text(unsafe { more.GetString(&WITH) }));
@@ -62,17 +63,18 @@ pub fn all() -> Vec<Entry> {
     all
 }
 
-/// Starts it as the Start menu does, but asks it not to take the front. Windows says no more than that it took it.
-pub fn open(e: &Entry) -> bool {
-    let place = e.place.clone();
+/// Starts it as the Start menu does, but asks it not to take the front. Windows says no more than that it took it. `go_on`: asked
+/// right before; after the time of the caller it is not asked any more, and nothing starts.
+pub fn open(e: &Entry, go_on: impl FnOnce() -> bool + Send + 'static) -> bool {
+    let (place, until) = (e.place.clone(), Instant::now() + CALL);
     let go = move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);   // what the shell starts may need it
-        let list = each(|i| (name(i, SIGDN_PARENTRELATIVEPARSING)? == place).then(|| SHGetIDListFromObject(i).ok()).flatten());
+        let list = each(true, |i| (name(i, SIGDN_PARENTRELATIVEPARSING)? == place).then(|| SHGetIDListFromObject(i).ok()).flatten());
         let Some(list) = list.ok().and_then(|l| l.into_iter().next()) else { return false };
         let mut s = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_IDLIST | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC, lpIDList: list.cast(), nShow: SW_SHOWNOACTIVATE.0, ..Default::default() };
-        let ok = ShellExecuteExW(&mut s).is_ok();
+        let ok = Instant::now() < until && go_on() && ShellExecuteExW(&mut s).is_ok();
         CoTaskMemFree(Some(list.cast()));
         ok
     };
-    apart(CALL * 4, go).unwrap_or(false)
+    apart(CALL, go).unwrap_or(false)
 }

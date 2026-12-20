@@ -235,8 +235,11 @@ fn the_user_takes_over() {
     let f = control(&d.see(&app).unwrap(), "Notes").frame;
     assert_eq!(real(&d, &app, &Act::Click(f[0] + 20.0, f[1] + 20.0)), Ok(Outcome::Done));
     let long = "y".repeat(200);
-    // the act brings the app, and leaves it there for the user who took over
-    ours.click();
+    // the act brings the app, and leaves it there for the user who took over. A click of `live` on our window may find no window
+    // in front after one of this process
+    if !windows::bring(ours.0) {
+        ours.click();
+    }
     let r = std::thread::scope(|s| {
         s.spawn(|| {
             wait(10, || test.log().contains("char 121").then_some(()));
@@ -361,7 +364,8 @@ fn it_opens_an_app_from_the_start_menu() {
         });
         let after = wait(3, || d.resolve("desk menu").filter(|a| a.pid > 0)).map(|a| (a.started as i64 - stop) / 10_000);
         say(&format!("    stopped after {ms} ms: {r:?}; it started {after:?} ms after the stop"));
-        if after.is_some_and(|t| t > 150) {
+        // once Windows was asked, the start takes a moment; an act that says it did not begin started nothing
+        if after.is_some_and(|t| t > 250) || (matches!(r, Err(Fail::Other(_))) && after.is_some()) {
             late.push(ms);
         }
         let _ = Command::new("taskkill").args(["/f", "/im", "desk-menu.exe"]).status();
@@ -475,8 +479,10 @@ fn a_letter_presses_no_button() {
     let test = work("letters", &["more".into()]);
     let app = test.app();
     ours.click();
-    let f = control(&d.see(&app).unwrap(), "Plain").frame;
-    let into = real(&d, &app, &Act::Click(f[0] + 10.0, f[1] + 10.0));
+    // nobody can press it, so a look leaves it out
+    let (w, b) = (window_of(&app), bounds(window_of(&app)));
+    let f = tree(w).nodes.iter().find(|n| n.name == "Plain").unwrap().raw.frame;
+    let into = real(&d, &app, &Act::Click(f[0] - b[0] + 20.0, f[1] - b[1] + 20.0));
     let tried: Vec<_> = ["d", "shift+d"].map(|k| real(&d, &app, &Act::Key(k.into()))).into_iter().chain([real(&d, &app, &Act::Type("d".into()))]).collect();
     let log = test.log();
     say(&format!("    a click into Plain: {into:?}; the letter d: {tried:?}; it printed {:?}", log.lines().collect::<Vec<_>>()));
@@ -494,6 +500,7 @@ fn return_in_a_browser_is_checked_or_refused_first() {
     let ours = Ours::new();
     let page = concat!(env!("CARGO_MANIFEST_DIR"), "/tests-live/page.html").replace('\\', "/");
     let profile = format!("--user-data-dir={}", std::env::temp_dir().join("desk-front-edge").display());
+    ours.click();   // what this process starts then comes to the front
     let old = windows::list();
     let mut edge = Command::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe").args(["--no-first-run", "--no-default-browser-check", &profile, &format!("file:///{page}")]).spawn().unwrap();
     let (w, app) = new_app(&old, 60, |w| w.class == "Chrome_WidgetWin_1" && w.title.contains("ready")).unwrap();
@@ -501,7 +508,6 @@ fn return_in_a_browser_is_checked_or_refused_first() {
     place(w.hwnd, [0, 0, 1000, 700]);
     let title = || windows::list().into_iter().find(|x| x.hwnd == w.hwnd).map(|x| x.title).unwrap_or_default();
     let into = |name: &str| { let f = control(&d.see(&app).unwrap(), name).frame; real(&d, &app, &Act::Click(f[0] + 10.0, f[1] + f[3] / 2.0)) };
-    ours.click();
     let mut bad = vec![];
     let mut go = |what: &str, a: Act, want: &str| {
         let before = title();

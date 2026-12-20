@@ -1261,9 +1261,18 @@ impl Desk {
             f.1 += 1;
             f.1
         };
-        let done = if back { "the app of the user was put back" } else { "the app of the user could not be put back" };
-        let next = if times < 2 { String::new() } else { format!(" {}", self.needs_mouse(app, "it comes to the front")) };
         let who = if same(&now, app) { quoted(&app.name) } else { "Another app".into() };
+        // the front stays locked there, and only the program in front, or one that it started, may change it
+        let windows = !back && self.sys == System::Windows;
+        if windows {
+            self.world.note(&job.chat, &format!("{who} came to the front, and {} did not let Practorum put your app back", self.sys.name()));
+        }
+        let done = match (back, windows) {
+            (true, _) => "the app of the user was put back".into(),
+            (false, true) => format!("the app of the user could not be put back: {} does not let Practorum take the front from an app that Practorum did not start", self.sys.name()),
+            (false, false) => "the app of the user could not be put back".into(),
+        };
+        let next = if times < 2 { String::new() } else { format!(" {}", self.needs_mouse(app, "it comes to the front")) };
         Some(format!(" {who} came to the front, and {done}.{next}"))
     }
 }

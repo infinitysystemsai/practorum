@@ -1,6 +1,8 @@
 // the keys that stop every agent from any app: the entry in Settings → Shortcuts, and the texts that name the keys.
 import fs from "node:fs"
 import { asTable, refused } from "../../ui/src/lib/stop-keys.ts"
+// computer use on Windows is there once COMPUTER in platform.ts is more than the Mac
+const ON_WINDOWS = !/export const COMPUTER = MAC\s*$/m.test(fs.readFileSync(new URL("../../ui/src/lib/platform.ts", import.meta.url), "utf8"));
 
 // window.__stopKeys is what the core says: the keys, and whether they work now.
 
@@ -61,10 +63,10 @@ export default (h) => [
     const wrong = CASES.filter((c) => refused(c[0], false) !== c.at(-1) || refused(c[0], true) !== c[1]).map((c) => c[0]);
     const named = ["ctrl+F6", "ctrl+shift+F6", "ctrl+alt+.", "alt+F5"].map(asTable).join(" ");
     return `return ${JSON.stringify({ ok: !wrong.length && named === "meta+F6 meta+shift+F6 ctrl+alt+. alt+F5", detail: wrong.join(" ; ") + " " + named })};` })() },
-  // says nothing until computer use is there on Windows (COMPUTER in platform.ts)
+  // says nothing until computer use is there on Windows, and fails when it is and the entry is missing
   { name: "stop keys on Windows: they are kept as pressed, shown with their names, and the settings say why Shift is added", cfg: { platform: "Win32", axe: true }, body: `
     ${h.desk} ${h.axeScan} ${KEYS} __q('.mtab[data-mode="settings"]').click(); await __until(() => __q('[data-tab="shortcuts"]')); __q('[data-tab="shortcuts"]').click(); await __until(() => __q("#shortcut-settings"));
-    if (!entry()) return { ok: true, detail: "no computer use here yet" };
+    if (!entry()) return { ok: ${!ON_WINDOWS}, detail: "no entry for the stop keys; computer use on Windows: ${ON_WINDOWS}" };
     const r = {}, names = () => [...entry().querySelectorAll('[data-slot="kbd"]')].map((k) => k.textContent).join(" "), note = () => __q("#stop-keys-shift")?.textContent || "";
     r.names = names() === "Ctrl Alt ."; says("ctrl+alt+shift+.", "works", "ctrl+alt+."); window.__stopKeys.shift = true; __on["stop-keys-changed"]({ payload: null });
     r.why = await __until(() => note().includes("so Shift is added") && names() === "Ctrl Alt Shift ."); await scan("shift");

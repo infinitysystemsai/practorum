@@ -225,6 +225,8 @@ pub mod fake {
         windows: HashMap<i32, String>,
         seen: HashMap<String, Seen>,
         front: Option<AppId>,
+        /// The system refuses to bring an app to the front.
+        front_locked: bool,
         idle: Option<Duration>,
         locked: bool,
         results: VecDeque<Result<Outcome, Fail>>,
@@ -295,6 +297,9 @@ pub mod fake {
         }
         pub fn set_idle(&self, idle: Option<Duration>) {
             self.st().idle = idle;
+        }
+        pub fn lock_front(&self) {
+            self.st().front_locked = true;
         }
         /// Not set: it can do all, and nothing is missing.
         pub fn set_about(&self, about: About) {
@@ -389,6 +394,9 @@ pub mod fake {
         }
         fn activate(&self, app: &AppId) -> Result<(), Fail> {
             let mut st = self.st();
+            if st.front_locked {
+                return Err(Fail::Other("refused".into()));
+            }
             st.activated.push(app.clone());
             st.front = Some(app.clone());
             Ok(())

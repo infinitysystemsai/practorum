@@ -102,18 +102,20 @@ struct Notes {
     ended: Arc<AtomicBool>,
 }
 
-type Key = (i32, u64);
+/// An app that does not run yet has no process, and is told apart by its id.
+type Key = (i32, u64, String);
 
 fn key_of(app: &AppId) -> Key {
-    (app.pid, app.started)
+    (app.pid, app.started, if app.pid > 0 { String::new() } else { app.id.to_lowercase() })
 }
 
 #[derive(Default)]
 struct Inner {
     apps: Mutex<HashMap<Key, Notes>>,
     next: AtomicU64,
-    /// The window that was in front when somebody asked last, and its process: an app may have several.
-    front: Mutex<Option<(i32, isize)>>,
+    /// For each process, its window that was in front when somebody asked last: an app may have several.
+    // shortcut: never emptied, a few bytes for each app that was in front; prune ended processes if that ever matters
+    front: Mutex<HashMap<i32, isize>>,
 }
 
 #[derive(Default)]
@@ -155,7 +157,7 @@ impl Inner {
         }
         same_rights(rights(std::process::id() as i32), rights(app.pid), &app.name)?;
         let mut all = self.notes();
-        all.retain(|(pid, began), _| started(*pid) == Some(*began));
+        all.retain(|(pid, began, _), _| *pid <= 0 || started(*pid) == Some(*began));   // one that is opened stays until `release`
         if new {
             all.entry(key_of(app)).or_default();
         }
@@ -318,7 +320,7 @@ impl WinDriver {
 }
 
 /// Starts an app, or opens a window of one that runs without any.
-fn open(app: &AppId, ended: &AtomicBool, go: &Go) -> Result<Outcome, Fail> {
+fn open(app: &AppId, ended: &Arc<AtomicBool>, go: &Arc<Go>) -> Result<Outcome, Fail> {
     let windows = || {
         let all = windows::list();
         // also a window of Explorer that shows no folder: it is open, and a look says the rest
@@ -333,9 +335,14 @@ fn open(app: &AppId, ended: &AtomicBool, go: &Go) -> Result<Outcome, Fail> {
     let all = start_menu::all();
     // the same file may be there in several versions
     let e = all.iter().find(|e| e.id == app.id && e.name == app.name).or_else(|| entry(&app.id, &all)).ok_or_else(|| Fail::Other(format!("{} is not in the Start menu. Ask the user to open it", app.name)))?;
-    go.send(None, || ())?;
-    if !start_menu::open(e) {
-        return Err(Fail::Other(format!("Windows did not start {}", app.name)).began(None));
+    if ended.load(Relaxed) {
+        return Err(stopped());   // the list may have taken long
+    }
+    let tried = Arc::new(AtomicBool::new(false));
+    let (t, g, e2) = (tried.clone(), go.clone(), ended.clone());
+    if !start_menu::open(e, move || { let on = !e2.load(Relaxed) && g.send(None, || ()).is_ok(); t.store(on, Relaxed); on }) {
+        let f = if ended.load(Relaxed) || go.is_over() { stopped() } else { Fail::Other(format!("Windows did not start {}", app.name)) };
+        return Err(if tried.load(Relaxed) { f.began(None) } else { f });
     }
     let until = Instant::now() + if runs { WINDOW } else { START };
     while Instant::now() < until {
@@ -396,7 +403,8 @@ impl Driver for WinDriver {
     fn front(&self) -> Option<AppId> {
         let h = windows::front_window();
         let pid = Some(owner_of(h, &windows::class(h)).0).filter(|_| h != 0)?;
-        *self.0.front.lock().unwrap_or_else(|e| e.into_inner()) = Some((pid, h));
+        // for each app, so that a look after an act does not take the place of the one before it
+        self.0.front.lock().unwrap_or_else(|e| e.into_inner()).insert(pid, h);
         app_of(pid, &windows::list()).map(|a| a.0)
     }
 
@@ -444,8 +452,8 @@ impl Driver for WinDriver {
             return Err(Fail::LookAgain);
         }
         // the one the user had, when it is this app that they had
-        let last = *self.0.front.lock().unwrap_or_else(|e| e.into_inner());
-        let last = last.filter(|(pid, h)| *pid == app.pid && owner_of(*h, &windows::class(*h)).0 == *pid).map(|l| l.1);
+        let last = self.0.front.lock().unwrap_or_else(|e| e.into_inner()).get(&app.pid).copied();
+        let last = last.filter(|h| owner_of(*h, &windows::class(*h)).0 == app.pid);
         let h = last.map_or_else(|| self.0.window(app).map(|w| w.1.hwnd), Ok)?;
         if windows::bring(h) { Ok(()) } else { Err(not_in_front(app)) }
     }
