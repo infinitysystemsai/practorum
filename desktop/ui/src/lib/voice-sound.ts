@@ -61,12 +61,12 @@ export function openSound(on: On, mode: "open" | "closed") {
         told = true
         on.quiet(t("{name} gives no sound. Check that it is not muted, or choose another one in your system's sound settings.", { name: name(stream) }))
       }
-      if (mode === "closed" && heard() < next + TAIL_S + 0.04) return   // 0.04: the piece itself began that long ago
+      if (mode === "closed" && heard() < next + TAIL_S + 0.04) { on.level(0); return }   // 0.04: the piece itself began that long ago
       on.level(top / 32767); on.piece(data)
     }
     // its output is silence: a node that leads nowhere is not run everywhere
     source.connect(node).connect(ctx.destination)
-    stream.getAudioTracks()[0].onended = () => fail(t("{name} is gone. Connect it or choose another one in your system's sound settings, then switch voice on again.", { name: name(stream) }))
+    stream.getAudioTracks()[0].onended = () => { if (mic?.stream === stream) fail(t("{name} is gone. Connect it or choose another one in your system's sound settings, then switch voice on again.", { name: name(stream) })) }
     mic = { stream, source, node }
   }
 

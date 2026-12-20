@@ -39,7 +39,7 @@ export default () => [
   check("mute ends the microphone, also while it opens; unmute opens it again", `
     const s = open(); await runs(s); s.mute(true); r.muted = ended() && await still(s); s.mute(true); r.level = s.levels.at(-1) === 0;
     s.mute(false); r.again = await runs(s) && tracks.length === 2 && tracks[1].readyState === "live";
-    s.mute(true); s.mute(false); s.mute(true); r.late = await __until(ended) && await still(s);
+    tracks[0].dispatchEvent(new Event("ended")); r.old = !s.failed.length; s.mute(true); s.mute(false); s.mute(true); r.late = await __until(ended) && await still(s);
     s.mute(false); s.mute(true); s.mute(false); await runs(s); r.one = tracks.filter((x) => x.readyState === "live").length === 1; s.close();`),
   check("close ends the microphone, also while it opens, and nothing plays after it", `
     const s = open(); await runs(s); s.play(tone(400)); s.close(); r.closed = ended() && await still(s); const said = s.speaking.length;
@@ -53,7 +53,7 @@ export default () => [
     s.play(tone(200)); r.end = await __until(() => s.speaking.length === 4); await __sleep(200); s.play(tone(80)); await __sleep(400); r.sum = s.hush() === 280; s.close(); r.ms = ms;`),
   check("closed: no piece while sound plays and for 300 ms after", `
     const s = open("closed"); await runs(s); for (let i = 0; i < 20; i++) s.play(tone(40)); const had = s.pieces.length; r.on = s.speaking[0]?.[0] === true;
-    await __until(() => s.speaking.length === 2); const off = s.speaking[1][1]; r.none = s.pieces.length === had; r.back = await runs(s); r.tail = s.at[had] - off >= 250; r.gap = Math.round(s.at[had] - off);
+    await __until(() => s.speaking.length === 2); const off = s.speaking[1][1]; r.none = s.pieces.length === had; r.calm = s.levels.at(-1) === 0; r.back = await runs(s); r.tail = s.at[had] - off >= 250; r.gap = Math.round(s.at[had] - off);
     s.play(tone(2000)); await __sleep(100); const at = s.pieces.length, hush = performance.now(); s.hush(); await runs(s); r.hush = s.at[at] - hush >= 290 && s.at[at] - hush < 1500; s.close();`),
   check("no microphone, refused, in use, pulled out: one sentence that says what to do, and all is closed", `
     for (const [name, says] of Object.entries(${JSON.stringify(FAILS)})) { mic(async () => { throw new DOMException("x", name); }); const s = open(); await __until(() => s.failed.length);
