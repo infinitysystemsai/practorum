@@ -337,6 +337,9 @@ impl Files for Disk {
     fn main_of(&self, app: &Path) -> Option<String> {
         in_plist(app, "CFBundleExecutable")
     }
+    fn id_of(&self, app: &Path) -> Option<String> {
+        in_plist(app, "CFBundleIdentifier")
+    }
     fn which(&self, name: &str) -> Option<PathBuf> {
         std::env::split_paths(&crate::grants::child_path()?).filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|p| self.can_run(p))
     }
@@ -356,12 +359,9 @@ fn in_plist(app: &Path, key: &str) -> Option<String> {
     text.downcast::<NSString>().ok().map(|s| ax::string(&s))
 }
 
-/// The id of an app that a run built, for `own` and for the never list: as the system knows it, else as its own folder says it.
-/// The system knows none for a program in this sandbox (macOS 15 and 26), and "" is an id that is not known.
-pub fn id_of(p: &Proc) -> String {
-    let told = ax::running(p.pid).and_then(|a| a.bundleIdentifier()).map(|b| ax::string(&b)).filter(|id| !id.is_empty());
-    let app = || p.program.as_deref()?.parent().filter(|d| d.ends_with("Contents/MacOS"))?.ancestors().nth(2);
-    told.or_else(|| in_plist(app()?, "CFBundleIdentifier")).unwrap_or_default()
+/// The id that the system knows of a process, for `Runs::ids`. For a program in this sandbox it knows none (macOS 15 and 26).
+pub fn told_id(pid: i32) -> String {
+    ax::running(pid).and_then(|a| a.bundleIdentifier()).map(|b| ax::string(&b)).unwrap_or_default()
 }
 
 /// Whether the user has an app with this id: one that is not in this worktree nor in a folder where runs build.

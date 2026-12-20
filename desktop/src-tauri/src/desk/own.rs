@@ -1,11 +1,11 @@
 // Which programs are the job's own: the app that the run built, and that this app started for the tester (built.rs). A tester may
 // use those without the user's list. A process is own, never a name. What the never list says of a name or an id
-// (system::never_named) holds for own apps too, and is asked before this.
+// (`Ids::never`) holds for own apps too, and is asked before this.
 
 use std::path::{Path, PathBuf};
 
 use super::built::takes_a_script;
-use super::system::interpreters_id;
+use super::system::{interpreters_id, never_named, System};
 
 /// A process as it runs now (mac/built.rs `proc_of`). Its arguments are not kept: they may hold anything.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,13 +31,40 @@ pub enum Own {
     SameIdInstalled,
 }
 
-/// `worktree`: its real path. `id`: the app's id, as the driver gives it. `installed`: whether the user has an app with that id.
-pub fn own(p: &Proc, worktree: &Path, id: &str, installed: &dyn Fn(&str) -> bool) -> Own {
+/// The ids of a process: the one that counts and all that were seen. An id is the agent's own word in any case, as it wrote the app:
+/// what holds the app is its sandbox. The id only decides whether a risky act asks, so one that is not the same everywhere is none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ids {
+    id: String,
+    all: Vec<String>,
+}
+
+impl Ids {
+    /// `kept`: what its folder said before it started and when it ran; None for a process that this app did not start itself.
+    /// `told`: what the system says, "" for nothing.
+    pub fn new(kept: Option<&[Option<String>; 2]>, told: &str) -> Ids {
+        let id = match kept {
+            None => told,
+            Some([Some(a), Some(b)]) if a == b && (told.is_empty() || told.eq_ignore_ascii_case(a)) => a,
+            Some(_) => "",
+        };
+        Ids { id: id.into(), all: kept.into_iter().flatten().flatten().cloned().chain([told.into()]).collect() }
+    }
+
+    /// Whether the never list has the app's name or any id that was seen. To be asked before `own`.
+    pub fn never(&self, sys: System, name: &str) -> bool {
+        self.all.iter().any(|id| never_named(sys, name, id))
+    }
+}
+
+/// `worktree`: its real path. `ids`: what `Runs::ids` says of it. `installed`: whether the user has an app with that id.
+pub fn own(p: &Proc, worktree: &Path, ids: &Ids, installed: &dyn Fn(&str) -> bool) -> Own {
     let Some(program) = p.program.as_deref().filter(|_| p.mine) else { return Own::No };
     let built = program != worktree && program.starts_with(worktree);
     if !built && !(takes_a_script(program) && p.script.as_deref().is_some_and(|s| s.starts_with(worktree))) {
         return Own::No;
     }
+    let id = ids.id.as_str();
     if !built || id.trim().is_empty() || interpreters_id(id) {
         Own::IdNotKnown
     } else if installed(id) {
@@ -57,7 +84,7 @@ mod tests {
         Proc { pid: 7, started: 1, program: Some(program.into()), script: script.map(Into::into), mine: true }
     }
     fn says(p: &Proc, id: &str) -> Own {
-        own(p, Path::new(WT), id, &|id| id.eq_ignore_ascii_case("com.example.used"))
+        own(p, Path::new(WT), &Ids::new(None, id), &|id| id.eq_ignore_ascii_case("com.example.used"))
     }
 
     #[test]
@@ -68,6 +95,26 @@ mod tests {
         for id in ["", " ", "com.github.Electron", "org.python.python"] {
             assert_eq!(says(&p, id), Own::IdNotKnown, "{id}");
         }
+    }
+
+    #[test]
+    fn an_id_that_is_not_the_same_everywhere_is_none_and_the_never_list_is_asked_for_each() {
+        let p = proc("/r/.practorum/run-1/wt/build/My.app/Contents/MacOS/my", None);
+        let (my, used, none) = (Some("com.example.my"), Some("com.example.used"), None);
+        for (kept, told, is) in [
+            ([my, my], "", Own::Yes), ([my, my], "com.example.My", Own::Yes), ([used, used], "", Own::SameIdInstalled),
+            ([used, my], "", Own::IdNotKnown), ([my, used], "", Own::IdNotKnown), ([none, my], "", Own::IdNotKnown), ([my, none], "", Own::IdNotKnown),
+            ([none, none], "", Own::IdNotKnown), ([none, none], "com.example.my", Own::IdNotKnown), ([used, used], "com.example.my", Own::IdNotKnown),
+        ] {
+            let ids = Ids::new(Some(&kept.map(|k| k.map(Into::into))), told);
+            assert_eq!(own(&p, Path::new(WT), &ids, &|id| id == "com.example.used"), is, "{kept:?} {told}");
+            assert!(!ids.never(System::Mac, "My"));
+        }
+        let bad = "com.apple.systempreferences";
+        for (kept, told) in [([Some(bad), my], ""), ([my, Some(bad)], ""), ([Some(bad), Some(bad)], "com.example.my"), ([my, my], bad)] {
+            assert!(Ids::new(Some(&kept.map(|k| k.map(Into::into))), told).never(System::Mac, "My"), "{kept:?} {told}");
+        }
+        assert!(Ids::new(None, bad).never(System::Mac, "My") && Ids::new(None, "").never(System::Mac, "System Settings"));
     }
 
     #[test]

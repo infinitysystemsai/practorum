@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use super::*;
 use crate::desk::built::{plan, Ask, Runs};
-use crate::desk::own::{own, Own};
+use crate::desk::own::{own, Ids, Own};
 use crate::desk::system::System;
 
 // ---------- pure ----------
@@ -99,7 +99,7 @@ impl Work {
     }
     fn start(&self, runs: &Runs, job: &str, program: &str, args: &[&str]) -> i32 {
         let p = self.plan(program, args).unwrap_or_else(|e| panic!("{program}: {e}"));
-        runs.start(job, p, |p| start(self.job(job), p)).unwrap_or_else(|e| panic!("{program}: {e}; it said: {}", self.log())).0
+        runs.start(job, p, &Disk, |p| start(self.job(job), p)).unwrap_or_else(|e| panic!("{program}: {e}; it said: {}", self.log())).0
     }
     fn log(&self) -> String {
         fs::read_to_string(self.dir.join("log")).unwrap_or_default()
@@ -136,7 +136,7 @@ fn what_the_app_started_is_own_and_the_same_program_started_by_somebody_else_is_
     let pid = w.start(&runs, "0a1b", "waits", &[]);
     let other = w.start(&runs, "0a1c", "waits", &[]);   // another job's, from the same worktree
     let mut outside = Command::new(&file).spawn().unwrap();
-    let says = |job: &str, pid: i32| own(&proc_of(pid, &|p| runs.mine(job, p)).unwrap(), &w.wt, "com.example.my", &none);
+    let says = |job: &str, pid: i32| own(&proc_of(pid, &|p| runs.mine(job, p)).unwrap(), &w.wt, &Ids::new(None, "com.example.my"), &none);
     assert_eq!((says("0a1b", pid), says("0a1b", other), says("0a1c", other)), (Own::Yes, Own::No, Own::Yes));
     assert_eq!(says("0a1b", outside.id() as i32), Own::No);
     assert_eq!(proc_of(pid, &|_| true).unwrap().program.as_deref(), Some(file.as_path()));
@@ -158,6 +158,31 @@ fn what_the_app_started_is_own_and_the_same_program_started_by_somebody_else_is_
 }
 
 #[test]
+fn an_id_changed_after_the_start_changes_nothing() {
+    for (first, then, is) in [(Some("com.example.used"), Some("com.example.my"), Own::SameIdInstalled), (None, Some("com.example.my"), Own::IdNotKnown), (Some("com.example.my"), Some("com.example.my"), Own::Yes), (Some("com.example.my"), None, Own::Yes)] {
+        let w = Work::new();
+        let app = w.wt.join("My.app/Contents");
+        fs::create_dir_all(app.join("MacOS")).unwrap();
+        w.waits("My.app/Contents/MacOS/my");
+        let say = |id: Option<&str>| {
+            let id = id.map(|id| format!("<key>CFBundleIdentifier</key><string>{id}</string>")).unwrap_or_default();
+            fs::write(app.join("Info.plist"), format!("<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>my</string>{id}</dict></plist>")).unwrap();
+        };
+        let runs = Runs::default();
+        say(first);
+        let pid = w.start(&runs, "0a1b", "My.app", &[]);
+        let says = || {
+            let p = proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap();
+            own(&p, &w.wt, &runs.ids("0a1b", &p, &told_id(pid)), &|id| id == "com.example.used")
+        };
+        assert_eq!(says(), is, "{first:?}");
+        say(then);
+        assert_eq!(says(), is, "{first:?}, then {then:?}");
+        assert_eq!(runs.end("0a1b"), End::Gone);
+    }
+}
+
+#[test]
 fn an_interpreter_is_own_by_the_script_it_runs() {
     let w = Work::new();
     fs::write(w.wt.join("a.py"), "import time\ntime.sleep(60)\n").unwrap();
@@ -166,7 +191,7 @@ fn an_interpreter_is_own_by_the_script_it_runs() {
     let is = || proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap();
     until(5.0, "the interpreter runs", || is().script.is_some());   // it may become another program first
     assert_eq!(is().script, Some(w.wt.join("a.py")));
-    assert_eq!(own(&is(), &w.wt, "org.python.python", &|_| false), Own::IdNotKnown);
+    assert_eq!(own(&is(), &w.wt, &Ids::new(None, "org.python.python"), &|_| false), Own::IdNotKnown);
     assert_eq!(runs.end("0a1b"), End::Gone);
 }
 
@@ -243,11 +268,10 @@ fn the_disk_reads_an_app_folder_in_both_forms_and_waits_for_nobody() {
     assert_eq!(real(), Ok(app.join("MacOS/my")));
     assert!(Command::new("/usr/bin/plutil").args(["-convert", "binary1"]).arg(&plist).status().unwrap().success());
     assert_eq!(real(), Ok(app.join("MacOS/my")));
-    let me = Proc { pid: -1, started: 0, program: Some(app.join("MacOS/my")), script: None, mine: true };
-    assert_eq!(id_of(&me), "");
+    let id = || Disk.id_of(&w.wt.join("My.app"));
+    assert_eq!(id(), None);
     fs::write(&plist, "<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.example.my</string></dict></plist>").unwrap();
-    assert_eq!(id_of(&me), "com.example.my");
-    assert_eq!(id_of(&Proc { program: Some(w.wt.join("my")), ..me }), "");
+    assert_eq!(id().as_deref(), Some("com.example.my"));
     for bad in ["", "not a plist", "<plist version=\"1.0\"><array/></plist>", "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><array/></dict></plist>"] {
         fs::write(&plist, bad).unwrap();
         assert!(real().unwrap_err().contains("names no program file"), "{bad}");
@@ -303,6 +327,11 @@ fn live() -> Option<(Work, std::sync::MutexGuard<'static, ()>)> {
     let w = Work::new();
     fs::remove_dir(&w.wt).unwrap();
     assert!(Command::new("/bin/cp").arg("-R").arg(std::env::var_os("PRACTORUM_BUILT").unwrap()).arg(&w.wt).status().unwrap().success());
+    // an id of its own: the system may know the app in the folder it was copied from, and that one is an installed app
+    let app = w.wt.join("Desk Test.app");
+    let id = format!("test.desk.copy{}", w.dir.file_name().unwrap().to_string_lossy());
+    assert!(Command::new("/usr/bin/plutil").args(["-replace", "CFBundleIdentifier", "-string", &id]).arg(app.join("Contents/Info.plist")).status().unwrap().success());
+    assert!(Command::new("/usr/bin/codesign").args(["-s", "-", "-f"]).arg(&app).status().unwrap().success());
     Some((w, alone))
 }
 
@@ -353,8 +382,9 @@ fn live_each_kind_of_program_shows_a_window_of_its_own_behind_the_app_in_front()
         let pid = window_of(20.0, |p| runs.mine("0a1b", p)).unwrap_or_else(|| panic!("{name}: no window; it said {}", w.log()));
         sleep(Duration::from_secs(1));
         let p = proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap();
-        println!("{name}: id {:?}, {:?}, {} processes", id_of(&p), p.program.as_ref().and_then(|p| p.file_name()), ours(&runs, "0a1b").len());
-        assert_eq!(own(&p, &w.wt, &id_of(&p), &|id| installed(id, &w.wt)), is, "{name}: {p:?}");
+        let ids = runs.ids("0a1b", &p, &told_id(pid));
+        println!("{name}: {ids:?}, {:?}, {} processes", p.program.as_ref().and_then(|p| p.file_name()), ours(&runs, "0a1b").len());
+        assert_eq!(own(&p, &w.wt, &ids, &|id| installed(id, &w.wt)), is, "{name}: {p:?}");
         assert_eq!(ax::front_pid(), front, "{name}: the app in front stays");
         all_end(&runs, "0a1b", name);
     }
@@ -368,7 +398,7 @@ fn live_the_same_program_started_outside_is_not_own() {
     let mut other = Command::new(w.wt.join("bare")).spawn().unwrap();
     let pid = window_of(15.0, |p| p == other.id() as i32).expect("a window");
     let p = proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap();
-    let is = own(&p, &w.wt, "", &|_| false);
+    let is = own(&p, &w.wt, &Ids::new(None, ""), &|_| false);
     all_end(&runs, "0a1b", "beside one from outside");
     let lives = runs_now(pid);
     other.kill().unwrap();
@@ -396,7 +426,7 @@ fn live_an_app_with_a_sandbox_of_its_own_is_still_ours_and_ends() {
     fs::write(&rights, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>com.apple.security.app-sandbox</key><true/></dict></plist>").unwrap();
     assert!(Command::new("/usr/bin/codesign").args(["-s", "-", "-f", "--entitlements"]).arg(&rights).arg(w.wt.join("Desk Test.app")).status().unwrap().success());
     let runs = Runs::default();
-    let r = runs.start("0a1b", w.plan("Desk Test.app", &[]).unwrap(), |p| start(w.job("0a1b"), p));
+    let r = runs.start("0a1b", w.plan("Desk Test.app", &[]).unwrap(), &Disk, |p| start(w.job("0a1b"), p));
     println!("it says {r:?}; {}", w.log());
     if let Ok((pid, _)) = r {
         let window = window_of(8.0, |p| p == pid);

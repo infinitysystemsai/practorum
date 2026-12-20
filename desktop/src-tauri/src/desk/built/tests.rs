@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
+use super::super::own::{own, Own};
 use super::*;
 
 // ---------- what may be started ----------
@@ -53,6 +54,7 @@ impl Files for Disk {
     fn main_of(&self, app: &Path) -> Option<String> {
         Some(match app.file_name()?.to_str()? { "My.app" => "my", "Up.app" => "../../../my", "Gone.app" => "gone", _ => return None }.into())
     }
+    fn id_of(&self, _: &Path) -> Option<String> { None }
     fn which(&self, name: &str) -> Option<PathBuf> {
         ["python3", "java", "node", "open"].contains(&name).then(|| Path::new("/usr/bin").join(name))
     }
@@ -197,12 +199,12 @@ fn go(pid: i32, ends: &Arc<AtomicUsize>, says: End) -> impl FnOnce(&Plan) -> Res
 #[test]
 fn the_same_program_again_ends_the_first_one() {
     let (runs, n) = (Runs::default(), Arc::default());
-    assert_eq!(runs.start("j", a_plan("/a"), go(10, &n, End::Gone)), Ok((10, 5)));
+    assert_eq!(runs.start("j", a_plan("/a"), &disk(), go(10, &n, End::Gone)), Ok((10, 5)));
     assert!(runs.mine("j", 10) && runs.mine("j", 1010) && !runs.mine("j", 11) && !runs.mine("k", 10), "each job has its own");
-    assert_eq!(runs.start("j", a_plan("/a"), go(11, &n, End::Gone)), Ok((11, 5)));
+    assert_eq!(runs.start("j", a_plan("/a"), &disk(), go(11, &n, End::Gone)), Ok((11, 5)));
     assert!(!runs.mine("j", 10) && runs.mine("j", 11));
     assert!(n.load(SeqCst) >= 1);
-    assert_eq!(runs.start("k", a_plan("/a"), go(12, &n, End::Gone)), Ok((12, 5)), "another job's is another one");
+    assert_eq!(runs.start("k", a_plan("/a"), &disk(), go(12, &n, End::Gone)), Ok((12, 5)), "another job's is another one");
     assert!(runs.mine("j", 11));
 }
 
@@ -210,13 +212,13 @@ fn the_same_program_again_ends_the_first_one() {
 fn at_most_three_at_once_and_one_that_ended_gives_its_place() {
     let (runs, n) = (Runs::default(), Arc::default());
     for (i, p) in ["/a", "/b", "/c"].iter().enumerate() {
-        runs.start("j", a_plan(p), go(10 + i as i32, &n, End::Gone)).unwrap();
+        runs.start("j", a_plan(p), &disk(), go(10 + i as i32, &n, End::Gone)).unwrap();
     }
-    assert!(runs.start("j", a_plan("/d"), |_| panic!("it starts")).unwrap_err().contains("At most 3"));
-    runs.start("j", a_plan("/b"), go(20, &n, End::Gone)).unwrap();
+    assert!(runs.start("j", a_plan("/d"), &disk(), |_| panic!("it starts")).unwrap_err().contains("At most 3"));
+    runs.start("j", a_plan("/b"), &disk(), go(20, &n, End::Gone)).unwrap();
     let dead = Fake { pid: 30, ends: n.clone(), says: End::Gone, lives: false };
-    runs.start("j", a_plan("/c"), move |_| Ok(Box::new(dead))).unwrap();
-    runs.start("j", a_plan("/d"), go(21, &n, End::Gone)).unwrap();
+    runs.start("j", a_plan("/c"), &disk(), move |_| Ok(Box::new(dead))).unwrap();
+    runs.start("j", a_plan("/d"), &disk(), go(21, &n, End::Gone)).unwrap();
     assert!(!runs.mine("j", 1030) && runs.mine("j", 10) && runs.mine("j", 20) && runs.mine("j", 21));
 }
 
@@ -225,10 +227,10 @@ fn one_that_does_not_end_stays_the_jobs_and_is_told() {
     let (runs, n) = (Runs::default(), Arc::default());
     for (pid, says) in [(10, End::NotSure), (11, End::Left(vec![7]))] {
         let job = format!("j{pid}");
-        runs.start(&job, a_plan("/a"), go(pid, &n, says.clone())).unwrap();
-        assert!(runs.start(&job, a_plan("/a"), |_| panic!("it starts")).unwrap_err().contains("did not end"));
+        runs.start(&job, a_plan("/a"), &disk(), go(pid, &n, says.clone())).unwrap();
+        assert!(runs.start(&job, a_plan("/a"), &disk(), |_| panic!("it starts")).unwrap_err().contains("did not end"));
         assert!(runs.mine(&job, pid));
-        runs.start(&job, a_plan("/b"), go(pid + 50, &n, End::Gone)).unwrap();
+        runs.start(&job, a_plan("/b"), &disk(), go(pid + 50, &n, End::Gone)).unwrap();
         for _ in 0..2 {
             assert_eq!(runs.end(&job), says, "never told as gone, and tried again");
         }
@@ -241,17 +243,17 @@ fn one_that_does_not_end_stays_the_jobs_and_is_told() {
 #[test]
 fn after_the_end_nothing_runs_and_nothing_starts_also_not_what_was_starting() {
     let (runs, n) = (Arc::new(Runs::default()), Arc::default());
-    runs.start("j", a_plan("/a"), go(10, &n, End::Gone)).unwrap();
+    runs.start("j", a_plan("/a"), &disk(), go(10, &n, End::Gone)).unwrap();
     let (other, m) = (runs.clone(), Arc::default());
     let late = go(11, &m, End::Gone);
-    let r = runs.start("j", a_plan("/b"), move |p| {
+    let r = runs.start("j", a_plan("/b"), &disk(), move |p| {
         assert_eq!(other.end_within("j", Duration::ZERO), End::NotSure);   // Stop, while it starts
         late(p)
     });
     assert_eq!(r, Err(OVER.into()));
     assert!(m.load(SeqCst) >= 1 && !runs.mine("j", 10) && !runs.mine("j", 11));
-    assert_eq!(runs.start("j", a_plan("/a"), |_| panic!("it starts")), Err(OVER.into()));
-    runs.start("k", a_plan("/a"), go(12, &n, End::Gone)).unwrap();
+    assert_eq!(runs.start("j", a_plan("/a"), &disk(), |_| panic!("it starts")), Err(OVER.into()));
+    runs.start("k", a_plan("/a"), &disk(), go(12, &n, End::Gone)).unwrap();
     assert_eq!(runs.end_every(), End::Gone);
     assert!(!runs.mine("k", 12));
 }
@@ -259,8 +261,43 @@ fn after_the_end_nothing_runs_and_nothing_starts_also_not_what_was_starting() {
 #[test]
 fn one_that_does_not_start_leaves_nothing() {
     let runs = Runs::default();
-    assert_eq!(runs.start("j", a_plan("/a"), |_| Err("why".into())), Err("why".into()));
+    assert_eq!(runs.start("j", a_plan("/a"), &disk(), |_| Err("why".into())), Err("why".into()));
     assert!(super::super::lock(&runs.jobs)["j"].runs.is_empty());
+}
+
+/// An app folder whose id is another one each time it is read.
+struct Says(Mutex<Vec<Option<&'static str>>>);
+
+impl Files for Says {
+    fn real(&self, _: &Path) -> Option<PathBuf> { None }
+    fn is_dir(&self, _: &Path) -> bool { false }
+    fn can_run(&self, _: &Path) -> bool { false }
+    fn main_of(&self, _: &Path) -> Option<String> { None }
+    fn id_of(&self, app: &Path) -> Option<String> {
+        assert_eq!(app, Path::new("/w/My.app"));
+        self.0.lock().unwrap().remove(0).map(Into::into)   // a third time: it panics
+    }
+    fn which(&self, _: &str) -> Option<PathBuf> { None }
+}
+
+#[test]
+fn the_id_is_read_twice_for_a_start_and_kept_for_that_process_only() {
+    const MY: &str = "/w/My.app/Contents/MacOS/my";
+    let (my, used, n) = (Some("com.example.my"), Some("com.example.used"), Arc::default());
+    let at = |pid, started, program: &str| Proc { pid, started, program: Some(program.into()), script: None, mine: true };
+    for (said, is) in [([my, my], Own::Yes), ([used, used], Own::SameIdInstalled), ([used, my], Own::IdNotKnown), ([my, used], Own::IdNotKnown), ([None, my], Own::IdNotKnown), ([my, None], Own::IdNotKnown)] {
+        let runs = Runs::default();
+        runs.start("j", a_plan(MY), &Says(Mutex::new(said.into())), go(10, &n, End::Gone)).unwrap();
+        let own = |job: &str, p: &Proc, told: &str| own(p, Path::new("/w"), &runs.ids(job, p, told), &|id| id == "com.example.used");
+        for _ in 0..2 {
+            assert_eq!(own("j", &at(10, 5, MY), ""), is, "{said:?}");
+        }
+        // what it started, the same number used again, another program in the same process, another job
+        for (job, p) in [("j", at(1010, 5, MY)), ("j", at(10, 6, MY)), ("j", at(10, 5, "/w/Other.app/Contents/MacOS/my")), ("k", at(10, 5, MY))] {
+            assert_eq!(own(job, &p, ""), Own::IdNotKnown, "{said:?} {p:?}");
+            assert_eq!(own(job, &p, "com.example.used"), Own::SameIdInstalled);
+        }
+    }
 }
 
 // ---------- a Stop while something is under way ----------
@@ -307,7 +344,7 @@ fn not_yet(answer: &Receiver<End>) {
 fn start_again(runs: &Arc<Runs>) -> Receiver<Result<(i32, u64), String>> {
     let (tx, rx) = channel();
     let r = runs.clone();
-    std::thread::spawn(move || tx.send(r.start("j", a_plan("/a"), |_| panic!("it starts after the Stop"))));
+    std::thread::spawn(move || tx.send(r.start("j", a_plan("/a"), &disk(), |_| panic!("it starts after the Stop"))));
     rx
 }
 
@@ -315,7 +352,7 @@ fn start_again(runs: &Arc<Runs>) -> Receiver<Result<(i32, u64), String>> {
 fn a_stop_waits_for_a_program_that_a_start_is_ending() {
     let runs = Arc::new(Runs::default());
     let (first, began, say) = asked();
-    runs.start("j", a_plan("/a"), |_| Ok(Box::new(first))).unwrap();
+    runs.start("j", a_plan("/a"), &disk(), |_| Ok(Box::new(first))).unwrap();
     let started = start_again(&runs);
     began.recv_timeout(LONG).unwrap();
     let answer = stop(&runs);
@@ -329,7 +366,7 @@ fn a_stop_waits_for_a_program_that_a_start_is_ending() {
 fn a_stop_tries_again_what_a_start_could_not_end_and_never_calls_it_gone() {
     let runs = Arc::new(Runs::default());
     let (first, began, say) = asked();
-    runs.start("j", a_plan("/a"), |_| Ok(Box::new(first))).unwrap();
+    runs.start("j", a_plan("/a"), &disk(), |_| Ok(Box::new(first))).unwrap();
     let started = start_again(&runs);
     began.recv_timeout(LONG).unwrap();
     let answer = stop(&runs);
@@ -351,7 +388,7 @@ fn a_stop_waits_for_what_is_starting_and_its_end_counts() {
         let (new, began, say) = asked();
         let ((here, is_here), (go_on, on)) = (channel(), channel::<()>());
         let (r, (tx, started)) = (runs.clone(), channel());
-        std::thread::spawn(move || tx.send(r.start("j", a_plan("/a"), move |_| {
+        std::thread::spawn(move || tx.send(r.start("j", a_plan("/a"), &disk(), move |_| {
             here.send(()).unwrap();
             on.recv().unwrap();
             Ok(Box::new(new))
@@ -376,7 +413,7 @@ fn a_stop_waits_for_what_is_starting_and_its_end_counts() {
 fn a_second_stop_waits_for_the_first_one() {
     let runs = Arc::new(Runs::default());
     let (one, began, say) = asked();
-    runs.start("j", a_plan("/a"), |_| Ok(Box::new(one))).unwrap();
+    runs.start("j", a_plan("/a"), &disk(), |_| Ok(Box::new(one))).unwrap();
     let first = stop(&runs);
     began.recv_timeout(LONG).unwrap();
     let second = stop(&runs);
@@ -388,14 +425,14 @@ fn a_second_stop_waits_for_the_first_one() {
 #[test]
 fn a_start_that_failed_or_panicked_keeps_no_stop_waiting_and_one_that_hangs_is_not_called_gone() {
     let runs = Arc::new(Runs::default());
-    assert_eq!(runs.start("j", a_plan("/a"), |_| Err("why".into())), Err("why".into()));
+    assert_eq!(runs.start("j", a_plan("/a"), &disk(), |_| Err("why".into())), Err("why".into()));
     let r = runs.clone();
-    assert!(std::thread::spawn(move || r.start("j", a_plan("/a"), |_| panic!("on purpose"))).join().is_err());
+    assert!(std::thread::spawn(move || r.start("j", a_plan("/a"), &disk(), |_| panic!("on purpose"))).join().is_err());
     assert_eq!(runs.with("j", |j| j.busy), 0);
     assert_eq!(stop(&runs).recv_timeout(LONG / 2), Ok(End::Gone));
     let (hold, held) = channel::<()>();
     let (r, (here, is_here)) = (runs.clone(), channel());
-    let t = std::thread::spawn(move || r.start("k", a_plan("/a"), move |_| {
+    let t = std::thread::spawn(move || r.start("k", a_plan("/a"), &disk(), move |_| {
         here.send(()).unwrap();
         let _ = held.recv();
         Err("late".into())

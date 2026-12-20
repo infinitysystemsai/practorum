@@ -289,7 +289,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/work"
           $SPIKE3/built_mac.sh "$RUNNER_TEMP/work" "$(which python3)"
-          (cd "$RUNNER_TEMP/work/built" && npm install --no-audit --no-fund electron@45.8.2)
+          (cd "$RUNNER_TEMP/work/built" && npm install --no-audit --no-fund electron@45.8.2 && node node_modules/electron/install.js)
       - name: The helper and the sandbox
         run: sw_vers && python3 -m unittest -v tests.test_desk_start tests.test_sandbox
       - name: Build UI   # the Rust build embeds it

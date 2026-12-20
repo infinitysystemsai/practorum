@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use super::own::{Ids, Proc};
 use super::system::System;
 
 /// What the tester asks for.
@@ -39,6 +40,8 @@ pub trait Files {
     fn can_run(&self, p: &Path) -> bool;
     /// The name of the program file of an `.app` folder, as its `Info.plist` says it.
     fn main_of(&self, app: &Path) -> Option<String>;
+    /// The id of an `.app` folder, as its `Info.plist` says it now.
+    fn id_of(&self, app: &Path) -> Option<String>;
     /// A program on the user's PATH.
     fn which(&self, name: &str) -> Option<PathBuf>;
 }
@@ -126,6 +129,11 @@ fn main_file(app: &Path, name: &str, f: &dyn Files) -> Result<PathBuf, String> {
     if file.starts_with(app) { Ok(file) } else { Err(format!("The program file that the Info.plist of {name} names is not in it.")) }
 }
 
+/// The `.app` folder that a program file is the program of.
+fn app_of(program: &Path) -> Option<&Path> {
+    program.parent().filter(|d| d.ends_with("Contents/MacOS"))?.ancestors().nth(2)
+}
+
 // ---------- what runs ----------
 
 /// What became of a program and all that it started.
@@ -156,6 +164,8 @@ const UNDER_WAY: Duration = Duration::from_secs(10);
 
 struct Run {
     plan: Plan,
+    /// The id in its app folder, read before it started and when it ran. Never read again: an agent can write there at any time.
+    ids: [Option<String>; 2],
     is: Box<dyn Started>,
 }
 
@@ -190,8 +200,8 @@ impl Runs {
     }
 
     /// Starts a program for a job: its process and when that began. The same program again ends the first one. `go` takes seconds;
-    /// nothing is locked meanwhile. What a Stop then finds under way it waits for (`end`), and what starts after it is ended here.
-    pub fn start(&self, job: &str, plan: Plan, go: impl FnOnce(&Plan) -> Result<Box<dyn Started>, String>) -> Result<(i32, u64), String> {
+    /// nothing is locked meanwhile. `f` tells the app's id, only now (`ids`). What a Stop then finds under way it waits for (`end`), and what starts after it is ended here.
+    pub fn start(&self, job: &str, plan: Plan, f: &dyn Files, go: impl FnOnce(&Plan) -> Result<Box<dyn Started>, String>) -> Result<(i32, u64), String> {
         let mut old = self.with(job, |j| {
             if j.over {
                 return Err(OVER.to_string());
@@ -221,7 +231,10 @@ impl Runs {
         if full {
             return Err(format!("At most {MOST} programs run at once. Start one of them again to end the one that runs."));
         }
-        let new = Run { is: go(&plan)?, plan };
+        let id = || app_of(&plan.program).and_then(|a| f.id_of(a));
+        let before = id();
+        let is = go(&plan)?;
+        let new = Run { is, ids: [before, id()], plan };
         let is = (new.is.pid(), new.is.started());
         let mut new = Some(new);
         self.with(job, |j| if !j.over { j.runs.extend(new.take()) });
@@ -235,6 +248,14 @@ impl Runs {
     /// Whether a process is a program of this job, or something one of them started.
     pub fn mine(&self, job: &str, pid: i32) -> bool {
         super::lock(&self.jobs).get(job).is_some_and(|j| j.runs.iter().any(|r| r.is.mine(pid)))
+    }
+
+    /// The ids of a process of this job. `told`: what the system says. What a program started has only that one, and so has a
+    /// process that went over to another program.
+    pub fn ids(&self, job: &str, p: &Proc, told: &str) -> Ids {
+        let jobs = super::lock(&self.jobs);
+        let run = jobs.get(job).and_then(|j| j.runs.iter().find(|r| (r.is.pid(), r.is.started(), Some(&r.plan.program)) == (p.pid, p.started, p.program.as_ref())));
+        Ids::new(run.map(|r| &r.ids), told)
     }
 
     /// The job is over or was stopped: all of it ends, and nothing starts for it any more. `Gone` also speaks for what was being
