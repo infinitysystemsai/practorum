@@ -36,8 +36,8 @@ def kept_approval(file: Path, pick) -> str | None:
 
 
 def _project_choice(kept: dict, repo: str | Path):
-    """The choice in projects.json for `repo`: of the nearest project it is or lies in, so a checkout inside a project's
-    `.practorum` and a folder of a project are that project."""
+    """The choice in projects.json for `repo`: of the nearest project with a choice that it is or lies in, so a checkout
+    inside a project's `.practorum` and a folder of a project ask as that project, also when opened as their own."""
     here = Path(os.path.realpath(repo))
     if not isinstance(kept["projects"], list):
         raise ValueError("projects is no list")
@@ -47,8 +47,8 @@ def _project_choice(kept: dict, repo: str | Path):
         if not os.path.isabs(root):
             raise ValueError("a project without a folder")
         depth = next((len(d.parts) for d in (here, *here.parents) if _same(root, d)), 0)
-        found += [(depth, p)] if depth else []
-    return max(found, key=lambda x: x[0])[1].get("defaults", {}).get("mergeApproval") if found else None
+        found += [(depth, p.get("defaults", {}).get("mergeApproval"))] if depth else []
+    return next((said for _, said in sorted(found, key=lambda x: -x[0]) if approval(said)), None)
 
 
 def _same(a: str, b: Path) -> bool:

@@ -433,7 +433,7 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
   const features = Array.isArray(data.features) ? data.features : []
   const log = data.log || []
   const status = data.status || "unknown"
-  const merges = data.merges || [], yes = merges.filter((m) => m.answered != null).length
+  const merges = data.merges || [], [mergesSaid, setMergesSaid] = useState(0)   // counted here: the engine may take an answer before a refresh shows it
   const working = status === "running" || status === "merge_waiting"   // the engine builds, or waits for a yes to merge
   useStickyScroll(term, log.length, visible && tab === "log")
   // where the unread log starts (04-016): as far as it was read when the run opened; marked while the log shows with focus
@@ -615,7 +615,7 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
       ))}
       {questions.map((q) => <QuestionCard key={q.id} q={q} onAnswer={(t) => answer(q.id, t)} guard={answered.length}
         summary={since(q.id) ? tn(since(q.id), "{n} message from the agent since it asked", "{n} messages from the agent since it asked") : undefined} />)}
-      {merges.map((m) => <MergeCard key={m.feature} space={data.space} m={m} paused={status === "paused"} guard={yes} onAnswered={actions.refresh} />)}
+      {merges.map((m) => <MergeCard key={m.feature} space={data.space} m={m} paused={status === "paused"} guard={mergesSaid} onAnswered={(said) => { if (said) setMergesSaid((n) => n + 1); return actions.refresh() }} />)}
       {status === "awaiting" && (
         <div id="approve-bar" className="rounded-lg border border-warning/30 bg-warning/5 p-4">
           <div className="flex gap-3">

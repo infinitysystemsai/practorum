@@ -233,6 +233,8 @@ class DefaultTest(unittest.TestCase):
         self.assertEqual(self.ask(self.of("always"), None, beside), "off", "only the name starts the same")
         both = {"projects": self.of("always")["projects"] + self.of("high", self.repo / "web")["projects"]}
         self.assertEqual(self.ask(both, None, inner), "high", "the nearest project")
+        both["projects"][1]["defaults"] = {}
+        self.assertEqual(self.ask(both, {"default": "off"}, inner), "always", "the nearest one that chose")
         link = self.repo.parent / "link"
         link.symlink_to(self.repo)
         self.assertEqual(self.ask(self.of("always"), None, link), "always")

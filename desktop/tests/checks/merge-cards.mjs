@@ -18,6 +18,7 @@ export const stub = `
     case "merge_default": return cfg.mergeKept ?? null;
     case "answer_merge": {
       if (cfg.answerError) throw cfg.answerError;
+      if (cfg.answerNext) { cfg.runExtra.merges = cfg.answerNext; return null; }   // the engine took it before the app looks again
       const m = (cfg.runExtra?.merges || []).find((x) => x.feature === args.feature);
       if (m) { m.answered = args.ok; if (cfg.runExtra.merges.every((x) => x.answered != null) && cfg.runStatus === "merge_waiting") cfg.runStatus = "running"; }
       cfg.inbox = (cfg.inbox || []).filter((i) => !(i.merge && i.merge.feature === args.feature));
@@ -74,6 +75,12 @@ export default ({ runA, axeScan, axeResult, startNew, DIFF, option, AUTOS, toAut
     await __until(() => !${card("profile")}.querySelector(".merge-yes").disabled); __key(document.body, "Enter", true); await __until(() => !${card("profile")});
     return { ok: fromField === 0 && asked.cwd === "/demo" && asked.from === "${"b0".repeat(20)}" && asked.to === "${C1}" && behind === 0 && sent === "session" && ${answers}.map((a) => a.feature).join() === "session,profile",
              detail: JSON.stringify({ fromField, asked, behind, sent, all: ${answers}.map((a) => a.feature) }) };` },
+
+  { name: "a second press does not hit the next merge, also when the engine takes the first answer at once", cfg: run([merge("session", C1)], { answerNext: [low("profile", C2)] }), body: `
+    ${runA} const c = await __until(() => ${card("session")}); c.querySelector(".merge-yes").click();
+    const next = await __until(() => ${card("profile")}), held = next.querySelector(".merge-yes").disabled; next.querySelector(".merge-yes").click(); await __sleep(50); const sent = ${answers}.map((a) => a.feature).join();
+    const free = await __until(() => !next.querySelector(".merge-yes").disabled);
+    return { ok: held && sent === "session" && !!free, detail: JSON.stringify({ held, sent }) };` },
 
   { name: "⌘↵ with two merges: the one that holds the focus, none without focus, none while a note is open", cfg: run([merge("session", C1), low("profile", C2)]), body: `
     ${runA} const c = await __until(() => ${card("profile")}); document.activeElement.blur();
@@ -166,10 +173,10 @@ export default ({ runA, axeScan, axeResult, startNew, DIFF, option, AUTOS, toAut
     await __until(() => __count("answer_merge") === 2); const refused = await __until(() => document.activeElement === p.querySelector(".merge-yes"));
     return { ok: same && refused, detail: JSON.stringify({ same, refused, said: live.textContent }) };` },
 
-  { name: "an answer in the Inbox moves the focus to the next item", cfg: { inbox: [inboxItem("session", C1), inboxItem("profile", C2, low("profile", C2))] }, body: `
-    __q('.mtab[data-mode="inbox"]').click(); const yes = await __until(() => __q('.inbox-item .merge-card[data-feature="session"] .merge-yes')); yes.focus(); yes.click();
+  ...["open", "all"].map((scope) => ({ name: `an answer in the Inbox (${scope}) moves the focus to the next item`, cfg: { inbox: [inboxItem("session", C1), inboxItem("profile", C2, low("profile", C2))] }, body: `
+    __q('.mtab[data-mode="inbox"]').click(); (await __until(() => __q('[data-scope="${scope}"]'))).click(); await __sleep(100); const yes = await __until(() => __q('.inbox-item .merge-card[data-feature="session"] .merge-yes')); yes.focus(); yes.click();
     await __until(() => document.querySelectorAll(".inbox-item").length === 1); const on = await __until(() => document.activeElement === __q(".inbox-item"));
-    return { ok: !!on && __q(".inbox-item .merge-card").dataset.feature === "profile" && ${toast("You said yes to session")}, detail: document.activeElement.className };` },
+    return { ok: !!on && __q(".inbox-item .merge-card").dataset.feature === "profile" && ${toast("You said yes to session")}, detail: document.activeElement.className };` })),
 
   { name: "an automation without a choice shows what the project says and stores none; a picked one is stored, and can be taken back", cfg: { autos: [AUTOS[0], { ...AUTOS[0], name: "quiet", merge_approval: "off" }], settings: { mergeApproval: "high" } }, body: `
     const open = async (n) => { __q('.mtab[data-mode="runs"]').click(); await __sleep(100); ${toAutos} __q('.auto-row[data-name="' + n + '"] .auto-open').click(); await __until(() => __q('[data-tab="config"]')); await __until(() => document.body.textContent.includes("Plan review"));

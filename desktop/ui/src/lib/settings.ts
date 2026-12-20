@@ -54,10 +54,10 @@ export const MERGE_ASK: [string, string][] = [["off", "Off"], ["high", "Risky ch
 /** A saved choice: undefined when nothing was chosen; one that is not in MERGE_ASK asks always, as in the engine. */
 export const mergeChoice = (v: unknown) => v == null || v === "" ? undefined : MERGE_ASK.find(([x]) => x === v)?.[0] ?? "always"
 /** What a run in `repo` asks when nobody picked, the engine's rule (`default_approval` in practorum/risk.py): the nearest
- *  project it is or lies in, then Settings, then off. */
+ *  project with a choice that it is or lies in, then Settings, then off. */
 export const mergeDefault = (repo: string, projects: { repo: string; defaults?: Record<string, unknown> }[]) => {
   const holds = (p: { repo: string }) => repo === p.repo || repo.startsWith(p.repo + "/") || repo.startsWith(p.repo + "\\")
-  const near = projects.filter(holds).sort((a, b) => b.repo.length - a.repo.length)[0]
+  const near = projects.filter((p) => holds(p) && mergeChoice(p.defaults?.mergeApproval)).sort((a, b) => b.repo.length - a.repo.length)[0]
   return mergeChoice(near?.defaults?.mergeApproval) ?? mergeChoice(loadSettings().mergeApproval) ?? "off"
 }
 /** What start_run gets for the choice on screen: an Off the engine takes by itself is not said, so an engine folder from

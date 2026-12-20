@@ -223,7 +223,7 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
                   )}
                   {it.merge && !it.done && <div className="mt-2"><MergeCard space={it.space!} m={it.merge} guard={answers} onAnswered={async (said) => {
                     setAnswers((n) => n + 1)
-                    if (said) { toast.success(said); if (!all) setSelId(shown[i + 1]?.id ?? shown[i - 1]?.id ?? null) }   // the item goes: its keys and the focus move on
+                    if (said) { toast.success(said); setSelId(shown[i + 1]?.id ?? shown[i - 1]?.id ?? null) }   // the item goes: its keys and the focus move on
                     await onChanged()
                   }} /></div>}
                 </div>
