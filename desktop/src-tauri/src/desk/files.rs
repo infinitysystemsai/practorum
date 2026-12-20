@@ -99,6 +99,11 @@ impl Folder {
     }
 }
 
+/// `Folder::put` in the folder at `dir`, for the one who shows why it failed.
+pub fn put(dir: &Path, sub: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
+    Folder::open(dir).ok_or("no such folder")?.put(sub, name, bytes).map_err(|e| e.to_string())
+}
+
 impl Folder {
     /// The names of some files. Read by the path: names alone can do no harm, and what is done with one is done in here.
     pub fn names(&self) -> Vec<String> {

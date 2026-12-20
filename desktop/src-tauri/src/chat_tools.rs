@@ -509,15 +509,9 @@ fn write_steer(dir: &Path, text: &str) -> Result<(), String> {
     write_steer_value(dir, &json!({ "text": text }))
 }
 
-fn write_steer_value(dir: &Path, v: &Value) -> Result<(), String> {
-    let to = dir.join("steer");
-    fs::create_dir_all(&to).map_err(|e| e.to_string())?;
+pub(crate) fn write_steer_value(dir: &Path, v: &Value) -> Result<(), String> {
     let n = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    // temp file + rename: the engine never reads half a message
-    let tmp = to.join(format!("{n}.json.tmp"));
-    fs::write(&tmp, v.to_string())
-        .and_then(|_| fs::rename(&tmp, to.join(format!("{n}.json"))))
-        .map_err(|e| e.to_string())
+    crate::desk::files::put(dir, "steer", &format!("{n}.json"), v.to_string().as_bytes())
 }
 
 fn side_busy(dir: &Path) -> bool {

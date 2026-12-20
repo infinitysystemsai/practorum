@@ -888,11 +888,8 @@ fn claim(state: &Path, chats: &Path, ws: &str, rid: &str) -> Result<Value, Strin
     Ok(with_left(item(ws, rid, &r, &meta, false), chats, &d, &meta))
 }
 
-fn respond(d: &Path, rid: &str, v: &Value) -> Result<(), String> {
-    let res = d.join("responses");
-    fs::create_dir_all(&res).map_err(|e| e.to_string())?;
-    let tmp = res.join(format!("{rid}.json.tmp"));
-    fs::write(&tmp, v.to_string()).and_then(|_| fs::rename(&tmp, res.join(format!("{rid}.json")))).map_err(|e| e.to_string())
+pub(crate) fn respond(d: &Path, rid: &str, v: &Value) -> Result<(), String> {
+    crate::desk::files::put(d, "responses", &format!("{rid}.json"), v.to_string().as_bytes())
 }
 
 /// The app's answer to a request it took: started (a run folder or a chat id) or why not. Started work is recorded.

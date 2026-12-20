@@ -2697,13 +2697,7 @@ fn write_answer(dir: &Path, id: &str, text: &str) -> Result<(), String> {
     if !dir.is_dir() {
         return Err("no such run or chat".into());
     }
-    let answers = dir.join("answers");
-    fs::create_dir_all(&answers).map_err(|e| e.to_string())?;
-    // temp file + rename: the helper never reads a half-written answer
-    let tmp = answers.join(format!("{id}.json.tmp"));
-    fs::write(&tmp, json!({ "text": text }).to_string())
-        .and_then(|_| fs::rename(&tmp, answers.join(format!("{id}.json"))))
-        .map_err(|e| e.to_string())
+    desk::files::put(dir, "answers", &format!("{id}.json"), json!({ "text": text }).to_string().as_bytes())
 }
 
 /// Set a chat's title from a fresh read of meta.json, under the lock the engine's meta writes take.
@@ -3370,6 +3364,22 @@ mod tests {
         assert_eq!(ok(Some(&run.to_string_lossy()), Some("0f")), Err("name one run or one chat".to_string()));
         assert!(ok(Some(&run.to_string_lossy()), None).is_ok());
         assert!(run.join("answers").join("q-1.json").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn answers_messages_and_replies_are_not_written_through_a_link() {
+        let base = tmp("linked");
+        let (dir, out) = (base.join("run-1"), base.join("out"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        for sub in ["answers", "steer", "responses"] {
+            std::os::unix::fs::symlink(&out, dir.join(sub)).unwrap();
+        }
+        assert!(write_answer(&dir, "q-1", "x").is_err());
+        assert!(chat_tools::write_steer_value(&dir, &json!({"text": "x"})).is_err());
+        assert!(tracks::respond(&dir, "r-000000000001", &json!({"ok": true})).is_err());
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
     }
 
     #[test]
