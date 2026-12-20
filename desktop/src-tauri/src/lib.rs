@@ -2410,6 +2410,32 @@ fn automation_history(name: String, home_override: Option<String>) -> Result<Vec
     json_list(automation_cli(home_override, &["history".into(), format!("--name={name}")], "")?)
 }
 
+/// What an app task did once (practorum/app_task.py): its report, the app's log of the acts, and the parts it skipped with their
+/// pictures while the Inbox keeps them. `at`: the name of that time's folder, from the history line's `report`.
+#[tauri::command(async)]
+fn app_task_report(name: String, at: String) -> Result<Value, String> {
+    app_task_report_in(&state_dir(), &name, &at)
+}
+
+fn app_task_report_in(state: &Path, name: &str, at: &str) -> Result<Value, String> {
+    // the engine's name rule (practorum/automations.py _NAME), and the folder's time with its count
+    let plain = |s: &str, more: &[u8]| (1..=63).contains(&s.len()) && s.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || more.contains(&b));
+    if !plain(name, b"._-") || !plain(at, b"-") { return Err("no such report".into()) }
+    let dir = state.join("automations").join(name).join("tasks").join(at);
+    let read = |f: &str| -> String {   // the engine cuts a report at 64 KB, maybe inside a letter
+        let mut b = Vec::new();
+        let _ = fs::File::open(dir.join(f)).map(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, 256 * 1024), &mut b));
+        String::from_utf8_lossy(&b).into_owned()
+    };
+    if !dir.is_dir() { return Err("no such report: only the last 30 are kept".into()) }
+    let lines: Vec<Value> = read("log.jsonl").lines().filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .map(|v| json!({ "kind": v["kind"], "text": v["text"], "n": v["n"] })).collect();
+    let job = read("job");
+    let skipped: Vec<Value> = if job.is_empty() { vec![] } else { desk::asked::all(state).into_iter().filter(|a| a["job"] == job.as_str()).collect() };
+    Ok(json!({ "report": read("report.md"), "lines": lines, "skipped": skipped }))
+}
+
 /// Run now: start the same `fire` a trigger starts, detached, so a long run never blocks the window.
 /// Its outcome lands in the automation's history and log, not here.
 #[tauri::command]
@@ -3029,7 +3055,7 @@ pub fn run() {
             run_settings::read_services, run_settings::write_services, run_settings::read_permissions,
             run_settings::write_permissions, run_settings::read_evidence_image,
             providers::read_providers, providers::save_provider, providers::remove_provider, providers::test_provider,
-            list_automations, create_automation, save_app_task, delete_automation,
+            list_automations, create_automation, save_app_task, app_task_report, delete_automation,
             set_automation_paused, automation_history, run_automation, preview_schedule, rotate_automation_secret,
             automation_health, automation_dashboard, automation_agent, cancel_agent_call, ci_workflow,
             list_chats, read_chat, new_chat, send_chat, stop_chat, rename_chat, delete_chat,
@@ -3128,7 +3154,7 @@ pub fn run() {
             readiness::print_page, readiness::readiness_criteria, readiness::set_readiness_criteria,
             worktrees::disk_space, diagnostics::network_check,
             computer::computer_permissions, computer::open_privacy_pane,
-            desk::desk_answer, desk::desk_allow_run, desk::desk_run_stopped, desk::desk_status, desk::desk_picture, desk::desk_wait_picture, desk::desk_skipped_picture, desk::desk_confirmed, desk::rules::desk_rules, desk::rules::set_desk_rules, desk::hotkey::stop_keys, desk::hotkey::set_stop_keys, desk::hotkey::pause_stop_keys,
+            desk::desk_answer, desk::desk_stop_job, desk::desk_allow_run, desk::desk_run_stopped, desk::desk_status, desk::desk_picture, desk::desk_wait_picture, desk::desk_skipped_picture, desk::desk_confirmed, desk::rules::desk_rules, desk::rules::set_desk_rules, desk::hotkey::stop_keys, desk::hotkey::set_stop_keys, desk::hotkey::pause_stop_keys,
             stats::plan_limits, diagnostics::update_cli,
             // end of wave 7
             // wave 8-sessions: its own commands
@@ -4428,6 +4454,42 @@ pub(crate) mod tests {
         for kind in ["cron", "watch", "git-hook", "after"] {
             assert_eq!(app_task_extra(kind, extra("")).unwrap()["does"], "app-task", "{kind}");
         }
+    }
+
+    #[test]
+    fn an_app_tasks_report_has_its_acts_and_the_skipped_parts_of_its_own_job_only() {
+        let state = tmp("task-report");
+        let dir = state.join("automations/mail/tasks/20261220-090000-2");
+        fs::create_dir_all(&dir).unwrap();
+        // cut by the engine inside a letter
+        let mut report = "Sent 2 of 3. Skipped “Send” to Ann.".as_bytes().to_vec();
+        report.extend_from_slice(&"é".as_bytes()[..1]);
+        fs::write(dir.join("report.md"), report).unwrap();
+        fs::write(dir.join("log.jsonl"), [json!({"at": 1, "kind": "act", "text": "Pressed “Send” in Mail"}),
+            json!({"at": 2, "kind": "skipped", "n": 1, "text": "Press “Send” in Mail"}), json!({"at": 3, "kind": "refused", "text": "Not on the list: Notes"})]
+            .map(|l| format!("{l}\n")).concat() + "not json\n").unwrap();
+        fs::write(dir.join("job"), "0123456789ab").unwrap();
+        let asked = state.join("desk-jobs/asked");
+        fs::create_dir_all(&asked).unwrap();
+        #[cfg(unix)]
+        for d in [state.join("desk-jobs"), asked.clone()] { fs::set_permissions(&d, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap(); }
+        for job in ["0123456789ab", "ba9876543210"] {
+            fs::write(asked.join(format!("{job}-1.json")), json!({"job": job, "n": 1, "at": 2.0, "app": "Mail", "what": "Press “Send” in “Mail”", "says": "",
+                "why": "", "no_picture": null, "kind": "task", "title": "mail"}).to_string()).unwrap();
+        }
+        let r = app_task_report_in(&state, "mail", "20261220-090000-2").unwrap();
+        assert!(r["report"].as_str().unwrap().starts_with("Sent 2 of 3. Skipped “Send” to Ann."), "{r}");
+        assert_eq!(r["lines"].as_array().unwrap().iter().map(|l| (l["kind"].as_str().unwrap(), l["text"].as_str().unwrap())).collect::<Vec<_>>(),
+                   [("act", "Pressed “Send” in Mail"), ("skipped", "Press “Send” in Mail"), ("refused", "Not on the list: Notes")]);
+        assert_eq!(r["skipped"].as_array().unwrap().iter().map(|a| a["job"].as_str().unwrap()).collect::<Vec<_>>(), ["0123456789ab"], "another start's are not its");
+        // a time that is gone, or a name or time that would leave the folder
+        assert!(app_task_report_in(&state, "mail", "20261219-090000").unwrap_err().contains("only the last 30"));
+        for (name, at) in [("../mail", "20261220-090000-2"), ("mail", "../tasks"), ("mail", ""), ("", "1"), ("mail", "20261220/../x")] {
+            assert_eq!(app_task_report_in(&state, name, at), Err("no such report".into()), "{name} {at}");
+        }
+        // no job: an app task that never opened one
+        fs::remove_file(dir.join("job")).unwrap();
+        assert_eq!(app_task_report_in(&state, "mail", "20261220-090000-2").unwrap()["skipped"], json!([]));
     }
 
     #[test]

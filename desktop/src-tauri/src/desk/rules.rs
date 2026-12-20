@@ -742,6 +742,8 @@ fn view(rules: &Rules, problem: Option<&str>, saved: &[Value]) -> Value {
     projects.sort_by_key(|p| p.1.0.to_lowercase());
     json!({
         "lists": rules.lists, "all": names(&rules.all), "nobody": rules.nobody, "problem": problem,
+        // an app task's own list and answer, for its form; null: as in Settings
+        "automations": rules.automations.iter().map(|(n, a)| (n.clone(), json!({ "apps": names(&a.apps), "nobody": a.nobody }))).collect::<serde_json::Map<_, _>>(),
         "projects": projects.iter().map(|(repo, (name, p))| json!({
             "name": label(name), "repo": repo, "apps": names(&p.apps), "testers": p.testers, "windows_programs": p.windows_programs,
             "gone": project_of(repo).as_ref() != Some(repo),

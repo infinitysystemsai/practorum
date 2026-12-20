@@ -171,7 +171,8 @@ fn all_items(state: &Path, chats: &Path) -> Vec<Value> {
         let Some(e) = last.filter(|e| e["outcome"] == "skipped" && e["does"] == "app-task") else { continue };
         let repo = a["repo"].as_str().unwrap_or("");
         let project = projects.iter().find(|p| p["repo"].as_str() == Some(repo)).and_then(|p| p["name"].as_str()).unwrap_or("");
-        items.push(json!({ "id": format!("app-task:{name}:{}", e["ts"].as_str().unwrap_or("")), "kind": "automation", "project": project,
+        // a kind of its own: a skip is no failure
+        items.push(json!({ "id": format!("app-task:{name}:{}", e["ts"].as_str().unwrap_or("")), "kind": "app-task", "project": project,
                            "title": format!("{name} was skipped: {}", e["why"].as_str().unwrap_or("")), "automation": name, "time": dir_mtime(&file) }));
     }
     // changes an agent proposed after an automation's last runs (practorum/automations.py `_evolve`), until a Save takes them
@@ -402,7 +403,7 @@ mod tests {
         let items = list_in(&state, &chats, None, false);
         assert_eq!(items.len(), 1, "{items:#?}");
         assert_eq!((items[0]["id"].as_str(), items[0]["kind"].as_str(), items[0]["project"].as_str(), items[0]["automation"].as_str()),
-                   (Some("app-task:mail:2026-12-20T10:00:00Z"), Some("automation"), Some("web"), Some("mail")));
+                   (Some("app-task:mail:2026-12-20T10:00:00Z"), Some("app-task"), Some("web"), Some("mail")), "not listed with the failing ones");
         assert_eq!(items[0]["title"], "mail was skipped: Practorum was not open.");
         // a skip that is no reason to tell (a run of it works now), or one that ran since
         history("mail", &[closed.clone(), json!({"ts": "2026-12-20T11:00:00Z", "outcome": "skipped", "why": "a run for this automation is in progress"})]);

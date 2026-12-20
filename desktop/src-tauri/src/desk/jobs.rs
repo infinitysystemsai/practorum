@@ -376,13 +376,19 @@ impl App {
     pub(super) fn jobs_stop(&self) -> usize {
         let open = self.jobs_open();
         for (owner, _) in &open {
-            let Owner::Job(id) = owner else { continue };
-            if let Some(o) = lock(&self.jobs).get_mut(id) {
-                o.is = Err(STOPPED.into());
-            }
-            self.job_answer(id, &Err(STOPPED.into()), false);
+            if let Owner::Job(id) = owner { self.job_stop(id); }
         }
         open.len()
+    }
+
+    /// The user's Stop for one job: it ends, and its engine learns it. Its run or automation goes on without apps. Whether it was open.
+    pub(super) fn job_stop(&self, id: &str) -> bool {
+        match lock(&self.jobs).get_mut(id) {
+            Some(o) if o.is.is_ok() => o.is = Err(STOPPED.into()),
+            _ => return false,
+        }
+        self.job_answer(id, &Err(STOPPED.into()), false);
+        true
     }
 
     /// The user allows a run again after a Stop. What its rules say stays as it is.

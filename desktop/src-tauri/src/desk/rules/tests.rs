@@ -752,6 +752,13 @@ fn the_page_gets_the_saved_projects_and_those_with_a_rule() {
     assert_eq!(gone, [false, true, false]);
     let shown = v["projects"][0]["apps"][0]["name"].as_str().unwrap().to_string();
     assert!(!shown.contains('\u{202e}'), "{shown}");
+    assert_eq!(v["automations"], json!({}));
+    // an app task's own list and answer, for its form, with the names cleaned as everywhere
+    r.automations.insert("mail".into(), Auto { apps: vec![("Ma\u{202e}il".into(), "com.apple.mail".into())], nobody: Some(Nobody::Wait), tied: None });
+    r.automations.insert("notes".into(), Auto::default());
+    let v = view(&r, None, &saved);
+    assert_eq!(v["automations"], json!({ "mail": { "apps": [{ "name": "Ma‹U+202E›il", "id": "com.apple.mail", "real": null }], "nobody": "wait" },
+                                         "notes": { "apps": [], "nobody": null } }));
     // removed by the name the page shows
     let s = Store::new(MAC, &tmp("view-state"));
     s.with(|l| l.rules = r);

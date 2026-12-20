@@ -298,6 +298,16 @@ class ResultTest(TaskCase):
         self.assertEqual(self.fire(), "done")
         self.assertEqual(self.outcome(), ("ran", "done", "no_op", 2), "never did work")
 
+    def test_the_report_folder_names_its_job_for_the_pictures_of_the_skipped_parts(self):
+        self.save()
+        self.app()
+        self.requests = 1
+        self.acts = [("skipped", "Press “Send” in Mail")]
+        self.fire()
+        folder = Path(self.last()["report"]).parent
+        self.assertRegex((folder / "job").read_text(), r"^[0-9a-f]{12}$")
+        self.assertIn("skipped", (folder / "log.jsonl").read_text())
+
     def test_a_second_fire_while_one_works_is_skipped(self):
         self.save()
         files = self.home / "automations"
