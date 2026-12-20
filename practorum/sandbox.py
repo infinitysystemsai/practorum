@@ -546,8 +546,8 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
             fixed: list[str] = (), noexec: list[str] = (), launch: bool = False, private: list[str] = (), sockets: list[str] = (),
             doors: list[str] = ()) -> str:
     """A sandbox-exec profile: everything allowed, file writes only under `folders` and `prefixes`,
-    never to `protect`; no reads under `hide`; no starting apps through LaunchServices and no Apple events (both run
-    outside). `limited`: outbound connections only to localhost:`ports` and the unix sockets under `own`: no other local
+    never to `protect`; no reads under `hide`; no starting apps through LaunchServices, no bundled XPC service and no
+    Apple events (all three run outside). `limited`: outbound connections only to localhost:`ports` and the unix sockets under `own`: no other local
     program (a docker socket, ssh-agent, a local proxy) and no name lookup, which could carry data out.
     `git_under`: folders in which no `.git` and no `.practorum` (a run's settings and overrides, read outside) may be
     written, at any depth; `own`, the command's own roots, stay writable inside a `.practorum` (a build's worktree).
@@ -598,6 +598,10 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
     return ("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write*\n  " + "\n  ".join(allow) + ")\n"
             + deny + '(deny mach-lookup (global-name-prefix "com.apple.coreservices.") (global-name-prefix "com.apple.lsd."))\n'
             + ('(allow mach-lookup (global-name "com.apple.coreservices.launchservicesd"))\n' if launch else "")
+            # a program's own .app can carry an XPC service that launchd starts outside the sandbox: deny every lookup so it
+            # cannot escape that way. No name allowlist (not even com.apple.WebKit.*): the com.apple.* namespace is not
+            # Apple-gated, a third-party bundle squats any name and launchd still starts it, which reopens the escape.
+            + '(deny mach-lookup (xpc-service-name-regex #"."))\n'
             + '(deny appleevent-send)\n')
 
 
