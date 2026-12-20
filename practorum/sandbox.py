@@ -564,14 +564,15 @@ def _marked(mark: str, home: str = "", own: list[str] = ()) -> str:
     no helper services, nor leave behind a login or background item of Service Management (smd), which would outlive the job
     (writing a launchd plist to the user's Library and launchctl are already refused by file-write and job-creation).
     `home`: the real user home. The base profile reads everywhere by default, so it also denies reads of the user's `~/Library`
-    (another app's data, Mail, Messages, Safari): a built app has no business there. `~/Library/Caches` and the program's own data
-    folder under `~/Library` (CFFIXED_USER_HOME, in `own`) are allowed back, after the deny so they win; system paths are untouched."""
+    (another app's data, Mail, Messages, Safari): a built app has no business there. The exceptions — `~/Library/Caches` and the
+    program's own data folder under `~/Library` (CFFIXED_USER_HOME, in `own`) — are cut out of this one deny rather than allowed
+    back, so a folder the `hide`/`private` rules before this still closed stays closed. System paths (/System, /Library) are untouched."""
     reads = ""
     if home:
         lib = os.path.join(home, "Library")
-        reads = (f"(deny file-read* (subpath {_quote(lib)}))\n"
-                 f"(allow file-read* (subpath {_quote(os.path.join(lib, 'Caches'))}))\n"
-                 + "".join(f"(allow file-read* (subpath {_quote(o)}))\n" for o in own if _within(o, lib)))
+        keep = [os.path.join(lib, "Caches"), *(o for o in own if _within(o, lib))]
+        nots = "".join(f" (require-not (subpath {_quote(k)}))" for k in keep)
+        reads = f"(deny file-read* (require-all (subpath {_quote(lib)}){nots}))\n"
     return ('(deny signal)\n(allow signal (target same-sandbox))\n(deny mach-lookup (xpc-service-name-regex #"."))\n'
             '(deny mach-lookup (global-name "com.apple.xpc.smd"))\n'
             f"(deny mach-lookup (global-name {_quote(mark_names(mark)[0])}))\n" + reads)

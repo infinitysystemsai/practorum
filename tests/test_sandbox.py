@@ -86,10 +86,10 @@ class ProfileTest(unittest.TestCase):
             self.assertIn('(deny mach-lookup (global-name "com.practorum.job.0a1b-2"))\n', p)
             # the Service-Management daemon: no login or background item that outlives the job
             self.assertIn('(deny mach-lookup (global-name "com.apple.xpc.smd"))\n', p)
-            # a built app may not read the user's real ~/Library, but its own Caches
+            # a built app may not read the user's real ~/Library, with Caches cut out of the one deny (no allow that could win over hide)
             home = os.path.realpath(Path.home())
-            self.assertIn(f'(deny file-read* (subpath "{home}/Library"))\n', p)
-            self.assertIn(f'(allow file-read* (subpath "{home}/Library/Caches"))\n', p)
+            self.assertIn(f'(deny file-read* (require-all (subpath "{home}/Library") (require-not (subpath "{home}/Library/Caches"))))\n', p)
+            self.assertNotIn(f'(allow file-read* (subpath "{home}/Library/Caches"))', p)   # no allow that could win over an earlier hide
             self.assertNotIn("nojob", p)
             # all else is as without it
             extra = sandbox._marked("0a1b-2", home, [sandbox._real("/w")])
@@ -106,7 +106,7 @@ class ProfileTest(unittest.TestCase):
                 self.assertNotIn("launchservicesd", p)
                 self.assertNotIn("xpc.smd", p)
                 self.assertNotIn("signal", p)
-                self.assertNotIn(f'(deny file-read* (subpath "{home}/Library"))', p)   # the blanket deny is the marked profile's only
+                self.assertNotIn(f'(subpath "{home}/Library") (require-not', p)   # the ~/Library deny is the marked profile's only
         for none in ("bwrap", ""):
             with mock.patch.object(sandbox, "kind", return_value=none), self.assertRaises(RuntimeError):
                 sandbox.wrap(["x"], ["/w"], launch=True, mark="a")
@@ -198,6 +198,28 @@ class RealSandboxTest(unittest.TestCase):
 
     def sh(self, script: str) -> subprocess.CompletedProcess:
         return subprocess.run(sandbox.wrap(["sh", "-c", script], [self.tree]), capture_output=True, text=True)
+
+    def test_the_marked_library_deny_keeps_out_a_hidden_or_private_folder_under_its_exceptions(self):
+        home = Path(os.path.realpath(self.outside)) / "home"
+        lib = home / "Library"
+        own = lib / "Application Support" / "mine"   # the job's own data folder, under ~/Library
+        hidden = lib / "Caches" / "hidden"           # a folder the user kept hidden, under Caches
+        private = own / "secret"                     # a private folder, under the job's own
+        files = {lib / "Caches" / "normal": "cache", hidden / "f": "hidden cache",
+                 lib / "Application Support" / "other": "another app", own / "open" / "f": "own open", private / "f": "own secret"}
+        for p, text in files.items():
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+        prof = sandbox.profile([str(self.tree), str(own)], own=[str(own)], hide=[str(hidden)], private=[str(private)],
+                               launch=True, mark="t-1", home=str(home))
+        def read(p: Path) -> bool:
+            r = subprocess.run([sandbox.SANDBOX_EXEC, "-p", prof, "/bin/cat", str(p)], capture_output=True, text=True)
+            return r.returncode == 0
+        self.assertTrue(read(lib / "Caches" / "normal"), "a normal cache read still works")
+        self.assertTrue(read(own / "open" / "f"), "its own data folder still reads")
+        self.assertFalse(read(lib / "Application Support" / "other"), "another app's data under ~/Library is denied")
+        self.assertFalse(read(hidden / "f"), "a hidden folder under Caches stays unreadable")   # fails on the allow-based code
+        self.assertFalse(read(private / "f"), "a private folder under the job's own stays unreadable")   # fails on the allow-based code
 
     def test_writes_land_only_in_the_worktree(self):
         bad = self.sh(f"echo x > '{self.outside}/f'")
