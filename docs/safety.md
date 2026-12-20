@@ -315,6 +315,9 @@ each request, asks you, acts and answers. macOS only for now.
   agent's work in other apps for the turn.
 - **Keys are a short list**: plain keys and Shift+key, cmd+c/v/x/z/shift+z/a/s/f/w/t/n/l/r, and the arrows with
   cmd/alt/shift. Function keys and all other shortcuts are refused.
+- **An open menu gets no keys**: while a menu of the app is open, the agent can press one of its lines, which is judged by its
+  name like any button, or close it with Escape. No text and no other key is sent, since it would choose a line. When the agent
+  has the mouse, an open menu of another app stops its keys too. Return is also not sent while the list of another field is open.
 - **What the chat keeps**: each act (the control, and the text it wrote), and each question with your answer. A question
   also names the controls under the point and holds up to 400 characters of an open dialog. With Claude Code there is one row
   per call with the app's own short answer; with Codex the row of a turn has no answer at all (an imported Codex session: as with Claude Code). Not kept: pictures, the names and texts

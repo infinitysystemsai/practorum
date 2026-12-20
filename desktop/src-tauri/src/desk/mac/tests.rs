@@ -303,9 +303,9 @@ fn every_event_asks_first_whether_the_screen_is_locked_and_the_user_took_over() 
     const MOVED: &str = "the user moved the mouse";
     let front = format!("{} is no longer in front", app.name);   // asked after the user: this process never is
     user.set_pointer(Some((5.0, 15.0)));
-    assert_eq!((o.may_post(To::Pid(pid)), why(o.may_post(To::System)), why(o.may_point(90.0, 90.0, o.pointer))), (Ok(()), front.clone(), front.clone()));
+    assert_eq!((o.may_post(To::Pid(pid), false), why(o.may_post(To::System, false)), why(o.may_point(90.0, 90.0, o.pointer))), (Ok(()), front.clone(), front.clone()));
     user.set_pointer(Some((5.0, 15.1)));
-    assert_eq!((o.may_post(To::Pid(pid)), why(o.may_post(To::System)), why(o.may_point(90.0, 90.0, o.pointer))), (Ok(()), MOVED.into(), MOVED.into()));
+    assert_eq!((o.may_post(To::Pid(pid), false), why(o.may_post(To::System, false)), why(o.may_point(90.0, 90.0, o.pointer))), (Ok(()), MOVED.into(), MOVED.into()));
     // when we brought it there ourselves, that is its place
     assert_eq!(why(o.may_point(90.0, 90.0, Some((90.0, 90.0)))), MOVED);
     user.set_pointer(Some((90.0, 90.0)));
@@ -313,13 +313,36 @@ fn every_event_asks_first_whether_the_screen_is_locked_and_the_user_took_over() 
     user.set_pointer(o.pointer);
     user.set_front(Some(app.clone()));
     user.set_idle(Some(Duration::ZERO));
-    assert_eq!(why(o.may_post(To::Pid(pid))), "the user started to use the app");
-    assert_eq!(why(o.may_post(To::System)), front, "our own events count as input there");
+    assert_eq!(why(o.may_post(To::Pid(pid), false)), "the user started to use the app");
+    assert_eq!(why(o.may_post(To::System, false)), front, "our own events count as input there");
     user.set_idle(Some(Duration::from_secs(60)));
-    assert_eq!(o.may_post(To::Pid(pid)), Ok(()));
+    assert_eq!(o.may_post(To::Pid(pid), false), Ok(()));
     user.set_locked(true);
-    for r in [o.may_post(To::Pid(pid)), o.may_post(To::System), o.may_point(90.0, 90.0, o.pointer)] {
+    for r in [o.may_post(To::Pid(pid), false), o.may_post(To::System, false), o.may_point(90.0, 90.0, o.pointer)] {
         assert_eq!(why(r), "the screen was locked");
+    }
+}
+
+#[test]
+fn while_a_menu_is_open_no_key_is_sent_but_escape() {
+    let win = |pid: i32, layer: i64| ax::CgWin { title: String::new(), wid: 1, pid, layer, alpha: 1.0, frame: [10.0, 10.0, 50.0, 50.0] };
+    let may = |shown: &[ax::CgWin], to: To, esc: bool| no_menu(shown, 5, to, esc);
+    let (ours, other, own) = (win(5, ax::MENU), win(6, ax::MENU), To::Pid(5));
+    let refused = |r: Result<(), Fail>, says: &str| assert!(matches!(&r, Err(Fail::Other(w)) if w.contains(says)), "{r:?}");
+    // the menu bar, an overlay and the list of a combo box are no menus
+    for to in [own, To::System] {
+        assert_eq!(may(&[win(6, 24), win(6, 1000), win(5, 0), win(5, 0)], to, false), Ok(()));
+        refused(may(&[ours.clone(), win(5, 0)], to, false), "press its line");
+        assert_eq!(may(&[ours.clone(), win(5, 0)], to, true), Ok(()));
+        assert_eq!(may(&[], to, true), Err(Fail::LookAgain), "not known");
+    }
+    // a key to one process does not reach the menu of another one; a key of the system does, Escape too
+    for esc in [false, true] {
+        assert_eq!(may(&[other.clone(), win(5, 0)], own, esc), Ok(()));
+        refused(may(&[other.clone(), win(5, 0)], To::System, esc), "of another app");
+    }
+    for (k, esc) in [("escape", true), ("esc", true), ("shift+escape", false), ("cmd+escape", false), ("enter", false), ("space", false), ("down", false)] {
+        assert_eq!(parse_combo(k).is_some_and(|c| is_esc(&c)), esc, "{k}");
     }
 }
 
@@ -1047,6 +1070,100 @@ fn live_electron() {
 
 fn press_of(s: &Seen, name: &str) -> Act {
     Act::Press(pick(s, name).id.clone())
+}
+
+/// Keys of the user go to an open menu too, so one is opened only in a pause, and the test app closes it when they type or click.
+#[test]
+fn live_while_a_menu_is_open_only_its_lines_and_escape_work() {
+    if !live("1") {
+        return;
+    }
+    let d = MacDriver::new();
+    assert!(!d.locked(), "unlock the screen first");
+    let t = TestApp::build();
+    let app = t.launch(&["menus"]);
+    let menu = || ax::windows().iter().any(|w| w.pid == app.pid && w.layer == ax::MENU);
+    let moment = Duration::from_secs(2);
+    let element = |name: &str| d.notes().values().flat_map(|n| &n.controls).find(|(c, _)| c.name == name).unwrap().1.clone();   // a combo box comes before its button
+    let pause = || {
+        let quiet = || [1, 3, 10].into_iter().all(|e| ax::since(e).is_some_and(|t| t > Duration::from_secs(10)));   // the buttons, a key
+        assert!(wait(Duration::from_secs(600), quiet), "run it again when nobody types");
+    };
+    // a button that opens one is pressed as an agent does it. The text area opens its own as after a right click: an agent has no
+    // such act, and the focus stays in the text
+    let open = |name: &str| {
+        let s = d.see(&app).unwrap();
+        let notes = element("Notes");
+        notes.set_flag("AXFocused", true);
+        if name == "Notes" {
+            assert_eq!(notes.perform("AXShowMenu"), 0);
+        } else {
+            let t = Instant::now();
+            assert_eq!(go(&d, &app, &press_of(&s, name)), Ok(Outcome::Done), "{name}");
+            println!("{name}: the press came back after {:?}", t.elapsed());
+        }
+        assert!(wait(moment, menu), "{name}: its menu is open");
+    };
+    let key = |k: &str| Act::Key(k.into());
+    for name in ["Pop-up", "Pull-down", "More", "Notes"] {
+        pause();
+        d.see(&app).unwrap();
+        element(name).set_flag("AXFocused", true);   // as a press does
+        let typed = d.target(&app, &Act::Type("d ".into())).unwrap();
+        open(name);
+        let before = label(&app);
+        for act in [Act::Type("d".into()), Act::Type("d ".into()), key("space"), key("enter"), key("down"), key("shift+x"), key("shift+escape")] {
+            let r = d.target(&app, &act);
+            assert!(matches!(&r, Err(Fail::Other(w)) if w.contains("a menu is open")), "{name} {act:?}: {r:?}");
+        }
+        // it opened after the question
+        let r = d.act(&app, &Act::Type("d ".into()), &typed, false);
+        assert!(matches!(&r, Err(Fail::Other(w)) if w.contains("a menu is open")) && menu(), "{name}: {r:?}");
+        assert_eq!(label(&app), before, "{name}: nothing was chosen");
+        assert!(go(&d, &app, &key("escape")).is_ok());
+        assert!(wait(moment, || !menu()), "{name}: closed");
+        assert_eq!(label(&app), before, "{name}: nothing was chosen");
+        // its line is seen, judged by its own name, and pressed
+        for (line, risky) in [("Archive", false), ("Delete all", true)] {
+            open(name);
+            let s = d.see(&app).unwrap();
+            let press = press_of(&s, line);
+            let t = d.target(&app, &press).unwrap();
+            assert_eq!(t.control.as_ref().unwrap().name, line);
+            assert_eq!(matches!(risk(&press, &t, Effect::None, &app.id), Risk::Risky(_)), risky, "{name} {line}: {t:?}");
+            assert!(d.act(&app, &press, &t, false).is_ok());
+            assert!(wait(moment, || label(&app) == format!("Chose {line}") && !menu()), "{name} {line}: {}", label(&app));
+        }
+    }
+    // the list of a combo box is no menu: what is typed goes to the field with the focus, as it is judged. Return goes to the list
+    pause();
+    let of_app = || ax::windows().iter().filter(|w| w.pid == app.pid).count();
+    for (name, role) in [("Notes", "AXTextArea"), ("Combo", "AXComboBox")] {
+        let s = d.see(&app).unwrap();
+        let (text, combo) = (element(name), element("Combo"));
+        text.set_flag("AXFocused", true);
+        let button = s.controls.iter().find(|c| c.name == "Combo" && c.role == "AXButton").unwrap();
+        go(&d, &app, &Act::Press(button.id.clone())).unwrap();
+        assert!(wait(moment, || of_app() == 2) && !menu(), "its list is open");
+        let was = combo.text("AXValue").unwrap_or_default();
+        let t1 = d.target(&app, &Act::Type("d".into())).unwrap();
+        assert_eq!(t1.control.as_ref().unwrap().role, role);
+        assert_eq!(d.act(&app, &Act::Type("d".into()), &t1, false), Ok(Outcome::Done));
+        for act in [key("down"), key("enter"), Act::Type("\n".into())] {
+            let r = go(&d, &app, &act);
+            println!("the list is open, the focus in {name}, {act:?}: {r:?}");
+            if name == "Notes" && act != key("down") {
+                assert!(matches!(&r, Err(Fail::Other(w)) if w.contains("list of another field")), "{act:?}: {r:?}");
+                assert_eq!(combo.text("AXValue").unwrap_or_default(), was, "nothing was chosen");
+            } else {
+                assert!(r.is_ok(), "{name} {act:?}: {r:?}");
+            }
+        }
+        if name == "Notes" {
+            assert!(go(&d, &app, &key("escape")).is_ok() && wait(moment, || of_app() == 1), "closed");
+        }
+    }
+    assert_eq!(ax::POINTER_USED.load(Relaxed), 0, "nothing here may move the pointer");
 }
 
 #[test]

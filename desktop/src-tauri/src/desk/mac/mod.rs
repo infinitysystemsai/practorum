@@ -22,7 +22,7 @@ use super::risk::{is_text, line_break, presses, returns};
 use crate::computer::granted;
 use ax::{Ax, Frame, Layout, To};
 use evidence::{at_rest, bare, differ, evidence, one_break, outcome, renamed, set_changed, shows, typed_changed, Lines};
-use read::{default_button, dialog, facts, hit, inside, is_holder, out_of_secure, snap, stopped, sure_facts, ups, window, Clock, Facts, Open, Snap, Win};
+use read::{default_button, dialog, facts, hit, inside, is_holder, out_of_secure, snap, stopped, sure_facts, ups, window, Clock, Facts, Node, Open, Snap, Up, Win};
 
 pub(super) mod ax;
 mod evidence;
@@ -305,6 +305,26 @@ fn pids_at(x: f64, y: f64) -> Vec<i32> {
     owners(&ax::windows_at(x, y), &shown, (x, y))
 }
 
+/// An open menu takes every key, whatever control says that it has the focus: a letter goes to a line and Space or Return chooses
+/// it. Only Escape (`esc`) may go to a menu of this app: it closes it. `shown`: the windows on the screen.
+fn no_menu(shown: &[ax::CgWin], pid: i32, to: To, esc: bool) -> Result<(), Fail> {
+    if shown.is_empty() {
+        return Err(Fail::LookAgain);   // the list was not given: the window of this app is on the screen
+    }
+    let open = |own: bool| shown.iter().any(|w| w.layer == ax::MENU && (w.pid == pid) == own);
+    if to == To::System && open(false) {
+        return Err(Fail::Other("a menu of another app is open, and the keys would go to it".into()));
+    }
+    if !esc && open(true) {
+        return Err(Fail::Other("a menu is open: press its line, or close it with the key escape".into()));
+    }
+    Ok(())
+}
+
+fn is_esc(c: &Combo) -> bool {
+    c.key == "escape" && !(c.cmd || c.ctrl || c.alt || c.shift)
+}
+
 impl Open<'_> {
     /// Asked as late as possible before each thing that is done.
     fn alive(&self) -> Result<(), Fail> {
@@ -323,10 +343,13 @@ impl Open<'_> {
     fn in_front(&self) -> Result<(), Fail> {
         if ax::front_pid() == Some(self.app.pid) { Ok(()) } else { Err(Fail::Other(format!("{} is no longer in front", self.app.name))) }
     }
-    /// Before an event: in front mode it goes to whatever app is in front.
-    fn may_post(&self, to: To) -> Result<(), Fail> {
+    /// Before a key: in front mode it goes to whatever app is in front.
+    fn may_post(&self, to: To, esc: bool) -> Result<(), Fail> {
         self.may_act(to)?;
-        if to == To::System { self.in_front() } else { Ok(()) }
+        if to == To::System {
+            self.in_front()?;
+        }
+        no_menu(&ax::windows(), self.app.pid, to, esc)
     }
     /// Before the real pointer goes to a point, and when it is there (`pointer`): this app is what the user would hit there.
     fn may_point(&self, x: f64, y: f64, pointer: Option<(f64, f64)>) -> Result<(), Fail> {
@@ -392,7 +415,7 @@ fn type_text(o: &Open, el: Option<&Ax>, text: &str, web: bool, button: Option<&(
                 return Err(Fail::Other("another button would take Return".into()));
             }
         }
-        o.may_post(to)?;
+        o.may_post(to, false)?;
         let units: Vec<u16> = c.encode_utf16().collect();
         if matches!(c.as_str(), "\n" | "\r" | "\r\n") {
             ax::key(to, RETURN, 0, None);   // a web page takes no line break as a character
@@ -404,6 +427,16 @@ fn type_text(o: &Open, el: Option<&Ax>, text: &str, web: bool, button: Option<&(
     // a Stop puts the app back as it was, and the user's click goes elsewhere, which may move the focus: they are the reason then
     let why = |f: Fail| o.may_act(to).err().unwrap_or(f);
     all.iter().enumerate().try_for_each(|(i, c)| one(i, c).map_err(|f| why(f).began(Some((i, all.len())))))
+}
+
+/// Whether the list of a combo box is open that the focus is not in: letters go to the focus, but Return to that list. Not asked of
+/// a web page, where Return goes to the focus.
+fn list_open(s: &Snap, chain: &[Up], clock: &Clock) -> Result<bool, Fail> {
+    let odd = ax::odd();
+    let other = |n: &&Node| n.facts.role == "AXComboBox" && !n.web && !chain.iter().any(|u| u.el == n.el);
+    let open = s.nodes.iter().filter(other).any(|n| n.el.flag("AXExpanded") == Some(true));
+    clock.check()?;
+    if odd == ax::odd() { Ok(open) } else { Err(Fail::LookAgain) }
 }
 
 /// What an act would hit, found in one reading.
@@ -531,12 +564,12 @@ fn perform(o: &Open, act: &Act, way: &Way, keys: Option<&Stroke>, f: &Found, web
             let Act::Type(text) = act else { return Err(Fail::LookAgain) };
             type_text(o, el, text, web, f.default.as_ref(), to)?;
         }
-        Way::Key(_) => {
+        Way::Key(combo) => {
             let k = keys.ok_or(Fail::LookAgain)?;
             if el.is_some() && o.focus().as_ref() != el {
                 return Err(Fail::LookAgain);
             }
-            o.may_post(to)?;
+            o.may_post(to, is_esc(combo))?;
             k.still(ax::layout_changed_at())?;
             post(to, k);
         }
@@ -550,7 +583,7 @@ fn perform(o: &Open, act: &Act, way: &Way, keys: Option<&Stroke>, f: &Found, web
         Way::Show(el) => _ = el.perform("AXScrollToVisible"),
         Way::PageKeys(_) => for _ in 0..pages {
             clock.check()?;
-            o.may_post(to)?;
+            o.may_post(to, false)?;
             post(to, keys.ok_or(Fail::LookAgain)?);
         },
         Way::Wheel => {
@@ -726,6 +759,9 @@ impl MacDriver {
                 }
             }
             Act::Type(_) | Act::Key(_) => {
+                // here too, so the user is not asked about a key that will not be sent
+                let esc = matches!(act, Act::Key(k) if parse_combo(k).is_some_and(|c| is_esc(&c)));
+                no_menu(&ax::windows(), o.app.pid, To::Pid(o.app.pid), esc)?;
                 match o.sure_focus(clock)?.map(|el| ups(&el, clock)).transpose()?.and_then(|up| out_of_secure(up).into_iter().next()) {
                     Some(u) => {
                         let f = sure_facts(&u.el, clock)?;
@@ -744,6 +780,9 @@ impl MacDriver {
             Act::Scroll(None, ..) | Act::Open => (None, None, vec![]),
         };
         let chain = at.map(|e| ups(&e, clock)).transpose()?.unwrap_or_default();
+        if returns(act) && list_open(s, &chain, clock)? {
+            return Err(Fail::Other("the list of another field is open, and Return would choose from it: close it with the key escape".into()));
+        }
         let keys = matches!(act, Act::Type(_) | Act::Key(_));
         let default = if keys { default_button(o, &chain, clock)? } else { None };
         let mut pressed: Vec<One> = match act {
