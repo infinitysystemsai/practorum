@@ -5,6 +5,7 @@ export type ListLook = { sort?: "activity" | "created" | "name"; since?: "day" |
   kinds?: ("run" | "chat" | "ws")[] }   // the kinds the list shows in one list (unset: the page's own)
 export type Settings = {
   theme?: string; engine?: string; validator?: string; autoPr?: boolean; approvePlan?: boolean; sandbox?: boolean
+  mergeApproval?: string   // a run asks before it merges: off (unset), high (a risky change), always
   // run limits: a USD cap (0/unset: none), minutes without output before a build stops (unset: 10), plans without an end-to-end check
   budgetUsd?: number; idleMinutes?: number; allowNoE2e?: boolean; skipUserTests?: boolean
   // the readiness gate also blocks on a failing test command; a run ends without waiting for left-undone notes
@@ -46,6 +47,14 @@ export type Settings = {
   autosPausedByApp?: string[]    // automations "Pause all" in the menu-bar item paused, resumed by it again
   autoUpdate?: boolean           // look for a newer version at launch and daily (a build with an updater); on unless false
 }
+/** When a run waits for the user's yes before a merge, as the pickers show it. */
+export const MERGE_ASK: [string, string][] = [["off", "Off"], ["high", "Risky changes"], ["always", "Always"]]
+/** What each choice does, in one sentence. */
+export const MERGE_ASK_WHY: Record<string, string> = {
+  off: "What passed its checks is merged at once.",
+  high: "A change that touches sign-in, secrets, payments, migrations, deploy files or dependencies, is large, deletes a test or was not in the first plan waits for your yes; the rest is merged at once.",
+  always: "Every change waits for your yes before it is merged.",
+}
 /** A saved run limit as a number: unset, "" or junk is undefined (older saves kept "3", newer keep 3). */
 export const limitOf = (v: unknown): number | undefined => {
   const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN
@@ -78,9 +87,9 @@ export function migrateChatDefault(s: Settings): Settings {
   for (const engine of ["claude-code", "codex"]) chat[engine] = { autonomy: "high", ...chat[engine] }
   return { ...s, chat, chatDefaultSet: true }
 }
-export type NotifyKind = "plan" | "question" | "paused" | "done" | "failed" | "chat" | "automation"
-export type InboxKind = "plan" | "paused" | "failed" | "done" | "chat" | "question" | "review" | "automation" | "proposal" | "track_message"
-export const INBOX_KINDS: InboxKind[] = ["plan", "question", "review", "automation", "proposal", "paused", "failed", "done", "chat", "track_message"]
+export type NotifyKind = "plan" | "merge" | "question" | "paused" | "done" | "failed" | "chat" | "automation"
+export type InboxKind = "plan" | "merge" | "paused" | "failed" | "done" | "chat" | "question" | "review" | "automation" | "proposal" | "track_message"
+export const INBOX_KINDS: InboxKind[] = ["plan", "merge", "question", "review", "automation", "proposal", "paused", "failed", "done", "chat", "track_message"]
 /** The kinds Settings → Inbox lets in. */
 export const inboxKinds = (s: Settings) => INBOX_KINDS.filter((k) => s.inboxKinds?.[k] !== false)
 const KEY = "practorum.settings"

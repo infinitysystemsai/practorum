@@ -20,6 +20,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog"
 import { CiDialog, DashboardFrame, DescribeDialog, HealthDialog, ImproveDialog, type AgentDraft } from "@/components/automation-dialogs"
 import { EffortSelect, ModelSelect } from "@/components/engine-select"
 import { age, base, duration, repoOf } from "@/lib/format"
+import { loadSettings, MERGE_ASK, MERGE_ASK_WHY } from "@/lib/settings"
 import { ENGINES, engineName } from "@/lib/engines"
 import { didAct } from "@/lib/academy"
 import { invoke, type Automation, type AutomationEvent } from "@/lib/tauri"
@@ -220,6 +221,8 @@ function AutomationForm({ draft, editing, repo, engine, others, home, onSaved, o
   const [every, setEvery] = useState(String(s.every ? (hours ? s.every / 60 : s.every) : 30)), [unit, setUnit] = useState(hours ? "h" : "min")
   // an automation saved before the switch existed has no `ask`: it keeps building at once
   const [ask, setAsk] = useState(editing ? !!draft.ask : draft.ask !== false)
+  // a new one starts as Settings says; an edit keeps its own
+  const [mergeAsk, setMergeAsk] = useState<string>(draft.merge_approval ?? (editing ? "off" : loadSettings().mergeApproval || "off"))
   const [after, setAfter] = useState(draft.after ?? ""), [on, setOn] = useState<string>(draft.on ?? "any"), [body, setBody] = useState(!!draft.body)
   const [event, setEvent] = useState<string>(draft.event ?? "issue"), [label, setLabel] = useState(draft.label ?? "")
   const [poll, setPoll] = useState(String((draft.kind === "github" || draft.kind === "slack") && s.every ? s.every : 10))
@@ -249,6 +252,7 @@ function AutomationForm({ draft, editing, repo, engine, others, home, onSaved, o
     const trigger = kind === "after" ? { after, on } : kind === "webhook" ? { body } : kind === "github" ? { event, label: LABELED.includes(event) ? label.trim() : "" } : {}
     // run options go every time (empty removes one); the rest only for their kind
     const extra: Record<string, string> = { model, effort, cwd: cwd.trim(), description: desc.trim(), visualization: vis.trim(), memory: memory.trim(), evolve: evolve.trim() || "0",
+      ...(mergeAsk !== "off" || draft.merge_approval ? { "merge-approval": mergeAsk } : {}),
       ...(custom ? { schedule: text.trim() } : {}),
       ...(kind === "webhook" ? { "filter-path": fpath.trim(), "filter-op": fop, "filter-value": fval, "per-hour": perHour.trim() } : {}),
       ...(kind === "github" && BRANCHED.includes(event) ? { branch: branch.trim() } : {}),
@@ -444,6 +448,14 @@ function AutomationForm({ draft, editing, repo, engine, others, home, onSaved, o
             <span id="auto-ask-why" className="text-xs text-muted-foreground">{askForced ? t("Always on for this trigger: text from outside becomes part of the brief, so you review each plan in the Inbox.")
               : ask ? t("Each run stops at its plan; you approve it from the Inbox.") : t("Each run builds at once, with no plan review.")}</span></Label>
         </div>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="auto-merge-ask">{t("Ask before a merge")}</Label>
+          <Select items={MERGE_ASK.map(([value, l]) => ({ value, label: t(l) }))} value={mergeAsk} onValueChange={(v) => setMergeAsk(String(v ?? "off"))}>
+            <SelectTrigger id="auto-merge-ask" size="sm" className="w-40" aria-describedby="auto-merge-ask-why"><SelectValue /></SelectTrigger>
+            <SelectContent>{MERGE_ASK.map(([v, l]) => <SelectItem key={v} value={v}>{t(l)}</SelectItem>)}</SelectContent>
+          </Select>
+          <p id="auto-merge-ask-why" className="text-xs text-muted-foreground">{t(MERGE_ASK_WHY[mergeAsk] || "")}</p>
+        </div>
         {err && <p id="auto-err" className="text-sm text-destructive">{err}</p>}
       </div>
       <SheetFooter className="flex-row justify-end border-t">
@@ -625,7 +637,7 @@ export function AutomationsView({ repo, engine, home, adding, setAdding, onNeedR
                 <dt className="text-muted-foreground">{t("Next run")}</dt>
                 <dd id="auto-next">{nextRun(shown)}</dd>
                 <dt className="text-muted-foreground">{t("Plan review")}</dt>
-                <dd>{shown.ask ? t("Asks before building") : t("Builds at once")}{shown.stats?.awaiting ? " · " + t("{n} waited for approval", { n: shown.stats.awaiting }) : ""}</dd>
+                <dd>{shown.ask ? t("Asks before building") : t("Builds at once")}{shown.merge_approval ? " · " + (shown.merge_approval === "always" ? t("asks before every merge") : t("asks before a risky merge")) : ""}{shown.stats?.awaiting ? " · " + t("{n} waited for approval", { n: shown.stats.awaiting }) : ""}</dd>
                 <dt className="text-muted-foreground">{t("Outcomes")}</dt>
                 <dd id="auto-outcomes">{t("{n} did work · {m} nothing to do", { n: shown.stats?.did_work ?? 0, m: shown.stats?.no_op ?? 0 })}</dd>
                 <dt className="text-muted-foreground">{t("Engine")}</dt>

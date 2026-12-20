@@ -26,7 +26,7 @@ import { PANEL_IDS, PanelArea, PanelButtons, panelReady, usePanels } from "@/com
 import { ListPanel, ProjectSwitcher, Sidebar, type Mode, type Recent, type Track } from "@/components/sidebar"
 import { TileGrid, type Split } from "@/components/tile-grid"
 import { applyAppearance } from "@/lib/appearance"
-import { base, inDir, repoOf, runName } from "@/lib/format"
+import { base, inDir, isLive, repoOf, runName } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { asTableKey } from "@/lib/shortcuts"
 import { inboxKinds, isDark, loadSettings, migrateChatDefault, normalizeTheme, readCache, saveSettings, writeCache, type NotifyKind, type Settings, type Theme } from "@/lib/settings"
@@ -183,7 +183,7 @@ export default function App() {
       catch (e) {   // said where the run shows; one that was working is read again
         if (sp !== spaceRef.current) return
         setRunErr(errorText(e)); clearTimeout(p.timer)
-        if (p.last === "running" || p.last === "paused") p.timer = window.setTimeout(poll, 3000)
+        if (isLive(p.last)) p.timer = window.setTimeout(poll, 3000)
         return
       }
       if (sp !== spaceRef.current) return  // another run was selected while this read was in flight
@@ -194,13 +194,13 @@ export default function App() {
       if (p.last && d.status !== p.last) loadRuns()  // the list dot and the filters follow the badge
       p.last = d.status
       // the log only grows, so its length stands for its content
-      const sig = JSON.stringify([d.status, d.error, d.brief, d.features, d.tree, (d.log || []).length])
+      const sig = JSON.stringify([d.status, d.error, d.brief, d.features, d.merges, d.tree, (d.log || []).length])
       if (sig !== p.sig) { p.sig = sig; setRunData(d) }  // nothing changed: no render at all
-      if (d.status === "running") sawRunning.add(sp)
+      if (d.status === "running" || d.status === "merge_waiting") sawRunning.add(sp)
       clearTimeout(p.timer)
       // after a resume the old end record is still the last one for a moment: keep looking
       // (with pushed changes the timer is only a fallback for a missed event)
-      if (d.status === "running" || d.status === "paused" || Date.now() < p.until)
+      if (isLive(d.status) || Date.now() < p.until)
         p.timer = window.setTimeout(poll, p.pushed ? 5000 : d.status === "paused" ? 3000 : 600)
       else if (d.status === "done" && settingsRef.current.autoPr && sawRunning.has(sp) && !autoPrFired.has(sp)) {
         autoPrFired.add(sp); openPr()  // auto-PR only for a run we watched finish, once
@@ -338,7 +338,7 @@ export default function App() {
 
   // Watch every run of the chosen repo, so a plan that waits or a run that ends is noticed even
   // when it is not on screen. Only changes seen while the app watches are reported.
-  const seen = useRef({ repo: "", status: new Map<string, string>() })
+  const seen = useRef({ repo: "", status: new Map<string, string>(), merges: new Map<string, string[]>() })
   useEffect(() => {
     const MSG: Record<string, [NotifyKind, string, string]> = {
       awaiting: ["plan", "Plan ready for review", "Nothing is built until you approve it."],
@@ -358,6 +358,11 @@ export default function App() {
         const before = seen.current.status.get(run.space)
         if (known && before !== run.status && MSG[run.status]) notify(MSG[run.status][0], t(MSG[run.status][1]), `${runName(run)} · ${t(MSG[run.status][2])}`, { space: run.space })
         seen.current.status.set(run.space, run.status)
+        // one for each merge: the status stays the same when another one waits
+        const now = run.merges || [], asked = seen.current.merges.get(run.space) || []
+        for (const m of now) if (known && !asked.includes(m))
+          notify("merge", t("A merge waits for your yes"), `${runName(run)} · ${m.split("@")[0]}`, { space: run.space }, m)
+        seen.current.merges.set(run.space, now)
       }
       setRuns((old) => (JSON.stringify(old) === JSON.stringify(list) ? old : list))
     }
@@ -712,8 +717,10 @@ export default function App() {
     if (mod && e.key === "Enter") {
       if (inField || e.repeat) return  // in the chat box ⌘↵ already sends; other fields must not approve
       // the button on screen, so its own guard and conditions apply
-      const sel = mode === "runs" ? "#run:not([hidden]) #approve-yes" : mode === "chat" ? "#chat:not([hidden]) #spec-approve" : ""
+      const sel = mode === "runs" ? "#run:not([hidden]) #approve-yes, #run:not([hidden]) .merge-yes" : mode === "chat" ? "#chat:not([hidden]) #spec-approve" : ""
       const b = sel && document.querySelector<HTMLButtonElement>(sel)
+      // a merge is never answered from behind an open panel: it may show another change
+      if (b && b.matches(".merge-yes") && document.querySelector('[role="dialog"], [role="alertdialog"]')) return
       if (b) { e.preventDefault(); b.click() }
       return
     }
@@ -870,7 +877,7 @@ export default function App() {
           {finding && <div className="mx-4"><FindBar root={mainView} label={t("Find on this page")} onClose={() => setFinding(false)} /></div>}
           <div id="main-view" ref={mainView} className="relative min-h-0 flex-1 overflow-y-auto">
             <div id="run" hidden={mode !== "runs" || !runData} className="h-full">
-              {runData && <Contained key={runData.space}><RunView data={runData} visible={mode === "runs"} finding={finding} prUrl={prLinks[runData.space]} reviewer={reviewer} home={home} actions={{ stop: stopRun, pause: pauseRun, resume: resumeRun, wake: wakeRun, openPr, decide, revise: reviseRun, follow: () => { pollSt.current.until = Date.now() + 5000; repoll() }, followUp: (b) => { setFollowUp(b); setNewRunOpen(true) } }} /></Contained>}
+              {runData && <Contained key={runData.space}><RunView data={runData} visible={mode === "runs"} finding={finding} prUrl={prLinks[runData.space]} reviewer={reviewer} home={home} actions={{ stop: stopRun, pause: pauseRun, resume: resumeRun, wake: wakeRun, openPr, decide, revise: reviseRun, refresh: poll, follow: () => { pollSt.current.until = Date.now() + 5000; repoll() }, followUp: (b) => { setFollowUp(b); setNewRunOpen(true) } }} /></Contained>}
             </div>
             {mode === "runs" && space && !runData && runErr && (
               <div id="run-error" role="alert" className="m-6 flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">
@@ -917,7 +924,7 @@ export default function App() {
             <Contained key={mode}>
             {mode === "inbox" && <>
               {!settings.setupDismissed && <div className="mx-auto max-w-list px-6 pt-6 empty:hidden"><SetupChecklist place="inbox" role={settings.role} onRole={(role) => update({ role })} projects={projects.length} onAddProject={() => { setMode("runs"); browse() }} onDismiss={() => update({ setupDismissed: true })} onConnect={openConnectors} /></div>}
-              <InboxView items={inbox} home={home} onOpen={openItem} onChanged={() => { loadInbox(); loadRuns() }} all={inboxAll} setAll={setInboxAll} /></>}
+              <InboxView items={inbox} home={home} onOpen={openItem} onChanged={() => Promise.all([loadInbox(), loadRuns()])} all={inboxAll} setAll={setInboxAll} /></>}
             {mode === "sessions" && <SessionsView onOpen={(r) => openItem(r.kind === "run" ? { space: r.id } : { chat: r.id })} />}
             {mode === "reviews" && <ReviewsView repo={repo} repoSwitcher={settings.sidebarHidden && switcher} reviewer={reviewer} home={home} onFix={fixInChat} onAsk={askInChat} request={prRequest}
               onTile={(r, n) => { if (addTile(prTileId(r, n))) setMode("chat") }} />}
@@ -942,7 +949,7 @@ export default function App() {
         projectName={project?.name} onSaveDefaults={project ? saveDefaults : undefined} onStarted={(sp) => { setMode("runs"); selectRun(sp) }} />
       <CommandMenu open={paletteOpen} onOpenChange={setPaletteOpen} runs={runs} chats={chats} settingsTabs={SETTINGS_TABS} projects={projects} repo={repo} chat={chat} space={space} actions={{
         newRun, newChat, connectors: openConnectors, go: setMode, toggleSidebar, settings: (t) => { setMode("settings"); setSettingsTab(t) },
-        stopRun: runData?.status === "running" ? stopRun : undefined,
+        stopRun: runData?.status === "running" || runData?.status === "merge_waiting" ? stopRun : undefined,
         theme: (t: Theme) => update({ theme: t }),
         selectRun: (sp) => { setMode("runs"); selectRun(sp) }, selectChat: (id) => { setMode("chat"); selectChat(id) }, open: openItem,
       }} />

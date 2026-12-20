@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { SegPill } from "@/components/ui/seg-pill"
-import { AlarmClock, Megaphone, Check, CheckCheck, CircleCheck, CircleHelp, CirclePause, CircleX, ClipboardCheck, GitPullRequest, HeartPulse, Inbox, Wand2, MessagesSquare, PanelRight, Play, ShieldQuestion, Undo2, Wrench } from "lucide-react"
+import { AlarmClock, Megaphone, Check, CheckCheck, CircleCheck, CircleHelp, CirclePause, CircleX, ClipboardCheck, GitMerge, GitPullRequest, HeartPulse, Inbox, Wand2, MessagesSquare, PanelRight, Play, ShieldQuestion, Undo2, Wrench } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -11,11 +11,13 @@ import { snoozeTimes, useOrganize } from "@/lib/organize"
 import { invoke, type InboxItem, type Target } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { locale, t, tn } from "@/lib/i18n"
+import { MergeCard } from "@/components/merge-card"
 import { PageHeader } from "@/components/page-header"
 import { toastError } from "@/lib/errors"
 
 const KIND: Record<InboxItem["kind"], [typeof Inbox, string]> = {
   plan: [ClipboardCheck, "Plan waiting for approval"],
+  merge: [GitMerge, "Merge waiting for your yes"],
   paused: [CirclePause, "Run paused"],
   failed: [CircleX, "Run failed"],
   done: [CircleCheck, "Run finished"],
@@ -29,7 +31,7 @@ const KIND: Record<InboxItem["kind"], [typeof Inbox, string]> = {
 
 // type chips: what each one shows
 const TYPES: [string, string, InboxItem["kind"][]][] = [
-  ["all", "All", []], ["plan", "Plans", ["plan"]], ["question", "Questions", ["question"]], ["review", "Reviews", ["review"]],
+  ["all", "All", []], ["plan", "Plans", ["plan"]], ["merge", "Merges", ["merge"]], ["question", "Questions", ["question"]], ["review", "Reviews", ["review"]],
   ["paused", "Paused", ["paused"]], ["failed", "Failed", ["failed", "automation"]], ["finished", "Finished", ["done", "chat"]],
 ]
 const POPUP = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'
@@ -84,14 +86,14 @@ function Details({ item }: { item?: InboxItem }) {
 const targetOf = (it: InboxItem): Target => (it.kind === "review" ? { repo: it.repo, pr: it.number } : it)
 
 export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
-  items: InboxItem[]; home: string; onOpen: (target: Target) => void; onChanged: () => void; all: boolean; setAll: (all: boolean) => void
+  items: InboxItem[]; home: string; onOpen: (target: Target) => void; onChanged: () => void | Promise<unknown>; all: boolean; setAll: (all: boolean) => void
 }) {
   const { org, set } = useOrganize()
   const [type, setType] = useState("all"), [selId, setSelIdState] = useState<string | null>(null)
   const selRef = useRef<string | null>(null)  // keys read it, so fast presses never act on a stale selection
   const setSelId = (id: string | null) => { selRef.current = id; setSelIdState(id) }
   const [custom, setCustom] = useState<{ item: InboxItem; value: string } | null>(null)
-  const [info, setInfo] = useState(false), lastG = useRef(0)
+  const [info, setInfo] = useState(false), [answers, setAnswers] = useState(0), lastG = useRef(0)
   const listRef = useRef<HTMLUListElement>(null)
   const kinds = TYPES.find((x) => x[0] === type)![2]
   const shown = kinds.length ? items.filter((i) => kinds.includes(i.kind)) : items
@@ -192,7 +194,7 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
       {items.length === 0 && (
         <div className="flex flex-col items-center gap-3 rounded-lg border bg-card p-10 text-center">
           <Inbox className="size-5 text-muted-foreground" />
-          <p className="text-sm text-muted-foreground">{t("Nothing needs you. Plans to approve, questions, paused, failed and finished work show up here.")}</p>
+          <p className="text-sm text-muted-foreground">{t("Nothing needs you. Plans and merges to approve, questions, paused, failed and finished work show up here.")}</p>
         </div>
       )}
       {items.length > 0 && shown.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">{t("Nothing of this type.")}</p>}
@@ -219,6 +221,7 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
                   {it.kind === "question" && it.question && !it.done && (
                     <Answer item={it} onAnswer={(text) => call("answer_question", { space: it.space ?? null, chat: it.chat ?? null, id: it.question!.id, text }, t("Answer sent"))} />
                   )}
+                  {it.merge && !it.done && <div className="mt-2"><MergeCard space={it.space!} m={it.merge} guard={answers} onAnswered={async () => { setAnswers((n) => n + 1); await onChanged() }} /></div>}
                 </div>
                 <div className="-my-0.5 flex shrink-0 items-center gap-1.5">
                   {it.done ? <Button size="xs" variant="outline" className="inbox-restore" title={t("Restore (E)")} onClick={() => restore(it)}><Undo2 />{t("Restore")}</Button> : <>

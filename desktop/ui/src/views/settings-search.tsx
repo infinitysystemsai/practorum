@@ -12,8 +12,8 @@ const rows = (tab: string, section: string, labels: string[], words = ""): Entry
   [[tab, section, "", words], ...labels.map((l): Entry => [tab, section, l, words])]
 
 export const SETTINGS_INDEX: Entry[] = [
-  ...rows("general", "Safety", ["Show me the plan before anything is built", "Sandbox the build agent and the checks", "Check readiness before building",
-    "Block on failing tests in the readiness check", "Open a pull request when a run finishes", "PR base branch"], "approve plan pr readiness build tests"),
+  ...rows("general", "Safety", ["Show me the plan before anything is built", "Ask me before a merge", "Sandbox the build agent and the checks", "Check readiness before building",
+    "Block on failing tests in the readiness check", "Open a pull request when a run finishes", "PR base branch"], "approve plan pr readiness build tests merge risk"),
   ...rows("general", "Run limits", ["Parallel builders", "Attempts per feature", "Step budget", "Time budget (minutes)", "Cost cap per run (USD)", "Stop a build with no output for (minutes)", "Allow plans without an end-to-end check",
     "Don't block on left-undone notes"], "budget money idle timeout e2e parallel attempts steps acknowledge"),
   ...rows("general", "Tools on this Mac", [], "git gh python claude codex installed"),
@@ -23,10 +23,10 @@ export const SETTINGS_INDEX: Entry[] = [
   ...rows("appearance", "Look and feel", ["Accent", "Interface font", "Code font", "Text size", "Tool rows", "Reduce motion", "Frosted sidebar"], "font size density animation vibrancy blur transparent"),
   ...rows("appearance", "New chat screen", [], "logo background image look"),
   ...rows("appearance", "Theme file", [], "copy theme json import export share"),
-  ...rows("notifications", "Notify me when", ["A plan waits for approval", "An agent needs your input", "A run pauses", "A run finishes", "A run fails",
+  ...rows("notifications", "Notify me when", ["A plan waits for approval", "A merge waits for your yes", "An agent needs your input", "A run pauses", "A run finishes", "A run fails",
     "A chat reply arrives", "An automation finishes"], "alerts"),
   ...rows("notifications", "When and how", ["Only while Practorum is in the background", "Play a sound", "Volume", "Try it"], "alerts sound test loud quiet file own"),
-  ...rows("inbox", "Inbox", ["Plans waiting for approval", "Agent questions", "Review comments", "Failing automations", "Paused runs", "Failed runs", "Finished runs", "Finished chat turns"], "unread items"),
+  ...rows("inbox", "Inbox", ["Plans waiting for approval", "Merges waiting for your yes", "Agent questions", "Review comments", "Failing automations", "Paused runs", "Failed runs", "Finished runs", "Finished chat turns"], "unread items"),
   ...rows("engines", "Engines", ["Builder", "Reviewer"], "claude codex validator agent"),
   ...rows("engines", "Run defaults", ["Plan", "Build", "Review"], "model reasoning effort"),
   ...rows("chats", "Defaults for new chats", [], "model reasoning access autonomy plan spec"),

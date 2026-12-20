@@ -72,6 +72,8 @@ export function logMessage(r: LogRecord): string {
         + (open.length ? `: ${open.join("; ")}` : "")
     }
     case "service": return (r.ok ? t("Service {name} up on port {port}", { name: String(r.name), port: String(r.port) }) : t("Service {name} did not start", { name: String(r.name) })) + secs
+    case "merge_waiting": return r.risk === "high" ? t("Waiting for your yes to merge · {feature} · high risk", { feature }) : t("Waiting for your yes to merge · {feature}", { feature })
+    case "merge_answer": return (r.ok ? t("You said yes to merge · {feature}", { feature }) : t("You sent it back · {feature}", { feature })) + (r.note ? `: ${r.note}` : "")
     case "plan_ready": return t("Waiting for your approval")
     case "model": return t("Model · {name}", { name: String(r.model || "") })
     case "resume_start": return t("Resumed · keeping {n}", { n: ((r.done as unknown[]) || []).length })
@@ -98,6 +100,9 @@ export function duration(ms: number) {
   const m = Math.floor(s / 60)
   return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`
 }
+
+/** A run whose engine works or waits for something: it can be stopped, and not deleted. */
+export const isLive = (status?: string) => status === "running" || status === "merge_waiting" || status === "paused"
 
 /** Time and spend of a run, from its records: first to last record (to now while it runs), summed usage. */
 export function runStats(log: LogRecord[], running: boolean, now = Date.now()) {

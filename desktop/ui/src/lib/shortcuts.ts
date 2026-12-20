@@ -44,7 +44,7 @@ export const SHORTCUTS: [string, Shortcut[]][] = [
     { id: "list-next", keys: ["⌥", "↓"], label: "Next run or chat in the list", match: "alt+ArrowDown" },
     { id: "row-n", keys: ["⌃", "1–9"], label: "Open the first to ninth row of the list (hold ⌃ to see the numbers)",
       match: "ctrl+1|ctrl+2|ctrl+3|ctrl+4|ctrl+5|ctrl+6|ctrl+7|ctrl+8|ctrl+9", notTyping: true, fixed: true },
-    { id: "approve", keys: ["⌘", "↵"], label: "Approve the plan on screen", match: "meta+Enter", notTyping: true },
+    { id: "approve", keys: ["⌘", "↵"], label: "Approve the plan or the merge on screen", match: "meta+Enter", notTyping: true },
     { id: "stop", keys: ["Esc"], label: "Stop the run or chat on screen", match: "Escape" },
     { id: "nav-mode", keys: ["⌘", ";"], label: "Keyboard navigation: jump between areas", match: "meta+;" },
     { id: "shortcuts", keys: ["⌘", "/"], label: "Show these shortcuts", match: "meta+/" },

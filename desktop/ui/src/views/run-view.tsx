@@ -21,7 +21,7 @@ import { notifyQuestions, openQuestions, QuestionCard, questionThreads } from "@
 import { ReadyList } from "@/components/readiness"
 import { PanelFeed } from "@/components/side-panels"
 import { Markdown } from "@/components/markdown"
-import { base, clock, duration, inDir, logMessage, repoOf, runName, runStats, tokens, usd } from "@/lib/format"
+import { base, clock, duration, inDir, isLive, logMessage, repoOf, runName, runStats, tokens, usd } from "@/lib/format"
 import { useStickyScroll } from "@/lib/sticky-scroll"
 import { useRowWindow } from "@/lib/row-window"
 import { invoke, openUrl, type Check, type Feature, type LogRecord, type ReadyCheck, type RunData } from "@/lib/tauri"
@@ -32,6 +32,7 @@ import { t, tn } from "@/lib/i18n"
 import { loadSettings } from "@/lib/settings"
 import { RunReview, type Reviewer } from "@/views/pr-panels"
 import { Late } from "@/components/ui/skeleton"
+import { MergeCard } from "@/components/merge-card"
 import { PrChip, prNumber } from "@/components/pr-chip"
 import { OpenPrDialog } from "@/components/pr-dialog"
 import { toastError, errorText } from "@/lib/errors"
@@ -51,8 +52,9 @@ const STEPS = [
 function progress(features: Feature[], status: string): { active: number; done: number } {
   if (status === "done") return { active: -1, done: 5 }
   if (status === "awaiting") return { active: -1, done: 2 }
-  if (status !== "running") return { active: -1, done: 0 }  // failed, stopped: nothing is working
-  const active = features.some((f) => f.status === "validating") ? 3 : features.some((f) => f.status === "building") ? 2 : features.length ? 1 : 0
+  if (status !== "running" && status !== "merge_waiting") return { active: -1, done: 0 }  // failed, stopped: nothing is working
+  const active = status === "merge_waiting" && !features.some((f) => ["validating", "building"].includes(f.status || "")) ? 4
+    : features.some((f) => f.status === "validating") ? 3 : features.some((f) => f.status === "building") ? 2 : features.length ? 1 : 0
   return { active, done: active }
 }
 
@@ -88,7 +90,7 @@ function checkDetail(c: Check) {
 
 const LOG_TONE: Record<string, string> = {
   merged: "text-brand", run_done: "text-brand", judge: "text-chart-4", tool_call: "text-info", spawn: "text-info",
-  plan_done: "text-warning", plan_start: "text-warning", warning: "text-warning", hidden_secret: "text-muted-foreground", question: "text-info", run_paused: "text-warning", run_resumed: "text-brand", reasoning: "italic text-muted-foreground",
+  plan_done: "text-warning", plan_start: "text-warning", warning: "text-warning", hidden_secret: "text-muted-foreground", question: "text-info", merge_waiting: "text-warning", merge_answer: "text-brand", run_paused: "text-warning", run_resumed: "text-brand", reasoning: "italic text-muted-foreground",
   usage: "text-muted-foreground", validation_failed: "text-destructive", feature_failed: "text-destructive", run_failed: "text-destructive", merge_conflict: "text-warning", replan: "text-warning",
 }
 // records keep their identity as the log grows, so only new lines render
@@ -380,6 +382,7 @@ export type RunActions = {
   stop: () => Promise<void>; pause: () => Promise<void>; resume: (proceed?: boolean, steps?: number) => Promise<void>; wake: () => Promise<void>; openPr: (draft?: boolean, base?: string) => Promise<void>
   revise: (feedback: string) => Promise<boolean>; followUp: (brief: string) => void
   decide: (cmd: "approve_run" | "reject_run") => void
+  refresh: () => Promise<void>   // read the run again now
   follow: () => void   // the engine started again (the last note acknowledged): read the run until it moves on
 }
 
@@ -388,7 +391,7 @@ export type RunActions = {
 async function continueAsTrack(space: string, status: string) {
   try {
     const w = await invoke<{ id: string }>("track_from_run", { space, engine: loadSettings().engine || "claude-code" })
-    if (["running", "paused", "awaiting"].includes(status)) await invoke("stop_run", { space })
+    if (isLive(status) || status === "awaiting") await invoke("stop_run", { space })
     dispatchEvent(new CustomEvent("practorum:open-track", { detail: w.id }))
     toast.success(t("The run goes on as a track: send the lead agent a message to begin"))
   } catch (e) { toastError(e, t("Could not make the track")) }
@@ -416,7 +419,7 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
   }
   useEffect(() => { if (!stopArmed) return; const t = setTimeout(() => setStopArmed(false), 3000); return () => clearTimeout(t) }, [stopArmed])
   const stopRef = useRef(stop); stopRef.current = stop
-  const live = data.status === "running" || data.status === "paused"
+  const live = isLive(data.status)
   useEffect(() => {   // Esc from the app shell
     if (!visible || !live) return
     const h = () => stopRef.current()
@@ -430,6 +433,8 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
   const features = Array.isArray(data.features) ? data.features : []
   const log = data.log || []
   const status = data.status || "unknown"
+  const merges = data.merges || [], yes = merges.filter((m) => m.answered != null).length
+  const working = status === "running" || status === "merge_waiting"   // the engine builds, or waits for a yes to merge
   useStickyScroll(term, log.length, visible && tab === "log")
   // where the unread log starts (04-016): as far as it was read when the run opened; marked while the log shows with focus
   const [readFrom, setReadFrom] = useState<{ space: string; at: number | null } | null>(null)
@@ -449,13 +454,13 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
     return () => { clearTimeout(timer); removeEventListener("focus", mark); document.removeEventListener("visibilitychange", mark) }
   }, [visible, tab, data.space, log.length])
   useEffect(() => {  // the elapsed time ticks while the run works
-    if (status !== "running") return
+    if (!working) return
     const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer)
-  }, [status])
-  const stats = runStats(log, status === "running", now)
-  const questions = status === "running" ? openQuestions(log).filter((q) => !answered.includes(q.id)) : []
+  }, [working])
+  const stats = runStats(log, working, now)
+  const questions = working ? openQuestions(log).filter((q) => !answered.includes(q.id)) : []
   // the run's question thread: what came since each was asked, and the answered ones as one line each (04-015)
-  const threads = status === "running" ? questionThreads(log) : []
+  const threads = working ? questionThreads(log) : []
   const since = (id: string) => threads.find((x) => x.q.id === id)?.since || 0
   const replied = threads.filter((x) => x.answer !== undefined).slice(-3)
   const firstOpen = questions[0]?.id
@@ -526,7 +531,7 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
             <h1 id="run-title" className="truncate text-page font-semibold tracking-tight" title={base(data.space)}>{runName(data)}</h1>
             <StatusBadge status={status} id="run-badge" />
-            {data.olderEngine && (status === "running" || status === "paused") && (
+            {data.olderEngine && live && (
               <span id="run-older-engine" role="status" className="truncate text-xs text-warning" title={t("It keeps working as it started. A new run uses the new engine.")}>{t("Started by an older engine")}</span>)}
           </div>
           <div id="run-stats" className="hidden items-center gap-3 text-xs text-muted-foreground sm:flex">
@@ -544,14 +549,14 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
                 <ExternalLink className="size-3.5 shrink-0" /><span className="truncate">{prUrl}</span>
               </a>
             )}
-            {status === "running" && (
+            {working && (
               <Button id="pause" variant="outline" size="sm" title={t("Let the builds in progress finish, then start no new ones until you resume")}
                 onClick={() => actions.pause()}><Pause />{t("Pause")}</Button>
             )}
             {status === "paused" && (
               <Button id="unpause" variant="outline" size="sm" onClick={() => actions.wake()}><Play />{t("Resume")}</Button>
             )}
-            {(status === "running" || status === "paused") && (
+            {live && (
               <Button id="stop" variant="destructive" size="sm" disabled={stopping} onClick={() => stop()}>
                 {stopping ? <Loader2 className="animate-spin" /> : <Square className="fill-current" />}{stopping ? t("Stopping…") : stopArmed ? t("Stop the run?") : t("Stop")}
               </Button>
@@ -593,7 +598,7 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
                 <DropdownMenuItem onClick={() => navigator.clipboard.writeText(data.space).then(() => toast.success(t("Run path copied")))}><Copy />{t("Copy run path")}</DropdownMenuItem>
                 <DropdownMenuItem onClick={() => navigator.clipboard.writeText(data.brief || "").then(() => toast.success(t("Brief copied")))}><FileText />{t("Copy brief")}</DropdownMenuItem>
                 {data.brief && <DropdownMenuItem id="run-to-track" onClick={() => continueAsTrack(data.space, data.status)}><Waypoints />{t("Start a track from this run")}</DropdownMenuItem>}
-                <DropdownMenuItem id="run-delete-item" variant="destructive" disabled={["running", "paused"].includes(data.status)} onClick={() => setDeleting(true)}><Trash2 />{t("Delete…")}</DropdownMenuItem>
+                <DropdownMenuItem id="run-delete-item" variant="destructive" disabled={live} onClick={() => setDeleting(true)}><Trash2 />{t("Delete…")}</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
@@ -610,6 +615,7 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
       ))}
       {questions.map((q) => <QuestionCard key={q.id} q={q} onAnswer={(t) => answer(q.id, t)} guard={answered.length}
         summary={since(q.id) ? tn(since(q.id), "{n} message from the agent since it asked", "{n} messages from the agent since it asked") : undefined} />)}
+      {merges.map((m) => <MergeCard key={m.feature} space={data.space} m={m} paused={status === "paused"} guard={yes} onAnswered={actions.refresh} />)}
       {status === "awaiting" && (
         <div id="approve-bar" className="rounded-lg border border-warning/30 bg-warning/5 p-4">
           <div className="flex gap-3">
@@ -776,7 +782,7 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
           </TabsList>
           <TabsContent value="contract" keepMounted>
             <div id="board" className="rounded-lg border bg-card">
-              {features.length === 0 && <p className="p-4 text-sm text-muted-foreground">{status === "running" ? t("Planning…") : t("No features")}</p>}
+              {features.length === 0 && <p className="p-4 text-sm text-muted-foreground">{working ? t("Planning…") : t("No features")}</p>}
               {groups.map(({ m, fs }) => {
                 const chk = last("milestone_check", m), ut = last("user_test", m)
                 return <div key={m} className="mgroup border-b last:border-0">
@@ -905,7 +911,7 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
         </Button>
       )}
       <FeatureSheet f={features.find((f) => f.id === openId) ?? null} log={log} onClose={() => setOpenId(null)}
-        features={features} live={status === "running" || status === "paused"} onSkip={skip} onOpen={setEvidence} />
+        features={features} live={live} onSkip={skip} onOpen={setEvidence} />
       <EvidenceDialog space={data.space} ev={evidence} onClose={() => setEvidence(null)} />
       <DeleteRunDialog space={deleting ? data.space : null} name={data.title || base(data.space)} onClose={() => setDeleting(false)} />
     </div>

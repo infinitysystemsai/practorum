@@ -23,7 +23,7 @@ const bridge = () => (window as unknown as { __TAURI__: Bridge }).__TAURI__
  *  the answer is saved, tries again. true: the question is about runs (they start only in a trusted folder). */
 const TRUST_GATED: Record<string, boolean> = {
   pr_summary: false, pr_learn_guidelines: false, run_summary: false, git_draft_text: false, automation_agent: true,
-  create_automation: true, run_automation: true, approve_run: true, resume_run: true, ack_note: true, revise_run: true,
+  create_automation: true, run_automation: true, approve_run: true, resume_run: true, ack_note: true, revise_run: true, answer_merge: true,
   set_plugin_enabled: false,
 }
 type TrustAsker = (folder: string, run: boolean) => Promise<boolean>
@@ -152,7 +152,13 @@ export type Runtime = { python: string | null; ok: boolean; message: string; cla
   title?: string; url?: string; note?: string }   // Windows: the start screen's heading and guide, and where projects belong   // the oldest agent CLI versions the engine works with
 export type RunSummary = { space: string; status: string; features: number; done?: number; modified: number
   title?: string   // the brief's first line
-  branch?: string; pr?: string }   // the PR's branch and link, once a PR is open
+  branch?: string; pr?: string   // the PR's branch and link, once a PR is open
+  merges?: string[] }   // the merges that wait for your yes, as <feature>@<commit>
+/** A change that waits for the user's yes before it is merged (src-tauri/src/merges.rs). */
+export type MergeWait = { feature: string; description: string; risk: "low" | "high"; reasons: string[]; files: number; lines: number
+  base: string; commit: string; checks: Check[]
+  warning: string | null       // why the last answer did not count, or why it asks again
+  answered: boolean | null }   // the answer, until the engine takes it
 export type Check = { id?: string; kind: string; params?: Record<string, unknown>; status?: string; proves?: number[]; assertions?: string[]; log?: string }
 export type Feature = { id: string; description?: string; status?: string; checks?: Check[]; commit_id?: string; milestone?: string; deps?: string[]
   preconditions?: string[]; expected?: string[] }
@@ -162,6 +168,7 @@ export type RunData = { space: string; title?: string; status: string; error?: s
   assertions?: { id: string; text: string }[]; assumptions?: string[]; clarifications?: { question: string; answer: string }[]
   limits?: { max_parallel?: number; max_attempts?: number; budget_steps?: number; budget_seconds?: number; used_steps?: number }
   notes?: string; budgetUsd?: number | null   // the planner's architecture notes; the run's USD cap
+  merges?: MergeWait[]
   olderEngine?: boolean }   // started by an engine older than the app's
 // a readiness check (practorum/readiness.py), in a run's `readiness` record and in a project's report
 export type ReadyCheck = { name: string; ok: boolean; detail: string }
@@ -205,6 +212,7 @@ export type Automation = { name: string; kind: string; repo?: string; engine?: s
                            model?: string; effort?: string; cwd?: string; description?: string   // run options
                            notes?: string; dashboard?: boolean    // its memory between runs; whether a run published a dashboard
                            dashboards?: string[]; days?: Record<string, { done: number; noop: number; failed: number }>; visualization?: string   // runs that kept a dashboard, newest first; what it shows
+                           merge_approval?: "high" | "always"   // its runs wait for your yes before a merge (unset: they do not)
                            memory?: string; evolve?: number       // what runs keep in their notes; every N runs an agent proposes changes
                            running?: boolean; notes_sha?: string  // a run of it is working now; the notes' sha256 (an edit starts from it)
                            proposal?: { proposal: { brief?: string; description?: string; schedule?: string }; why: string; diff: string }
@@ -226,7 +234,8 @@ export type ConnectorTest = { ok: boolean; tools: string[]; error: string; stder
 export type ImportSource = { source: string; label: string; path: string; servers: { name: string; server: McpServer }[] }
 // A project: a repo and the run defaults saved for it (missing keys fall back to Settings).
 export type Project = { name: string; repo: string; defaults?: Record<string, string | number | boolean | null>; archived?: boolean }
-export type InboxItem = { id: string; kind: "plan" | "paused" | "failed" | "done" | "chat" | "question" | "review" | "automation" | "proposal" | "track_message"; project: string; title: string
+export type InboxItem = { id: string; kind: "plan" | "merge" | "paused" | "failed" | "done" | "chat" | "question" | "review" | "automation" | "proposal" | "track_message"; project: string; title: string
+                          merge?: MergeWait
                           time: number; seen: boolean; done?: boolean; space?: string; chat?: string; automation?: string
                           track?: string; text?: string   // track_message: what its orchestrator told the user
                           repo?: string; number?: number; count?: number   // review: new comments on a PR waiting for a fix

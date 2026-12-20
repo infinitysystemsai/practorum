@@ -19,7 +19,7 @@ import { InsightsTab, type Insights } from "@/components/ws-insights"
 import { trustFolder } from "@/components/trust-dialog"
 import { diskWarning } from "@/components/disk-warning"
 import { base, clock } from "@/lib/format"
-import { chatDefaults, runLimits, type Settings } from "@/lib/settings"
+import { chatDefaults, loadSettings, MERGE_ASK, MERGE_ASK_WHY, runLimits, type Settings } from "@/lib/settings"
 import { invoke, openUrl, pickFiles, type ChatData, type Project } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { SkeletonRows } from "@/components/ui/skeleton"
@@ -29,7 +29,7 @@ import { toastError, errorText } from "@/lib/errors"
 import { useConfirm } from "@/components/confirm-dialog"
 
 export type Track = { id: string; name: string; goal: string; repo: string; engine: string; chat: string; template?: string
-  approve_plan: boolean; auto_start?: boolean; max_parallel: number; max_per_day: number; autofix_daily?: number | null; created: number; archived?: boolean
+  approve_plan: boolean; merge_approval?: string; auto_start?: boolean; max_parallel: number; max_per_day: number; autofix_daily?: number | null; created: number; archived?: boolean
   wake?: boolean; wake_per_day?: number; wake_quiet_min?: number; checkin_hours?: number
   budget_usd?: number; compact_at?: number; from_defaults?: string[]; working?: number; started?: number; open_tasks?: number; waiting?: number } & Partial<Record<ModelKey, string>>
 type ModelKey = "plan_model" | "build_model" | "review_model" | "plan_effort" | "build_effort" | "review_effort"
@@ -37,7 +37,7 @@ type Work = { at: number; kind: "run" | "chat"; id: string; title: string; statu
 type LinkedWork = { kind: "run" | "chat"; id: string; title: string; status: string; pr?: string }
 type Task = { id: string; title: string; detail?: string; state: string; stage?: string; outcome?: string; links?: { url: string; source: string }[]; note?: string; updated?: number; work?: LinkedWork[]; plan?: boolean }
 type Action = { at: number; tool: string; args: Record<string, unknown>; ok: boolean; result: string }
-type Request = { ws: string; id: string; tool: "start_run" | "start_chat"; text: string; title: string; repo: string; name: string; approvePlan: boolean; ask?: boolean; task?: string | null; review?: string | null
+type Request = { ws: string; id: string; tool: "start_run" | "start_chat"; text: string; title: string; repo: string; name: string; approvePlan: boolean; mergeApproval?: string | null; ask?: boolean; task?: string | null; review?: string | null
   models?: Partial<Record<ModelKey, string>>   // the track's own models for the work it starts
   budgetLeft?: number }   // what is left of the track's budget (none set: absent)
 type Entry = { at: number; text: string; state?: string; estimate?: number }
@@ -58,11 +58,12 @@ const TEMPLATES = [
   { id: "debt", name: "Pay down tech debt", goal: "Find the riskiest debt in this repository: dead code, missing tests, outdated dependencies. List it as tasks in order of risk, then fix them one at a time." },
   { id: "blank", name: "Blank", goal: "" },
 ]
-const LIVE = new Set(["running", "awaiting", "paused", "starting"])
+const LIVE = new Set(["running", "awaiting", "merge_waiting", "paused", "starting"])
 const CHAT_FLOOR_USD = 0.5   // below this much budget left, a track starts no chat
 const TASK_GROUPS: [string, string][] = [["waiting", "Waiting on you"], ["in_progress", "In progress"], ["todo", "To do"], ["done", "Done"], ["canceled", "Canceled"]]
 const RANK: Record<string, number> = { off: 0, low: 1, medium: 2, high: 3, full: 4 }
 const EFFORTS: [string, string][] = [["default", "From Settings"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]]
+const MERGE_ASKS: [string, string][] = [["default", "From Settings"], ...MERGE_ASK]
 const LOGBOOK_STATE: Record<string, string> = { open: "In progress", done: "Done", dropped: "Dropped" }
 // a finding's stage and how it ended (track_mcp.py TASK_STAGES, TASK_OUTCOMES)
 const STAGE: Record<string, string> = { triage: "Triage", plan: "Plan", fix: "Fix", validate: "Validate", confirm: "Confirm" }
@@ -97,7 +98,7 @@ async function serve(r: Request, settings: Settings, projects: Project[]) {
         homeOverride: s.practorumHome || "", approve: r.approvePlan, sandbox: s.sandbox !== false,
         // the same limits as the New run dialog, as numbers (a project's saved defaults may hold strings)
         options: { ...limits, questions: true, track: r.ws, readiness: s.readiness || "block", allowNoE2e: !!s.allowNoE2e, skipUserTests: !!s.skipUserTests,
-                   readinessBlockTests: !!s.readinessTests, allowNotes: !!s.allowNotes },
+                   readinessBlockTests: !!s.readinessTests, allowNotes: !!s.allowNotes, mergeApproval: r.mergeApproval || s.mergeApproval },
       })
       result = { ok: true, kind: "run", id: space, title: r.title, approval: r.approvePlan }
     } else {
@@ -214,8 +215,9 @@ function NewTrack({ open, onOpenChange, projects, repo, engine, onCreated }: {
       if (plan && auto) {
         // the automation's name is a file name: letters, digits and dashes from the track's name
         const slug = (name.normalize("NFD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "track") + "-" + w.id.slice(-4)
+        const mergeAsk = loadSettings().mergeApproval || "off"
         await invoke("create_automation", { kind: "cron", repo: where, brief: t(plan.brief), name: slug, engine: eng, at: plan.at, days: plan.days, ask: true,   // its plans wait for the user, as an automation's do by default
-          extra: { track: w.id, description: t("Runs for the track {name}", { name: w.name }) } })
+          extra: { track: w.id, description: t("Runs for the track {name}", { name: w.name }), ...(mergeAsk !== "off" ? { "merge-approval": mergeAsk } : {}) } })
           .catch((e) => toast.error(t("The track started, but its automation was not added: {error}", { error: errorText(e) })))
       }
       onCreated(w); onOpenChange(false)
@@ -693,6 +695,14 @@ function SettingsTab({ data, onChange, onDeleted }: { data: WsData; onChange: ()
         <p id="ws-approve-warning" role="alert" className="flex gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs">
           <TriangleAlert className="size-4 shrink-0 text-destructive" />{t("Runs it starts build, check and merge without you seeing their plan first.")}</p>
       )}
+      <div className="flex items-start justify-between gap-4">
+        <div><Label htmlFor="ws-merge-ask">{t("Ask before a merge")}</Label>
+          <p id="ws-merge-ask-why" className="mt-1 text-xs text-muted-foreground">{m.merge_approval ? t(MERGE_ASK_WHY[m.merge_approval] || "") : t("Its runs ask as Settings › General says.")}</p></div>
+        <Select items={MERGE_ASKS.map(([value, l]) => ({ value, label: t(l) }))} value={m.merge_approval || "default"} onValueChange={(v) => save({ merge_approval: v === "default" ? "" : String(v) })}>
+          <SelectTrigger id="ws-merge-ask" size="sm" className="w-40 shrink-0" aria-describedby="ws-merge-ask-why"><SelectValue /></SelectTrigger>
+          <SelectContent>{MERGE_ASKS.map(([v, l]) => <SelectItem key={v} value={v}>{t(l)}</SelectItem>)}</SelectContent>
+        </Select>
+      </div>
       <div className="flex items-start justify-between gap-4">
         <div><Label htmlFor="ws-auto-start">{t("Start work without asking")}</Label>
           <p className="mt-1 text-xs text-muted-foreground">{t("Off: each run or chat the lead agent wants to start waits here for your approval, with its brief or prompt.")}</p></div>

@@ -30,7 +30,7 @@ import { argsOf, argsText, logoFor, presetServer, prettyName, secretKeys, server
 import { ENGINES } from "@/lib/engines"
 import { accentSwatches, CODE_FONTS, PRESETS, readableAccent, UI_FONTS } from "@/lib/appearance"
 import { KINDS, kindInfo, SOURCE_PRESETS, setProviders, useProviders, type Provider, type ProviderKind, type ProviderTest } from "@/lib/providers"
-import { chatDefaults, isDark, limitOf, normalizeTheme, type ChatDefaults, type InboxKind, type NotifyKind, type Settings, type Theme } from "@/lib/settings"
+import { chatDefaults, isDark, limitOf, MERGE_ASK, MERGE_ASK_WHY, normalizeTheme, type ChatDefaults, type InboxKind, type NotifyKind, type Settings, type Theme } from "@/lib/settings"
 import { invoke, notify, pickSound, type ConnectorTest, type ConnectorsConfig, type ImportSource, type McpServer, type Project, type Runtime } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { base } from "@/lib/format"
@@ -181,6 +181,9 @@ function General({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void 
         <div className="rounded-lg border bg-card">
           <Row label="Show me the plan before anything is built" hint="A run stops after planning until you approve it." htmlFor="set-approve">
             <Source k="approvePlan"><Switch id="set-approve" checked={s.approvePlan !== false} onCheckedChange={(v) => set({ approvePlan: v })} /></Source>
+          </Row>
+          <Row label="Ask me before a merge" hint={MERGE_ASK_WHY[s.mergeApproval || "off"]}>
+            <Source k="mergeApproval"><Seg id="set-merge-approval" label="Ask me before a merge" value={s.mergeApproval || "off"} options={MERGE_ASK} onChange={(v) => set({ mergeApproval: v })} /></Source>
           </Row>
           <Row label="Sandbox the build agent and the checks" hint="They may write only in the feature's worktree, temp folders and tool caches. Applies to new runs." htmlFor="set-sandbox">
             <Switch id="set-sandbox" checked={s.sandbox !== false} onCheckedChange={(v) => set({ sandbox: v })} />
@@ -725,6 +728,7 @@ function Appearance({ s, set }: { s: Settings; set: (p: Partial<Settings>) => vo
 
 const NOTIFY_KINDS: [NotifyKind, string, string][] = [
   ["plan", "A plan waits for approval", "Nothing is built until you approve it."],
+  ["merge", "A merge waits for your yes", "With “Ask me before a merge” on."],
   ["question", "An agent needs your input", "Questions and permission requests."],
   ["paused", "A run pauses", "On the agent's usage limit."],
   ["done", "A run finishes", ""],
@@ -779,6 +783,7 @@ function Notifications({ s, set }: { s: Settings; set: (p: Partial<Settings>) =>
 
 const INBOX_ROWS: [InboxKind, string, string][] = [
   ["plan", "Plans waiting for approval", ""],
+  ["merge", "Merges waiting for your yes", "Changes of a run that asks before a merge."],
   ["question", "Agent questions", "Questions and permission requests with no answer yet."],
   ["review", "Review comments", "New comments on a pull request with auto-fix on; their fix chat starts when you click Fix."],
   ["automation", "Failing automations", "Marked as failing after failed runs in a row, or paused after more."],

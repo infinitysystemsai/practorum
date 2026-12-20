@@ -9,7 +9,7 @@ import { SkeletonRows } from "@/components/ui/skeleton"
 import { BulkBar } from "@/components/bulk-bar"
 import { locale, t, tn } from "@/lib/i18n"
 import { useOrganize } from "@/lib/organize"
-import { age, usd } from "@/lib/format"
+import { age, isLive, usd } from "@/lib/format"
 import { engineName } from "@/lib/engines"
 import { invoke, type SessionRow } from "@/lib/tauri"
 import { PageHeader } from "@/components/page-header"
@@ -116,7 +116,7 @@ export function SessionsView({ onOpen }: { onOpen: (row: SessionRow) => void }) 
             {tn(Math.min(PAGE, list.length - limit), "Show {n} more", "Show {n} more")}</Button>}
           {list.length === 0 && <p className="border-t py-6 text-center text-sm text-muted-foreground">{t("Nothing matches these filters.")}</p>}
           {picked.length > 0 && <BulkBar id="sessions-bulk" className="sticky bottom-0 bg-card" keys={picked} org={org} set={set} onDone={load} onClear={() => setPicked([])}
-            working={(rows || []).filter((r) => r.kind === "run" && (r.status === "running" || r.status === "paused")).map(keyOf)} />}
+            working={(rows || []).filter((r) => r.kind === "run" && isLive(r.status)).map(keyOf)} />}
         </div>
       )}
     </div>
