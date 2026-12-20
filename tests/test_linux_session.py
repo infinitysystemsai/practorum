@@ -17,7 +17,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from practorum import runsecrets, sandbox
+from practorum import gitutil, runsecrets, sandbox
+from tests.test_sandbox import SWAPS
 
 TOOLS = ("Xvfb", "xvfb-run", "xauth", "xset", "dbus-daemon", "dbus-run-session", "dbus-send", "tmux")
 RUN = f"/run/user/{os.getuid()}"
@@ -205,6 +206,93 @@ class LinuxSessionTest(unittest.TestCase):
                     up = True
                 time.sleep(0.05)
             self.assertTrue(up, "a server started inside is reached from outside")
+
+
+@unittest.skipUnless(sandbox.kind() == "bwrap", "needs Linux with bwrap")
+class LinuxFoldersTest(unittest.TestCase):
+    """The folders a command may write, and those above them, stay where they are: a later command is given them by path."""
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent, prefix=".sbx-"))).resolve()
+        self.home, self.victim, state = self.root / "home", self.root / "victim", self.root / "state"
+        self.run = self.home / "work/runs/one"
+        self.tree = self.run / "tree"
+        self.by = self.home / "work/by"   # on the same mount: a move to another one is a copy
+        for d in (self.tree, self.by, self.home / ".cache", self.victim, state):
+            d.mkdir(parents=True)
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(self.home), "PRACTORUM_STATE": str(state)}))
+        (state / "sandbox.json").write_text(json.dumps({"writable": [str(self.home / "work")]}))
+
+    def swaps(self, place, *before) -> list:
+        r = subprocess.run(sandbox.wrap([*before, sys.executable, "-c", SWAPS, str(place), str(self.victim), str(self.by)], [self.tree]),
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        shutil.rmtree(self.by)
+        self.by.mkdir()
+        return json.loads(r.stdout)
+
+    def places(self):
+        return self.tree, self.run, self.run.parent, self.home / "work"
+
+    def test_no_command_can_replace_a_folder_it_may_write_or_one_above_it(self):
+        for place in self.places():
+            with self.subTest(place=place.name):
+                self.assertEqual(self.swaps(place), [])
+        self.assertTrue(self.tree.is_dir() and not any(p.is_symlink() for p in self.places()))
+
+    def test_nor_from_a_namespace_of_its_own(self):
+        own = ["unshare", "--user", "--map-root-user", "--mount", "sh", "-c", 'umount -l "$0" 2>/dev/null; exec "$@"', str(self.tree)]
+        if subprocess.run(sandbox.wrap([*own[:4], "true"], [self.tree]), capture_output=True).returncode:
+            self.skipTest("this system gives a command no namespace of its own")
+        for place in self.places():
+            with self.subTest(place=place.name):
+                self.assertEqual(self.swaps(place, *own), [])
+
+    def test_nor_above_a_folder_in_tmp_when_a_run_has_a_tmp_of_its_own(self):
+        top = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp", prefix="t-"))).resolve()
+        tree = top / "deep/tree"
+        tree.mkdir(parents=True)
+        (top / "of-another-program").write_text("x")
+        with mock.patch.object(runsecrets, "HIDING", {"KEY"}):
+            run = lambda *a: subprocess.run(sandbox.wrap([*a], [tree]), capture_output=True, text=True, timeout=60)   # noqa: E731
+            for place in (tree, tree.parent, top):
+                with self.subTest(place=place.name):
+                    r = run(sys.executable, "-c", SWAPS, str(place), str(self.victim), "/tmp")
+                    self.assertEqual((r.returncode, r.stdout.strip()), (0, "[]"), r.stderr)
+            self.assertNotIn("of-another-program", run("ls", "-A", str(top)).stdout, "what else is there stays away")
+            r = run("sh", "-c", f"echo x > '{tree}/f' && echo y > /tmp/kept")
+            self.assertEqual((r.returncode, (tree / "f").read_text()), (0, "x\n"), r.stderr)
+            self.assertEqual(run("cat", "/tmp/kept").stdout, "y\n")
+            # a command with no folder in /tmp leaves a link where the next one's folder will be
+            own = Path(sandbox.run_temp()) / top.name
+            shutil.rmtree(own, ignore_errors=True)
+            subprocess.run(sandbox.wrap(["ln", "-s", f"/oldroot{self.victim}", f"/tmp/{top.name}"], [self.tree]), check=True, timeout=60)
+            self.addCleanup(own.unlink)
+            for root in (tree, top):
+                with self.assertRaises(gitutil.Moved):
+                    sandbox.wrap(["true"], [root])
+        self.assertEqual(list(self.victim.iterdir()), [])
+
+    def test_no_mount_in_a_tmp_of_the_runs_own_follows_a_link_a_command_left_there(self):
+        state = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp", prefix="t-"))).resolve()
+        with mock.patch.object(runsecrets, "HIDING", {"KEY"}), mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(state)}):
+            run = lambda *a: subprocess.run(sandbox.wrap([*a], [self.tree]), capture_output=True, text=True, timeout=60)   # noqa: E731
+            own = Path(sandbox.run_temp()) / state.name   # the places of the keys and recordings that are closed
+            self.assertEqual(run("true").returncode, 0)
+            shutil.rmtree(own, ignore_errors=True)
+            own.symlink_to(f"/oldroot{self.victim}")
+            self.addCleanup(own.unlink)
+            with self.assertRaises(gitutil.Moved):
+                run("true")
+        self.assertEqual(list(self.victim.iterdir()), [])
+
+    def test_a_default_folder_that_is_not_there_is_not_made_by_a_command(self):
+        self.assertEqual(self.swaps(self.home / ".npm"), [])
+        self.assertFalse(os.path.lexists(self.home / ".npm"))
+
+    def test_the_folder_itself_takes_what_tools_do_to_it(self):
+        sh = f"cd '{self.tree}' && mkdir -p src/sub && echo x > src/sub/f && touch . && chmod 750 . && tar -C src -cf s.tar . && tar -xpf s.tar && cp -a src/. . && mv sub other && rm -r other"
+        r = subprocess.run(sandbox.wrap(["sh", "-c", sh], [self.tree]), capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
 
 if __name__ == "__main__":

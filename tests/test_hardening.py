@@ -540,6 +540,13 @@ class TerminalRecordTest(RepoCase):
         self.assertEqual([r["event"] for r in _terminal(rep.space)], ["run_done"])
         self.assertEqual((Path(rep.space) / "run.pid").read_text(), str(os.getpid()))
 
+    def test_the_pid_is_there_before_the_rest_of_the_run_folder(self):
+        seen, create = [], ContextSpace.create
+        with mock.patch.object(ContextSpace, "create", side_effect=lambda root, meta: (
+                seen.append((Path(root) / "run.pid").read_text()), create(root, meta))[1]):
+            self.run_brief("f1 :: a :: writefile a.txt = a\n")
+        self.assertEqual(seen, [str(os.getpid())])
+
     def test_planning_error(self):
         rep = self.run_brief("this is not a plan line\n")
         rec = self.assert_failed_once(rep, "planning error")

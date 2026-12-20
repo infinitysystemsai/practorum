@@ -34,6 +34,12 @@ class MergeConflict(GitError):
     pass
 
 
+class Moved(GitError):
+    """A folder the engine made is not where it was made: a command moved it, or put a link in its place."""
+    def __init__(self, folder: str):
+        super().__init__(f"{folder} is not the folder that was made here: it was moved or replaced by a link, so nothing is done in it")
+
+
 class SecretFound(GitError):
     """The secret scan stopped a commit; `hits` say where and what kind (never the value)."""
     def __init__(self, hits: list[dict]):
@@ -58,12 +64,37 @@ def own_config(on: bool = True):
         _OWN = was
 
 
+_places: dict[str, str] = {}   # a folder the engine made -> where it really was then
+
+
+def keep(folder: str | Path) -> None:
+    """Note where a folder the engine just made is, so that `real` knows it. One in a `.practorum` folder needs no note."""
+    here = os.path.abspath(folder)
+    _places[here] = _places[os.path.realpath(here)] = os.path.realpath(here)
+
+
+def real(folder: str | Path) -> str:
+    """Where `folder` really is; raises Moved when it, or a folder above it that the engine made, is not where it was made.
+    Asked each time before a command, or git outside the sandbox, starts in `folder`: what ran there before could have left
+    a link in its place. Everything in a project's `.practorum` folder is the engine's, so no link is followed there; above it,
+    above a noted folder, and in the app's own `~/.practorum`, a link is the user's own.
+    shortcut: a process that still runs could change the folder after this look; what the sandbox closes it cannot."""
+    p = Path(os.path.abspath(folder))
+    now, state = os.path.realpath(p), Path.home() / ".practorum"
+    for up in (p, *p.parents):
+        place = _places.get(str(up)) or (os.path.realpath(up) if up.name == ".practorum" and up != state else "")
+        if place and os.path.normcase(now) != os.path.normcase(os.path.normpath(os.path.join(place, p.relative_to(up)))):
+            raise Moved(str(p))
+    return now
+
+
 def run(repo: str | Path, *args: str, errors: str = "strict", env: dict | None = None, own_session: bool = False) -> subprocess.CompletedProcess:
     """git in `repo`, the way every git the engine runs outside the sandbox goes: with guard_env, so a folder's git
     config (one that arrived with its own `.git`, a PR checkout, a repo nobody trusted) starts none of its programs,
     unless own_config() said this is a run's own trusted repo. core.fsmonitor stays off either way, here and in any git
     this one starts in a repo a build made inside (status and diff never enter one: --ignore-submodules=all).
     `env` adds to the environment; `own_session`: a signal to the engine's group does not reach this git."""
+    real(repo)
     base = os.environ if _OWN else guard_env(repo)
     return subprocess.run(["git", "-C", str(repo), "-c", "core.fsmonitor=false", *args], capture_output=True, text=True,
                           errors=errors, env={**base, **(env or {})}, start_new_session=own_session)
@@ -127,17 +158,24 @@ def worktree_add(repo: str | Path, worktree_dir: str | Path, branch: str,
     if wt.exists():
         raise GitError(f"worktree path already exists: {wt}")
     _git(repo, *NO_HOOKS, "worktree", "add", "-b", branch, str(wt), base)   # post-checkout would run here
+    keep(wt)
     return wt
 
 
 def discard_work(repo: str | Path, worktree_dir: str | Path, branch: str) -> None:
     """Remove a work checkout and its branch. Best effort: never raises."""
     wt = Path(worktree_dir)
-    if wt.exists():
-        try:
+    try:
+        if wt.is_symlink():
+            real(wt.parent)
+            wt.unlink()   # the link alone, never what it leads to
+        elif wt.exists():
+            real(wt)
             _git(repo, "worktree", "remove", "--force", str(wt))
-        except GitError:
-            shutil.rmtree(wt, ignore_errors=True)   # a folder git no longer knows about
+    except Moved:
+        pass   # below a link: not the engine's folder
+    except GitError:
+        shutil.rmtree(wt, ignore_errors=True)   # a folder git no longer knows about
     try:
         _git(repo, "worktree", "prune")   # a branch still listed for a gone checkout cannot be deleted
     except GitError:
@@ -198,6 +236,7 @@ def guard_env(repo: str | Path) -> dict[str, str]:
     """Environment for git (or a tool that runs git, like gh) in `repo` that runs none of the repo's own hooks,
     fsmonitor, filter drivers or the programs its config names (ssh, credential helpers, signing, merge drivers), and
     signs nothing: the same GIT_CONFIG_* overrides as the desktop app's guard_env."""
+    real(repo)
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
     out = subprocess.run(["git", "-C", str(repo), "-c", "core.fsmonitor=false", "config", "--show-scope", "-z", "--get-regexp", _GUARDED],
                          capture_output=True, text=True, env=env).stdout.split("\0")

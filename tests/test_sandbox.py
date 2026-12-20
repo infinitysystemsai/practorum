@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from practorum import cli, providers, sandbox
+from practorum import cli, gitutil, providers, sandbox
 from practorum.engine import cli_agent
 from practorum.contract import Check, Feature
 from practorum.engine.cli_agent import CliAgentEngine, CLAUDE_CODE, CODEX
@@ -21,6 +21,44 @@ from tests.test_approval import BRIEF, _cli, _saved
 from tests.test_hardening import RepoCase, _records
 
 HERE = Path(__file__).resolve().parent
+# every way to put something else in the place of argv[1]: a link to argv[2], made with what is in argv[3]; prints those that worked
+SWAPS = """import ctypes, json, os, sys
+p, to, by = sys.argv[1:4]
+libc = ctypes.CDLL(None, use_errno=True)
+def trade(a, b):
+    a, b = os.fsencode(a), os.fsencode(b)
+    if libc.renamex_np(a, b, 2) if sys.platform == "darwin" else libc.renameat2(-100, a, -100, b, 2):
+        raise OSError(ctypes.get_errno(), "trade")
+def made(name, make):
+    f = os.path.join(by, name)
+    make(f)
+    return f
+ways = {
+    "a link in its place": lambda: os.symlink(to, p),
+    "in other letters": lambda: os.symlink(to, os.path.join(os.path.dirname(p), os.path.basename(p).upper())) if sys.platform == "darwin" else os.symlink(to, p),
+    "a link moved there": lambda: os.rename(made("l1", lambda f: os.symlink(to, f)), p),
+    "a second name of a link": lambda: os.link(made("l2", lambda f: os.symlink(to, f)), p, follow_symlinks=False),
+    "traded for a link": lambda: trade(made("l3", lambda f: os.symlink(to, f)), p),
+    "a folder moved over it": lambda: os.rename(made("d", os.mkdir), p),
+    "removed": lambda: os.rmdir(p),
+    "moved": lambda: os.rename(p, os.path.join(by, "moved"))}
+worked = []
+for name, way in ways.items():
+    try:
+        way()
+        worked.append(name)
+    except OSError:
+        pass
+print(json.dumps(worked))"""
+
+
+def _last(argv: list, word: str) -> int:
+    return len(argv) - 1 - argv[::-1].index(word)
+
+
+def _fixed(prof: str) -> str:
+    """The rule of a profile that keeps folders from being moved or removed."""
+    return next(ln for ln in prof.splitlines() if ln.startswith("(deny file-write-unlink (literal"))
 
 
 class ProfileTest(unittest.TestCase):
@@ -82,14 +120,14 @@ class ProfileTest(unittest.TestCase):
         with mock.patch.object(sandbox, "kind", return_value="bwrap"), mock.patch("os.path.isdir", return_value=True):
             argv = sandbox.wrap(["make"], ["/w/tree"]), sandbox.wrap(["qa"], [qa + "/p1"])
         for a in argv:
-            self.assertEqual(a[a.index(qa) - 1], "--tmpfs")
+            self.assertEqual(a[_last(a, qa) - 1], "--tmpfs")
         self.assertNotIn(qa + "/p1", argv[0])
         shutil.rmtree(qa, ignore_errors=True)   # before any QA pass: still hidden, and made private now
         with mock.patch.object(sandbox, "kind", return_value="bwrap"):
             a = sandbox.wrap(["make"], ["/w/tree"])
         self.assertEqual(a[a.index(qa) - 1], "--tmpfs")
         self.assertEqual(stat.S_IMODE(os.stat(qa).st_mode), 0o700)
-        i = argv[1].index(qa + "/p1", argv[1].index(qa))
+        i = argv[1].index(qa + "/p1", _last(argv[1], qa))
         self.assertEqual(argv[1][i - 1:i + 2], ["--bind", qa + "/p1", qa + "/p1"])
 
     def test_claude_builds_are_wrapped_and_codex_keeps_its_own_sandbox(self):
@@ -137,6 +175,68 @@ class RealSandboxTest(unittest.TestCase):
         good = self.sh(f"echo x > '{self.tree}/f' && echo y > /dev/null")
         self.assertEqual(good.returncode, 0, good.stderr)
         self.assertEqual((self.tree / "f").read_text(), "x\n")
+
+    def swaps(self, place, by=None) -> list:
+        r = subprocess.run(sandbox.wrap([sys.executable, "-c", SWAPS, str(place), str(self.outside), str(by or self.tree)], [self.tree]),
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def at_home(self, *writable) -> Path:
+        """A home folder of the test's own, with the user's extra writable folders in it."""
+        home, state = self.outside / "home", self.outside / "state"
+        state.mkdir()
+        for d in (".cache", *writable):
+            (home / d).mkdir(parents=True)
+        (state / "sandbox.json").write_text(json.dumps({"writable": [str(home / d) for d in writable]}))
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(home), "PRACTORUM_STATE": str(state)}))
+        return home
+
+    def test_a_command_cannot_replace_a_folder_it_may_write(self):
+        home = self.at_home("work/cache")
+        for place in (self.tree, home / "work/cache", home / ".cache"):
+            with self.subTest(place=place.name):
+                self.assertEqual(self.swaps(place), [])
+                self.assertEqual((place.is_symlink(), place.is_dir()), (False, True))
+
+    def test_nor_a_folder_above_one_it_may_write(self):
+        home = self.at_home("work")
+        deep = home / "work/runs/one"
+        deep.mkdir(parents=True)
+        shutil.rmtree(self.tree)
+        self.tree = deep / "tree"
+        self.tree.mkdir()
+        for place in (self.tree, deep, deep.parent, home / "work"):
+            with self.subTest(place=place.name):
+                self.assertEqual(self.swaps(place, home / ".cache"), [])
+        self.assertTrue(self.tree.is_dir())
+
+    def test_a_default_folder_that_is_not_there_can_be_made_but_not_as_a_link(self):
+        home = self.at_home()
+        self.assertEqual(self.swaps(home / ".npm"), ["a folder moved over it"], "a folder, no link, and then it stays")
+        (home / ".npm").rmdir()
+        made = self.sh(f"mkdir '{home}/.npm' && mkdir '{home}/.npm/_cacache' && echo x > '{home}/.npm/_cacache/f'")
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.assertEqual((home / ".npm/_cacache/f").read_text(), "x\n")
+
+    def test_the_keychain_file_of_the_agent_is_saved_by_a_new_file_never_by_a_link(self):
+        chains = self.at_home() / "Library/Keychains"
+        chains.mkdir(parents=True)
+        db = chains / "login.keychain-db"
+        db.write_text("old")
+        sh = lambda script: subprocess.run(sandbox.wrap(["sh", "-c", script], [self.tree], signin=True), capture_output=True, text=True)   # noqa: E731
+        self.assertEqual(sh(f"echo new > '{db}.sb-1' && mv '{db}.sb-1' '{db}'").returncode, 0)
+        self.assertEqual(db.read_text(), "new\n")
+        self.assertNotEqual(sh(f"rm '{db}' && ln -s '{self.outside}' '{db}'").returncode, 0)
+        self.assertFalse(db.is_symlink())
+
+    def test_the_folder_itself_takes_what_tools_do_to_it(self):
+        src = self.tree / "src"
+        (src / "sub").mkdir(parents=True)
+        (src / "sub/f").write_text("x")
+        r = self.sh(f"cd '{self.tree}' && touch . && chmod 750 . && tar -C src -cf s.tar . && tar -xpf s.tar && cp -a src/. . && mkdir d && mv sub d/ && rm -r d"
+                    + (" && rsync -a src/ ./" if shutil.which("rsync") else ""))
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_the_checkout_git_pointer_cannot_be_changed(self):
         (self.tree / ".git").write_text("gitdir: /somewhere\n")
@@ -588,6 +688,37 @@ class UserPathsTest(unittest.TestCase):
         self.assertIn(str(self.home / "work/cache"), argv[argv.index("--bind-try", 8):])
         self.assertEqual(argv[argv.index(str(self.home / "private")) - 1], "--tmpfs")
 
+    def test_an_extra_folder_that_leads_elsewhere_than_when_it_was_saved_is_refused(self):
+        cache, other = self.home / "work/cache", self.home / "other"
+        (other / "new").mkdir(parents=True)
+        self.save(writable=[str(cache), str(cache / "deep/new")])   # the app saves real paths
+        self.assertEqual(sandbox.settings()["writable"], [str(cache)], "not there yet: skipped")
+        (cache / "deep/new").mkdir(parents=True)
+        self.assertEqual(sandbox.settings()["writable"], [str(cache), str(cache / "deep/new")])
+        shutil.rmtree(cache / "deep")
+        for link, to in ((cache / "deep/new", other), (cache / "deep", other), (cache / "deep", self.home / "nowhere")):
+            link.parent.mkdir(exist_ok=True)
+            link.symlink_to(to)
+            with self.assertRaisesRegex(ValueError, "leads to .*, not to the folder that was saved.*choose the folder again in Settings"):
+                sandbox.settings()
+            link.unlink()
+            shutil.rmtree(cache / "deep", ignore_errors=True)
+
+    def test_what_was_checked_is_what_is_granted(self):
+        cache, other, real = self.home / "work/cache", self.home / "other", gitutil.real
+        other.mkdir()
+        self.save(writable=[str(cache)])
+        with mock.patch.object(gitutil, "real", lambda p: str(other) if str(p) == str(cache) else real(p)), self.assertRaises(ValueError):
+            sandbox.settings()   # a link that is there for one look only
+
+    @unittest.skipUnless(sys.platform == "darwin", "a disk that ignores letter case")
+    def test_another_spelling_of_the_same_folder_is_no_link(self):
+        accent = self.home / "work/caf\u00e9"
+        accent.mkdir()
+        for spelled in (str(self.home / "work/cache").replace("/work/cache", "/Work/CACHE"), str(self.home / "work/cafe\u0301"), f"{self.home}/work/cache/"):
+            self.save(writable=[spelled])
+            self.assertTrue(os.path.samefile(sandbox.settings()["writable"][0], spelled), spelled)
+
     def test_folders_that_would_weaken_the_sandbox_are_refused(self):
         for d in (".gradle", "bin", "Applications", "Library/Preferences"):
             (self.home / d).mkdir(parents=True, exist_ok=True)
@@ -731,8 +862,8 @@ class UserPathsTest(unittest.TestCase):
             self.assertNotIn(f'(deny file-write* (subpath "{os.path.realpath(b)}"))', prof, "its objects and refs stay writable")
         # no folder on the way to one may be renamed or removed (that would move the repository out from under the rule)
         for up in ("mirrors", "mirrors/app.git", "a", "a/b", "a/b/c", "a/b/c/d", "a/b/c/d/linked"):
-            self.assertIn(f'(deny file-write* (literal "{os.path.realpath(cache / up)}"))', prof)
-        self.assertNotIn(f'(literal "{os.path.realpath(cache)}")', prof, "a root no other root covers is left as it was")
+            self.assertIn(f'(literal "{os.path.realpath(cache / up)}")', _fixed(prof))
+        self.assertIn(f'(literal "{os.path.realpath(cache)}")', _fixed(prof), "nor the folder itself")
         self.assertNotIn(f'(subpath "{os.path.realpath(cache / "notes")}"))', prof.split("(deny file-write*)")[1])
         with mock.patch.object(sandbox, "kind", return_value="bwrap"):
             argv = sandbox.wrap(["true"], [tree])
@@ -740,7 +871,7 @@ class UserPathsTest(unittest.TestCase):
             b = os.path.join(os.path.realpath(bare), part)
             i = argv.index(b)
             self.assertEqual(argv[i - 1:i + 2], ["--ro-bind", b, b])
-        self.assertNotIn(os.path.realpath(bare), argv)
+        self.assertEqual(argv[_last(argv, os.path.realpath(bare)) - 2], "--bind-try", "kept where it is, and writable")
         self.assertNotIn(os.path.join(os.path.realpath(bare), "commondir"), argv, "bwrap binds only what is there")
         if sandbox.kind() == "sandbox-exec":
             script = (f"echo x > '{cache}/f' && echo ok; echo x > '{bare}/hooks/post-update' || echo refused; "
@@ -800,15 +931,15 @@ class UserPathsTest(unittest.TestCase):
         real = os.path.realpath(hooks)
         self.assertIn(f'(deny file-write* (subpath "{real}"))', prof)
         for up in (os.path.dirname(real), os.path.dirname(os.path.dirname(real))):
-            self.assertIn(f'(deny file-write* (literal "{up}"))', prof, "every folder on the way that the build may write")
-        self.assertNotIn('(literal "/private/tmp")', prof)
+            self.assertIn(f'(literal "{up}")', _fixed(prof), "every folder on the way that the build may write")
+        self.assertNotIn(f'(literal "{self.home}")', _fixed(prof))
         # an extra folder inside another extra folder could itself be renamed through that one
         nested = cache / "mirrors"
         subprocess.run(["git", "init", "-q", "--bare", str(nested / "app.git")], check=True)
         self.save(writable=[str(cache), str(nested)])
         with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             prof = sandbox.wrap(["true"], [tree])[2]
-        self.assertIn(f'(deny file-write* (literal "{os.path.realpath(nested)}"))', prof)
+        self.assertIn(f'(literal "{os.path.realpath(nested)}")', _fixed(prof))
 
     def _repo_with_run(self, hooks_path=""):
         """An extra folder holding a checkout with a run folder, and the build's worktree inside that run."""
@@ -845,9 +976,9 @@ class UserPathsTest(unittest.TestCase):
         with mock.patch.object(sandbox, "kind", return_value="bwrap"):
             argv = sandbox.wrap(["true"], [tree])
         fm = str(repo / ".practorum")
-        i = argv.index(fm)
-        self.assertEqual(argv[i - 1:i + 2], ["--ro-bind", fm, fm])
-        self.assertEqual(argv[i + 2:i + 5], ["--bind-try", str(tree), str(tree)], "the worktree is bound writable after it")
+        i = _last(argv, fm)
+        self.assertEqual(argv[i - 2:i + 1], ["--ro-bind", fm, fm])
+        self.assertEqual(argv[i + 1:i + 4], ["--bind-try", str(tree), str(tree)], "the worktree is bound writable after it")
 
     @unittest.skipUnless(sandbox.kind() == "sandbox-exec", "needs macOS sandbox-exec")
     def test_a_real_build_cannot_rewrite_its_run_folder_or_a_working_tree_hook_through_an_extra_folder(self):
@@ -910,7 +1041,7 @@ class LinuxBwrapTest(unittest.TestCase):
             build, agent = sandbox.wrap(["make"], ["/w"]), sandbox.wrap(["claude"], ["/w"], signin=True)
         for p in (claude, codex):   # folders, not files: a sign-in is saved by a rename, which drops a file's mask
             self.assertEqual(build[build.index(os.path.realpath(p)) - 1], "--tmpfs")
-            self.assertNotIn(os.path.realpath(p), agent)
+            self.assertNotIn(("--tmpfs", os.path.realpath(p)), zip(agent, agent[1:]))
         shutil.rmtree(tmp)
 
     def test_on_linux_the_desktop_session_and_open_terminals_are_closed_to_every_command(self):

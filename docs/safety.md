@@ -131,6 +131,13 @@ boundary: do not run work you do not trust with the sandbox as your only guard.
   [Linux](#linux-your-desktop-session).
 - **Both**: an open `tmux` or `screen` is closed to every command in this sandbox. One that a command starts itself keeps its
   sockets in a temp folder of the run.
+- **Both**: the folders of the list stay where they are. A command cannot move, remove or replace one, or a folder above it, and it cannot
+  make a link where one is not there yet. What is inside stays writable: `rm -rf ~/.npm` empties the folder and then says that it
+  cannot remove the folder itself. On Linux a move between such a folder and the one above it is a copy.
+  An extra folder from Settings that leads to another place than when you saved it stops the command, and the message says where it leads.
+- **Every run**, also one with Codex or without a sandbox: before a command or the run's own git starts in a worktree, Practorum looks whether it
+  is still the folder it made. If not, that step fails and nothing is done there. A project that you keep behind a link works.
+  Without the sandbox above, a process that goes on after its command could still change the folder after this look.
 - **Off**: `run --no-sandbox` (saved with the run, so `approve` and the app's Resume keep it; `resume`
   takes the flag too), or the switch in
   **Settings → General**. Each builder's `worker_start` record says which sandbox it used
@@ -315,6 +322,9 @@ each request, asks you, acts and answers. macOS only for now.
   agent's work in other apps for the turn.
 - **Keys are a short list**: plain keys and Shift+key, cmd+c/v/x/z/shift+z/a/s/f/w/t/n/l/r, and the arrows with
   cmd/alt/shift. Function keys and all other shortcuts are refused.
+- **An open menu gets no keys**: while a menu of the app is open, the agent can press one of its lines, which is judged by its
+  name like any button, or close it with Escape. No text and no other key is sent, since it would choose a line. When the agent
+  has the mouse, an open menu of another app stops its keys too. Return is also not sent while the list of another field is open.
 - **What the chat keeps**: each act (the control, and the text it wrote), and each question with your answer. A question
   also names the controls under the point and holds up to 400 characters of an open dialog. With Claude Code there is one row
   per call with the app's own short answer; with Codex the row of a turn has no answer at all (an imported Codex session: as with Claude Code). Not kept: pictures, the names and texts

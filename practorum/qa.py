@@ -257,6 +257,7 @@ def check(engine, title: str, body: str, diff: str, cwd: str, browser: str | Non
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     # a short name: the broker's socket path must fit macOS's 104 bytes
     with tempfile.TemporaryDirectory(prefix="", dir=root, ignore_cleanup_errors=True) as tmp, ExitStack() as stack:   # a file the tester left keeps no report
+        gitutil.keep(tmp)
         rec = Path(tmp).resolve() / "rec"   # resolved: the sandbox allows the broker's socket by its real path
         shots = rec / "shots"
         rec.mkdir(mode=0o700)   # the browser's broker listens in it: no other user may enter
@@ -268,7 +269,7 @@ def check(engine, title: str, body: str, diff: str, cwd: str, browser: str | Non
         else:
             if not sandbox.kind():
                 raise RuntimeError("no sandbox on this machine (sandbox-exec or bwrap): QA runs a pull request's code only in the sandbox")
-            writable = [Path(cwd).resolve(), Path(tmp).resolve()]
+            writable = [Path(gitutil.real(cwd)), Path(gitutil.real(tmp))]
             if browser:   # the browser's broker ends with the pass, also when the tester failed or timed out
                 try:
                     stack.enter_context(qa_drive.broker(rec, browser, writable))

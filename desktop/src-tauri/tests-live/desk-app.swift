@@ -1,6 +1,6 @@
 // The app the live test of desk/mac builds, looks at and acts in. The label shows what happened last. Started with
 // "cover x y width height" it only shows an empty window there, with "glass" after that a clear one that lets clicks through;
-// with "sheet" the bare sheet is open.
+// with "sheet" the bare sheet is open; with "menus" there are things that open a menu, which closes when the user types or clicks.
 import AppKit
 
 final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate {
@@ -100,6 +100,7 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
             label.stringValue = "Wheel turned"
             return e
         }
+        if a.contains("menus") { menus(view) }
         window.orderFrontRegardless()
         window.makeFirstResponder(area)
         if CommandLine.arguments.contains("sheet") {
@@ -108,6 +109,47 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
         }
     }
 
+    /// Each has the same three lines, and the label shows which one was chosen.
+    func menus(_ view: NSView) {
+        func lines() -> NSMenu {
+            let m = NSMenu()
+            for t in ["Open", "Delete all", "Archive"] { m.addItem(withTitle: t, action: #selector(chose(_:)), keyEquivalent: "").target = self }
+            return m
+        }
+        let up = NSPopUpButton(frame: NSRect(x: 430, y: 170, width: 190, height: 26), pullsDown: false)
+        up.menu = lines()
+        up.setAccessibilityLabel("Pop-up")
+        let down = NSPopUpButton(frame: NSRect(x: 430, y: 140, width: 190, height: 26), pullsDown: true)
+        down.menu = lines()
+        down.insertItem(withTitle: "Pull-down", at: 0)
+        let more = button("More", 110, #selector(more(_:)))
+        more.frame.origin.x = 430
+        more.menu = lines()
+        let combo = NSComboBox(frame: NSRect(x: 430, y: 75, width: 190, height: 26))
+        combo.addItems(withObjectValues: ["Open", "Delete all", "Archive"])
+        combo.setAccessibilityLabel("Combo")
+        (combo.target, combo.action) = (self, #selector(combo(_:)))
+        area.menu = lines()
+        for v in [up, down, more, combo] { view.addSubview(v) }
+        // the keyboard is the user's: a menu goes away when they type or click, and after a minute
+        for name in [NSMenu.didBeginTrackingNotification, NSComboBox.willPopUpNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak combo] n in
+                let began = Date()
+                let t = Timer(timeInterval: 0.02, repeats: true) { t in
+                    let idle = [CGEventType.keyDown, .leftMouseDown, .rightMouseDown]
+                        .map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min()!
+                    guard idle < -began.timeIntervalSinceNow || began.timeIntervalSinceNow < -60 else { return }
+                    (n.object as? NSMenu)?.cancelTrackingWithoutAnimation()
+                    if n.object is NSComboBox { combo?.cell?.setAccessibilityExpanded(false) }
+                    t.invalidate()
+                }
+                RunLoop.main.add(t, forMode: .common)
+            }
+        }
+    }
+    @objc func chose(_ sender: NSMenuItem) { label.stringValue = "Chose \(sender.title)" }
+    @objc func combo(_ sender: NSComboBox) { label.stringValue = "Combo \(sender.stringValue)" }
+    @objc func more(_ sender: NSButton) { sender.menu!.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: sender) }
     @objc func count(_ sender: Any) { presses += 1; label.stringValue = "Pressed \(presses)" }
     @objc func nothing(_ sender: Any) {}
     /// A sheet with two buttons and not one word of text.

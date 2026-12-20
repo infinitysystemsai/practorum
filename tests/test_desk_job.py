@@ -304,12 +304,13 @@ class ClosedFolderTest(JobCase):
         self.assertLess(own.index(f'(deny file-read* file-write* (subpath "{root}"))'), own.index(f'(allow file-read* file-write* (subpath "{mine}"))'))
         with mock.patch.object(sandbox, "kind", return_value="bwrap"):
             other, own = (sandbox.wrap(["x"], w) for w in (["/w"], ["/w", mine]))
+        last = lambda a, x: len(a) - 1 - a[::-1].index(x)   # noqa: E731  bwrap goes by the last word on a place
         for a in (other, own):
-            self.assertEqual(a[a.index(root) - 1], "--tmpfs")
+            self.assertEqual(a[last(a, root) - 1], "--tmpfs")
         self.assertNotIn(mine, other)
-        at = len(own) - 1 - own[::-1].index(mine)
+        at = last(own, mine)
         self.assertEqual(own[at - 2:at + 1], ["--bind", mine, mine])
-        self.assertGreater(at, own.index(root), "bound back after the folder was closed")
+        self.assertGreater(at, last(own, root), "bound back after the folder was closed")
 
     @unittest.skipUnless(shutil.which("codex"), "needs Codex")
     def test_the_sandbox_of_this_codex_closes_the_folder(self):

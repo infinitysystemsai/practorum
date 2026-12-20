@@ -1573,8 +1573,22 @@ pub(crate) fn git_ok() -> Result<(), String> {
     Ok(())
 }
 
+/// Everything in a project's `.practorum` folder was made by the app or the engine, so no link is followed there: a command that
+/// worked in such a checkout could have left one in its place. Above it a link is the user's own (gitutil.py `real`).
+fn still_there(dir: &Path) -> Result<(), String> {
+    let state = state_dir();   // the app's own folder: a link in it is the user's
+    let Some(base) = dir.ancestors().filter(|d| d.file_name().is_some_and(|n| n == ".practorum") && *d != state).last() else { return Ok(()) };
+    let (Ok(now), Ok(top), Ok(rest)) = (dir.canonicalize(), base.canonicalize(), dir.strip_prefix(base)) else { return Ok(()) };
+    let made = if rest.as_os_str().is_empty() { top } else { top.join(rest) };
+    if now.to_string_lossy().eq_ignore_ascii_case(&made.to_string_lossy()) {
+        return Ok(());
+    }
+    Err(format!("{} is not the folder that was made here: it was moved or replaced by a link, so nothing is done in it", dir.display()))
+}
+
 fn git_in(dir: &Path, args: &[&str], trusted: bool) -> Result<String, String> {
     git_ok()?;
+    still_there(dir)?;
     // with its filters off, a write would store files unfiltered (an encrypted or cleaned file in the clear)
     const WRITES: [&str; 14] = ["add", "commit", "worktree", "switch", "checkout", "reset", "stash", "merge", "rebase",
                                 "cherry-pick", "apply", "restore", "revert", "pull"];
@@ -3299,6 +3313,10 @@ pub(crate) mod tests {
         assert_eq!(res.get("../../practorum/*.json").and_then(Value::as_str), Some("engine/practorum/"), "the secret rules and templates ship");
     }
 
+    /// Held by the test of the closed-app tick and by those that wait for the app to reap a chat's engine: the tick's switch is one
+    /// for the whole process, and a chat started while it is on is not reaped.
+    static TICK: Mutex<()> = Mutex::new(());
+
     pub(crate) fn tmp(name: &str) -> PathBuf {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("practorum-test-{name}-{}-{nanos}", std::process::id()));
@@ -3363,6 +3381,7 @@ pub(crate) mod tests {
         let mut cmd = Command::new("sh");
         cmd.current_dir(&dir).arg("-c").arg("sleep 0.3; cat > got.txt; sleep 3");
         let t = std::time::Instant::now();
+        let _tick = TICK.lock().unwrap_or_else(|e| e.into_inner());
         with_closed_engines(|| spawn_engine_with(cmd, &dir, "x.pid", Some("the prompt".into()), Some(mcp.clone())).unwrap());
         assert!(t.elapsed() < Duration::from_secs(2), "the helper does not wait for the engine's turn: {:?}", t.elapsed());
         assert!(mcp.exists(), "the engine still runs with it");
@@ -4402,6 +4421,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
 
     #[test]
     fn a_chat_engine_that_dies_leaves_a_log_and_a_died_turn() {
+        let _tick = TICK.lock().unwrap_or_else(|e| e.into_inner());
         if !has("python3") {
             return;
         }
@@ -4420,6 +4440,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
 
     #[test]
     fn the_app_knows_a_turn_from_its_start_to_the_end_of_its_engine() {
+        let _tick = TICK.lock().unwrap_or_else(|e| e.into_inner());
         let root = tmp("chat-turn");
         let dir = root.join("de5c01");
         fs::create_dir_all(&dir).unwrap();
@@ -4618,6 +4639,27 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         let plan = read_json(&dir.join("documents").join("features.json")).unwrap();
         assert_eq!(plan["features"][0]["id"], "only");
         assert!(!repo.join("only.txt").exists(), "a new plan builds nothing");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_runs_in_no_checkout_that_became_a_link() {
+        let root = std::env::temp_dir().join(format!("practorum-moved-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = fs::remove_dir_all(&root);
+        let (repo, other, link) = (root.join("repo"), root.join("other"), root.join("link"));
+        for d in [&repo, &other] {
+            fs::create_dir_all(d).unwrap();
+            assert!(Command::new("git").arg("-C").arg(d).args(["init", "-q"]).status().unwrap().success());
+        }
+        std::os::unix::fs::symlink(&repo, &link).unwrap();
+        let wt = link.join(".practorum/chat-1");
+        fs::create_dir_all(&wt).unwrap();
+        assert!(git_dir(&wt.to_string_lossy()).is_ok(), "a project behind a link of the user's own works");
+        fs::remove_dir(&wt).unwrap();
+        std::os::unix::fs::symlink(&other, &wt).unwrap();
+        assert!(git_in(&wt, &["status"], true).unwrap_err().contains("is not the folder that was made here"));
+        assert!(git_in(&wt.join("sub"), &["status"], true).is_err());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
