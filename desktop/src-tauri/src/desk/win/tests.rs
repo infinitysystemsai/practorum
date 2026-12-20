@@ -386,8 +386,10 @@ fn it_knows_the_real_apps() {
         if let Ok(s) = &seen {
             std::fs::write(out().join(format!("live-{what}.jpg")), &s.jpeg).unwrap();
             std::fs::write(out().join(format!("live-{what}.txt")), s.controls.iter().map(|c| format!("{} {:?} {} {:?}\n", c.role, c.name, c.can_press, c.frame)).collect::<String>()).unwrap();
-            let all = tree(w.root).nodes.into_iter().map(|n| format!("{} in {}: {} {} {:?} id={:?} class={:?} {} pid={} hwnd={:#x} {:?} {:?}\n", n.raw.key.iter().map(|k| k.to_string()).collect::<Vec<_>>().join("."),
-                n.up, n.raw.kind, n.role, n.name, n.raw.id, n.raw.class, n.raw.framework, n.raw.pid, n.raw.hwnd, n.raw.can, n.raw.frame));
+            let dialog = d.target(app, &Act::Key("enter".into())).unwrap().dialog;
+            assert_eq!(dialog, "", "{what}: there is none");
+            let all = tree(w.root).nodes.into_iter().map(|n| format!("{} in {}: {} {} {:?} id={:?} class={:?} {} pid={} hwnd={:#x} dialog={} {:?} {:?}\n", n.raw.key.iter().map(|k| k.to_string()).collect::<Vec<_>>().join("."),
+                n.up, n.raw.kind, n.role, n.name, n.raw.id, n.raw.class, n.raw.framework, n.raw.pid, n.raw.hwnd, n.raw.dialog || n.raw.modal, n.raw.can, n.raw.frame));
             std::fs::write(out().join(format!("live-{what}.tree")), all.collect::<String>()).unwrap();
         }
         say(&format!("    {what}: name {:?}, id {:?}, class {}, title {:?}, web {}, never {no}; look: {} in {ms} ms\n        {p:?}", app.name, app.id, w.class, w.title, d.is_web(app),

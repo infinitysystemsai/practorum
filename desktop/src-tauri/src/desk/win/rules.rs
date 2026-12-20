@@ -314,7 +314,9 @@ impl Node {
         self.raw.frame[2] >= 1.0 && self.raw.frame[3] >= 1.0 && (self.press() || self.is_text() || self.raw.can.scroll || matches!(self.role, "AXScrollArea" | "AXWebArea"))
     }
     fn is_dialog(&self) -> bool {
-        !self.raw.password && (self.raw.dialog || self.raw.modal || (self.raw.kind == kind::WINDOW && self.raw.class == "#32770"))
+        // the tips of an app may be there all the time, out of sight and without a size
+        let open = !self.raw.offscreen || (self.raw.frame[2] >= 1.0 && self.raw.frame[3] >= 1.0);
+        open && !self.raw.password && (self.raw.dialog || self.raw.modal || (self.raw.kind == kind::WINDOW && self.raw.class == "#32770"))
     }
     pub fn control(&self, id: String, origin: Frame) -> Control {
         let [x, y, w, h] = self.raw.frame;
@@ -818,6 +820,9 @@ mod tests {
         assert_eq!(buttons().dialog(), "");
         let mut waits = buttons();
         waits.disabled = true;
+        let tip = |offscreen, frame| tree(vec![(0, window()), (0, Raw { dialog: true, offscreen, frame, ..raw(WINDOW, "Tip") }), (1, raw(TEXT, "New here"))]).dialog();
+        assert_eq!(tip(true, [0.0; 4]), "", "made, but not open");
+        assert_eq!((tip(true, [0.0, 0.0, 9.0, 9.0]), tip(false, [0.0; 4])), ("Tip New here".to_string(), "Tip New here".to_string()));
         assert_eq!(waits.dialog(), NO_DIALOG_TEXT, "something holds it that is not shown here");
         let t = box_("Delete Report 12?");
         let ok = Act::Press("1-2".into());
