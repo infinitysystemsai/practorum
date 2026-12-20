@@ -38,7 +38,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev >/dev/null
           # with what a desktop has beside the engine: the plugins for sound
-          sudo apt-get install -y -qq --no-install-recommends xvfb openbox dbus dbus-x11 espeak-ng pulseaudio-utils \
+          sudo apt-get install -y -qq --no-install-recommends xvfb openbox imagemagick dbus dbus-x11 espeak-ng pulseaudio-utils \
             gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio gstreamer1.0-pipewire pipewire-bin >/dev/null
           if [ "${{ matrix.os }}" = ubuntu-22.04 ]; then
             sudo apt-get install -y -qq --no-install-recommends pulseaudio pipewire pipewire-media-session >/dev/null   # this desktop's sound server
@@ -67,6 +67,7 @@ jobs:
           # last: a new default moves the streams of the old one, and the room would hear itself
           pactl load-module module-loopback source=speaker.monitor sink=room latency_msec=60; sleep 1
           pactl info; pactl list short sinks; pactl list short sources
+          while sleep 60; do import -window root "$OUT/screen-$(date +%H%M%S).png"; done &
           $TRY/target/debug/voice-try "$OUT" 10
           SH
           xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" dbus-run-session -- bash "$RUNNER_TEMP/ask.sh"
@@ -95,7 +96,10 @@ jobs:
       - name: Ask, with the engine's made-up microphone
         shell: pwsh
         run: |
+          New-Item -ItemType Directory C:\voice-out | Out-Null
+          $shots = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', 'Add-Type -AssemblyName System.Windows.Forms, System.Drawing; while (1) { Start-Sleep 60; $b = [Windows.Forms.SystemInformation]::VirtualScreen; $p = New-Object Drawing.Bitmap $b.Width, $b.Height; [Drawing.Graphics]::FromImage($p).CopyFromScreen(0, 0, 0, 0, $p.Size); $p.Save("C:\voice-out\screen-$(Get-Date -Format HHmmss).png") }'
           & "$env:TRY/target/debug/voice-try.exe" C:\voice-out 10 fake | Out-Host
+          Stop-Process $shots
       - name: The table
         if: always()
         shell: pwsh

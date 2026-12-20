@@ -27,7 +27,7 @@ const SPEECH: &str = "This is the voice of the agent. I read a short text, so th
     The last bus goes over the mountain when the sun is down.";
 const OWN: &str = "My own sentence has twelve green apples and a wooden spoon in it.";
 
-enum Do { Js(String), MinimizeMain, Title(&'static str), MediaSettings, CloseVoice, Quit }
+enum Do { Js(String), MinimizeMain, MinimizeVoice(bool), Title(&'static str), MediaSettings, CloseVoice, Quit }
 
 /// What arrived from the page since `begin`.
 #[derive(Default)]
@@ -84,6 +84,7 @@ fn main() {
         match event {
             Event::UserEvent(Do::Js(js)) => { if let Some((v, _)) = &voice { let _ = v.evaluate_script(&js); } }
             Event::UserEvent(Do::MinimizeMain) => main_window.set_minimized(true),
+            Event::UserEvent(Do::MinimizeVoice(m)) => { if let Some((_, w)) = &voice { w.set_minimized(m) } }
             Event::UserEvent(Do::Title(t)) => { main_window.set_minimized(false); main_window.set_focus(); main_window.set_title(t) }
             Event::UserEvent(Do::MediaSettings) => { if let Some((v, _)) = &voice { media_settings(v) } }
             Event::UserEvent(Do::CloseVoice) => voice = None,
@@ -225,22 +226,32 @@ impl Try {
 
     fn long(&mut self) {
         let half = Duration::from_secs_f64(self.minutes * 30.0);
-        self.show("6 of 6. Leave the computer alone.", "Other windows cover this one. It ends by itself.", (self.minutes * 60.0) as u64);
+        self.show("6 of 6. Leave the computer alone.", "Other windows cover this one. It ends by itself.", (self.minutes * 66.0) as u64);
         let _ = self.to.send_event(Do::MinimizeMain);
         for (how, what) in [("", "covered by a window of another app"), ("full", "another app is full screen")] {
             let mut cover = std::env::current_exe().and_then(|me| Command::new(me).args(["cover", how]).stdin(Stdio::piped()).spawn());
-            thread::sleep(Duration::from_secs(1));
-            self.shared.ears.lock().unwrap().begin();
-            let end = Instant::now() + half;
-            // Linux: the made-up room is dead silent, so somebody talks in it and silence means lost sound
-            if let Ok(room) = std::env::var("VOICE_TRY_ROOM") {
-                while end.saturating_duration_since(Instant::now()) > Duration::from_secs(30) && Command::new("paplay").arg(format!("--device={room}")).arg(self.out.join("speech.wav")).status().is_ok_and(|s| s.success()) {}
-            }
-            thread::sleep(end.saturating_duration_since(Instant::now()));
-            let r = { let e = self.shared.ears.lock().unwrap(); format!("longest gap {} ms; sound lost {} ms; pieces {}, in the wrong order {}; longest time of pure silence {} ms", e.worst().as_millis(), e.lost().max(0), e.pieces, e.mixed, e.dead * 40) };
+            let r = self.gaps(half);
             self.row(&format!("{:.1} minutes {what}, the main window minimized (good: no gap over 200 ms)", half.as_secs_f64() / 60.0), &cover.as_ref().map(|_| r).map_err(|e| e.to_string()));
             if let Ok(c) = &mut cover { stop(c) }
         }
+        let _ = self.to.send_event(Do::MinimizeVoice(true));
+        let short = half / 5;
+        let r = self.gaps(short);
+        self.row(&format!("{:.1} minutes this window itself minimized", short.as_secs_f64() / 60.0), &Ok(r));
+        let _ = self.to.send_event(Do::MinimizeVoice(false));
+    }
+
+    fn gaps(&mut self, time: Duration) -> String {
+        thread::sleep(Duration::from_secs(1));
+        self.shared.ears.lock().unwrap().begin();
+        let end = Instant::now() + time;
+        // Linux: the made-up room is dead silent, so somebody talks in it and silence means lost sound
+        if let Ok(room) = std::env::var("VOICE_TRY_ROOM") {
+            while end.saturating_duration_since(Instant::now()) > Duration::from_secs(25) && Command::new("paplay").arg(format!("--device={room}")).arg(self.out.join("speech.wav")).status().is_ok_and(|s| s.success()) {}
+        }
+        thread::sleep(end.saturating_duration_since(Instant::now()));
+        let e = self.shared.ears.lock().unwrap();
+        format!("longest gap {} ms; sound lost {} ms; pieces {}, in the wrong order {}; longest time of pure silence {} ms", e.worst().as_millis(), e.lost().max(0), e.pieces, e.mixed, e.dead * 40)
     }
 
     fn end(&mut self) {
