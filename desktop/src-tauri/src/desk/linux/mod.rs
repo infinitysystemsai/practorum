@@ -376,13 +376,14 @@ impl LinuxDriver {
         }
         let (was, t) = (readable(was.text, was.count), Instant::now());
         loop {
+            let settled = t.elapsed() >= SETTLE;
             let now = self.one(o, node, kit);
             let secret = now.as_ref().is_some_and(|s| rules::secret(&s.role, s.number, s.text.as_deref().unwrap_or("")));
             let now = now.and_then(|s| readable(s.text, s.count));
             match set_outcome(was.as_deref(), now.as_deref(), want) {
                 Outcome::Done => return Outcome::Done,
                 _ if o.ended.load(Relaxed) => return Outcome::NotKnown,
-                _ if t.elapsed() < SETTLE => sleep(Duration::from_millis(80)),
+                _ if !settled => sleep(Duration::from_millis(80)),
                 // it hides what it holds, so that is told to nobody
                 _ if secret => return Outcome::NotKnown,
                 Outcome::NoVisibleChange if !sure => return Outcome::NotKnown,
@@ -426,6 +427,8 @@ impl LinuxDriver {
             None
         };
         loop {
+            // what changes while a reading is made may be missing in it, so one that began later has the last word
+            let settled = t.elapsed() >= SETTLE;
             // what the line of a list itself says; None: nothing that counts
             let own = if let Way::Select { .. } = way {
                 self.one(o, node, before.kit).map(|s| s.states & state::SELECTED != 0 && was.states & state::SELECTED == 0)
@@ -433,7 +436,7 @@ impl LinuxDriver {
                 None
             };
             let rest = if own.is_none() { other(&mut ticked) } else { None };
-            let over = ticked.map_or(t.elapsed() >= SETTLE, |at| at.elapsed() >= CALM + TICK + Duration::from_millis(400));
+            let over = ticked.map_or(settled, |at| at.elapsed() >= CALM + TICK + Duration::from_millis(400));
             if own.or(rest) == Some(true) || over {
                 // whether another window covers a browser, so that it reports old text, is not known here
                 return Ok(match outcome(own.or(rest), before.kit.web()) {

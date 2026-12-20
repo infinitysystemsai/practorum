@@ -37,6 +37,8 @@ pub struct World {
     touched: Vec<String>,
     /// The switch does not move.
     pub stuck: bool,
+    /// A reading takes this much longer, after it has read the elements.
+    slow: Duration,
     /// How many elements were asked.
     asked: usize,
     /// Happens once, while it is asked whether the screen is locked.
@@ -113,6 +115,8 @@ impl Bus for Fake {
         Ok(of.iter().map(|o| w.els.get(o).map(|s| s.actions.clone()).unwrap_or_default()).collect())
     }
     fn labels(&self, of: &[Obj], _: &Clock) -> Result<Vec<(Option<Obj>, String)>, Miss> {
+        let slow = self.st().slow;
+        sleep(slow);
         let w = self.awake()?;
         Ok(of.iter().map(|o| (w.label_of.get(&o.path).cloned(), w.labels.get(&o.path).cloned().unwrap_or_default())).collect())
     }
@@ -274,6 +278,19 @@ fn an_act_is_done_only_when_something_changed() {
     bus.st().add("/box", "/page", said("document web", "Page", ON, [0, 0, 9, 9], &[], &[]));
     bus.st().add("/page", "/words", said("paragraph", "words", ON, [0, 0, 9, 9], &[], &[]));
     assert_eq!(run(&d, &app, "Count", Act::Press), Ok(Outcome::NotKnown));
+}
+
+#[test]
+fn a_slow_reading_does_not_hide_a_change() {
+    let (bus, d, app) = desk();
+    let b = bus.clone();
+    // the app needs a moment, and by then the first reading has passed it
+    bus.when("/count", move |w| {
+        w.slow = Duration::from_millis(1300);
+        let b = b.clone();
+        std::thread::spawn(move || { sleep(Duration::from_millis(300)); b.st().el("/said").name = "pressed Count".into() });
+    });
+    assert_eq!(run(&d, &app, "Count", Act::Press), Ok(Outcome::Done));
 }
 
 #[test]
