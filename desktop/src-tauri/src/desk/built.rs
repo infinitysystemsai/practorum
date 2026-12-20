@@ -416,7 +416,7 @@ fn windows_plan(a: &Ask, worktree: &Path, f: &dyn Files) -> Result<Plan, String>
     if super::system::never_named(System::Windows, stem, &name) {
         return Err(format!("{name} has the name of a program that an agent may never use."));
     }
-    Ok(Plan { program, script: None, folder, args: a.args.clone() })
+    Ok(Plan { program, script: None, folder, args: a.args.clone(), bundle: None })
 }
 
 /// What a copy may hold: the folder of a build, not a repo with all its packages.

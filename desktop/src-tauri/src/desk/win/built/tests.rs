@@ -89,10 +89,10 @@ fn a_program_starts_from_a_copy_runs_in_its_job_and_all_of_it_ends_with_the_copy
     assert!(program.parent().unwrap().parent() == Some(&area) && program.ends_with("waits.exe"), "the folder bin is what is copied: {program:?}");
     assert_eq!(w.copies("job-1").len(), 2, "a copy and its note");
     // own: in the job and in its copy; the same program file started by somebody else is not
-    assert_eq!(own(&p, &area, &Ids::new(None, ""), &|_| false), Own::IdNotKnown);
+    assert_eq!(own(&p, &w.wt.canonicalize().unwrap(), &area, &Ids::new(None, ""), &|_| false), Own::IdNotKnown);
     let mut other = Command::new(&program).args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
     let o = proc_of(other.id() as i32, &|p| runs.mine("job-1", p)).unwrap();
-    assert_eq!((o.program.as_ref(), own(&o, &area, &Ids::new(None, ""), &|_| false)), (Some(&program), Own::No));
+    assert_eq!((o.program.as_ref(), own(&o, &w.wt.canonicalize().unwrap(), &area, &Ids::new(None, ""), &|_| false)), (Some(&program), Own::No));
     let _ = other.kill();   // it holds the copy, as what WMI starts would: the live test shows that
     let _ = other.wait();
     let t = Instant::now();
@@ -279,7 +279,7 @@ fn live_a_program_built_in_wsl_shows_its_window_and_all_it_starts_in_its_job_is_
     let service = window("Built service");
     let is = |title: &str| {
         let p = proc_of(window(title).unwrap(), &|p| runs.mine("job-1", p)).unwrap();
-        own(&p, &copies(&w.state, "job-1").canonicalize().unwrap(), &Ids::new(None, ""), &|_| false)
+        own(&p, &wt.canonicalize().unwrap(), &copies(&w.state, "job-1").canonicalize().unwrap(), &Ids::new(None, ""), &|_| false)
     };
     let said = said(&w);
     println!("what Windows said to the program: {said}");

@@ -269,8 +269,8 @@ impl Files for Disk {
     fn library(&self) -> Option<PathBuf> {
         None
     }
-    fn kept(&self, _: &Path, _: &Path) -> Option<String> {
-        None
+    fn bundle(&self, _: &Path, _: &Path) -> Result<Option<PathBuf>, String> {
+        Ok(None)
     }
 }
 

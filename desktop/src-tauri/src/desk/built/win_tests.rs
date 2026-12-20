@@ -48,7 +48,7 @@ impl Files for Disk {
     fn id_of(&self, _: &Path) -> Option<String> { None }
     fn which(&self, name: &str) -> Option<PathBuf> { (name == "notepad.exe").then(|| "/w/System32/notepad.exe".into()) }
     fn library(&self) -> Option<PathBuf> { None }
-    fn kept(&self, _: &Path, _: &Path) -> Option<String> { Some("an extension".into()) }   // the Mac's rule: no bundles on Windows
+    fn bundle(&self, _: &Path, _: &Path) -> Result<Option<PathBuf>, String> { Err("an extension".into()) }   // the Mac's rule: no bundles on Windows
 }
 
 fn ask(program: &str, folder: &str) -> Result<Plan, String> {
