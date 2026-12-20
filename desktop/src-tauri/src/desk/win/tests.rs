@@ -228,9 +228,9 @@ fn click_to_front(h: isize) {
         keybd_event(VK_ESCAPE.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
         keybd_event(VK_ESCAPE.0 as u8, 0, KEYEVENTF_KEYUP, 0);
         sleep(Duration::from_millis(300));
-        let [x, y, ..] = bounds(h).map(|n| n as i32);
+        let [x, y, w, _] = bounds(h).map(|n| n as i32);
         let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        let _ = SetCursorPos(x + 200, y + 12);
+        let _ = SetCursorPos(x + 200.min(w / 4), y + 12);   // a small one has its buttons at 200
         mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
         mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
         sleep(Duration::from_millis(600));   // two fast ones would make it large

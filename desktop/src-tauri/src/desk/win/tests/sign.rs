@@ -7,7 +7,6 @@ use std::sync::OnceLock;
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{LoadKeyboardLayoutW, RegisterHotKey, UnloadKeyboardLayout, UnregisterHotKey, KLF_NOTELLSHELL, MOD_ALT, MOD_CONTROL, VK_F9};
 use serde_json::json;
 
-use super::windows::CALL;
 use super::acts::{act, id, lines, User};
 use super::front::{user_does, work, Chat, ASIDE};
 use super::*;
@@ -31,28 +30,6 @@ fn the_arrow_is_only_a_sign() {
     let user_ = User::over(ASIDE);
     let w = window_of(&app);
     let (before, press) = (user(), Act::Press(id(&d, &app, "Count")));
-    let b = bounds(w);
-    let here = (b[0] + 20.0, b[1] + 40.0);
-    let made = apart(CALL, move || match arrow::Arrow::new(here) {
-        Err(e) => format!("{e:?}"),
-        Ok(a) => format!("{:?}", windows::list().into_iter().find(|w| w.hwnd == a.0.0 as isize)),
-    });
-    say(&format!("    an arrow: {made:?}; at that point is {:?} of {w:#x}", windows::at(here).first()));
-    for style in [WS_EX_LAYERED, WS_EX_LAYERED | WS_EX_TRANSPARENT, WS_EX_TRANSPARENT, WINDOW_EX_STYLE(0)] {
-        for late in [false, true] {
-            let r = apart(CALL, move || unsafe {
-                let h = CreateWindowExW(style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, ::windows::core::w!("STATIC"), None, WS_POPUP, 0, 0, 24, 24, None, None, None, None).unwrap();
-                if late {
-                    let _ = SetLayeredWindowAttributes(h, Default::default(), 200, LWA_ALPHA);
-                    let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
-                }
-                let r = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
-                let _ = DestroyWindow(h);
-                r.err()
-            });
-            say(&format!("    out of pictures with {:#x}, after it is shown {late}: {r:?}", style.0));
-        }
-    }
     let seen = std::thread::scope(|s| {
         let look = s.spawn(|| {
             let a = wait(10, arrow_now)?;
@@ -63,7 +40,7 @@ fn the_arrow_is_only_a_sign() {
         assert_eq!(act(&d, &app, &press), Ok(Outcome::Done));
         look.join().unwrap()
     });
-    let (a, affinity, meanwhile, picture) = seen.expect("the arrow");
+    let (a, affinity, meanwhile, picture) = seen.unwrap_or_else(|| panic!("no arrow; the windows: {:#?}", windows::list().iter().take(5).collect::<Vec<_>>()));
     let count = control(&picture, "Count").frame;
     let (from, scale) = (bounds(w), f64::from(dots()) / 96.0);
     let middle = (from[0] + count[0] + count[2] / 2.0, from[1] + count[1] + count[3] / 2.0);

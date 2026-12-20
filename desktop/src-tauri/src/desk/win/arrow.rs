@@ -49,7 +49,7 @@ fn follow(win: isize, point: (f64, f64), ended: &AtomicBool, n: u64) {
 }
 
 /// Goes with the thread that made it.
-pub struct Arrow(pub HWND);
+struct Arrow(HWND);
 
 impl Drop for Arrow {
     fn drop(&mut self) {
@@ -58,7 +58,7 @@ impl Drop for Arrow {
 }
 
 impl Arrow {
-    pub fn new(point: (f64, f64)) -> Result<Arrow> {
+    fn new(point: (f64, f64)) -> Result<Arrow> {
         unsafe {
             let (mut dots, mut same) = (0, 0);
             GetDpiForMonitor(MonitorFromPoint(POINT { x: point.0 as i32, y: point.1 as i32 }, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &mut dots, &mut same)?;
