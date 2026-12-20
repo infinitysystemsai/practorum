@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "linux")]
 mod live;
+mod hands;
 
 use std::collections::HashSet;
 
@@ -35,6 +36,7 @@ pub struct World {
     /// What each touch of an element does: its path → the change. Without one the app says yes and nothing happens.
     does: HashMap<String, Hook>,
     touched: Vec<String>,
+    carets: HashMap<String, (usize, usize)>,
     /// The switch does not move.
     pub stuck: bool,
     /// A reading takes this much longer, after it has read the elements.
@@ -144,6 +146,9 @@ impl Bus for Fake {
     fn scroll_to(&self, el: &Obj, _: &Clock) -> Result<bool, Miss> {
         self.awake()?.touch("scroll", &el.path)
     }
+    fn caret(&self, el: &Obj, _: &Clock) -> Result<Option<(usize, usize)>, Miss> {
+        Ok(self.awake()?.carets.get(&el.path).copied())
+    }
     fn locked(&self) -> bool {
         let f = self.st().on_lock.take();
         if let Some(f) = f { f() }
@@ -212,7 +217,7 @@ pub fn desk() -> (Arc<Fake>, Arc<LinuxDriver>, AppId) {
     }
     w.add("/list", "/far", said("list item", "far", ON & !state::SHOWING, [10, 900, 200, 20], &["activate"], &["Action"]));
     let bus = Arc::new(Fake(Mutex::new(w)));
-    (bus.clone(), Arc::new(LinuxDriver::new(System::X11, bus, None)), AppId { name: "notes".into(), id: "notes".into(), pid: 42, started: 7 })
+    (bus.clone(), Arc::new(LinuxDriver::new(System::X11, bus, None, None)), AppId { name: "notes".into(), id: "notes".into(), pid: 42, started: 7 })
 }
 
 impl Fake {
@@ -586,7 +591,7 @@ fn an_app_that_shows_nothing_says_what_to_do() {
 #[test]
 fn too_much_is_marked() {
     let (bus, _, app) = desk();
-    let mut d = LinuxDriver::new(System::X11, bus.clone(), None);
+    let mut d = LinuxDriver::new(System::X11, bus.clone(), None, None);
     d.max_nodes = 5;
     let seen = d.see(&app).unwrap();
     assert!(seen.left_out && !seen.controls.is_empty());
@@ -804,14 +809,14 @@ fn a_menu_is_not_opened_on_x11_where_it_takes_the_keys() {
     bus.st().add("/page", "/more", said("push button", "More", ON | state::HAS_POPUP, [0, 0, 9, 9], &["press"], &["Action"]));
     assert!(run(&d, &app, "More", Act::Press).is_ok());
     bus.st().kit = None;
-    let d = LinuxDriver::new(System::Wayland, bus.clone(), None);
+    let d = LinuxDriver::new(System::Wayland, bus.clone(), None, None);
     assert!(run(&d, &app, "M0", Act::Press).is_ok());
 }
 
 #[test]
 fn an_app_cannot_make_a_reading_endless() {
     let (bus, _, app) = desk();
-    let mut d = LinuxDriver::new(System::X11, bus.clone(), None);
+    let mut d = LinuxDriver::new(System::X11, bus.clone(), None, None);
     d.max_nodes = 50;
     {
         let mut w = bus.st();
@@ -828,7 +833,7 @@ fn an_app_cannot_make_a_reading_endless() {
     assert_eq!(d.idle_in(&app), Some(Duration::ZERO), "one that was not read may be the active one");
     // what is not in sight is no node, but is asked too
     let (bus, _, app) = desk();
-    let mut d = LinuxDriver::new(System::X11, bus.clone(), None);
+    let mut d = LinuxDriver::new(System::X11, bus.clone(), None, None);
     d.max_nodes = 50;
     for i in 0..2500 {
         bus.st().add("/box", &format!("/h{i}"), said("label", "x", 0, [0, 0, 9, 9], &[], &[]));

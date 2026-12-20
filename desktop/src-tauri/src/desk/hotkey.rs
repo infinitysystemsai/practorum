@@ -1,6 +1,6 @@
 // The keys that stop every agent in the user's apps, from any app. They are registered with the system only while a chat has
 // computer use on or an agent has an app. The choice comes from Settings → Shortcuts and is kept in the state folder, so it
-// counts before a window has loaded. macOS only: elsewhere no key is registered.
+// counts before a window has loaded. On macOS and X11: elsewhere no key is registered.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
@@ -235,7 +235,7 @@ pub fn stop_keys() -> Value {
 
 // ---------- the system ----------
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use system::start;
 
 #[cfg(target_os = "macos")]
@@ -343,6 +343,70 @@ mod system {
                 }
                 // the end of a pause that nobody ended, keys another app had, and a layout that was read too early
                 let again = if fresh || paused() { 1 } else if now == Now::Taken { 5 } else { 30 };
+                let _ = woken.recv_timeout(Duration::from_secs(again));
+                woken.try_iter().for_each(drop);
+            }
+        });
+    }
+}
+
+/// The X server. A key is taken by its number, so the choice is looked up on the keyboard of now; while another app has a menu open
+/// it gets every key.
+#[cfg(target_os = "linux")]
+mod system {
+    use std::sync::mpsc::channel;
+
+    use tauri::{AppHandle, Emitter as _, Listener as _};
+
+    use super::*;
+    use crate::desk::linux::x11::{StopKeys, Took};
+    use crate::desk::system::System;
+
+    // the keys as `Place` has them: the number of the key and of those held with it
+    fn numbers(keys: &str) -> Option<(u8, u16)> {
+        let (key, mods) = keys.split_once(' ')?;
+        Some((key.parse().ok()?, mods.parse().ok()?))
+    }
+
+    impl Keys for StopKeys {
+        fn add(&mut self, keys: &str) -> Now {
+            match numbers(keys).map(|k| self.take(k)) {
+                Some(Took::Yes) => Now::Works,
+                Some(Took::Theirs) => Now::Taken,
+                _ => Now::Failed,
+            }
+        }
+        fn remove(&mut self, keys: &str) {
+            if let Some(k) = numbers(keys) {
+                self.let_go(k);
+            }
+        }
+    }
+
+    /// Called once, when the app starts.
+    pub fn start(app: &AppHandle) {
+        if System::here() != System::X11 {
+            return;
+        }
+        let (send, woken) = channel();
+        let _ = WAKE.set(send.clone());
+        app.listen_any("desk-changed", move |_| _ = send.send(()));
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let stop = app.clone();
+            let pressed = move || if !paused() { crate::shell::stop_agents(&stop, None, true) };
+            let Some(mut x) = StopKeys::new(pressed, wake) else { return };
+            let mut has = None;
+            loop {
+                let c = choice();
+                let place = x.place(&c.keys).map(|(key, mods)| Place { keys: format!("{key} {mods}"), shown: c.keys.clone() });
+                let now = look(&mut x, &mut has, &c, place.as_ref(), crate::desk::in_use(), paused());
+                let said = Said { now, shown: c.keys.clone(), choice: c.keys };
+                if std::mem::replace(&mut *lock(&SAID), said.clone()) != said {
+                    let _ = app.emit("stop-keys-changed", ());
+                }
+                // the end of a pause that nobody ended, and keys another app had
+                let again = if paused() { 1 } else if now == Now::Taken { 5 } else { 30 };
                 let _ = woken.recv_timeout(Duration::from_secs(again));
                 woken.try_iter().for_each(drop);
             }

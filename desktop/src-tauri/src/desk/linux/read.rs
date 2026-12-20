@@ -125,6 +125,8 @@ pub trait Bus: Send + Sync {
     fn set_text(&self, el: &Obj, text: &str, clock: &Clock) -> Result<bool, Miss>;
     fn select(&self, list: &Obj, item: &Obj, clock: &Clock) -> Result<bool, Miss>;
     fn scroll_to(&self, el: &Obj, clock: &Clock) -> Result<bool, Miss>;
+    /// Where the caret is in a text, and how many characters after it are selected.
+    fn caret(&self, el: &Obj, clock: &Clock) -> Result<Option<(usize, usize)>, Miss>;
     /// Not known: true.
     fn locked(&self) -> bool;
     fn process(&self, pid: i32) -> Option<Proc>;
@@ -548,6 +550,27 @@ impl Snap {
             x < 0.0 || y < 0.0 || x >= w[2] || y >= w[3]
         });
         below || self.nodes[i].states & state::SHOWING == 0
+    }
+    /// The middle of an element, when its place is known and that point is in the window.
+    pub fn middle(&self, i: usize) -> Option<(f64, f64)> {
+        let (p, size) = (self.nodes[i].place?, self.size()?);
+        let (x, y) = (p[0] + p[2] / 2.0, p[1] + p[3] / 2.0);
+        (p[2] > 0.0 && p[3] > 0.0 && x >= 0.0 && y >= 0.0 && x < size[0] && y < size[1]).then_some((x, y))
+    }
+    /// What has the focus in the window: of those that say so the innermost one.
+    pub fn focus(&self) -> Option<usize> {
+        (self.first + 1..self.nodes.len()).rev().find(|i| self.nodes[*i].states & state::FOCUSED != 0)
+    }
+    /// The button Return presses in the window.
+    pub fn default(&self) -> Result<Option<usize>, Fail> {
+        let mut all = (self.first..self.nodes.len()).filter(|i| self.nodes[*i].states & state::IS_DEFAULT != 0 && self.nodes[*i].role == "AXButton");
+        match (all.next(), all.next()) {
+            (_, Some(_)) => Err(Fail::Other("two buttons say that Return presses them".into())),
+            (one, _) => Ok(one),
+        }
+    }
+    pub fn title(&self) -> &str {
+        &self.nodes[self.first].said
     }
     /// The size of the window. None: not known.
     pub fn size(&self) -> Option<[f64; 2]> {

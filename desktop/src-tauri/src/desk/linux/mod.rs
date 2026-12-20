@@ -1,5 +1,6 @@
 // The Linux driver: looks at and acts in one app over the accessibility bus, the same on X11 and on Wayland, so the user keeps
-// the mouse, the keyboard and the app in front. It has no mouse and no picture yet, and it is not switched on. Every public call
+// the mouse, the keyboard and the app in front. The X server gives the picture, and after a yes the mouse; on Wayland there is
+// neither yet. It is not switched on. Every public call
 // may take some seconds when the app is slow: never call it on the main thread. The lock guards only this driver's notes and is
 // never held across a call to an app, so a hanging app delays nobody else.
 
@@ -9,11 +10,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use super::driver::{undisturbed, About, Act, AppId, Control, Driver, Fail, Outcome, Seen, Target};
-use super::evidence::{at_rest, bare, evidence, outcome, renamed, Lines};
+use super::driver::{parse_combo, undisturbed, went_to, About, Act, AppId, Combo, Control, Driver, Fail, Outcome, Seen, Target};
+use super::evidence::{at_rest, bare, differ, evidence, one_break, outcome, renamed, shows, typed_changed, Lines};
+use super::risk::{line_break, presses, returns};
 use super::system::System;
+use hands::clickable;
 use read::{missed, own, Node, snap, stopped, tops, Bus, Clock, Installed, Miss, Obj, Proc, Said, Snap, MAX_NODES};
 use rules::{is_shared, readable, set_outcome, state, Kit};
+use screen::{covered, matched, shown, Screen};
 use switch::Switch;
 
 #[cfg(target_os = "linux")]
@@ -22,11 +26,15 @@ mod atspi;
 mod line;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod proc;
+mod hands;
 mod read;
 mod rules;
+mod screen;
 mod switch;
 #[cfg(test)]
 mod tests;
+#[cfg(target_os = "linux")]
+pub mod x11;
 
 /// None: the driver is not switched on.
 #[cfg(target_os = "linux")]
@@ -38,7 +46,10 @@ pub(super) fn driver() -> Option<Arc<dyn Driver>> {
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
 fn here() -> LinuxDriver {
-    LinuxDriver::new(System::here(), Arc::new(atspi::Atspi::default()), Some(crate::state_dir().join("accessibility-on")))
+    let sys = System::here();
+    // an X server beside Wayland knows only some of the windows, and not who uses them
+    let screen = (sys == System::X11).then(|| Arc::new(x11::X11::default()) as Arc<dyn Screen>);
+    LinuxDriver::new(sys, Arc::new(atspi::Atspi::default()), screen, Some(crate::state_dir().join("accessibility-on")))
 }
 
 /// For an app to show its controls after it was told to; all reading before an act; waiting for a change to show; a question
@@ -66,6 +77,9 @@ struct Notes {
     /// The controls of the newest look, its window, and the size of that.
     controls: Vec<(Control, Obj)>,
     win: Option<(Obj, Option<[f64; 2]>)>,
+    view: View,
+    /// Why the act `target` was asked for last cannot be done in the background.
+    refused: Option<Fail>,
     /// The controls `target` gave since then that were in no look.
     other: Vec<(String, Obj)>,
     /// What every element said at the last look and the last `target` since the last act.
@@ -73,6 +87,33 @@ struct Notes {
     /// It was read once, so it shows its controls.
     read: bool,
     ended: Arc<AtomicBool>,
+}
+
+/// How the picture of the last look lies on the window as the app counts it.
+#[derive(Clone, Copy)]
+struct View {
+    /// Where the picture begins, and how large a part of the window it shows. None: there is none.
+    corner: [f64; 2],
+    size: Option<[f64; 2]>,
+}
+
+impl View {
+    const NONE: View = View { corner: [0.0; 2], size: None };
+    fn show(&self, mut c: Control) -> Control {
+        // one without a known place stays so
+        if c.frame != [0.0; 4] {
+            c.frame[0] -= self.corner[0];
+            c.frame[1] -= self.corner[1];
+        }
+        c
+    }
+    /// A point, counted from where the picture begins, in the window as the app counts it.
+    fn point(&self, x: f64, y: f64) -> Result<(f64, f64), Fail> {
+        if self.size.is_some_and(|s| !(0.0..s[0]).contains(&x) || !(0.0..s[1]).contains(&y)) {
+            return Err(Fail::Other("that point is outside the picture".into()));
+        }
+        Ok((x + self.corner[0], y + self.corner[1]))
+    }
 }
 
 type Key = (String, i32, u64);
@@ -84,6 +125,8 @@ fn key_of(app: &AppId) -> Key {
 pub struct LinuxDriver {
     sys: System,
     bus: Arc<dyn Bus>,
+    /// None: pictures and the mouse are not there.
+    screen: Option<Arc<dyn Screen>>,
     apps: Mutex<HashMap<Key, Notes>>,
     switch: Switch,
     next: AtomicU64,
@@ -95,6 +138,8 @@ struct Open<'a> {
     app: &'a AppId,
     ended: Arc<AtomicBool>,
     since: Instant,
+    /// With the mouse: where it was when the act began.
+    hands: Option<Option<(f64, f64)>>,
     driver: &'a LinuxDriver,
 }
 
@@ -114,7 +159,10 @@ impl Open<'_> {
     /// Asked as late as possible before the app is touched.
     fn may_act(&self) -> Result<(), Fail> {
         self.alive()?;
-        undisturbed(self.driver, self.app, false, None, self.since)
+        undisturbed(self.driver, self.app, self.hands.is_some(), self.pointer(), self.since)
+    }
+    fn pointer(&self) -> Option<(f64, f64)> {
+        self.hands.flatten()
     }
 }
 
@@ -133,13 +181,22 @@ enum Way {
     Select { list: Obj, item: usize },
     SetText(usize),
     Show(usize),
+    /// With the mouse or the keyboard: at this point of the window, and at what has the focus.
+    Click(f64, f64),
+    Wheel,
+    Type,
+    Key(Combo),
 }
 
 impl Way {
-    fn at(&self) -> usize {
+    fn at(&self) -> Option<usize> {
         match self {
-            Way::Press(i) | Way::SetText(i) | Way::Show(i) | Way::Select { item: i, .. } => *i,
+            Way::Press(i) | Way::SetText(i) | Way::Show(i) | Way::Select { item: i, .. } => Some(*i),
+            _ => None,
         }
+    }
+    fn by_hand(&self) -> bool {
+        self.at().is_none()
     }
 }
 
@@ -152,10 +209,29 @@ fn keys(act: &Act) -> Result<(), Fail> {
     }
 }
 
-/// Refuses what cannot work in the background.
-fn way(sys: System, act: &Act, at: Option<usize>, s: &Snap) -> Result<Way, Fail> {
+/// Refuses what cannot work in the background, and with the mouse (`hands`) what cannot work at all.
+fn way(sys: System, act: &Act, f: &Found, s: &Snap, hands: bool) -> Result<Way, Fail> {
+    let node = f.at.map(|i| (i, &s.nodes[i]));
+    if hands {
+        return match act {
+            Act::Click(..) => f.point.map(|(x, y)| Way::Click(x, y)).ok_or(Fail::LookAgain),
+            Act::Press(_) => {
+                let (i, n) = node.ok_or(Fail::LookAgain)?;
+                let real = clickable(i, n, s).map(|(x, y)| Way::Click(x, y));
+                real.or_else(|| n.press.then(|| s.list_of(i).map_or(Way::Press(i), |l| Way::Select { list: l.obj.clone(), item: i })))
+                    .ok_or_else(|| Fail::Other("something else is at the middle of this control: use click there".into()))
+            }
+            Act::SetText(..) => way(sys, act, f, s, false).map_err(|f| match f {
+                Fail::NeedsMouse(why) => Fail::Other(format!("{why}: click it and type")),
+                f => f,
+            }),
+            Act::Type(_) => Ok(Way::Type),
+            Act::Key(k) => parse_combo(sys, k).map(Way::Key).ok_or_else(|| Fail::Other(format!("{k:?} is not a key"))),
+            Act::Scroll(..) => Ok(Way::Wheel),
+            Act::Open => Err(Fail::LookAgain),
+        };
+    }
     keys(act)?;
-    let node = at.map(|i| (i, &s.nodes[i]));
     match act {
         Act::Press(_) | Act::Click(..) => {
             let (i, _) = node.filter(|(_, n)| n.press).ok_or_else(|| needs_mouse(NO_PRESS))?;
@@ -181,12 +257,19 @@ fn way(sys: System, act: &Act, at: Option<usize>, s: &Snap) -> Result<Way, Fail>
 struct Found {
     at: Option<usize>,
     target: Target,
+    /// A click: the point as the app counts it. Keys: what has the focus, and the button Return presses.
+    point: Option<(f64, f64)>,
+    focus: Option<usize>,
+    default: Option<(Obj, String)>,
 }
+
+/// The text of a field, and the caret and how much is selected, in UTF-16 units.
+type Field = (String, Option<(usize, usize)>);
 
 impl LinuxDriver {
     /// `mark`: the file that remembers a switch that is on.
-    pub fn new(sys: System, bus: Arc<dyn Bus>, mark: Option<std::path::PathBuf>) -> Self {
-        LinuxDriver { sys, switch: Switch::new(bus.clone(), mark), bus, apps: Mutex::default(), next: AtomicU64::new(1), max_nodes: MAX_NODES }
+    pub fn new(sys: System, bus: Arc<dyn Bus>, screen: Option<Arc<dyn Screen>>, mark: Option<std::path::PathBuf>) -> Self {
+        LinuxDriver { sys, screen, switch: Switch::new(bus.clone(), mark), bus, apps: Mutex::default(), next: AtomicU64::new(1), max_nodes: MAX_NODES }
     }
 
     // only for a short read or write of the notes; never call an app while this is held
@@ -198,7 +281,7 @@ impl LinuxDriver {
         self.notes().get_mut(&key_of(o.app)).filter(|n| Arc::ptr_eq(&n.ended, &o.ended)).map(f).ok_or_else(stopped)
     }
     fn begin(&self, app: &AppId) {
-        self.notes().entry(key_of(app)).or_insert_with(|| Notes { app: app.clone(), controls: vec![], win: None, other: vec![], lines: vec![], read: false, ended: Arc::default() });
+        self.notes().entry(key_of(app)).or_insert_with(|| Notes { app: app.clone(), controls: vec![], win: None, view: View::NONE, refused: None, other: vec![], lines: vec![], read: false, ended: Arc::default() });
     }
 
     fn runs(&self, app: &AppId) -> bool {
@@ -220,7 +303,7 @@ impl LinuxDriver {
             self.switch.on();
         }
         let ended = self.notes().get(&key_of(app)).ok_or_else(stopped)?.ended.clone();
-        Ok(Open { app, ended, since, driver: self })
+        Ok(Open { app, ended, since, hands: None, driver: self })
     }
 
     /// What the process has on the bus. All that is read or touched must belong to these, see `own`.
@@ -261,6 +344,8 @@ impl LinuxDriver {
 
     /// What the act would hit, from a fresh reading of the app. An id counts only while its control is what it was when it was seen.
     fn find(&self, o: &Open, act: &Act, s: &Snap) -> Result<Found, Fail> {
+        let (view, noted) = self.note(o, |n| (n.view, n.win.clone()))?;
+        let (mut point, mut focus) = (None, None);
         let (at, way) = match act {
             Act::Press(id) | Act::SetText(id, _) | Act::Scroll(Some(id), ..) => {
                 let seen = self.note(o, |n| n.controls.iter().find(|(c, _)| c.id == *id).cloned())?;
@@ -274,20 +359,43 @@ impl LinuxDriver {
                 (Some(at), vec![])
             }
             Act::Click(x, y) => {
-                let (win, then) = self.note(o, |n| n.win.clone())?.ok_or(Fail::LookAgain)?;
+                let (win, then) = noted.ok_or(Fail::LookAgain)?;
                 // in a window of another size the point is something else
                 let same = then.zip(s.size()).is_some_and(|(a, b)| (a[0] - b[0]).abs() <= 1.0 && (a[1] - b[1]).abs() <= 1.0);
                 if win != s.win || !same {
                     return Err(Fail::LookAgain);
                 }
-                s.at(*x, *y)
+                let p = view.point(*x, *y)?;
+                point = Some(p);
+                s.at(p.0, p.1)
             }
-            Act::Type(_) | Act::Key(_) | Act::Scroll(None, ..) | Act::Open => (None, vec![]),
+            Act::Type(_) | Act::Key(_) => {
+                focus = s.focus();
+                let holds = |i: &usize| matches!(s.nodes[*i].role, "AXGroup" | "AXScrollArea" | "AXWebArea" | "AXRow");
+                match focus {
+                    Some(i) if !holds(&i) => (Some(i), vec![]),
+                    // a row of a web page: no known control, but Space presses it
+                    Some(i) if presses(act) && s.nodes[i].press && s.nodes[i].role != "AXWebArea" => (None, vec![i]),
+                    _ => (None, vec![]),
+                }
+            }
+            Act::Scroll(None, ..) | Act::Open => (None, vec![]),
         };
-        let pressed = at.filter(|_| matches!(act, Act::Press(_) | Act::Click(..)));
+        let keys = matches!(act, Act::Type(_) | Act::Key(_));
+        let default = if keys { s.default()? } else { None };
+        let mut pressed: Vec<usize> = match act {
+            Act::Press(_) | Act::Click(..) => at.into_iter().collect(),
+            _ if presses(act) => at.into_iter().chain(way.iter().copied()).filter(|i| !s.nodes[*i].is_text()).collect(),
+            _ => vec![],
+        };
+        pressed.extend(default.filter(|_| returns(act)));
         let mut under: Vec<_> = way.iter().map(|i| &s.nodes[*i]).collect();
-        under.extend(pressed.map(|i| s.inside(i)).unwrap_or_default().into_iter().filter(|n| !way.iter().any(|w| s.nodes[*w].obj == n.obj)));
-        let unsaid = pressed.is_some_and(|i| s.is_unsaid(i)) || under.iter().any(|n| s.find(&n.obj).is_some_and(|i| s.is_unsaid(i)));
+        for n in pressed.iter().flat_map(|i| s.inside(*i)) {
+            if !under.iter().any(|u| u.obj == n.obj) {
+                under.push(n);
+            }
+        }
+        let unsaid = pressed.iter().any(|i| s.is_unsaid(*i)) || under.iter().any(|n| s.find(&n.obj).is_some_and(|i| s.is_unsaid(i)));
         // the id stands for one element, so `act` can tell another one that looks the same
         let target = self.note(o, |n| {
             let mut known = |x: &Node| {
@@ -297,26 +405,31 @@ impl LinuxDriver {
                     n.other.push((id.clone(), x.obj.clone()));
                     id
                 });
-                x.control(id)
+                view.show(x.control(id))
             };
-            let t = Target { control: at.map(|i| known(&s.nodes[i])), under: under.into_iter().map(&mut known).collect(), default: None,
-                             dialog: s.dialog(), partial: s.partial, unsaid };
+            // GTK 4 tells nobody which button Return presses
+            let partial = s.partial || (returns(act) && s.kit == Kit::Gtk4 && default.is_none());
+            let t = Target { control: at.map(|i| known(&s.nodes[i])), under: under.into_iter().map(&mut known).collect(),
+                             default: default.map(|i| known(&s.nodes[i])), dialog: s.dialog(), partial, unsaid };
             let old = n.other.len().saturating_sub(2 * MAX_NODES);
             n.other.drain(..old);
             t
         })?;
-        Ok(Found { at, target })
+        Ok(Found { at, target, point, focus, default: default.map(|i| (s.nodes[i].obj.clone(), s.nodes[i].name.clone())) })
     }
 
-    fn do_act(&self, app: &AppId, act: &Act, target: &Target) -> Result<Outcome, Fail> {
-        let o = self.enter(app, false)?;
+    fn do_act(&self, app: &AppId, act: &Act, target: &Target, hands: bool) -> Result<Outcome, Fail> {
+        let mut o = self.enter(app, false)?;
+        if hands {
+            o.hands = Some(self.pointer());
+        }
         let before = self.read(&o, true)?;
         let found = self.find(&o, act, &before)?;
         if !target.holds(&found.target) {
             return Err(Fail::LookAgain);
         }
-        let way = way(self.sys, act, found.at, &before)?;
-        self.finish(&o, act, &way, &before)
+        let way = way(self.sys, act, &found, &before, hands)?;
+        if hands { self.in_front(&o, act, target, &way, &found, &before) } else { self.finish(&o, act, &way, &found, &before) }
     }
 
     /// The element as it is now, when it and what is in it are still what they were in the reading.
@@ -330,9 +443,9 @@ impl LinuxDriver {
 
     /// Touch the app. An error says that nothing was done, if it does not say otherwise. Gives what the element said right before,
     /// and whether the app said yes.
-    fn perform(&self, o: &Open, act: &Act, way: &Way, s: &Snap) -> Result<(Said, bool), Fail> {
+    fn perform(&self, o: &Open, act: &Act, way: &Way, at: usize, s: &Snap) -> Result<(Said, bool), Fail> {
         let clock = o.clock(READ);
-        let (node, miss) = (&s.nodes[way.at()], |m| o.miss(m));
+        let (node, miss) = (&s.nodes[at], |m| o.miss(m));
         let el = &node.obj;
         let press = if let Way::Press(_) = way {
             let names = self.bus.actions(std::slice::from_ref(el), &clock).map_err(miss)?.pop().unwrap_or_default();
@@ -347,14 +460,14 @@ impl LinuxDriver {
         }
         // the gate looked at the user before the reading, which took time
         o.may_act()?;
-        let was = self.still(node, way.at(), s, &clock).map_err(miss)?;
+        let was = self.still(node, at, s, &clock).map_err(miss)?;
         o.alive()?;   // each question above took time, and a Stop may have come
         let done = match (way, act) {
             (Way::Press(_), _) => self.bus.press(el, press, &clock),
             (Way::Select { list, .. }, _) => self.bus.select(list, el, &clock),
             (Way::SetText(_), Act::SetText(_, text)) => self.bus.set_text(el, text, &clock),
             (Way::Show(_), _) => self.bus.scroll_to(el, &clock),
-            (Way::SetText(_), _) => return Err(Fail::LookAgain),
+            _ => return Err(Fail::LookAgain),
         };
         match (done, way) {
             (Ok(true), _) => Ok((was, true)),
@@ -396,22 +509,50 @@ impl LinuxDriver {
         self.bus.ask(std::slice::from_ref(&node.obj), kit, &o.clock(ASK)).ok()?.pop().flatten()
     }
 
+    /// None: it did not say it, or it hides it.
+    fn field(&self, o: &Open, node: &Node, kit: Kit) -> Option<Field> {
+        let now = self.one(o, node, kit)?;
+        let text = readable(now.text, now.count).filter(|t| !rules::secret(&now.role, now.number, t))?;
+        let units = |n: usize| text.chars().take(n).map(char::len_utf16).sum::<usize>();
+        let caret = self.bus.caret(&node.obj, &o.clock(ASK)).ok().flatten().map(|(from, len)| (units(from), units(from + len) - units(from)));
+        Some((text, caret))
+    }
+
     /// Do the act on the target that was found, and read what it changed.
-    fn finish(&self, o: &Open, act: &Act, way: &Way, before: &Snap) -> Result<Outcome, Fail> {
-        let node = &before.nodes[way.at()];
-        let (was, sure) = self.perform(o, act, way, before)?;
+    fn finish(&self, o: &Open, act: &Act, way: &Way, f: &Found, before: &Snap) -> Result<Outcome, Fail> {
+        let node = way.at().or(f.at).map(|i| &before.nodes[i]);
+        let secure = node.is_some_and(|n| n.secure);
+        // what is typed goes into this field
+        let into = node.filter(|n| matches!(act, Act::Type(_) | Act::Key(_)) && n.is_text());
+        let held = into.filter(|_| !secure).and_then(|n| Some((n, self.field(o, n, before.kit)?)));
+        let (was, sure) = match way.at() {
+            Some(at) => self.perform(o, act, way, at, before)?,
+            None => self.by_hand(o, act, way, f, before).map(|()| (Said::default(), true))?,
+        };
+        if secure && matches!(act, Act::Type(_)) {
+            return Ok(Outcome::NotKnown);   // what it changed is not readable
+        }
         let Ok(then) = self.note(o, |n| std::mem::take(&mut n.lines)) else { return Ok(Outcome::NotKnown) };
-        if let (Way::SetText(_), Act::SetText(_, want)) = (way, act) {
+        if let (Way::SetText(_), Act::SetText(_, want), Some(node)) = (way, act, node) {
             return Ok(self.text_set(o, node, before.kit, was, sure, want));
         }
+        let focus_counts = matches!(way, Way::Click(..) | Way::Key(_));
+        let focus = |s: &Snap| s.focus().map(|i| s.nodes[i].obj.clone());
         let then: Vec<_> = then.into_iter().map(|t| renamed(&before.lines, t)).collect();
         let (then_bare, before_bare) = (then.iter().map(bare).collect::<Vec<_>>(), bare(&before.lines));
         let t = Instant::now();
         // since when only numbers differ, and how they stood a moment later, when a scroll has come to its end
         let (mut ticked, mut stood): (Option<Instant>, Option<(Instant, Lines<Obj>)>) = (None, None);
-        let mut other = |ticked: &mut Option<Instant>| {
+        let mut other = |ticked: &mut Option<Instant>, sent: bool| {
             // what is missing from a reading would look like a change
             let s = self.read(o, false).ok().filter(|s| before.comparable(s))?;
+            if let Act::Type(t) = act {
+                // it shows without the Return that sent it; in a field that is not known it must all be there
+                return shows(&then, &before.lines, s.lines, if sent { t.trim_matches(line_break) } else { t });
+            }
+            if focus_counts && differ(&focus(&s), &focus(before)) {
+                return Some(true);
+            }
             let lines = renamed(&before.lines, s.lines);
             let r = evidence(&then, &before.lines, &lines);
             if r != Some(true) || evidence(&then_bare, &before_bare, &bare(&lines)) == Some(true) {
@@ -430,16 +571,27 @@ impl LinuxDriver {
             // what changes while a reading is made may be missing in it, so one that began later has the last word
             let settled = t.elapsed() >= SETTLE;
             // what the line of a list itself says; None: nothing that counts
-            let own = if let Way::Select { .. } = way {
+            let own = if let (Way::Select { .. }, Some(node)) = (way, node) {
                 self.one(o, node, before.kit).map(|s| s.states & state::SELECTED != 0 && was.states & state::SELECTED == 0)
             } else {
                 None
             };
-            let rest = if own.is_none() { other(&mut ticked) } else { None };
+            let field = held.as_ref().and_then(|(n, was)| Some((was, self.field(o, n, before.kit)?)));
+            // the field holds what it held before: what was typed may have been sent
+            let sent = matches!((act, &field), (Act::Type(t), Some((was, now))) if t.chars().any(line_break) && one_break(&was.0) == one_break(&now.0));
+            let typed = field.as_ref().and_then(|(was, now)| match act {
+                Act::Type(t) => typed_changed(&was.0, was.1, &now.0, t),
+                _ => Some(now.0 != was.0 || differ(&now.1, &was.1)),
+            });
+            let only_field = matches!(act, Act::Type(_)) && held.is_some() && !sent;
+            let own = own.or(typed.filter(|c| *c || only_field));
+            let rest = if own.is_none() && !only_field { other(&mut ticked, sent) } else { None };
             let over = ticked.map_or(settled, |at| at.elapsed() >= CALM + TICK + Duration::from_millis(400));
             if own.or(rest) == Some(true) || over {
+                // a field that does not say what it holds may hold something else now
+                let known = own.or(rest).filter(|c| *c || into.is_none() || field.is_some());
                 // whether another window covers a browser, so that it reports old text, is not known here
-                return Ok(match outcome(own.or(rest), before.kit.web()) {
+                return Ok(match outcome(known, before.kit.web() && o.hands.is_none()) {
                     Outcome::NoVisibleChange if !sure => Outcome::NotKnown,
                     r => r,
                 });
@@ -451,8 +603,25 @@ impl LinuxDriver {
         }
     }
 
+    /// The process whose window is active, as the X server knows it. None: not known. Some(None): no window is.
+    fn front_pid(&self) -> Option<Option<i32>> {
+        let active = self.screen.as_ref()?.active(&Clock::new(ASK, &NEVER)).ok()?;
+        active.map_or(Some(None), |a| a.1.map(Some))
+    }
+
     /// Whether a window of the app is the active one. None: not known.
     fn active(&self, pid: i32) -> Option<bool> {
+        let front = self.front_pid();
+        if front == Some(Some(pid)) {
+            return Some(true);
+        }
+        // the window of an app from Flatpak belongs to another process than the one on the bus, which has no id
+        let other = front.is_some_and(|f| f.is_none_or(|p| self.bus.process(p).is_some_and(|p| !p.id.is_empty())));
+        self.says_active(pid).or(other.then_some(false))
+    }
+
+    /// The same, as its own windows say it.
+    fn says_active(&self, pid: i32) -> Option<bool> {
         let clock = Clock::new(ASK, &NEVER);
         let roots = self.roots(pid, &clock).ok()?;
         // not on the bus: nothing can be done in it, and when it comes it says so
@@ -462,6 +631,32 @@ impl LinuxDriver {
         let active = tops.there.iter().any(|t| t.1.states & state::ACTIVE != 0);
         // some never say it, like Chrome and what is built like it, and of some nobody knows
         if !active && (!kit.says_active() || tops.more) { None } else { Some(active) }
+    }
+
+    /// The picture of the window that was read, how many of its pixels one point is, whether others cover the window, and how it
+    /// lies on it.
+    fn picture(&self, o: &Open, s: &Snap) -> Result<(Vec<u8>, f64, bool, View), String> {
+        let screen = self.screen.as_deref().ok_or("taking one does not work on Linux yet")?;
+        let (clock, no) = (o.clock(READ), |_| "the X server did not answer".to_string());
+        let all = screen.windows(&clock).map_err(no)?;
+        let active = screen.active(&clock).map_err(no)?.map(|a| a.0);
+        let (win, fit) = matched(&all, o.app.pid, s.kit, s.title(), s.size(), active)?;
+        // what another app draws into this window was not given to the agent
+        let own = || screen.inside(win, &clock).map_err(no).and_then(|all| {
+            if all.iter().all(|p| self.part_of(o.app, *p)) { Ok(()) } else { Err("another app draws in its window".into()) }
+        });
+        own()?;
+        let (jpeg, scale) = screen.picture(win, fit.scale, &clock)?;
+        own()?;
+        let [x, y, w, h] = shown(win).map(f64::from);
+        let corner = [(x - fit.corner[0]) / fit.scale, (y - fit.corner[1]) / fit.scale];
+        Ok((jpeg, scale, covered(win, &all), View { corner, size: Some([w / fit.scale, h / fit.scale]) }))
+    }
+
+    /// The process of the app, or one that it started of the same program, as a browser does.
+    fn part_of(&self, app: &AppId, pid: i32) -> bool {
+        let ups = std::iter::successors(self.bus.process(pid), |p| self.bus.process(p.parent));
+        ups.take(10).take_while(|p| p.id.eq_ignore_ascii_case(&app.id)).any(|p| p.pid == app.pid)
     }
 
     /// Every app that runs: what is on the accessibility bus first. Of a program that starts itself again (a browser) only the
@@ -539,7 +734,9 @@ impl Driver for LinuxDriver {
 
     fn front(&self) -> Option<AppId> {
         let apps: Vec<AppId> = self.notes().values().map(|n| n.app.clone()).collect();
-        apps.into_iter().find(|a| self.active(a.pid) == Some(true))
+        let pid = self.front_pid().flatten();
+        let held = apps.iter().find(|a| Some(a.pid) == pid).or_else(|| apps.iter().find(|a| self.says_active(a.pid) == Some(true)));
+        held.cloned().or_else(|| self.bus.process(pid?).map(|p| app_id(&p, &[])))
     }
 
     fn see(&self, app: &AppId) -> Result<Seen, Fail> {
@@ -547,15 +744,18 @@ impl Driver for LinuxDriver {
         let s = self.read(&o, true)?;
         let n = self.next.fetch_add(1, Relaxed);
         let of_window = s.nodes[s.first..].iter().filter(|x| x.is_control());
-        let mut controls: Vec<(Control, Obj)> = of_window.enumerate().map(|(i, x)| (x.control(format!("{n}-{}", i + 1)), x.obj.clone())).collect();
+        let (jpeg, scale, covered, view, no_picture) = match self.picture(&o, &s) {
+            Ok((jpeg, scale, covered, view)) => (jpeg, scale, covered, view, None),
+            Err(why) => (vec![], 1.0, false, View::NONE, Some(why)),
+        };
+        let mut controls: Vec<(Control, Obj)> = of_window.enumerate().map(|(i, x)| (view.show(x.control(format!("{n}-{}", i + 1))), x.obj.clone())).collect();
         let left_out = s.partial || controls.len() > MAX_CONTROLS;
         controls.truncate(MAX_CONTROLS);
         o.alive()?;
-        let seen = Seen { jpeg: vec![], controls: controls.iter().map(|c| c.0.clone()).collect(), covered: false, left_out, no_page: false,
-                          no_picture: Some("taking one does not work on Linux yet".into()) };
+        let seen = Seen { jpeg, scale, controls: controls.iter().map(|c| c.0.clone()).collect(), covered, left_out, no_page: false, no_picture };
         let win = Some((s.win.clone(), s.size()));
         let lines = if s.cut { vec![] } else { vec![s.lines] };
-        self.note(&o, |x| (x.controls, x.win, x.other, x.lines) = (controls, win, vec![], lines))?;
+        self.note(&o, |x| (x.controls, x.win, x.view, x.other, x.lines) = (controls, win, view, vec![], lines))?;
         Ok(seen)
     }
 
@@ -564,13 +764,20 @@ impl Driver for LinuxDriver {
             self.begin(app);   // `release` takes it away, and `act` goes by it
             return Ok(Target::default());
         }
-        keys(act)?;
+        let mouse = self.about().mouse;
+        if !mouse {
+            keys(act)?;
+        }
         let o = self.enter(app, true)?;
         let s = self.read(&o, true)?;
         let found = self.find(&o, act, &s)?;
-        // without a mouse nobody is asked about what cannot be done
-        way(self.sys, act, found.at, &s)?;
+        // without a mouse nobody is asked about what cannot be done; with one `background` tells it
+        let refused = match way(self.sys, act, &found, &s, false) {
+            Err(f @ Fail::NeedsMouse(_)) if mouse => Some(f),
+            r => r.map(|_| None)?,
+        };
         self.note(&o, |n| {
+            n.refused = refused;
             n.lines.truncate(1);
             if !s.cut {
                 n.lines.push(s.lines);
@@ -579,12 +786,16 @@ impl Driver for LinuxDriver {
         Ok(found.target)
     }
 
+    fn background(&self, app: &AppId) -> Result<(), Fail> {
+        self.notes().get_mut(&key_of(app)).and_then(|n| n.refused.take()).map_or(Ok(()), Err)
+    }
+
     fn act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail> {
-        if front_mode {
+        if front_mode && !self.about().mouse {
             return Err(Fail::Other("the mouse cannot be used here".into()));
         }
         if *act != Act::Open {
-            return self.do_act(app, act, target);
+            return self.do_act(app, act, target, front_mode);
         }
         self.notes().get(&key_of(app)).ok_or_else(stopped)?;
         if app.pid > 0 && self.copies(&app.id).iter().any(|c| c.0.pid == app.pid && c.1.is_some()) {
@@ -603,6 +814,9 @@ impl Driver for LinuxDriver {
             all.retain(|_, n| n.app.pid <= 0 || self.runs(&n.app));   // reads /proc only
             all.is_empty()
         };
+        if let Some(s) = &self.screen {
+            s.forget(app.pid);
+        }
         if last {
             self.switch.off();
             // another session may have begun beside this
@@ -618,7 +832,13 @@ impl Driver for LinuxDriver {
     }
 
     fn activate(&self, app: &AppId) -> Result<(), Fail> {
-        Err(Fail::Other(format!("{} cannot be brought to the front here", app.name)))
+        let screen = self.screen.as_deref().ok_or_else(|| Fail::Other(format!("{} cannot be brought to the front here", app.name)))?;
+        if !self.runs(app) {
+            return Err(Fail::LookAgain);
+        }
+        let all = screen.windows(&Clock::new(ASK, &NEVER)).map_err(|m| missed(m, "the X server"))?;
+        let top = all.iter().rev().find(|w| w.pid == Some(app.pid)).ok_or_else(|| Fail::Other(format!("{} has no window on this screen", app.name)))?;
+        self.bring(app, top.id, screen, &NEVER)
     }
 
     fn idle_in(&self, app: &AppId) -> Option<Duration> {
@@ -627,15 +847,19 @@ impl Driver for LinuxDriver {
     }
 
     fn idle(&self) -> Duration {
-        Duration::ZERO   // not known yet
+        self.screen.as_ref().and_then(|s| s.idle()).unwrap_or_default()
     }
 
-    fn clicked(&self, _: &AppId, _: Option<&AppId>) -> Option<Duration> {
-        None
+    fn clicked(&self, app: &AppId, before: Option<&AppId>) -> Option<Duration> {
+        let screen = self.screen.as_ref()?;
+        let (ago, (x, y)) = (screen.clicked()?, screen.pointer()?);
+        let over = screen.spot((x as i32, y as i32), &Clock::new(ASK, &NEVER)).ok()?.over;
+        let there: Vec<i32> = over.iter().map(|w| w.pid).collect();
+        Some(ago).filter(|_| went_to(self.sys, &there, app, before))
     }
 
     fn pointer(&self) -> Option<(f64, f64)> {
-        None
+        self.screen.as_ref()?.pointer()
     }
 
     fn locked(&self) -> bool {
@@ -644,7 +868,7 @@ impl Driver for LinuxDriver {
 
     fn about(&self) -> About {
         let there = self.bus.there();
-        About { look: there, act: there, mouse: false, missing: if there { vec![] } else { vec![NO_BUS.into()] } }
+        About { look: there, act: there, mouse: there && self.screen.as_ref().is_some_and(|s| s.there()), missing: if there { vec![] } else { vec![NO_BUS.into()] } }
     }
 
     fn is_web(&self, _: &AppId) -> bool {

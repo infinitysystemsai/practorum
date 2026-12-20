@@ -382,6 +382,17 @@ impl Bus for Atspi {
         self.wire(clock)?.one(on(el, COMPONENT, "ScrollTo", &ANYWHERE), clock)?.ok_or(Miss::Gone)
     }
 
+    fn caret(&self, el: &Obj, clock: &Clock) -> Result<Option<(usize, usize)>, Miss> {
+        let some = self.wire(clock)?.all(vec![get(&el.bus, &el.path, TEXT, "CaretOffset"), on(el, TEXT, "GetNSelections", &()), on(el, TEXT, "GetSelection", &0i32)], clock)?;
+        let selected = some[1].as_ref().and_then(read::<i32>).filter(|n| *n > 0).and_then(|_| read::<(i32, i32)>(some[2].as_ref()?));
+        let caret = value::<i32>(&some[0]);
+        let (from, to) = match selected.or(caret.map(|c| (c, c))) {
+            Some(p) => (p.0.min(p.1), p.0.max(p.1)),
+            None => return Ok(None),
+        };
+        Ok(usize::try_from(from).ok().zip(usize::try_from(to - from).ok()))
+    }
+
     fn locked(&self) -> bool {
         #[cfg(test)]
         if self.open {

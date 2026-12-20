@@ -2908,7 +2908,7 @@ pub fn run() {
             shell::setup(app)?;
             shell::restore_frame(app);
             tray::setup(app)?;
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             desk::hotkey::start(app.handle());   // after desk::start, which read what the user confirmed
             #[cfg(not(target_os = "macos"))]
             shell::listen_links(app);

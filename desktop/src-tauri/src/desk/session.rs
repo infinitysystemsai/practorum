@@ -30,7 +30,8 @@ const LATE: Duration = Duration::from_millis(300);
 const SETTLED: Duration = Duration::from_secs(3);
 const ASKS_MAX: u8 = 3;
 const TEXT_MAX: usize = 8 * 1024;
-const PICTURE_MAX: usize = 1_500_000;
+/// As base64, which is what is sent.
+pub const PICTURE_MAX: usize = 1_500_000;
 const CONTROLS_MAX: usize = 500;
 const TYPE_MAX: usize = 2000;
 
@@ -1033,6 +1034,9 @@ impl Desk {
         let target = self.driver.target(&app, act);
         self.after(job, &app)?;
         let target = target.map_err(|f| self.failed(&app, f))?;
+        if !front_mode {
+            self.driver.background(&app).map_err(|f| self.failed(&app, f))?;
+        }
         if job.waits.as_ref().is_some_and(|(_, then)| !then.holds(&target)) {
             return Err(no(LOOK_AGAIN));
         }

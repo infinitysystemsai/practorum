@@ -17,6 +17,7 @@ pub mod state {
     pub const EDITABLE: u64 = 1 << 7;
     pub const ENABLED: u64 = 1 << 8;
     pub const EXPANDED: u64 = 1 << 10;
+    pub const FOCUSED: u64 = 1 << 12;
     pub const ICONIFIED: u64 = 1 << 15;
     pub const MODAL: u64 = 1 << 16;
     pub const MULTI_LINE: u64 = 1 << 17;
@@ -26,6 +27,7 @@ pub mod state {
     pub const SHOWING: u64 = 1 << 25;
     pub const VISIBLE: u64 = 1 << 30;
     pub const MIXED: u64 = 1 << 32;
+    pub const IS_DEFAULT: u64 = 1 << 39;
     pub const HAS_POPUP: u64 = 1 << 42;
 
     /// What of them shows on the screen, as words: digits count for nothing where a clock is told from a change. Not the focus

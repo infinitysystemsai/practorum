@@ -167,6 +167,11 @@ pub trait Driver: Send + Sync {
     fn see(&self, app: &AppId) -> Result<Seen, Fail>;
     /// What this act would hit now: the control with that id, the control at the point, or the focused control.
     fn target(&self, app: &AppId, act: &Act) -> Result<Target, Fail>;
+    /// After `target`, outside front mode: NeedsMouse when the driver saw then that the act cannot be done in the background, so
+    /// that nobody is asked about it for nothing.
+    fn background(&self, _app: &AppId) -> Result<(), Fail> {
+        Ok(())
+    }
     /// Finds the target again first; when it no longer holds, LookAgain, and nothing is done. Every file in a file manager, also
     /// in icon view, is an `AXRow` or `AXCell`. A press on one only selects it, so it is judged as harmless; where the app would
     /// open it instead, the driver says `NeedsMouse`.
@@ -223,6 +228,7 @@ pub mod fake {
         hooks: Vec<Hook>,
         about: Option<About>,
         web: bool,
+        refused: Option<Fail>,
     }
 
     type Hook = (&'static str, Box<dyn FnOnce(&FakeDriver) + Send>);
@@ -288,6 +294,10 @@ pub mod fake {
         pub fn set_web(&self, web: bool) {
             self.st().web = web;
         }
+        /// What `background` says of every act.
+        pub fn set_refused(&self, f: Fail) {
+            self.st().refused = Some(f);
+        }
         pub fn set_locked(&self, locked: bool) {
             self.st().locked = locked;
         }
@@ -345,6 +355,9 @@ pub mod fake {
                 Act::Click(..) | Act::Type(_) | Act::Key(_) => Ok(st.target.clone()),
                 Act::Scroll(None, ..) | Act::Open => Ok(Target { dialog, ..Default::default() }),
             }
+        }
+        fn background(&self, _: &AppId) -> Result<(), Fail> {
+            self.st().refused.clone().map_or(Ok(()), Err)
         }
         fn act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail> {
             let (left, since) = (self.pointer(), Instant::now());
