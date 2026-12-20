@@ -92,8 +92,6 @@ struct App {
     /// The jobs this app saw since its start, by id.
     jobs: Mutex<BTreeMap<String, jobs::Open>>,
     rules: rules::Store,
-    /// Whether jobs may open at all.
-    jobs_on: bool,
     /// The QA passes this app started, by token.
     passes: Mutex<BTreeMap<String, jobs::Pass>>,
     stops: Mutex<Option<jobs::Stops>>,
@@ -160,9 +158,7 @@ fn is_track(meta: &Value) -> bool {
 
 impl App {
     fn new(sys: System, root: PathBuf, state: PathBuf) -> App {
-        // a job has no user who answers: off until the gate says what happens then, by `Rules::nobody_for`. With that, true
-        let jobs_on = false;
-        App { rules: rules::Store::new(sys, &state), jobs_on, sys, root, state, start: Instant::now(), turns: Mutex::default(), confirmed: Mutex::default(), offs: AtomicU64::new(0), open: Mutex::default(), jobs: Mutex::default(), passes: Mutex::default(), stops: Mutex::default(), halts: AtomicU64::new(0), window: OnceLock::new() }
+        App { rules: rules::Store::new(sys, &state), sys, root, state, start: Instant::now(), turns: Mutex::default(), confirmed: Mutex::default(), offs: AtomicU64::new(0), open: Mutex::default(), jobs: Mutex::default(), passes: Mutex::default(), stops: Mutex::default(), halts: AtomicU64::new(0), window: OnceLock::new() }
     }
 
     fn turn_starts(&self, chat: &str, read_only: bool, meta: &Value) -> u64 {

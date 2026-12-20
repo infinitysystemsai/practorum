@@ -84,7 +84,7 @@ fn place() -> Place {
     let repo = base.join("repo").canonicalize().unwrap();
     crate::permissions::set_trust_in(&base.join("state"), repo.to_str().unwrap(), Some(true)).unwrap();
     fs::write(base.join("state/desk-jobs-on"), "").unwrap();
-    let app = Arc::new(App { jobs_on: true, ..App::new(System::Mac, base.join("chats"), base.join("state")) });
+    let app = Arc::new(App::new(System::Mac, base.join("chats"), base.join("state")));
     app.rules.with(|l| l.rules = rules(&repo));
     let d = Arc::new(FakeDriver::default().with_app(notes()).with_app(AppId { name: "Mail".into(), id: "com.apple.mail".into(), pid: 101, started: 7 }));
     let bold = Control { id: "1-1".into(), role: "AXButton".into(), name: "Bold".into(), secure: false, can_press: true, frame: [0.0, 0.0, 9.0, 9.0] };
@@ -190,20 +190,17 @@ fn each_thing_that_must_be_so_refuses_with_its_own_words() {
 }
 
 #[test]
-fn no_job_opens_while_jobs_are_off_or_the_mark_is_missing() {
+fn a_job_opens_only_with_the_mark() {
     let p = place();
-    let off = App::new(System::Mac, p.app.root.clone(), p.app.state.clone());
-    assert!(!off.jobs_on, "until a job knows what happens when nobody answers");
-    off.rules.with(|l| l.rules = rules(&p.w.repo));
     p.job(ID);
-    off.jobs_round(&p.w);
-    assert_eq!(p.says(ID), json!({ "ok": false, "why": "Only chats may use apps on this computer.", "apps": [] }));
+    p.round();
+    assert_eq!(p.says(ID)["ok"], true, "{}", p.says(ID));
     let q = place();
     fs::remove_file(q.app.state.join("desk-jobs-on")).unwrap();
     q.job(ID);
     q.round();
     assert_eq!((q.says(ID)["ok"].clone(), q.says(ID)["why"].clone()), (json!(false), json!("Only chats may use apps on this computer.")));
-    assert!(off.turns().is_empty() && q.app.turns().is_empty());
+    assert!(q.app.turns().is_empty());
 }
 
 #[test]

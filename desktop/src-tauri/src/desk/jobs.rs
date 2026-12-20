@@ -496,7 +496,7 @@ impl App {
 
     /// Whether any job may use apps on this computer. The mark: without it the engine leaves the folder open to some agents.
     fn jobs_may(&self) -> Result<(), String> {
-        if self.jobs_on && self.rules.marked() { Ok(()) } else { Err("Only chats may use apps on this computer.".into()) }
+        if self.rules.marked() { Ok(()) } else { Err("Only chats may use apps on this computer.".into()) }
     }
 
     fn job_opens(&self, id: &str, rules: &Rules, w: &dyn Facts) {
