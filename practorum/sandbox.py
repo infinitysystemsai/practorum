@@ -9,13 +9,16 @@ Elsewhere, or when neither tool is there, `kind()` is "" and `wrap` leaves the c
 
 What may be written besides the roots a caller gives (see docs/safety.md, Sandbox):
   temp folders  $TMPDIR, /tmp, /private/tmp, /private/var/folders; and /dev (/dev/null, ttys). A run with a hidden
-                secret has one of its own (`run_temp`), as another program's socket in a shared one is a way out
+                secret has one of its own (`run_temp`), as another program's socket in a shared one is a way out. The
+                sockets of tmux and screen are closed in every run (`_terminals`)
   tool caches   ~/.cache, ~/Library/Caches, ~/.npm, ~/.cargo/registry, ~/.cargo/git
   sign-in       ~/Library/Keychains/login.keychain-db (macOS) or ~/.claude/.credentials.json (Linux), for the agent
                 CLI only (`signin`): the claude CLI saves a refreshed sign-in there. Every other sandboxed command
                 (checks, setup commands, services) may not read ~/Library/Keychains or run /usr/bin/security, which
                 reads any item that tool saved; nor may the agent CLI when the user saved a long-lived sign-in token,
                 which it then gets in its environment, or when it runs on a model source with an address of its own.
+On Linux the user's desktop session (its bus, the keyring, the screen) is closed to every command (`_desktop`, `scoped`);
+what this system cannot close is told by `open_doors()`.
 A QA pass's recording and its browser's socket (`qa_root()`) are closed to every command but that pass's own, even
 where the state folder is under a temp folder. So is the key that signs merge records (`merge_key_dir()`), to all.
 ~/.claude and ~/.claude.json are left out on purpose: the CLI runs without saving to them, and the settings
@@ -37,7 +40,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import connectors, gateway, runsecrets
@@ -90,6 +93,36 @@ def bwrap_works() -> bool:
     the app's Settings show the command that allows it)."""
     try:
         return subprocess.run([bwrap(), "--ro-bind", "/", "/", "--", "true"], capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+# runs its arguments where Landlock (Linux 6.12 and later, version 6 of its interface) refuses the abstract unix sockets of every program
+# outside: those have a name but no file, so no mount closes them. Python ignores SIGPIPE, which the command would inherit
+_SCOPE = """import ctypes, os, signal, sys
+c = ctypes.CDLL(None, use_errno=True)
+size = ctypes.c_size_t
+if c.syscall(444, None, size(0), 1) < 6:
+    sys.exit("this kernel cannot close abstract sockets")
+fd = c.syscall(444, (ctypes.c_uint64 * 3)(0, 0, 1), size(24), 0)
+if fd < 0 or c.prctl(38, *map(ctypes.c_ulong, (1, 0, 0, 0))) or c.syscall(446, fd, 0):
+    sys.exit("the sandbox could not close abstract sockets: " + os.strerror(ctypes.get_errno()))
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])"""
+
+
+def _scope() -> list[str]:
+    return [sys.executable, "-I", "-S", "-c", _SCOPE]
+
+
+@functools.cache
+def scoped() -> bool:
+    """Whether every sandboxed command here runs under _SCOPE. Asked with bwrap behind it: one installed setuid does not start there."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        return subprocess.run([*_scope(), bwrap(), "--ro-bind", "/", "/", "--", "true"], capture_output=True, timeout=10).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -396,23 +429,74 @@ _SOCKETS = ("/private/var/run/mDNSResponder", "/private/var/run/syslog")
 
 
 def _containers(home: Path) -> list[str]:
-    """Where the sockets of container and terminal programs are on Linux (a rootless one's is under /run/user, closed as a
-    whole, and tmux's in the temp folder, which a run with a hidden secret has of its own)."""
+    """Where the sockets of container programs are on Linux (a rootless one's is under /run/user, closed as a whole)."""
     return [os.path.realpath(p) for p in ("/run/docker.sock", "/var/run/docker.sock", "/run/podman", "/run/containerd", "/run/crio",
                                           "/var/lib/lxd/unix.socket", "/var/snap/lxd/common/lxd/unix.socket", "/run/incus",
-                                          "/var/lib/incus/unix.socket", home / ".docker/run", home / ".docker/desktop",
-                                          "/run/screen", home / ".screen")]
+                                          "/var/lib/incus/unix.socket", home / ".docker/run", home / ".docker/desktop")]
 
 
 def session_bus() -> tuple[list[str], bool]:
-    """(the sockets of this Linux session's bus, whether it has an address no mount can close). Over the bus a command reads the
-    user's keyring and starts programs outside the sandbox."""
+    """(the sockets of this Linux session's bus, whether it has an address the sandbox cannot close). The bus leads to the user's
+    keyring and other programs."""
     paths, other = [], False
     for a in filter(None, os.environ.get("DBUS_SESSION_BUS_ADDRESS", "").split(";")):
         m = re.match(r"unix:(?:[^,]*,)*path=([^,]+)", a)
         paths += [os.path.realpath(urllib.parse.unquote(m[1]))] if m else []
-        other |= not m
+        other |= not m and not (re.match(r"unix:(?:[^,]*,)*abstract=", a) and scoped())
     return paths, other
+
+
+# the variables that name an open tmux or screen
+_TERMINAL = ("TMUX", "TMUX_PANE", "STY")
+# and those that name a door to the desktop session on Linux
+_DESKTOP = ("DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS", "IBUS_ADDRESS", "SESSION_MANAGER", "DISPLAY", "XAUTHORITY",
+            "WAYLAND_DISPLAY", "WAYLAND_SOCKET")
+
+
+def _terminals() -> list[str]:
+    """Where tmux and screen keep the sockets (or named pipes) of the user's open terminals."""
+    env, mine = os.environ.get, f"tmux-{os.getuid()}"
+    return [os.path.join(env("TMUX_TMPDIR") or "/tmp", mine), f"/tmp/{mine}", env("TMUX", "").split(",")[0], env("SCREENDIR", ""),
+            *(os.path.join(t, d) for t in _temps() for d in (".screen", "screens", "uscreens")),
+            str(Path.home() / ".screen"), "/run/screen", "/run/screens"]
+
+
+def _desktop() -> list[str]:
+    """The sockets of the user's desktop session on Linux outside /run/user, and the files with the keys of its X server.
+    shortcut: a mount covers what is there when the command starts, and a key file that is replaced later shows again; what keeps
+    the X server closed then is its socket (`scoped`)."""
+    env, home = os.environ.get, Path.home()
+    run = env("XDG_RUNTIME_DIR", "")
+    return [*session_bus()[0], run, os.path.join(run, env("WAYLAND_DISPLAY", "")), "/tmp/.X11-unix", "/tmp/.ICE-unix",
+            str(home / ".cache/at-spi"), str(home / ".cache/ibus"), env("XAUTHORITY", ""), str(home / ".Xauthority"),
+            *map(str, home.glob(".serverauth.*")),
+            *(str(f) for t in _temps() for g in ("xauth*", ".gdm*", "dbus-*") for f in Path(t).glob(g))]
+
+
+def _shut(paths: list[str], folders: list[str]) -> list[str]:
+    """`paths` resolved, to be closed to a command that may write `folders`. Not one that holds such a folder (XDG_RUNTIME_DIR=/tmp):
+    the sockets in it that have a variable of their own are closed one by one. A link inside such a folder may be a command's own work and
+    is not followed: it would close, for the commands after it, the place it names."""
+    out = []
+    for p in filter(None, paths):
+        here = os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
+        p = here if any(_within(here, f) for f in folders) else os.path.realpath(p)
+        if not any(_within(f, p) for f in folders):
+            out.append(p)
+    return list(dict.fromkeys(out))
+
+
+def open_doors() -> list[str]:
+    """What of the user's desktop session the sandbox cannot close on this Linux; [] when all is closed, or there is no sandbox."""
+    if kind() != "bwrap":
+        return []
+    try:
+        names = Path("/proc/net/unix").read_bytes()
+    except OSError:
+        names = b""
+    here = lambda start: not scoped() and b" @" + start in names   # noqa: E731
+    return (["the windows on your screen (X11)"] if here(b"/tmp/.X11-unix/X") else []) + (
+        ["the bus of your desktop session"] if session_bus()[1] or here(b"/tmp/dbus-") else [])
 
 
 _temp = ""
@@ -439,7 +523,8 @@ def _quote(s: str) -> str:
 
 def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (), hide: list[str] = (),
             limited: bool = False, git_under: list[str] = (), own: list[str] = (), ports: list[int] = (),
-            fixed: list[str] = (), noexec: list[str] = (), launch: bool = False, private: list[str] = (), sockets: list[str] = ()) -> str:
+            fixed: list[str] = (), noexec: list[str] = (), launch: bool = False, private: list[str] = (), sockets: list[str] = (),
+            doors: list[str] = ()) -> str:
     """A sandbox-exec profile: everything allowed, file writes only under `folders` and `prefixes`,
     never to `protect`; no reads under `hide`; no starting apps through LaunchServices and no Apple events (both run
     outside). `limited`: outbound connections only to localhost:`ports` and the unix sockets under `own`: no other local
@@ -452,7 +537,7 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
     write or connect to a socket in (even under a default writable folder), but for its `own` roots inside them.
     `sockets`: when given, the only places (roots of its own) of named pipes it may write to and of unix sockets it may connect
     to, with _SOCKETS. So it may not bring one there: not move one, nor a folder that could have one out of the shared temp
-    folders (which also keeps it from removing a folder there)."""
+    folders (which also keeps it from removing a folder there). `doors`: folders whose sockets and named pipes it may not use."""
     allow = [f"(subpath {_quote(f)})" for f in dict.fromkeys(folders)] + [f"(prefix {_quote(p)})" for p in prefixes]
     # the last matching rule wins, so the allow list overrides the deny before it, and `protect` overrides both
     # shortcut: a folder with a socket in a tool cache may still be moved, as package managers move folders there
@@ -476,7 +561,8 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
         d for f in mine for q in private if _within(f, q) for d in Path(f).parents if _within(str(d), q)))
     deny += "".join(f'(deny file-write* (regex #"{_git_regex(f, ".practorum")}"))\n' for f in git_under)
     deny += "".join(f"(allow file-write* (subpath {_quote(f)}))\n" for f in own) if git_under else ""
-    deny += "".join(f"(deny file-write* (subpath {_quote(p)}))\n" for p in dict.fromkeys(protect))
+    deny += "".join(f"(deny file-write* (subpath {_quote(p)}))\n" for p in dict.fromkeys([*protect, *doors]))
+    deny += "".join(f"(deny network-outbound (remote unix-socket (subpath {_quote(d)})))\n" for d in dict.fromkeys(doors))
     deny += "".join(f"(deny file-write* (literal {_quote(p)}))\n" for p in dict.fromkeys(fixed))
     deny += "".join(f'(deny file-write* (regex #"{_git_regex(f)}"))\n' for f in git_under)
     deny += "".join(f"(deny file-read* (subpath {_quote(p)}))\n" for p in hide)
@@ -520,7 +606,8 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     roots = list(dict.fromkeys(folders))
     merge_key = os.path.realpath(merge_key_dir())
     closed = [merge_key, os.path.realpath(connectors.hidden_dir())]   # the keys of merge records and of hidden run secrets
-    fixed = [d for h in [*protect, *closed] for d in _on_the_way(h, roots, prefixes)]
+    terminals = _shut(_terminals(), roots)
+    fixed = [d for h in [*protect, *closed, *terminals] for d in _on_the_way(h, roots, prefixes)]
     hide = _hidden(Path.home()) + net["hidden"] + closed
     qa = os.path.realpath(qa_root())
     keychains = _real(Path.home() / "Library/Keychains")
@@ -551,7 +638,9 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
                    f"http_proxy={proxy}", "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1"]
         return [SANDBOX_EXEC, "-p", profile(folders, prefixes, protect + net["hidden"] + closed, hide, limited, net["writable"], own, ports, fixed,
                                             [] if signin else [SECURITY], launch, [qa],
-                                            [*own, run_temp()] if runsecrets.HIDING else []), *via, *argv]
+                                            [*own, run_temp()] if runsecrets.HIDING else [], terminals),
+                # its own tmux and screen keep their sockets elsewhere
+                "/usr/bin/env", *(x for n in _TERMINAL for x in ("-u", n)), f"TMUX_TMPDIR={run_temp()}", f"SCREENDIR={run_temp()}", *via, *argv]
     inside = [p for f in net["writable"] for p in _git_inside(f, names=(".git", ".practorum"))]
     protect += [p for p in inside if os.path.basename(p) == ".git"]   # a checkout in an extra folder keeps its .git
     out = [bwrap(), "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev"]
@@ -577,19 +666,14 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
         out += ["--bind-try", f, f]
     for p in protect:   # shortcut: bwrap binds only what is there, so a bare repository's missing commondir may be made
         out += ["--ro-bind", p, p] if os.path.lexists(p) else []
-    # Linux keeps claude's sign-in in a file and every other secret in Secret Service, reached over the session bus.
+    # Linux keeps claude's sign-in in a file and every other secret in Secret Service, reached over the session bus, which is
+    # closed to the agent CLI too.
     # A CLI saves a sign-in by renaming a new file over it, which drops a mask on the file itself: so whole folders,
     # made now if missing, since bwrap masks only what exists
-    # shortcut: a bus on an abstract socket (DBUS_SESSION_BUS_ADDRESS=unix:abstract=...) is still reachable, needs --unshare-net;
-    # a hidden secret is not given there (runsecrets._hide)
     if runsecrets.HIDING:
         hide += _containers(Path.home())
-    # closed to the agent CLI too once any secret is hidden, in this run or another: its sign-in is a file, and the keyring has
-    # the values
-    signin_bus = signin and not runsecrets.any_hidden()
     for d in [] if signin else [claude_home, codex_home]:
         os.makedirs(d, mode=0o700, exist_ok=True)
-    secrets = [] if signin_bus else [f"/run/user/{os.getuid()}", *session_bus()[0]]   # the bus and the keyring sockets
     out += [] if signin else ["--tmpfs", claude_home]   # before what the user hides, which may be in it
     for e in sorted(os.listdir(claude_home)) if source and not signin else []:   # its settings and skills come back, its sign-in does not
         f = os.path.join(claude_home, e)
@@ -597,12 +681,24 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
             out += ["--symlink", os.readlink(f), f] if os.path.islink(f) else ["--ro-bind-try", f, f]
     for d in closed:
         os.makedirs(d, mode=0o700, exist_ok=True)   # made now too: a key made while this runs stays hidden
-    for p in hide + secrets:
+    for d in terminals:   # made now: a tmux the user starts while this runs stays closed. 0700, as tmux wants its folder
+        if os.path.basename(d).startswith("tmux-"):
+            with suppress(OSError):
+                os.mkdir(d, 0o700)
+    for n in (*_DESKTOP, *_TERMINAL):
+        out += ["--unsetenv", n]
+    run = f"/run/user/{os.getuid()}"
+    if os.path.isdir("/run/user"):   # the folder above too: a session that starts while this runs mounts its own in it
+        out += ["--tmpfs", "/run/user", "--dir", run, "--setenv", "XDG_RUNTIME_DIR", run]
+    # what is in a temp folder that was replaced is not there, unless a folder that was bound back has it
+    gone = lambda p: any(_within(p, t) for t in temps) and not any(_within(p, f) for f in roots if f not in temps)   # noqa: E731
+    for p in hide + [p for p in _shut(_desktop(), roots) + terminals if not (os.path.islink(p) or _within(p, "/run/user") or gone(p))]:
         out += ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/dev/null", p] if os.path.exists(p) else []
-    out += [] if signin_bus else ["--unsetenv", "DBUS_SESSION_BUS_ADDRESS"]
+    for n in ("TMUX_TMPDIR", "SCREENDIR"):   # where its own tmux and screen keep their sockets
+        out += ["--setenv", n, "/tmp" if temps else run_temp()]
     # the QA recordings: only a pass's own folder in them comes back. Made now if missing: bwrap hides only what
     # exists, and a pass may start while this command runs
     os.makedirs(qa, mode=0o700, exist_ok=True)
     out += ["--tmpfs", qa] + [x for f in own if _within(f, qa) for x in ("--bind", f, f)]
     out += ["--unshare-pid", "--proc", "/proc"]   # another process's /proc/<pid>/root would still show what is hidden
-    return out + ["--die-with-parent", "--", *argv]
+    return [*(_scope() if scoped() else []), *out, "--die-with-parent", "--", *argv]

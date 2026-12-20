@@ -595,6 +595,9 @@ class Practorum:
                    if sys.platform.startswith("linux") and shutil.which(sandboxing.bwrap()) else "no sandbox on this system (sandbox-exec or bwrap)")
             space.append_record(orch, {"event": "warning", "text": f"{why}: "
                                        "the build agent and the check commands can write outside their worktree"})
+        elif self.sandbox and (doors := sandboxing.open_doors()):
+            space.append_record(orch, {"event": "warning", "text": f"the sandbox cannot close {' and '.join(doors)} on this system, so a command "
+                                       "of this run could use your other programs" + ("" if sandboxing.scoped() else ". Linux 6.12 or later closes it")})
         self._on_branch()
         if self.readiness in ("block", "warn") and remaining:
             self._readiness(space, orch, contract)

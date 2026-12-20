@@ -1,0 +1,208 @@
+"""Linux: what a sandboxed command reaches of the user's desktop session and open terminals (nothing), and what it must still be able to
+do. The session is the test's own: its screens, its buses, its terminals and, for the rest, sockets that stand in for them."""
+import contextlib
+import functools
+import http.server
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from practorum import runsecrets, sandbox
+
+TOOLS = ("Xvfb", "xvfb-run", "xauth", "xset", "dbus-daemon", "dbus-run-session", "dbus-send", "tmux")
+RUN = f"/run/user/{os.getuid()}"
+CONNECT = "import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])"
+# does each thing it is given, (arguments, environment), and prints which of them worked; then what it sees of the session
+TRY = """import json, os, subprocess, sys
+did = {n: subprocess.run(a, env={**os.environ, **e}, capture_output=True, timeout=20).returncode == 0 for n, (a, e) in json.loads(sys.argv[1]).items()}
+print(json.dumps([did, {k: os.environ[k] for k in os.environ}, os.listdir(os.environ.get("XDG_RUNTIME_DIR", "/nowhere")) if "XDG_RUNTIME_DIR" in os.environ else []]))"""
+ASK_BUS = ["dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.DBus", "/", "org.freedesktop.DBus.ListNames"]
+
+
+@unittest.skipUnless(sandbox.kind() == "bwrap" and all(map(shutil.which, TOOLS)), "needs Linux with bwrap, an X server, a bus and tmux")
+class LinuxSessionTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp", prefix="t-"))).resolve()
+        self.work, self.home = self.root / "work", self.root / "home"
+        self.work.mkdir()
+        self.home.mkdir()
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(self.home)}))
+        for n in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", *sandbox._DESKTOP, *sandbox._TERMINAL, "TMUX_TMPDIR", "SCREENDIR"):
+            os.environ.pop(n, None)
+
+    def start(self, argv, **kw) -> subprocess.Popen:
+        p = subprocess.Popen(argv, stderr=subprocess.DEVNULL, **kw)
+        self.addCleanup(lambda: (p.terminate(), p.wait(), p.stdout and p.stdout.close()))
+        return p
+
+    def screen(self, *more) -> str:
+        r, w = os.pipe()
+        self.start(["Xvfb", "-displayfd", str(w), "-nolisten", "tcp", *more], pass_fds=(w,), stdout=subprocess.DEVNULL)
+        os.close(w)
+        with open(r) as f:
+            return ":" + f.readline().strip()
+
+    def bus(self, address: str) -> str:
+        p = self.start(["dbus-daemon", "--session", "--nofork", "--print-address", f"--address={address}"], stdout=subprocess.PIPE, text=True)
+        return p.stdout.readline().strip()
+
+    def stand_in(self, path) -> list:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        s = socket.socket(socket.AF_UNIX)
+        self.addCleanup(lambda: (s.close(), os.unlink(path)))
+        s.bind(str(path))
+        s.listen()
+        return [[sys.executable, "-c", CONNECT, str(path)], {}]
+
+    def sandboxed(self, argv, signin=False, **kw) -> subprocess.CompletedProcess:
+        return subprocess.run(sandbox.wrap(argv, [self.work], signin=signin), cwd=self.work, capture_output=True, text=True, timeout=120, **kw)
+
+    def session(self) -> tuple[dict, set]:
+        """(every way into the session, those that only a newer kernel closes)."""
+        doors, env = {}, os.environ
+        with_key, let_in = self.root / "server.key", self.screen("-ac")
+        subprocess.run(["xauth", "-f", with_key, "add", ":0", ".", "0123456789abcdef" * 2], check=True, capture_output=True)
+        closed = self.screen("-auth", str(with_key))
+        doors["a screen every program may use"] = ["xset", "q"], {"DISPLAY": let_in}
+        env.update(DISPLAY=closed, XAUTHORITY=str(self.root / "given/key"), XDG_RUNTIME_DIR=RUN, WAYLAND_DISPLAY="wayland-test")
+        keys = [env["XAUTHORITY"], self.home / ".Xauthority", self.home / ".serverauth.1", f"/tmp/xauth_{self.root.name}", f"/tmp/.gdm{self.root.name}"]
+        for k in map(Path, keys):
+            k.parent.mkdir(exist_ok=True)
+            self.addCleanup(k.unlink, True)
+            subprocess.run(["xauth", "-f", k, "add", closed, ".", "0123456789abcdef" * 2], check=True, capture_output=True)
+            doors[f"a screen, with the key in {k.name}"] = ["xset", "q"], {"DISPLAY": closed, "XAUTHORITY": str(k)}
+            doors[f"the key in {k.name}"] = ["test", "-s", str(k)], {}
+        env["DBUS_SESSION_BUS_ADDRESS"] = self.bus(f"unix:path={self.root}/bus")
+        doors["the session bus"] = ASK_BUS, {"DBUS_SESSION_BUS_ADDRESS": env["DBUS_SESSION_BUS_ADDRESS"]}
+        doors["a bus in the temp folder"] = ASK_BUS, {"DBUS_SESSION_BUS_ADDRESS": self.bus(f"unix:path=/tmp/dbus-{self.root.name}")}
+        doors["a bus with no file"] = ASK_BUS, {"DBUS_SESSION_BUS_ADDRESS": self.bus(f"unix:abstract=/tmp/dbus-{self.root.name}")}
+        for name in (".cache/at-spi/bus", ".cache/ibus/dbus-1", ".screen/1.test"):
+            doors[name] = self.stand_in(self.home / name)
+        if os.path.isdir(RUN):
+            for name in ("bus-test", "wayland-test", "keyring-test"):
+                doors[name] = self.stand_in(f"{RUN}/{name}")
+        env.update(SCREENDIR=str(self.root / "screens"), TMUX_TMPDIR=str(self.root))
+        doors["screen"] = self.stand_in(self.root / "screens/1.test")
+        for where in (str(self.root), "/tmp"):
+            mine = ["tmux", "-L", self.root.name]
+            subprocess.run([*mine, "-f", "/dev/null", "new-session", "-d", "sleep 600"], env={**env, "TMUX_TMPDIR": where}, check=True, capture_output=True)
+            self.addCleanup(subprocess.run, [*mine, "kill-server"], env={**env, "TMUX_TMPDIR": where}, capture_output=True)
+            doors[f"tmux in {where}"] = ["tmux", "-S", f"{where}/tmux-{os.getuid()}/{self.root.name}", "list-sessions"], {}
+        return doors, {"a screen every program may use", "a bus with no file"}
+
+    def test_every_door_is_open_outside_and_closed_in_the_sandbox(self):
+        doors, newer = self.session()
+        ask = [sys.executable, "-c", TRY, json.dumps(doors)]
+        did = json.loads(subprocess.run(ask, capture_output=True, text=True, check=True).stdout)[0]
+        self.assertEqual([n for n, ok in did.items() if not ok], [], "the test's own session works")
+        for signin in (True, False):
+            for hiding in ([], ["PAY_KEY"]):   # a run with a hidden secret has a temp folder of its own
+                with self.subTest(signin=signin, hiding=hiding), mock.patch.object(runsecrets, "HIDING", hiding):
+                    r = self.sandboxed(ask, signin)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    did, env, files = json.loads(r.stdout)
+                    self.assertEqual({n for n, ok in did.items() if ok}, set() if sandbox.scoped() else newer)
+                    self.assertEqual([n for n in (*sandbox._DESKTOP, *sandbox._TERMINAL) if n in env], [])
+                    self.assertEqual(files, [])
+        self.assertEqual(len(sandbox.open_doors()), 0 if sandbox.scoped() else 2, "what stays open is told")
+
+    def test_a_terminal_opened_while_a_command_runs_is_closed_to_it(self):
+        path = f"{self.root}/tmux-{os.getuid()}/later"
+        with mock.patch.dict(os.environ, {"TMUX_TMPDIR": str(self.root)}):
+            argv = sandbox.wrap(["/bin/sh", "-c", 'echo up; read x; test -e "$1"', "sh", path], [self.work])
+        p = self.start(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.assertEqual(p.stdout.readline(), "up\n")
+        self.stand_in(path)
+        p.stdin.write("go\n")
+        p.stdin.close()
+        self.assertEqual(p.wait(20), 1)
+
+    def test_a_link_left_in_the_temp_folder_closes_no_other_place(self):
+        (self.work / "kept").write_text("kept")
+        for n in ("xauth_link", ".gdm_link"):
+            f = Path("/tmp", n + self.root.name)
+            f.symlink_to(self.work / "kept")
+            self.addCleanup(f.unlink)
+        self.assertEqual(self.sandboxed(["cat", "kept"]).stdout, "kept")
+
+    @unittest.skipUnless(os.environ.get("CI"), "says what the test machines have")
+    def test_the_kernel_rule_is_used_from_linux_6_12(self):
+        self.assertEqual(sandbox.scoped(), tuple(map(int, os.uname().release.split(".")[:2])) >= (6, 12))
+        self.assertTrue(os.path.isdir(RUN), "the session folder is there to be closed")
+
+    def test_what_a_command_needs_still_works(self):
+        own = "import socket; s = socket.socket(socket.AF_UNIX); s.bind(chr(0) + 'own'); s.listen(); socket.socket(socket.AF_UNIX).connect(chr(0) + 'own')"
+        for signin in (True, False):
+            for argv in (["xvfb-run", "-a", "xset", "q"], ["dbus-run-session", "--", *ASK_BUS], [sys.executable, "-c", own],
+                         ["/bin/sh", "-c", "tmux -f /dev/null new-session -d 'sleep 20' && tmux list-sessions && tmux kill-server"]):
+                with self.subTest(argv=argv[0], signin=signin):
+                    r = self.sandboxed(argv, signin)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(self.sandboxed(["/bin/sh", "-c", "exit 7"], signin).returncode, 7)
+            said = self.sandboxed(["grep", "SigIgn", "/proc/self/status"], signin).stdout
+            self.assertFalse(int(said.split()[1], 16) & (1 << signal.SIGPIPE - 1 | 1 << signal.SIGXFSZ - 1), "a pipe that closes still ends a program")
+
+    def test_without_a_screen_a_bus_or_the_kernel_rule_a_command_runs(self):
+        for rule in (sandbox.scoped(), False):
+            with mock.patch.object(sandbox, "scoped", return_value=rule), mock.patch.dict(os.environ):
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+                r = self.sandboxed(["echo", "up"], True)
+                self.assertEqual((r.returncode, r.stdout), (0, "up\n"), r.stderr)
+
+    def test_the_agent_cli_saves_its_sign_in(self):
+        f = self.home / ".claude/.credentials.json"
+        f.parent.mkdir()
+        f.write_text("old")
+        self.assertEqual(self.sandboxed(["/bin/sh", "-c", f"cat {f} && printf new > {f}"], True).stdout, "old")
+        self.assertEqual(f.read_text(), "new")
+        self.assertNotEqual(self.sandboxed(["cat", str(f)]).returncode, 0, "a check does not see it")
+
+    def test_local_ports_work_both_ways_and_git_brings_a_token(self):
+        repo = self.root / "served/r.git"
+        seed = self.root / "seed"
+        for a in (["init", "-q", "-b", "main", str(seed)], ["-C", str(seed), "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty", "-m", "first"],
+                  ["clone", "-q", "--bare", str(seed), str(repo)], ["-C", str(repo), "update-server-info"]):
+            subprocess.run(["git", *a], check=True, capture_output=True)
+
+        class Asked(http.server.SimpleHTTPRequestHandler):
+            def do_GET(self):
+                if self.headers.get("Authorization") != "Basic dXNlcjp0ZXN0":   # user:test
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Basic realm="t"')
+                    return self.end_headers()
+                super().do_GET()
+
+            def log_message(self, *_):
+                pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Asked, directory=str(repo.parent)))
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        for signin in (True, False):
+            r = self.sandboxed(["git", "ls-remote", f"http://user:test@127.0.0.1:{srv.server_port}/r.git"], signin, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+            self.assertIn("refs/heads/main", r.stdout, r.stderr)
+            with socket.create_server(("127.0.0.1", 0)) as s:
+                port = s.getsockname()[1]
+            self.start(sandbox.wrap([sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1"], [self.work], signin=signin), cwd=self.work, stdout=subprocess.DEVNULL)
+            end = time.monotonic() + 20
+            up = False
+            while not up and time.monotonic() < end:
+                with contextlib.suppress(OSError):
+                    socket.create_connection(("127.0.0.1", port), 1).close()
+                    up = True
+                time.sleep(0.05)
+            self.assertTrue(up, "a server started inside is reached from outside")
+
+
+if __name__ == "__main__":
+    unittest.main()

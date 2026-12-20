@@ -4,7 +4,7 @@ Tests and the code layout.
 
 ## Tests
 
-    python3 -m unittest
+    python3 -m unittest                                # on Linux, tests/test_linux_session.py also needs the packages that the linux job installs
     node desktop/tests/ui-check.mjs                    # UI checks in headless Chrome, axe-core in both themes and three color presets (ONLY=text runs a subset)
     (cd desktop/src-tauri && cargo test --lib)         # Rust core
     (cd desktop && node demo/build.mjs && node demo/check.mjs)   # the website's scripted demo
