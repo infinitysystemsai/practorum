@@ -656,9 +656,14 @@ impl App {
     /// The log first: its numbers go on after a restart. Then for the Inbox. The job is known still: its agent just asked.
     pub(super) fn job_skips(&self, id: &str, s: &super::session::Skipped) {
         self.job_writes(id, json!({ "at": seconds(), "kind": "skipped", "n": s.n, "text": s.what }));
-        let Some(live) = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok().cloned()) else { return };
-        let of = json!({ "kind": live.file.kind, "space": crate::wsl::from_wsl(&live.file.space), "repo": live.repo, "title": live.title });
+        let Some(of) = self.job_of(id) else { return };
         asked::keep(&self.state, id, of, s);
+    }
+
+    /// Whose a job is, for the Inbox: its kind, the run's folder, the repo and the run's or automation's title.
+    pub(super) fn job_of(&self, id: &str) -> Option<Value> {
+        let live = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok().cloned())?;
+        Some(json!({ "kind": live.file.kind, "space": crate::wsl::from_wsl(&live.file.space), "repo": live.repo, "title": live.title }))
     }
 
     /// Its agent's process, while it lives.

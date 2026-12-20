@@ -18,6 +18,9 @@ import { useDesk } from "@/lib/desk"
 import { PageHeader } from "@/components/page-header"
 import { toastError } from "@/lib/errors"
 
+/** A question that waits in another app goes only with its answer: Done or Snooze would hide it while a job waits hours. */
+const answerFirst = (it: InboxItem) => it.kind === "desk-wait"
+
 const KIND: Record<InboxItem["kind"], [typeof Inbox, string]> = {
   plan: [ClipboardCheck, "Plan waiting for approval"],
   merge: [GitMerge, "Merge waiting for your yes"],
@@ -153,9 +156,9 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
     }
     const onItem = t === document.body || !!t?.classList.contains("inbox-item")
     if (((e.key === "Enter" && onItem) || k === "o") && it) { e.preventDefault(); onOpen(targetOf(it)); return }
-    if (k === "e" && e.shiftKey) { e.preventDefault(); const open = shown.filter((i) => !i.done); if (open.length) allDone(open.map((i) => i.id)); return }
+    if (k === "e" && e.shiftKey) { e.preventDefault(); const open = shown.filter((i) => !i.done && !answerFirst(i)); if (open.length) allDone(open.map((i) => i.id)); return }
     if (k === "e" && it?.done) { e.preventDefault(); restore(it); return }
-    if (k === "e" && it) { e.preventDefault(); if (!all) setSelId(shown[sel + 1]?.id ?? shown[sel - 1]?.id ?? null); oneDone(it); return }
+    if (k === "e" && it && !answerFirst(it)) { e.preventDefault(); if (!all) setSelId(shown[sel + 1]?.id ?? shown[sel - 1]?.id ?? null); oneDone(it); return }
     if (k === "u" && it) { e.preventDefault(); toggleRead(it); return }
     if (k === "s" && it && !it.done) { e.preventDefault(); listRef.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(it.id)}"] .inbox-snooze`)?.click(); return }
     if (k === "i") { e.preventDefault(); setInfo((v) => !v) }
@@ -175,7 +178,7 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
     <div id="inbox" className="mx-auto flex max-w-list gap-6 p-6">
     <div className="flex min-w-0 flex-1 flex-col gap-4">
       <PageHeader title={t("Inbox")} className="items-center" actions={<>
-          {shown.some((i) => !i.done) && <Button id="inbox-all-done" size="xs" variant="ghost" title={t("Mark all shown done (⇧E)")} onClick={() => allDone(shown.filter((i) => !i.done).map((i) => i.id))}><CheckCheck />{t("Mark all done")}</Button>}
+          {shown.some((i) => !i.done && !answerFirst(i)) && <Button id="inbox-all-done" size="xs" variant="ghost" title={t("Mark all shown done (⇧E)")} onClick={() => allDone(shown.filter((i) => !i.done && !answerFirst(i)).map((i) => i.id))}><CheckCheck />{t("Mark all done")}</Button>}
           <Button id="inbox-info-toggle" size="icon-xs" variant="ghost" aria-label={t("Details")} title={t("Details (I)")} aria-pressed={info} onClick={() => setInfo((v) => !v)}><PanelRight /></Button>
         </>}>
         <span className="font-mono text-xs text-muted-foreground">{items.length}</span>
@@ -248,6 +251,7 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
                   {it.kind === "review" && <Button size="xs" className="inbox-fix" title={it.count == null ? t("Start a fix chat for the new comments; you push") : tn(it.count, "Start a fix chat for {n} new comment; you push", "Start a fix chat for {n} new comments; you push")}
                     onClick={() => dispatchEvent(new CustomEvent("practorum:autofix-take", { detail: { repo: it.repo, number: it.number, done: onChanged } }))}><Wrench />{t("Fix")}</Button>}
                   {it.kind !== "desk-wait" && (it.kind !== "desk" || it.space || it.automation) && <Button size="xs" variant="outline" className="inbox-open" onClick={() => onOpen(targetOf(it))}>{t("Open")}</Button>}
+                  {!answerFirst(it) && <>
                   <DropdownMenu>
                     <DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" className="inbox-snooze" aria-label={t("Snooze")} title={t("Snooze")}><AlarmClock /></Button>} />
                     <DropdownMenuContent align="end" className="w-52">
@@ -259,6 +263,7 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
                     </DropdownMenuContent>
                   </DropdownMenu>
                   <Button size="icon-xs" variant="ghost" className="inbox-done" aria-label={t("Mark done")} title={t("Mark done (E)")} onClick={() => oneDone(it)}><Check /></Button>
+                  </>}
                   </>}
                 </div>
               </div>

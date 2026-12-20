@@ -1084,7 +1084,9 @@ impl Desk {
         let (now, wall) = (self.world.now(), self.world.wall());
         let st = self.lock();
         let mut out = vec![];
-        let qjson = |q: &Question| json!({ "id": q.id, "text": q.text, "why": q.why, "answers": q.answers, "mouse": q.target.is_none() && q.answers != APP });
+        // `since`: when a "wait for me" question was asked, in seconds since 1970
+        let qjson = |q: &Question| json!({ "id": q.id, "text": q.text, "why": q.why, "answers": q.answers, "mouse": q.target.is_none() && q.answers != APP,
+                                           "since": q.wall_until.map(|w| w.saturating_sub(WAIT_FOR_USER).as_secs()) });
         for (owner, s) in &st.sessions {
             let (key, id) = match owner {
                 Owner::Chat(id) => ("chat", id),
@@ -1119,6 +1121,11 @@ impl Desk {
     }
 
     // ---------- the end ----------
+
+    /// The picture for a job's "wait for me" card: only while its question waits.
+    pub fn wait_picture(&self, owner: &Owner) -> Option<Picture> {
+        if self.waits_for_user(owner) { self.picture(owner) } else { None }
+    }
 
     /// Ends the sessions of one chat or job, or of all (None): their yes, questions and holds. Gives the apps to release.
     fn end(&self, owner: Option<&Owner>) -> Vec<AppId> {

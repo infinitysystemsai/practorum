@@ -707,3 +707,17 @@ fn front_mode_of_a_yes_does_not_go_on_into_a_new_turn() {
     assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
     assert_eq!(r.step_job("j", "ask_for_mouse", json!({ "reason": "again" })), Step::Ask);
 }
+
+#[test]
+fn the_card_gets_the_picture_and_the_time_of_the_question_only_while_it_waits() {
+    let r = rig_jobs(Nobody::Wait);
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    assert!(r.desk.wait_picture(&job("j")).is_none(), "no question");
+    let mut press = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    assert!(r.desk.wait_picture(&job("j")).is_some());
+    assert_eq!(r.jq("j")["since"].as_u64(), Some(r.w.wall().as_secs()));
+    r.jsay("j", "dont").unwrap();
+    r.reply(&mut press);
+    assert!(r.desk.wait_picture(&job("j")).is_none(), "answered");
+}

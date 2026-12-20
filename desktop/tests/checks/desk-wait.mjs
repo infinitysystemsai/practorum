@@ -3,7 +3,7 @@
 const JPEG = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==";
 const JOB = "0123456789ab";
 const Q = { id: "q-job", text: "Let the agent press “Send” in “Mail”?", why: "It asks because this may send something.", answers: ["do_it_once", "dont"], mouse: false };
-const ITEM = { id: `desk-wait:${JOB}:q-job`, kind: "desk-wait", project: "", title: "Mail", time: 1, seen: false, job: JOB,
+const ITEM = { id: `desk-wait:${JOB}:q-job`, kind: "desk-wait", project: "acme", title: "Weekly report, in Mail", time: 1, seen: false, job: JOB,
   question: { id: "q-job", text: Q.text, options: [], permission: false } };
 
 export const stub = `
@@ -27,6 +27,15 @@ export default ({ desk, axeScan, axeResult }) => {
       return { ok: !!pic && text.includes("press “Send” in “Mail”") && text.includes("may send something") && order === "Don't|Do it once"
                    && answers() === "q-job:do_it_once" && gone && !li.querySelector(".inbox-open") && __calls.some((c) => c.cmd === "desk_wait_picture"),
                detail: JSON.stringify({ text: text.slice(0, 120), order, answers: answers() }) };` },
+    { name: "a job's question says which run or automation asks, in which project, and goes only with its answer", cfg: { inbox: [ITEM] }, body: `
+      ${job(Q, true)}
+      const who = li.innerText;
+      li.focus(); __key(li, "e"); li.dispatchEvent(new KeyboardEvent("keydown", { key: "E", code: "KeyE", shiftKey: true, bubbles: true, cancelable: true }));
+      await __sleep(200);
+      const marked = __calls.some((c) => c.cmd === "mark_inbox");
+      return { ok: who.includes("Weekly report, in Mail") && who.includes("acme") && !li.querySelector(".inbox-done") && !li.querySelector(".inbox-snooze")
+                   && !document.getElementById("inbox-all-done") && !marked,
+               detail: JSON.stringify({ who: who.slice(0, 160), marked }) };` },
     { name: "Don't on a job's question leaves the one act undone", cfg: { inbox: [ITEM] }, body: `
       ${job(Q, true)}
       await ready("dont"); btn("dont").click(); await __until(() => answers());

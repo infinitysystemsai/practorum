@@ -70,13 +70,17 @@ fn desk_item(s: &Value, project: &str, title: &str, time: u64) -> Option<Value> 
 
 /// A job whose agent waits for the user ("wait for me", desk/session.rs): the Inbox shows its live card (`desk_status`), the one
 /// a chat shows, answered there because the job has no chat.
-fn desk_wait_item(s: &Value) -> Option<Value> {
+fn desk_wait_item(s: &Value, projects: &[Value]) -> Option<Value> {
     let job = s["job"].as_str()?;
     let q = s.get("question").filter(|q| !q.is_null())?;
     let qid = q["id"].as_str()?;
+    // who asks: the run or automation and its project, as on a skipped item. The app is on the card
+    let of = &s["of"];
+    let project = projects.iter().find(|p| p["repo"].is_string() && p["repo"] == of["repo"]).and_then(|p| p["name"].as_str()).unwrap_or("");
+    let title = of["title"].as_str().filter(|t| !t.is_empty()).map_or_else(|| s["app"].clone(), |t| json!(format!("{t}, in {}", s["app"].as_str().unwrap_or(""))));
     Some(json!({
-        "id": format!("desk-wait:{job}:{}", qid.chars().take(8).collect::<String>()), "kind": "desk-wait", "project": "",
-        "title": s["app"], "time": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), "job": job,
+        "id": format!("desk-wait:{job}:{}", qid.chars().take(8).collect::<String>()), "kind": "desk-wait", "project": project,
+        "title": title, "time": q["since"].as_u64().unwrap_or(0), "job": job,
         "question": { "id": qid, "text": q["text"], "options": [], "permission": false },
     }))
 }
@@ -186,7 +190,7 @@ fn all_items(state: &Path, chats: &Path) -> Vec<Value> {
     }
     items.extend(skipped_items(state, &projects));
     let desk = super::desk::desk_status();
-    items.extend(desk.iter().filter_map(desk_wait_item));
+    items.extend(desk.iter().filter_map(|s| desk_wait_item(s, &projects)));
     for e in fs::read_dir(chats).into_iter().flatten().flatten() {
         let dir = e.path();
         let Some(meta) = read_json(&dir.join("meta.json")) else { continue };
@@ -596,5 +600,16 @@ mod tests {
         mark_in(&state, &chats, &["wsmsg:abc1:1797000000500".into()], true, false, false).unwrap();
         assert!(list_in(&state, &chats, None, false).is_empty());
         assert!(list_in(&state, &chats, Some(&["chat".to_string()]), false).is_empty());
+    }
+
+    #[test]
+    fn a_question_that_waits_names_who_asks_and_when() {
+        let row = json!({ "job": "0123456789ab", "app": "Mail", "of": { "kind": "run", "repo": "/r", "title": "Weekly report" },
+                          "question": { "id": "abcdef0123", "text": "Let the agent press “Send”?", "since": 1797000000 } });
+        let projects = [json!({ "repo": "/r", "name": "acme" })];
+        let i = desk_wait_item(&row, &projects).unwrap();
+        assert_eq!((i["title"].as_str(), i["project"].as_str(), i["time"].as_u64()), (Some("Weekly report, in Mail"), Some("acme"), Some(1797000000)));
+        // no question, no item
+        assert!(desk_wait_item(&json!({ "job": "0123456789ab", "app": "Mail", "question": null }), &projects).is_none());
     }
 }

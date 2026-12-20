@@ -709,7 +709,14 @@ pub fn desk_run_stopped(space: String) -> bool {
 /// Which chat (`chat`) or job (`job`) works in which app, how, and what it waits for: `question` is what the user must answer, if anything.
 #[tauri::command(async)]
 pub fn desk_status() -> Vec<Value> {
-    DESK.as_ref().map(|d| d.status()).unwrap_or_default()
+    let mut rows = DESK.as_ref().map(|d| d.status()).unwrap_or_default();
+    // whose a job is: the Inbox card of its question names the run or automation that asks
+    for r in &mut rows {
+        if let Some(of) = r["job"].as_str().and_then(|id| APP.job_of(id)) {
+            r["of"] = of;
+        }
+    }
+    rows
 }
 
 /// What of a chat's switch and app list the user confirmed in the app: `{on, apps, open, more, shared}`; `open` waits for a confirmation;
@@ -735,7 +742,7 @@ pub fn desk_picture(chat: String) -> Option<Value> {
 /// The picture of the app a job's "wait for me" question is about, for the Inbox card. Kept in memory only.
 #[tauri::command(async)]
 pub fn desk_wait_picture(job: String) -> Option<Value> {
-    let p = DESK.as_ref()?.picture(&Owner::Job(job))?;
+    let p = DESK.as_ref()?.wait_picture(&Owner::Job(job))?;
     Some(json!({ "jpeg_base64": crate::run_settings::base64(&p.jpeg), "arrow": p.arrow, "app": p.app }))
 }
 
