@@ -2973,7 +2973,7 @@ pub fn run() {
             tracks::answer_track_request,
             computer::set_chat_computer, computer::stop_computer, loops::start_loop, loops::stop_loop,
             wiki::wiki_generate, wiki::wiki_read, wiki::wiki_export,
-            secrets::list_secrets, secrets::replace_secret, secrets::delete_secret,
+            secrets::list_secrets, secrets::replace_secret, secrets::delete_secret, voice::voice_keys, voice::set_voice_key,
             plugins::plugin_catalog, plugins::plugin_action,
             diagnostics::diagnostics, diagnostics::save_bug_report, diagnostics::setup_status,
             worktrees::read_worktree_profiles, worktrees::write_worktree_profiles, worktrees::list_worktrees,

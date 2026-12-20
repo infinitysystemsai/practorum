@@ -6,6 +6,7 @@
 //   "signin:<server>"            a connector's sign-in (its three items; delete only, connect again to replace)
 //   "provider:<id>"              a model source's API key (service practorum.providers)
 //   "intake:<account>"           an issue-link key (service practorum.intake)
+//   "voice:<service>"            the key of a live voice service (service practorum.voice)
 // Replace writes a new value; delete removes the item and the file's pointer to it, through the same code the
 // Connectors, Model sources and Issue links pages use.
 
@@ -15,16 +16,17 @@ use serde_json::{json, Value};
 
 use crate::connectors::{self, oauth};
 use crate::keychain::{account, provider_account, Keychain};
-use crate::{intake, providers};
+use crate::{intake, providers, voice};
 
 struct Stores<'a> {
     connectors: (PathBuf, &'a dyn Keychain),
     providers: (PathBuf, &'a dyn Keychain),
     intake: &'a dyn Keychain,
+    voice: &'a dyn Keychain,
 }
 
 fn stores() -> Stores<'static> {
-    Stores { connectors: connectors::store(), providers: providers::store(), intake: intake::kc() }
+    Stores { connectors: connectors::store(), providers: providers::store(), intake: intake::kc(), voice: voice::kc() }
 }
 
 const SECRET_FIELDS: [&str; 2] = ["env", "headers"];
@@ -67,7 +69,17 @@ fn list_in(st: &Stores) -> Result<Vec<Value>, String> {
             out.push(row(format!("intake:{a}"), a.split('/').nth(1).unwrap_or(a), "issue link", format!("Issue links ({used})"), true));
         }
     }
+    for s in voice::Service::ALL {
+        if voice::saved_key(st.voice, s).ok().flatten().is_some() {
+            out.push(row(format!("voice:{}", s.id()), "API key", "voice", format!("Voice ({})", s.name()), true));
+        }
+    }
     Ok(out)
+}
+
+/// The voice service of a secret id; its key must be saved.
+fn voice_of(st: &Stores, id: &str) -> Result<voice::Service, String> {
+    voice::Service::ALL.into_iter().find(|s| s.id() == id && voice::saved_key(st.voice, *s).ok().flatten().is_some()).ok_or_else(|| "no such secret".into())
 }
 
 /// The server and key of a connector secret id, checked against the file (the key must point at the Keychain).
@@ -101,6 +113,7 @@ fn replace_in(st: &Stores, id: &str, value: &str) -> Result<(), String> {
             st.providers.1.set(&provider_account(pid), value)
         }
         ("intake", a) if intake::SECRETS.contains(&a) => intake::set_in(st.intake, a, value).map(|_| ()),
+        ("voice", s) => voice::save_key(st.voice, voice_of(st, s)?, value),
         ("signin", _) => Err("a sign-in cannot be typed in: use Connect on the Connectors page".into()),
         _ => Err("bad secret id".into()),
     }
@@ -125,6 +138,7 @@ fn delete_in(st: &Stores, id: &str) -> Result<(), String> {
             providers::save(&st.providers.0, st.providers.1, &p, Some(""), Some(pid), |_| false).map(|_| ())   // the same source: no new helper
         }
         ("intake", a) if intake::SECRETS.contains(&a) => intake::set_in(st.intake, a, "").map(|_| ()),
+        ("voice", s) => voice::delete_key(st.voice, voice_of(st, s)?),
         _ => Err("bad secret id".into()),
     }
 }
@@ -164,8 +178,8 @@ mod tests {
     #[test]
     fn the_list_names_every_secret_and_never_holds_a_value() {
         let d = tmp("list");
-        let (ck, pk, ik) = (MemKeychain::default(), MemKeychain::default(), MemKeychain::default());
-        let st = Stores { connectors: (d.join("connectors.json"), &ck), providers: (d.join("providers.json"), &pk), intake: &ik };
+        let (ck, pk, ik, vk) = (MemKeychain::default(), MemKeychain::default(), MemKeychain::default(), MemKeychain::default());
+        let st = Stores { connectors: (d.join("connectors.json"), &ck), providers: (d.join("providers.json"), &pk), intake: &ik, voice: &vk };
         connectors::save_server(&st.connectors.0, &ck, "github", &json!({ "command": "npx", "env": { "GITHUB_TOKEN": "ghp_SECRETVALUE1", "PLAIN": "pv-SECRET2" } }), None).unwrap();
         connectors::save_server(&st.connectors.0, &ck, "linear", &json!({ "type": "http", "url": "https://mcp.example/mcp", "oauth": true }), None).unwrap();
         ck.set(&oauth_accounts("linear")[0], r#"{"expires_at": null}"#).unwrap();
@@ -173,16 +187,18 @@ mod tests {
         providers::save(&st.providers.0, &pk, &json!({ "id": "router", "name": "Router", "kind": "openrouter", "base_url": "https://r.example/v1", "models": ["m"] }),
                         Some("sk-SECRET4"), None, |_| true).unwrap();
         intake::set_in(&ik, "slack/token", "xoxb-SECRET5").unwrap();
+        voice::save_key(&vk, voice::Service::OpenAi, "voice-SECRET6").unwrap();
 
         let list = list_in(&st).unwrap();
         let text = serde_json::to_string(&list).unwrap();
-        for v in ["SECRETVALUE1", "SECRET2", "SECRET3", "SECRET4", "SECRET5"] {
+        for v in ["SECRETVALUE1", "SECRET2", "SECRET3", "SECRET4", "SECRET5", "SECRET6"] {
             assert!(!text.contains(v), "a value reached the list: {text}");
         }
         let ids: Vec<&str> = list.iter().map(|r| r["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, ["connector:github:GITHUB_TOKEN", "connector:github:PLAIN", "signin:linear", "provider:router", "intake:slack/token"]);
+        assert_eq!(ids, ["connector:github:GITHUB_TOKEN", "connector:github:PLAIN", "signin:linear", "provider:router", "intake:slack/token", "voice:openai"]);
         assert_eq!(list[2]["replace"], false, "a sign-in is replaced by connecting again");
         assert_eq!(list[3]["used"], "Model source Router");
+        assert_eq!(list[5]["used"], "Voice (OpenAI)");
 
         // replace writes the new value where the engine reads it; the list still shows no value
         let after = { replace_in(&st, "connector:github:GITHUB_TOKEN", " ghp_NEW ").unwrap(); serde_json::to_string(&list_in(&st).unwrap()).unwrap() };
@@ -190,6 +206,10 @@ mod tests {
         assert!(!after.contains("ghp_NEW"));
         replace_in(&st, "provider:router", "sk-NEW").unwrap();
         assert_eq!(pk.get(&provider_account("router")).unwrap().as_deref(), Some("sk-NEW"));
+        replace_in(&st, "voice:openai", " voice-NEW ").unwrap();
+        assert_eq!(voice::saved_key(&vk, voice::Service::OpenAi).unwrap().as_deref(), Some("voice-NEW"));
+        assert!(replace_in(&st, "voice:openai", "two\nlines").is_err() && replace_in(&st, "voice:other", "x").is_err() && delete_in(&st, "voice:other").is_err());
+        assert!(replace_in(&st, "voice:gemini", "x").is_err(), "not saved: nothing to replace");
         assert!(replace_in(&st, "connector:github:NOPE", "x").is_err(), "only a key the file points at");
         assert!(replace_in(&st, "signin:linear", "x").is_err());
         assert!(replace_in(&st, "provider:router", "  ").is_err(), "an empty value is not a replacement");
@@ -204,6 +224,8 @@ mod tests {
         delete_in(&st, "provider:router").unwrap();
         assert_eq!(pk.get(&provider_account("router")).unwrap(), None);
         delete_in(&st, "intake:slack/token").unwrap();
+        delete_in(&st, "voice:openai").unwrap();
+        assert_eq!(voice::saved_key(&vk, voice::Service::OpenAi).unwrap(), None);
         let ids: Vec<String> = list_in(&st).unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()).collect();
         assert_eq!(ids, ["connector:github:GITHUB_TOKEN"]);
         let _ = std::fs::remove_dir_all(d);
