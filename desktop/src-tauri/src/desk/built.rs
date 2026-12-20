@@ -100,6 +100,10 @@ pub fn plan(sys: System, a: &Ask, worktree: &Path, f: &dyn Files) -> Result<Plan
         if !f.can_run(&program) {
             return Err(format!("{} is not a file that can be run.", a.program));
         }
+        if let Some(part) = kept_part(&program, &wt, f).filter(|_| sys == System::Mac) {
+            return Err(format!("{} holds {}, which the system would keep and could start after the test, outside it. Build it without that \
+                                to test it here.", a.program, part.strip_prefix(&wt).unwrap_or(&part).display()));
+        }
         return Ok(Plan { program, script: None, folder, args: a.args.clone() });
     }
     if sys == System::Mac && f.library().is_some_and(|l| real.starts_with(l)) {
@@ -132,6 +136,17 @@ fn main_file(app: &Path, name: &str, f: &dyn Files) -> Result<PathBuf, String> {
     let file = f.main_of(app).filter(|m| !m.is_empty() && !m.contains('\0')).ok_or(format!("The Info.plist of {name} names no program file."))?;
     let file = f.real(&app.join("Contents/MacOS").join(file)).ok_or(format!("The program file that the Info.plist of {name} names is not there."))?;
     if file.starts_with(app) { Ok(file) } else { Err(format!("The program file that the Info.plist of {name} names is not in it.")) }
+}
+
+/// Parts of a bundle that the system finds and keeps on its own once the app has run: app extensions, Quick Look and Spotlight
+/// plug-ins, login items, launchd jobs, privileged helpers and system extensions. Any of them could start after the job, unsandboxed.
+const KEPT: &[&str] = &["PlugIns", "Extensions", "Library/QuickLook", "Library/Spotlight", "Library/LoginItems", "Library/SystemExtensions",
+                        "Library/LaunchAgents", "Library/LaunchDaemons", "Library/LaunchServices"];
+
+/// Such a part in a bundle that `program` is in, up to the worktree (also when the program file itself is asked for).
+fn kept_part(program: &Path, wt: &Path, f: &dyn Files) -> Option<PathBuf> {
+    program.ancestors().skip(1).take_while(|d| d.starts_with(wt)).map(|d| d.join("Contents")).filter(|c| program.starts_with(c))
+        .flat_map(|c| KEPT.iter().map(move |k| c.join(k))).find(|p| f.real(p).is_some())
 }
 
 /// The `.app` folder that a program file is the program of.

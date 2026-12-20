@@ -224,7 +224,9 @@ fn a_jobs_data_folder_that_is_a_link_is_refused() {
 
 #[test]
 fn the_library_that_plan_keeps_out_is_the_one_of_the_account() {
-    let home = PathBuf::from(std::env::var("HOME").unwrap());   // here the same as the account's
+    // the account record, read from outside the code: a $HOME-based library() would not be held to it
+    let id = Command::new("/usr/bin/id").arg("-P").output().unwrap();
+    let home = PathBuf::from(String::from_utf8(id.stdout).unwrap().trim_end().split(':').nth(8).unwrap());
     assert_eq!(Disk.library(), home.join("Library").canonicalize().ok());
 }
 
@@ -510,6 +512,9 @@ fn live_a_program_gives_the_system_no_job() {
 /// (SMAppService), nor a login item of the older call (SMLoginItemSetEnabled). In the marked sandbox each is refused and nothing
 /// is in launchd, during the job or after it. The same program without the sandbox does register each, so the test asks something;
 /// then all it made is taken away again, and seen to be gone.
+/// `plan` refuses such an app (its Contents/Library holds LaunchAgents and LoginItems), so this starts its program past `plan`: the
+/// sandbox is the second wall. The smd deny alone likely refuses both calls; that each deny line holds on its own (loginitemregisterd,
+/// Background Task Management) is shown by the lookup test in tests/test_sandbox.py, not here.
 #[test]
 fn live_a_program_cannot_leave_a_background_item_behind() {
     let Some((w, _alone)) = live() else { return };
@@ -548,7 +553,9 @@ fn live_a_program_cannot_leave_a_background_item_behind() {
     let runs = Runs::default();
     for (how, name, job, ours) in &cases {
         let _ = fs::remove_file(&said);
-        w.start(&runs, ours, "SM.app", &[how, name.as_str(), said_s.as_str()]);
+        assert!(w.plan("SM.app", &[]).unwrap_err().contains("which the system would keep"));
+        let p = Plan { program: sm.clone(), script: None, folder: w.wt.clone(), args: vec![how.to_string(), name.clone(), said_s.clone()] };
+        runs.start(ours, p, &Disk, |p| start(w.job(ours), p)).unwrap_or_else(|e| panic!("{how}: {e}; it said: {}", w.log()));
         until(15.0, "it tries to register", || said.exists());
         let marked = fs::read_to_string(&said).unwrap_or_default();
         let while_job = registered(job);

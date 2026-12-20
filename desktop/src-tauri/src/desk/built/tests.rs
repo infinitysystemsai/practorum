@@ -54,7 +54,7 @@ impl Files for Disk {
     fn is_dir(&self, p: &Path) -> bool { self.is(p, '/') }
     fn can_run(&self, p: &Path) -> bool { self.is(p, '*') }
     fn main_of(&self, app: &Path) -> Option<String> {
-        Some(match app.file_name()?.to_str()? { "My.app" => "my", "Up.app" => "../../../my", "Gone.app" => "gone", _ => return None }.into())
+        Some(match app.file_name()?.to_str()? { "My.app" | "Ext.app" => "my", "Up.app" => "../../../my", "Gone.app" => "gone", _ => return None }.into())
     }
     fn id_of(&self, _: &Path) -> Option<String> { None }
     fn which(&self, name: &str) -> Option<PathBuf> {
@@ -80,6 +80,27 @@ fn an_interpreter_in_the_users_library_is_refused_with_why() {
     refused("/u/Library/Python/3.9/bin/python3", "", &["main.py"], "is in your Library folder");
     refused(".venv-user/bin/python", "", &["main.py"], "is in your Library folder");
     assert!(ask("/usr/bin/python3", "", &["main.py"]).is_ok());
+}
+
+#[test]
+fn an_app_with_parts_the_system_keeps_and_starts_later_is_refused_with_why() {
+    // an extension, a Quick Look plug-in, a login item: registered once the app runs, started later outside the job
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    for part in KEPT {
+        let app = format!("{WT}/Ext.app");
+        let mut d = disk();
+        d.0.extend([(leak(app.clone()), leak(format!("{app}/"))), (leak(format!("{app}/Contents/MacOS/my")), leak(format!("{app}/Contents/MacOS/my*"))),
+                    (leak(format!("{app}/Contents/{part}")), leak(format!("{app}/Contents/{part}/"))),
+                    (leak(format!("{app}/Contents/{part}/X.appex/Contents/MacOS/x")), leak(format!("{app}/Contents/{part}/X.appex/Contents/MacOS/x*")))]);
+        // the app, its program file named itself, and a program inside such a part
+        for program in ["Ext.app", "Ext.app/Contents/MacOS/my", &format!("Ext.app/Contents/{part}/X.appex/Contents/MacOS/x")] {
+            let a = Ask { program: program.into(), folder: "".into(), args: vec![] };
+            let e = plan(System::Mac, &a, Path::new(WT), &d).expect_err(program);
+            assert!(e.contains(&format!("holds Ext.app/Contents/{part}, which the system would keep")) && e.contains("Build it without"), "{program}: {e}");
+            assert!(plan(System::Windows, &a, Path::new(WT), &d).is_ok(), "{program}: a Mac matter");
+        }
+    }
+    assert!(ask("My.app", "", &[]).is_ok() && ask("My.app/Contents/MacOS/my", "", &[]).is_ok(), "a plain app still starts");
 }
 
 #[test]
