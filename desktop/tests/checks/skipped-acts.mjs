@@ -31,7 +31,7 @@ export default ({ axeScan, axeResult }) => [
     const done = (kind) => { const li = __q('.inbox-item[data-kind="' + kind + '"]'); if ("${how}" === "click") return li.querySelector(".inbox-done").click();
       li.focus(); li.dispatchEvent(new KeyboardEvent("keydown", { key: "e", code: "KeyE", bubbles: true, cancelable: true })); };
     done("failed"); await __until(() => !__q('.inbox-item[data-kind="failed"]')); await __sleep(150); const early = says();
-    done("desk"); await __until(says); return { ok: !early, detail: JSON.stringify({ early }) };` })),
+    done("desk"); await __until(says, 1500).catch(() => {}); const late = says(); return { ok: !early && late, detail: JSON.stringify({ early, late }) };` })),
   { name: "an automation that skips often shows its newest acts first, the others on demand", cfg: { inbox: [item({ acts: Array.from({ length: 12 }, (_, i) => act(i + 1, { no_picture: "x" })) })] }, body: `
     __q('.mtab[data-mode="inbox"]').click(); const more = await __until(() => __q(".skipped-more")); const n = () => document.querySelectorAll(".skipped-acts li").length;
     const a = n(), label = more.innerText; more.click(); await __until(() => !__q(".skipped-more")); return { ok: a === 5 && label === "Show 7 more" && n() === 12, detail: JSON.stringify([a, label, n()]) };` },
