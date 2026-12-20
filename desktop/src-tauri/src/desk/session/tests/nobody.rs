@@ -634,3 +634,24 @@ fn front_mode_from_a_yes_ends_after_ten_minutes() {
     }
     assert_eq!(r.step_job("j", "ask_for_mouse", json!({ "reason": "again" })), Step::Ask);
 }
+
+#[test]
+fn a_question_is_over_when_the_agent_that_waits_on_it_is_gone() {
+    let r = rig_jobs(Nobody::Wait);
+    *r.w.asker.lock().unwrap() = Some((500, 9));
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut press = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    let id = r.jq("j")["id"].as_str().unwrap().to_string();
+    assert_eq!(r.desk.step(&mut press), Step::Ask, "the same agent waits on");
+    // the agent ended (its own timeout, a crash): the question is a skip, and the clocks run again
+    *r.w.asker.lock().unwrap() = None;
+    let a = r.reply(&mut press);
+    assert!(!a.ok && a.text.starts_with("Skipped (s1)") && a.text.contains("ended first"), "{}", a.text);
+    assert!(r.w.waiting.lock().unwrap().is_empty(), "the clocks run again");
+    assert!(r.desk.answer(&id, "do_it_once").is_err());
+    // the next agent of the job goes on
+    *r.w.asker.lock().unwrap() = Some((501, 9));
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    assert!(r.d.acts().is_empty());
+}

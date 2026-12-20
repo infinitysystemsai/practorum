@@ -243,8 +243,11 @@ impl Place {
     }
     /// A job whose agent program waits, with a question open about pressing Send: request 2 waits for the user. It is given back.
     fn asking(&self) -> Vec<Request> {
+        self.asking_as(&can_wait(ID))
+    }
+    fn asking_as(&self, record: &Value) -> Vec<Request> {
         self.waits();
-        self.file(ID, &can_wait(ID));
+        self.file(ID, record);
         fs::create_dir_all(self.jobs.join(ID).join("desk/requests")).unwrap();
         fs::create_dir_all(self.jobs.join(ID).join("desk/responses")).unwrap();
         self.round();
@@ -306,6 +309,40 @@ fn while_a_question_waits_the_other_calls_of_the_job_are_refused_at_once() {
         assert!(a["ok"] == false && text(&a).contains("is waiting for the user"), "{a}");
     }
     assert!(p.answer(ID, 2).is_none());
+}
+
+#[test]
+fn skip_widened_to_wait_during_a_job_stays_skip_for_it() {
+    let p = place();   // Skip when the job opens: its calls get the short limit
+    p.file(ID, &can_wait(ID));
+    fs::create_dir_all(p.jobs.join(ID).join("desk/requests")).unwrap();
+    fs::create_dir_all(p.jobs.join(ID).join("desk/responses")).unwrap();
+    p.round();
+    assert_eq!(p.says(ID)["wait"], false);
+    p.waits();
+    p.round();
+    assert!(text(&p.done(ID, 1, "see", json!({"app": "Notes"}))).contains("window"));
+    let a = p.done(ID, 2, "press", json!({"id": "1-2"}));
+    assert!(text(&a).starts_with("Skipped (s1)") && text(&a).contains("Nobody is there"), "{a}");
+    assert!(p.says(ID)["waiting_since"].is_null(), "{}", p.says(ID));
+}
+
+#[test]
+fn a_question_is_over_when_the_agent_process_of_the_job_changes() {
+    let p = place();
+    let me = std::process::id() as i32;
+    let mut v = can_wait(ID);
+    v["tester"] = json!([me, super::started(me).unwrap()]);
+    p.file(ID, &v);
+    let mut open = p.asking_as(&v);
+    // the engine started another agent: nobody waits on the question any more
+    v["tester"] = json!([me, super::started(me).unwrap() + 1]);
+    p.file(ID, &v);
+    p.round();
+    p.again(&mut open);
+    let a = p.answer(ID, 2).unwrap();
+    assert!(text(&a).starts_with("Skipped (s1)") && text(&a).contains("ended first"), "{a}");
+    assert!(p.says(ID)["waiting_since"].is_null(), "{}", p.says(ID));
 }
 
 #[test]

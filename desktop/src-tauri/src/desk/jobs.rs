@@ -426,6 +426,8 @@ struct Live {
     repo: PathBuf,
     project: PathBuf,
     title: String,
+    /// It got the longer tool limit when it opened: only then may a question wait for the user, for the limit stays.
+    waits: bool,
 }
 
 pub(super) fn valid_id(id: &str) -> bool {
@@ -538,7 +540,8 @@ impl App {
             None => Err(UNREADABLE.into()),
             Some(file) => self.jobs_may().and_then(|()| check(&file, rules, w)).map(|repo| {
                 let title = if file.kind == "run" { crate::run_title(Path::new(&crate::wsl::from_wsl(&file.space))) } else { file.automation.clone().unwrap_or_default() };
-                Live { title: if title.is_empty() { file.kind.clone() } else { title }, file, project: project_for_rules(&repo), repo }
+                let waits = nobody_of(rules, &file) == Nobody::Wait;
+                Live { title: if title.is_empty() { file.kind.clone() } else { title }, file, project: project_for_rules(&repo), repo, waits }
             }),
         };
         let owner = Owner::Job(id.into());
@@ -552,7 +555,7 @@ impl App {
         drop(jobs);
         let says = says.map(|()| self.known(&owner).apps.iter().map(|a| label(&a.0)).collect());
         // a Wait job may hold a tool call open for the user, so the engine gives it the longer tool limit (desk_job.py)
-        let waits = self.job_known(id).nobody == Nobody::Wait;
+        let waits = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok()).is_some_and(|l| l.waits);
         if let Some(asked) = self.job_answer(id, &says, waits) {
             self.closed_while_asked(id, &asked);
         }
@@ -613,7 +616,12 @@ impl App {
         let Some(live) = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok().cloned()) else { return Known::default() };
         let rules = self.rules.rules();
         let apps = apps_of(&rules, &live.file, &live.project);
-        Known { nobody: nobody_of(&rules, &live.file), title: live.title, trusted: crate::permissions::trusted(&self.state, &live.repo), on: apps.is_ok(), apps: apps.unwrap_or_default(), ..Default::default() }
+        // Skip widened to Wait during the job: its calls keep the short limit, so a question would outlive the call that asked it
+        let nobody = match nobody_of(&rules, &live.file) {
+            Nobody::Wait if !live.waits => Nobody::Skip,
+            n => n,
+        };
+        Known { nobody, title: live.title, trusted: crate::permissions::trusted(&self.state, &live.repo), on: apps.is_ok(), apps: apps.unwrap_or_default(), ..Default::default() }
     }
 
     /// What the log and the records say this job skipped before this app started. The log has each skip, but may have been lost.
@@ -639,6 +647,12 @@ impl App {
         let Some(live) = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok().cloned()) else { return };
         let of = json!({ "kind": live.file.kind, "space": crate::wsl::from_wsl(&live.file.space), "repo": live.repo, "title": live.title });
         asked::keep(&self.state, id, of, s);
+    }
+
+    /// Its agent's process, while it lives.
+    pub(super) fn job_asker(&self, id: &str) -> Option<(i32, u64)> {
+        let tester = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok()).and_then(|l| l.file.tester)?;
+        (started(tester.0) == Some(tester.1)).then_some(tester)
     }
 
     /// The job's agent waits for the user: while `waiting_since` is in its answer, the clocks of the engine stand still

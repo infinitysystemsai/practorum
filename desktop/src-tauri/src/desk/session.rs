@@ -100,6 +100,8 @@ pub trait World: Send + Sync {
     /// A job's question opened, with the app's name and what the act is (`Some`), or ended (`None`): while open, the job's
     /// clocks stand still, and should this app quit meanwhile, its next start records the act as skipped.
     fn waiting(&self, owner: &Owner, about: Option<(&str, &str)>);
+    /// The process of a job's agent, while it lives: a question it asked is over when another process or none waits on it.
+    fn asker(&self, owner: &Owner) -> Option<(i32, u64)>;
 }
 
 /// What is known of the skips of a job from an earlier start of this app.
@@ -434,6 +436,8 @@ const ONCE: &[&str] = &["allow_once", "deny"];
 const UNSURE: &[&str] = &["allow_once", "allow_unnamed", "deny"];
 /// A job's "wait for me" question in the Inbox: do the one act once, or leave it.
 const WAIT_ANSWERS: &[&str] = &["do_it_once", "dont"];
+/// Not an answer of the user: the agent that waited for one is gone.
+const GONE: &str = "gone";
 const WAIT_FIRST: &str = "A question about this job is waiting for the user. Wait for that answer first.";
 
 struct Question {
@@ -454,6 +458,8 @@ struct Question {
     kinds: Kinds,
     /// A "wait for me" question also ends by the wall clock: its 12 hours go on while the computer sleeps.
     wall_until: Option<Duration>,
+    /// The agent's process that asked a "wait for me" question: no other call of the job waits on it.
+    asker: Option<(i32, u64)>,
 }
 
 impl Question {
@@ -1001,7 +1007,7 @@ impl Desk {
     #[allow(clippy::too_many_arguments)]
     fn ask(&self, job: &mut Job, app: AppId, target: Option<Target>, text: String, kept: String, why: String, answers: &'static [&'static str]) -> Result<Step, Reply> {
         let id = crate::account::random_token().map_err(no)?;
-        self.lock().mine(job)?.question = Some(Question { id: id.clone(), app, target, text, kept, why, answers, answer: None, until: job.until, act: None, kinds: Kinds::default(), wall_until: None });
+        self.lock().mine(job)?.question = Some(Question { id: id.clone(), app, target, text, kept, why, answers, answer: None, until: job.until, act: None, kinds: Kinds::default(), wall_until: None, asker: None });
         job.question = Some(id);
         self.driver.asks();
         self.world.changed();
@@ -1012,9 +1018,16 @@ impl Desk {
     fn is_open(&self, job: &mut Job) -> Result<bool, Reply> {
         let Some(id) = job.question.clone() else { return Ok(false) };
         let (now, wall) = (self.world.now(), self.world.wall());
+        let asker = matches!(job.owner, Owner::Job(_)).then(|| self.world.asker(&job.owner));
         let q = {
             let mut st = self.lock();
             let s = st.mine(job)?;
+            // the agent that waits for the answer is gone (it ended, or its call did): the question is over, and the clocks run again
+            if let Some(q) = s.question.as_mut().filter(|q| q.id == id && q.answers == WAIT_ANSWERS && q.open(now, wall)) {
+                if asker.is_some_and(|a| a != q.asker) {
+                    q.answer = Some(GONE);
+                }
+            }
             if s.question.as_ref().is_some_and(|q| q.id == id && q.open(now, wall)) {
                 return Ok(true);
             }
@@ -1486,11 +1499,12 @@ impl Desk {
                 (t.clone(), t)
             }
         };
+        let asker = self.world.asker(&job.owner);
         {
             let mut st = self.lock();
             let s = st.mine(job)?;
             let id = crate::account::random_token().map_err(no)?;
-            s.question = Some(Question { id: id.clone(), app: app.clone(), target, text, kept, why: why.into(), answers: WAIT_ANSWERS, answer: None, until: now + WAIT_FOR_USER, act, kinds, wall_until: Some(wall + WAIT_FOR_USER) });
+            s.question = Some(Question { id: id.clone(), app: app.clone(), target, text, kept, why: why.into(), answers: WAIT_ANSWERS, answer: None, until: now + WAIT_FOR_USER, act, kinds, wall_until: Some(wall + WAIT_FOR_USER), asker });
             job.question = Some(id);
             // let go of the app so a chat may use it; its look stays for the picture and the re-try
             s.holds.retain(|h| !same(&h.0, &app));
@@ -1511,26 +1525,19 @@ impl Desk {
         self.world.waiting(&job.owner, None);   // the clocks run again
         let (act, effect, front_mode) = q.act.clone().unwrap_or((Act::Open, Effect::None, true));
         if q.answer == Some("do_it_once") {
-            match &q.target {
-                Some(t) => {
-                    let until = self.world.now() + ONCE_GOOD;
-                    let mut st = self.lock();
-                    let s = st.mine(job)?;
-                    let shows = s.seen.iter().find(|l| same(&l.app, &q.app)).map(|l| l.shows);
-                    s.once = Some(Once { app: q.app.clone(), act: Vain::bare(&act), target: t.clone(), kinds: q.kinds, front_mode, shows, until });
-                    if front_mode {   // asked in front mode, which the question ended: the user is there now
-                        s.gate.use_front_mode(&q.app);
-                        s.front_until = Some((q.app.clone(), until));
-                    }
-                }
-                None => {   // the mouse, at once: the user is there now
-                    let until = self.world.now() + ONCE_GOOD;
-                    let mut st = self.lock();
-                    let s = st.mine(job)?;
-                    s.gate.use_front_mode(&q.app);
-                    s.front_until = Some((q.app.clone(), until));
-                }
+            let until = self.world.now() + ONCE_GOOD;
+            let mut st = self.lock();
+            let s = st.mine(job)?;
+            if let Some(t) = &q.target {
+                let shows = s.seen.iter().find(|l| same(&l.app, &q.app)).map(|l| l.shows);
+                s.once = Some(Once { app: q.app.clone(), act: Vain::bare(&act), target: t.clone(), kinds: q.kinds, front_mode, shows, until });
             }
+            // the mouse, or an act asked in front mode, which the question ended: the user is there now
+            if front_mode {
+                s.gate.use_front_mode(&q.app);
+                s.front_until = Some((q.app.clone(), until));
+            }
+            drop(st);
             self.world.note(&job.owner, &format!("{} You said yes.", q.kept));
             self.world.changed();
             return Err(yes(match &q.target {
@@ -1538,8 +1545,12 @@ impl Desk {
                 None => format!("You may use the mouse in {} now. It starts when the user has left the mouse and keyboard alone for 3 seconds, and stops if they move it.", quoted(&q.app.name)),
             }));
         }
-        let said = if q.answer.is_none() { "Nobody answered in 12 hours." } else { "The user said no." };
-        self.world.note(&job.owner, &format!("{} {}.", q.kept, if q.answer.is_none() { "You did not answer in time" } else { "You said no" }));
+        let (said, note) = match q.answer {
+            None => ("Nobody answered in 12 hours.", "You did not answer in time."),
+            Some(GONE) => ("The call that waited for the answer ended first.", "The agent stopped waiting."),
+            Some(_) => ("The user said no.", "You said no."),
+        };
+        self.world.note(&job.owner, &format!("{} {note}", q.kept));
         self.world.changed();
         Err(match &q.target {
             Some(t) => self.skip(job, &q.app, Some((&act, t, effect)), &q.why, said),

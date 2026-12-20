@@ -24,6 +24,8 @@ struct Place {
     slept: Mutex<Duration>,
     /// What happens during the next sleep.
     asleep: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The process of a job's agent.
+    asker: Mutex<Option<(i32, u64)>>,
 }
 
 impl World for Place {
@@ -66,6 +68,9 @@ impl World for Place {
         if let Some((app, what)) = about {
             w.push((owner.clone(), app.into(), what.into()));
         }
+    }
+    fn asker(&self, _: &Owner) -> Option<(i32, u64)> {
+        *self.asker.lock().unwrap()
     }
 }
 

@@ -470,6 +470,12 @@ impl World for App {
             self.job_waiting(id, about);
         }
     }
+    fn asker(&self, owner: &Owner) -> Option<(i32, u64)> {
+        match owner {
+            Owner::Job(id) => self.job_asker(id),
+            Owner::Chat(_) => None,
+        }
+    }
 }
 
 impl App {
