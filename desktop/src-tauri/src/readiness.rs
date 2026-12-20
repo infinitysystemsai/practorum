@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::{practorum_py, permissions, projects, read_json, state_dir};
+use crate::grants::NoGrants as _;
 
 fn file(state: &Path, repo: &str) -> PathBuf {
     state.join("readiness").join(format!("{}.json", crate::path_name(repo)))
@@ -100,7 +101,7 @@ fn report_in(state: &Path, home: &Path, repo: &str, refresh: bool, engine: Optio
             cmd.arg("--run-criteria");
         }
     }
-    let out = cmd.output().map_err(|e| format!("could not run the checks: {e}"))?;
+    let out = cmd.no_grants().output().map_err(|e| format!("could not run the checks: {e}"))?;
     let report: Value = serde_json::from_slice(&out.stdout).map_err(|_| {
         let err = String::from_utf8_lossy(&out.stderr);
         let err = err.trim();

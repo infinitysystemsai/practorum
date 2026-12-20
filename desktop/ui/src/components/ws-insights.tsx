@@ -20,7 +20,7 @@ export function stageOf(task: StagedTask): string | null {
   if (task.stage && NAMED[task.stage]) return NAMED[task.stage]
   const work = task.work || []
   if (work.some((w) => w.pr) || task.state === "done") return "deploy"
-  if (work.some((w) => ["awaiting", "paused", "validating"].includes(w.status))) return "validate"
+  if (work.some((w) => ["awaiting", "merge_waiting", "paused", "validating"].includes(w.status))) return "validate"
   if (work.some((w) => ["running", "starting"].includes(w.status))) return "build"
   return task.state === "todo" && !work.length ? "signals" : "triage"
 }

@@ -19,6 +19,7 @@ use std::time::UNIX_EPOCH;
 use serde_json::{json, Value};
 
 use crate::{chats_root, engine_alive, git, inside_repo, read_json, read_pid, repo_file, state_dir, valid_space};
+use crate::grants::NoGrants as _;
 
 const DEFAULT: &str = "Default";
 const KEEP: u64 = 20;
@@ -63,7 +64,7 @@ fn run_cleanup_for(state: &Path, repo: &Path, wt: &Path, limit: std::time::Durat
     c.stdin(std::process::Stdio::null()).stdout(out).stderr(err);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut c, 0);   // its own group: a timeout stops its children too
-    let Ok(mut child) = c.spawn() else { let _ = writeln!(log, "could not start"); return };
+    let Ok(mut child) = c.no_grants().spawn() else { let _ = writeln!(log, "could not start"); return };
     let end = std::time::Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
@@ -240,7 +241,7 @@ fn qa_alive(pid: i32) -> bool {
 #[cfg(unix)]
 fn qa_alive(pid: i32) -> bool {
     pid > 1 && unsafe { libc::kill(pid, 0) } == 0
-        && std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).output()
+        && std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).no_grants().output()
             .is_ok_and(|o| { let c = String::from_utf8_lossy(&o.stdout); c.contains("practorum.qa") || c.contains("practorum.cli automation") })
 }
 
@@ -271,7 +272,7 @@ fn in_use(chats: &Path, top: &Path, p: &Path) -> bool {
 }
 
 fn size(p: &Path) -> u64 {
-    let mut du = std::process::Command::new("du");
+    let mut du = std::process::Command::new("/usr/bin/du");   // Apple's own (grants.rs): it asks for no folder in its own name
     du.arg("-sk").arg(p);
     crate::wsl::inside(du).output().ok()
         .and_then(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().and_then(|k| k.parse::<u64>().ok()))
@@ -705,6 +706,13 @@ mod tests {
             assert_eq!(fs::read_to_string(r.join("ran-default")).unwrap().trim(), "default", "no cleanup in an untrusted folder");
         }
         fs::write(st.join("trusted.json"), json!({ r.canonicalize().unwrap().to_string_lossy(): true }).to_string()).unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let who = st.join("who");
+            write_in(&st, &rs, &[json!({ "name": "Default", "cleanup": crate::grants::probe::line(&who) })], "Default", 1, |_| true).unwrap();
+            run_cleanup_for(&st, &r, &r, CLEANUP_TIMEOUT);
+            crate::grants::probe::assert_apart(&who);
+        }
         // a cleanup that hangs is stopped, and the worktree still goes
         write_in(&st, &rs, &[json!({ "name": "Default", "cleanup": "sleep 30" })], "Default", 1, |_| true).unwrap();
         let c = r.join(".practorum/chat-3");

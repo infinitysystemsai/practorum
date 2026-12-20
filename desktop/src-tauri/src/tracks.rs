@@ -26,7 +26,7 @@ use crate::{chat_state, chats_root, new_chat_in, read_json, run_state, state_dir
 const NAME_MAX: usize = 80;
 const GOAL_MAX: usize = 4000;
 const LIST_MAX: usize = 300; // most logbook and action lines sent to the window
-const LIVE: [&str; 4] = ["running", "awaiting", "paused", "starting"]; // work that counts toward "at once"
+const LIVE: [&str; 5] = ["running", "awaiting", "merge_waiting", "paused", "starting"]; // work that counts toward "at once"
 
 pub(crate) fn root(state: &Path) -> PathBuf {
     state.join("tracks")
@@ -446,11 +446,11 @@ fn list(state: &Path, chats: &Path) -> Vec<Value> {
         let w = read(state, chats, &id).ok()?;
         let mut meta = w["meta"].clone();
         let work = w["work"].as_array().cloned().unwrap_or_default();
-        meta["working"] = json!(work.iter().filter(|x| matches!(x["status"].as_str(), Some("running" | "awaiting" | "paused" | "starting"))).count());
+        meta["working"] = json!(work.iter().filter(|x| x["status"].as_str().is_some_and(|s| LIVE.contains(&s))).count());
         meta["started"] = json!(work.len());
         meta["open_tasks"] = json!(w["tasks"].as_array().map_or(0, |t| t.iter().filter(|t| matches!(t["state"].as_str(), Some("todo" | "in_progress" | "waiting"))).count()));
         meta["waiting"] = json!(w["tasks"].as_array().map_or(0, |t| t.iter().filter(|t| t["state"] == "waiting").count())
-            + work.iter().filter(|x| x["status"] == "awaiting").count() + w["pending"].as_array().map_or(0, Vec::len));
+            + work.iter().filter(|x| matches!(x["status"].as_str(), Some("awaiting" | "merge_waiting"))).count() + w["pending"].as_array().map_or(0, Vec::len));
         Some(meta)
     }).collect();
     out.sort_by(|a, b| b["created"].as_f64().unwrap_or(0.0).total_cmp(&a["created"].as_f64().unwrap_or(0.0)));
@@ -463,6 +463,7 @@ fn setting_ok(k: &str, v: &Value) -> Result<bool, String> {
         "name" => v.as_str().is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= NAME_MAX),
         "goal" => v.as_str().is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= GOAL_MAX),
         "approve_plan" | "auto_start" | "archived" => v.is_boolean(),
+        "merge_approval" => matches!(v.as_str(), Some("" | "off" | "high" | "always")),   // "": as in Settings
         "max_parallel" => v.as_u64().is_some_and(|n| (1..=8).contains(&n)),
         "max_per_day" => v.as_u64().is_some_and(|n| (1..=50).contains(&n)),
         "autofix_daily" => v.is_null() || v.as_u64().is_some_and(|n| n <= 20),   // auto-fix chats a day for its PRs; null: the global one
@@ -794,6 +795,7 @@ fn item(ws: &str, rid: &str, r: &Value, meta: &Value, ask: bool) -> Value {
         "ws": ws, "id": rid, "tool": r["tool"], "text": r["text"].as_str().unwrap_or("").trim(),
         "title": r["title"].as_str().unwrap_or("").chars().take(120).collect::<String>(),
         "repo": meta["repo"], "name": meta["name"], "approvePlan": meta["approve_plan"].as_bool() != Some(false), "ask": ask,
+        "mergeApproval": meta["merge_approval"].as_str().filter(|m| !m.is_empty()),
         "task": r["task"].as_str().filter(|t| valid_task(t)),
         "review": r["review"].as_str().filter(|l| valid_logbook(l)),
         "models": (["plan_model", "build_model", "review_model", "plan_effort", "build_effort", "review_effort"].iter()
@@ -888,11 +890,8 @@ fn claim(state: &Path, chats: &Path, ws: &str, rid: &str) -> Result<Value, Strin
     Ok(with_left(item(ws, rid, &r, &meta, false), chats, &d, &meta))
 }
 
-fn respond(d: &Path, rid: &str, v: &Value) -> Result<(), String> {
-    let res = d.join("responses");
-    fs::create_dir_all(&res).map_err(|e| e.to_string())?;
-    let tmp = res.join(format!("{rid}.json.tmp"));
-    fs::write(&tmp, v.to_string()).and_then(|_| fs::rename(&tmp, res.join(format!("{rid}.json")))).map_err(|e| e.to_string())
+pub(crate) fn respond(d: &Path, rid: &str, v: &Value) -> Result<(), String> {
+    crate::desk::files::put(d, "responses", &format!("{rid}.json"), v.to_string().as_bytes())
 }
 
 /// The app's answer to a request it took: started (a run folder or a chat id) or why not. Started work is recorded.
@@ -1558,6 +1557,9 @@ mod tests {
         assert_eq!(update(&state, &id, &patch(json!({"autofix_daily": 0}))).unwrap()["autofix_daily"], 0);
         assert!(update(&state, &id, &patch(json!({"autofix_daily": 21}))).is_err());
         assert!(update(&state, &id, &patch(json!({"autofix_daily": null}))).unwrap()["autofix_daily"].is_null());
+        assert_eq!(update(&state, &id, &patch(json!({"merge_approval": "high"}))).unwrap()["merge_approval"], "high");
+        assert_eq!(update(&state, &id, &patch(json!({"merge_approval": ""}))).unwrap()["merge_approval"], "", "as in Settings");
+        assert!(update(&state, &id, &patch(json!({"merge_approval": "sometimes"}))).is_err());
         assert!(update(&state, &id, &patch(json!({"repo": "/etc"}))).is_err(), "the folder never changes");
         assert!(update(&state, &id, &patch(json!({"chat": "x"}))).is_err());
     }
@@ -1642,12 +1644,14 @@ mod tests {
         let id = create(&state, &chats, "w", "g", repo.to_str().unwrap(), "claude-code", "", "").unwrap()["id"].as_str().unwrap().to_string();
         // the request tries to switch approval off and to pick another folder: neither is read
         request(&state, &id, "r-0123456789ab", json!({"id": "r-0123456789ab", "tool": "start_run", "text": "Add a page",
-            "title": "Add a page", "approve": false, "repo": "/etc"}));
+            "title": "Add a page", "approve": false, "merge_approval": "off", "repo": "/etc"}));
+        update(&state, &id, json!({"merge_approval": "high"}).as_object().unwrap()).unwrap();
         request(&state, &id, "r-bad", json!({"tool": "start_run", "text": "x"}));
         request(&state, &id, "r-0000000000aa", json!({"tool": "rm", "text": "x"}));
         let got = take(&state, &chats);
         assert_eq!(got.len(), 1);
         assert_eq!((got[0]["approvePlan"].as_bool(), got[0]["repo"].as_str(), got[0]["ask"].as_bool()), (Some(true), repo.to_str(), Some(true)));
+        assert_eq!(got[0]["mergeApproval"], "high", "the track's own setting, not the request's");
         assert!(take(&state, &chats).is_empty(), "taken once");
         // it waits for the user: shown with its text, started only once claimed
         let pending = &read(&state, &chats, &id).unwrap()["pending"];

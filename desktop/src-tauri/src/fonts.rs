@@ -4,6 +4,7 @@ use std::process::Command;
 use std::sync::Mutex;
 
 use serde_json::Value;
+use crate::grants::NoGrants as _;
 
 /// `fc-list : family` (Linux): one font per line, its family names comma-separated; the same order and rules.
 fn fc_families(text: &str) -> Vec<String> {
@@ -45,10 +46,10 @@ pub fn list_fonts() -> Vec<String> {
     static FONTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     kept(&FONTS, || {
         if cfg!(target_os = "macos") {
-            Command::new("system_profiler").args(["SPFontsDataType", "-json"]).output().ok().filter(|o| o.status.success())
+            Command::new("/usr/sbin/system_profiler").args(["SPFontsDataType", "-json"]).no_grants().output().ok().filter(|o| o.status.success())
                 .map(|o| families(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
         } else {
-            Command::new("fc-list").args([":", "family"]).output().ok().filter(|o| o.status.success())
+            Command::new("fc-list").args([":", "family"]).no_grants().output().ok().filter(|o| o.status.success())
                 .map(|o| fc_families(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
         }
     })

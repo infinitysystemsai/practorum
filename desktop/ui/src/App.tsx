@@ -15,6 +15,7 @@ import { CommandMenu } from "@/components/command-menu"
 import { useStopKey } from "@/components/computer-use"
 import { NavMode } from "@/components/nav-mode"
 import { NewRunDialog } from "@/components/new-run-dialog"
+import { mergeForKey } from "@/components/merge-card"
 import { ShortcutsDialog } from "@/components/shortcuts-dialog"
 import { Lessons } from "@/components/lessons"
 import { MacShell } from "@/components/mac-shell"
@@ -26,10 +27,10 @@ import { PANEL_IDS, PanelArea, PanelButtons, panelReady, usePanels } from "@/com
 import { ListPanel, ProjectSwitcher, Sidebar, type Mode, type Recent, type Track } from "@/components/sidebar"
 import { TileGrid, type Split } from "@/components/tile-grid"
 import { applyAppearance } from "@/lib/appearance"
-import { base, inDir, repoOf, runName } from "@/lib/format"
+import { base, inDir, isLive, repoOf, runName } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { asTableKey } from "@/lib/shortcuts"
-import { inboxKinds, isDark, loadSettings, migrateChatDefault, normalizeTheme, readCache, saveSettings, writeCache, type NotifyKind, type Settings, type Theme } from "@/lib/settings"
+import { inboxKinds, isDark, loadSettings, mergeChoice, mergeDefault, migrateChatDefault, normalizeTheme, readCache, saveSettings, writeCache, type NotifyKind, type Settings, type Theme } from "@/lib/settings"
 import { invoke, notify, onEvent, watch, type Automation, type AutomationEvent, type ChatSummary, type InboxItem, type LogRecord, type Project, type RunData, type RunSummary,
   type Target } from "@/lib/tauri"
 import { AutomationsView, type AutomationRequest } from "@/views/automations-view"
@@ -183,7 +184,7 @@ export default function App() {
       catch (e) {   // said where the run shows; one that was working is read again
         if (sp !== spaceRef.current) return
         setRunErr(errorText(e)); clearTimeout(p.timer)
-        if (p.last === "running" || p.last === "paused") p.timer = window.setTimeout(poll, 3000)
+        if (isLive(p.last)) p.timer = window.setTimeout(poll, 3000)
         return
       }
       if (sp !== spaceRef.current) return  // another run was selected while this read was in flight
@@ -194,13 +195,13 @@ export default function App() {
       if (p.last && d.status !== p.last) loadRuns()  // the list dot and the filters follow the badge
       p.last = d.status
       // the log only grows, so its length stands for its content
-      const sig = JSON.stringify([d.status, d.error, d.brief, d.features, d.tree, (d.log || []).length])
+      const sig = JSON.stringify([d.status, d.error, d.brief, d.features, d.merges, d.tree, (d.log || []).length])
       if (sig !== p.sig) { p.sig = sig; setRunData(d) }  // nothing changed: no render at all
-      if (d.status === "running") sawRunning.add(sp)
+      if (d.status === "running" || d.status === "merge_waiting") sawRunning.add(sp)
       clearTimeout(p.timer)
       // after a resume the old end record is still the last one for a moment: keep looking
       // (with pushed changes the timer is only a fallback for a missed event)
-      if (d.status === "running" || d.status === "paused" || Date.now() < p.until)
+      if (isLive(d.status) || Date.now() < p.until)
         p.timer = window.setTimeout(poll, p.pushed ? 5000 : d.status === "paused" ? 3000 : 600)
       else if (d.status === "done" && settingsRef.current.autoPr && sawRunning.has(sp) && !autoPrFired.has(sp)) {
         autoPrFired.add(sp); openPr()  // auto-PR only for a run we watched finish, once
@@ -338,7 +339,7 @@ export default function App() {
 
   // Watch every run of the chosen repo, so a plan that waits or a run that ends is noticed even
   // when it is not on screen. Only changes seen while the app watches are reported.
-  const seen = useRef({ repo: "", status: new Map<string, string>() })
+  const seen = useRef({ repo: "", status: new Map<string, string>(), merges: new Map<string, string[]>() })
   useEffect(() => {
     const MSG: Record<string, [NotifyKind, string, string]> = {
       awaiting: ["plan", "Plan ready for review", "Nothing is built until you approve it."],
@@ -358,6 +359,11 @@ export default function App() {
         const before = seen.current.status.get(run.space)
         if (known && before !== run.status && MSG[run.status]) notify(MSG[run.status][0], t(MSG[run.status][1]), `${runName(run)} · ${t(MSG[run.status][2])}`, { space: run.space })
         seen.current.status.set(run.space, run.status)
+        // one for each merge: the status stays the same when another one waits
+        const now = run.merges || [], asked = seen.current.merges.get(run.space) || []
+        for (const m of now) if (known && !asked.includes(m))
+          notify("merge", t("A merge waits for your yes"), `${runName(run)} · ${m.split("@")[0]}`, { space: run.space }, m)
+        seen.current.merges.set(run.space, now)
       }
       setRuns((old) => (JSON.stringify(old) === JSON.stringify(list) ? old : list))
     }
@@ -544,6 +550,13 @@ export default function App() {
     addEventListener("practorum:open-track", h); return () => removeEventListener("practorum:open-track", h)
   }, [setMode, loadTracks])
   const unread = inbox.filter((i) => !i.seen && !i.done).length
+  // the core keeps the choice where the engine reads it. With none here (a new install, or these settings were damaged)
+  // the kept one is taken over, never written over
+  useEffect(() => {
+    const value = mergeChoice(settings.mergeApproval)
+    if (value) invoke("set_merge_default", { value }).catch((e) => toastError(e, t("Could not save it")))
+    else invoke<string | null>("merge_default").then((kept) => { if (kept && !settingsRef.current.mergeApproval) update({ mergeApproval: kept }) }, () => {})
+  }, [settings.mergeApproval, update])
   useEffect(() => { invoke("set_badge", { count: unread }).catch(() => {}) }, [unread])   // the Dock icon; none at 0
   // a click on a notification opens what it was about
   useEffect(() => onEvent<Target>("notification-open", (t) => openItem(t)), [openItem])
@@ -713,7 +726,7 @@ export default function App() {
       if (inField || e.repeat) return  // in the chat box ⌘↵ already sends; other fields must not approve
       // the button on screen, so its own guard and conditions apply
       const sel = mode === "runs" ? "#run:not([hidden]) #approve-yes" : mode === "chat" ? "#chat:not([hidden]) #spec-approve" : ""
-      const b = sel && document.querySelector<HTMLButtonElement>(sel)
+      const b = (sel && document.querySelector<HTMLButtonElement>(sel)) || (mode === "runs" && mergeForKey())
       if (b) { e.preventDefault(); b.click() }
       return
     }
@@ -870,7 +883,7 @@ export default function App() {
           {finding && <div className="mx-4"><FindBar root={mainView} label={t("Find on this page")} onClose={() => setFinding(false)} /></div>}
           <div id="main-view" ref={mainView} className="relative min-h-0 flex-1 overflow-y-auto">
             <div id="run" hidden={mode !== "runs" || !runData} className="h-full">
-              {runData && <Contained key={runData.space}><RunView data={runData} visible={mode === "runs"} finding={finding} prUrl={prLinks[runData.space]} reviewer={reviewer} home={home} actions={{ stop: stopRun, pause: pauseRun, resume: resumeRun, wake: wakeRun, openPr, decide, revise: reviseRun, follow: () => { pollSt.current.until = Date.now() + 5000; repoll() }, followUp: (b) => { setFollowUp(b); setNewRunOpen(true) } }} /></Contained>}
+              {runData && <Contained key={runData.space}><RunView data={runData} visible={mode === "runs"} finding={finding} prUrl={prLinks[runData.space]} reviewer={reviewer} home={home} actions={{ stop: stopRun, pause: pauseRun, resume: resumeRun, wake: wakeRun, openPr, decide, revise: reviseRun, refresh: poll, follow: () => { pollSt.current.until = Date.now() + 5000; repoll() }, followUp: (b) => { setFollowUp(b); setNewRunOpen(true) } }} /></Contained>}
             </div>
             {mode === "runs" && space && !runData && runErr && (
               <div id="run-error" role="alert" className="m-6 flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">
@@ -917,7 +930,7 @@ export default function App() {
             <Contained key={mode}>
             {mode === "inbox" && <>
               {!settings.setupDismissed && <div className="mx-auto max-w-list px-6 pt-6 empty:hidden"><SetupChecklist place="inbox" role={settings.role} onRole={(role) => update({ role })} projects={projects.length} onAddProject={() => { setMode("runs"); browse() }} onDismiss={() => update({ setupDismissed: true })} onConnect={openConnectors} /></div>}
-              <InboxView items={inbox} home={home} onOpen={openItem} onChanged={() => { loadInbox(); loadRuns() }} all={inboxAll} setAll={setInboxAll} /></>}
+              <InboxView items={inbox} home={home} onOpen={openItem} onChanged={() => Promise.all([loadInbox(), loadRuns()])} all={inboxAll} setAll={setInboxAll} /></>}
             {mode === "sessions" && <SessionsView onOpen={(r) => openItem(r.kind === "run" ? { space: r.id } : { chat: r.id })} />}
             {mode === "reviews" && <ReviewsView repo={repo} repoSwitcher={settings.sidebarHidden && switcher} reviewer={reviewer} home={home} onFix={fixInChat} onAsk={askInChat} request={prRequest}
               onTile={(r, n) => { if (addTile(prTileId(r, n))) setMode("chat") }} />}
@@ -928,7 +941,7 @@ export default function App() {
               onOpenChat={(id) => { setMode("chat"); selectChat(id) }} onListChanged={() => { loadChats(); loadTracks() }} />}
             {mode === "wiki" && <WikiView repo={repo} engine={runSettings.engine || "claude-code"} home={home} />}
             {mode === "stats" && <StatsView onOpenRun={(sp) => { const r = repoOf(sp); if (r !== repoRef.current) setRepo(r); setMode("runs"); selectRun(sp) }} />}
-            {mode === "automations" && <AutomationsView repo={repo} engine={runSettings.engine || "claude-code"} home={home} adding={addingAuto} setAdding={setAddingAuto}
+            {mode === "automations" && <AutomationsView repo={repo} projects={projects} engine={runSettings.engine || "claude-code"} home={home} adding={addingAuto} setAdding={setAddingAuto}
               request={autoRequest} onRequestDone={() => setAutoRequest(null)}
               onNeedRepo={() => { toast.error(t("Choose a project first")); setMode("runs") }} onOpenRun={(sp) => { setMode("runs"); selectRun(sp) }} />}
             {mode === "settings" && <SettingsView tab={settingsTab} setTab={setSettingsTab} settings={settings} update={update}
@@ -938,11 +951,11 @@ export default function App() {
           </PanelArea>
         </main>
       </div>
-      <NewRunDialog open={newRunOpen} onOpenChange={(o) => { setNewRunOpen(o); if (!o) setFollowUp("") }} initialBrief={followUp} repo={repo} settings={runSettings}
+      <NewRunDialog open={newRunOpen} onOpenChange={(o) => { setNewRunOpen(o); if (!o) setFollowUp("") }} initialBrief={followUp} repo={repo} settings={runSettings} mergeDflt={mergeDefault(repo, projects)}
         projectName={project?.name} onSaveDefaults={project ? saveDefaults : undefined} onStarted={(sp) => { setMode("runs"); selectRun(sp) }} />
       <CommandMenu open={paletteOpen} onOpenChange={setPaletteOpen} runs={runs} chats={chats} settingsTabs={SETTINGS_TABS} projects={projects} repo={repo} chat={chat} space={space} actions={{
         newRun, newChat, connectors: openConnectors, go: setMode, toggleSidebar, settings: (t) => { setMode("settings"); setSettingsTab(t) },
-        stopRun: runData?.status === "running" ? stopRun : undefined,
+        stopRun: runData?.status === "running" || runData?.status === "merge_waiting" ? stopRun : undefined,
         theme: (t: Theme) => update({ theme: t }),
         selectRun: (sp) => { setMode("runs"); selectRun(sp) }, selectChat: (id) => { setMode("chat"); selectChat(id) }, open: openItem,
       }} />

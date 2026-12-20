@@ -24,7 +24,7 @@ use session::{label, no, parse, Desk, Job, Known, Reply, Step, World, DEADLINE, 
 #[cfg(target_os = "macos")]
 mod arrow;
 pub mod driver;
-mod files;
+pub(crate) mod files;
 pub mod gate;
 pub mod hotkey;
 #[cfg(target_os = "macos")]
@@ -35,7 +35,7 @@ pub mod session;
 const REQUEST_MAX: u64 = 64 * 1024;
 const META_MAX: u64 = 4 << 20;
 /// A request older than this is not run: its agent gave up.
-const OLD: f64 = 60.0;
+pub(crate) const OLD: f64 = 60.0;
 const OPEN_MAX: usize = 8;
 
 /// A turn of a chat this app started, as it was started.
@@ -69,7 +69,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn seconds() -> f64 {
+pub(crate) fn seconds() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
@@ -223,7 +223,7 @@ impl App {
                     continue;
                 }
                 let taken = format!("{id}.taken");
-                if !dir.rename(&name, &taken) {
+                if dir.rename(&name, &taken).is_err() {
                     continue;
                 }
                 let r = dir.read(&taken, REQUEST_MAX);
@@ -269,10 +269,7 @@ impl App {
             v["stop"] = json!(true);
         }
         if let Some(desk) = self.folder(chat) {
-            desk.make("responses");
-            if let Some(dir) = desk.sub("responses") {
-                dir.write(&format!("{id}.json"), v.to_string().as_bytes());
-            }
+            let _ = desk.put("responses", &format!("{id}.json"), v.to_string().as_bytes());
         }
         self.forget(chat, id);
     }

@@ -110,6 +110,7 @@ export const SETTING_PROPOSALS: Record<string, Proposal> = {
     ok: (v) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 1440 },
   sandbox: { label: "Sandbox the build agent and the checks", ...at("General", "Safety", "safety"), ...bool },
   approvePlan: { label: "Show me the plan before anything is built", ...at("General", "Safety", "safety"), ...bool },
+  mergeApproval: { label: "Ask me before a merge", ...at("General", "Safety", "safety"), ok: () => true },
   readiness: { label: "Check readiness before building", ...at("General", "Safety", "safety"), ok: () => true },
   readinessTests: { label: "Block on failing tests in the readiness check", ...at("General", "Safety", "safety"), ...bool },
   autoPr: { label: "Open a pull request when a run finishes", ...at("General", "Safety", "safety"), ...bool },

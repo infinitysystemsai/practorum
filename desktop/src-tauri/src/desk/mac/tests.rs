@@ -192,10 +192,16 @@ fn a_click_is_a_point_of_the_window_that_was_seen() {
 fn a_press_with_the_pointer_lands_only_on_what_was_judged() {
     let c = |n: &str| Control { id: "1".into(), role: "AXStaticText".into(), name: n.into(), secure: false, can_press: false, frame: [0.0; 4] };
     let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    assert!(lands("Open", &[], &[]));
-    assert!(lands("Open", &[c("Report 12")], &w(&["Open", "", "Report 12", "✕"])));
-    assert!(!lands("Open", &[c("Report 12")], &w(&["Delete"])));
-    assert!(!lands("", &[], &w(&["Delete"])));
+    let there = |n: &str, under: &[Control], way: &[&str]| lands(&c(n), under, Some(&c(n)), &w(way));
+    assert_eq!(there("Open", &[], &[]), Ok(()));
+    assert_eq!(there("Open", &[c("Report 12")], &["Open", "", "Report 12", "✕"]), Ok(()));
+    let other = |r| matches!(r, Err(Fail::Other(_)));
+    assert!(other(there("Open", &[c("Report 12")], &["Delete"])));
+    assert!(other(there("", &[], &["Delete"])));
+    assert!(other(lands(&c("Open"), &[], None, &[])), "another control is there");
+    // its label changed while the page was asked what is at the point
+    assert_eq!(lands(&c("Follow"), &[], Some(&c("Unfollow")), &[]), Err(Fail::LookAgain));
+    assert_eq!(lands(&c("Follow"), &[], Some(&c("Unfollow")), &w(&["Unfollow"])), Err(Fail::LookAgain));
 }
 
 #[test]
@@ -841,6 +847,7 @@ fn live_acts_in_an_app_that_is_not_in_front() {
 // ---------- live in a web engine: PRACTORUM_LIVE_MAC=chrome, or =electron with PRACTORUM_ELECTRON=<path of Electron.app> ----------
 
 const PAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests-live/page.html");
+const HEADER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests-live/header.html");
 
 /// A browser of our own with its own empty profile, known by its process and never by its name: the user's may run too.
 struct Web {
@@ -1098,4 +1105,27 @@ fn live_front_mode_uses_the_real_pointer_and_puts_it_back() {
     drop(host);
     drop(t);
     d.activate(&front).unwrap();
+}
+
+/// PRACTORUM_LIVE_MAC=chrome-mouse: takes the real pointer and the front for about a minute.
+#[test]
+fn live_the_real_pointer_presses_a_button_in_a_fixed_header_after_each_scroll() {
+    if !live("chrome-mouse") {
+        return;
+    }
+    let d = MacDriver::new();
+    assert!(!d.locked(), "unlock the screen first");
+    let web = Web::start("/Applications/Google Chrome.app", "com.google.Chrome", &["--no-first-run", "--no-default-browser-check",
+        "--disable-sync", "--disable-background-networking", "--window-position=60,60", "--window-size=620,640", &format!("file://{HEADER}")]);
+    let mut host = Host::start(&web.app.pid.to_string());
+    for n in 1..=10 {
+        assert_eq!(host.say("front page 1"), "Ok(Done)");
+        assert_eq!(host.say("front press Count up"), "Ok(Done)");
+        assert!(web.says().starts_with(&format!("pressed {n}")), "{}", web.says());
+    }
+    // another button lies over this one, which its box does not tell
+    assert!(host.say("front press Under").contains("something else is at the middle"));
+    assert!(web.says().starts_with("pressed 10"), "nothing was pressed: {}", web.says());
+    drop(host);
+    d.activate(&web.front).unwrap();
 }

@@ -9,6 +9,7 @@ use std::os::unix::process::CommandExt;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 use std::path::{Path, PathBuf};
+use crate::grants::NoGrants as _;
 use std::process::Command;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,6 +31,7 @@ mod keychain;
 mod migrate;
 mod loops;
 mod menu;
+mod merges;
 mod organize;
 mod permissions;
 mod plugins;
@@ -77,6 +79,7 @@ mod unread;
 mod autos;
 mod diffs;
 mod gitx;
+mod grants;
 // end of wave 5
 // wave 6: its own modules
 mod attach;
@@ -230,14 +233,14 @@ fn python_status(out: Option<&str>) -> (Option<String>, bool, String) {
 fn on_path(tool: &str) -> bool {
     let mut c = Command::new("sh");
     c.args(["-c", "case $(command -v \"$1\") in ''|/mnt/*) exit 1;; esac", "sh", tool]);
-    wsl::inside(c).stdin(std::process::Stdio::null()).output().is_ok_and(|o| o.status.success())
+    wsl::inside(c).stdin(std::process::Stdio::null()).no_grants().output().is_ok_and(|o| o.status.success())
 }
 
 #[cfg(not(windows))]
 fn on_path(tool: &str) -> bool {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| {
+    grants::child_path().is_some_and(|p| std::env::split_paths(&p).any(|d| {
         fs::metadata(d.join(tool)).is_ok_and(|m| {
             #[cfg(unix)]
             return m.is_file() && m.permissions().mode() & 0o111 != 0;
@@ -300,7 +303,7 @@ fn check_runtime() -> Value {
 
 #[cfg(not(windows))]
 fn check_runtime_here() -> Value {
-    let out = Command::new(python()).arg("--version").output().ok().filter(|o| o.status.success())
+    let out = Command::new(python()).arg("--version").no_grants().output().ok().filter(|o| o.status.success())
         .map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)));
     let (python, ok, message) = python_status(out.as_deref());
     json!({ "python": python, "ok": ok, "message": message,
@@ -351,7 +354,7 @@ fn pids_running(ps: &str, exe: &str) -> Vec<i32> {
 /// `grace_ms`, as `stop_engine` does.
 fn stop_python_procs(exe: &Path, grace_ms: u64) {
     let exe = exe.to_string_lossy();
-    let live = || Command::new("ps").args(["-ax", "-o", "pid=,command="]).output()
+    let live = || Command::new("ps").args(["-ax", "-o", "pid=,command="]).no_grants().output()
         .map(|o| pids_running(&String::from_utf8_lossy(&o.stdout), &exe)).unwrap_or_default();
     #[cfg(unix)]
     for (signal, wait) in [(libc::SIGTERM, grace_ms), (libc::SIGKILL, 2_000)] {
@@ -534,8 +537,10 @@ fn read_log(space: &Path) -> Vec<Value> {
     with_log(space, |_, l| l.to_vec())
 }
 
-/// The record that decides a run's status, cached per run until its session files change size.
-static TERMINALS: LazyLock<Mutex<HashMap<PathBuf, (u64, Option<String>)>>> = LazyLock::new(Default::default);
+/// What the records say about a run now: the one that decides its status, and the merges that wait (merges.rs).
+type Stand = (Option<String>, Vec<Value>);
+/// Cached per run until its session files change size.
+static STANDS: LazyLock<Mutex<HashMap<PathBuf, (u64, Stand)>>> = LazyLock::new(Default::default);
 
 fn log_size(space: &Path) -> u64 {
     fs::read_dir(space.join("sessions")).map(|es| es.flatten()
@@ -544,19 +549,25 @@ fn log_size(space: &Path) -> u64 {
 }
 
 fn terminal(space: &Path) -> Option<String> {
+    stand(space).0
+}
+
+fn stand(space: &Path) -> Stand {
     let size = log_size(space);
-    if let Some((s, t)) = TERMINALS.lock().unwrap_or_else(|e| e.into_inner()).get(space) {
+    if let Some((s, known)) = STANDS.lock().unwrap_or_else(|e| e.into_inner()).get(space) {
         if *s == size {
-            return t.clone();
+            return known.clone();
         }
     }
-    // a resume starts the run over: results from before it no longer say how the run stands
-    let t = with_log(space, |_, log| log.iter().rev().filter_map(event)
-        .take_while(|e| *e != "resume_start" && *e != "plan_revise")   // both start the run over
-        .find(|e| matches!(*e, "run_done" | "run_failed" | "plan_ready" | "notes_pending" | "run_paused" | "run_resumed"))
-        .map(String::from));
-    TERMINALS.lock().unwrap_or_else(|e| e.into_inner()).insert(space.to_path_buf(), (size, t.clone()));
-    t
+    let now = with_log(space, |_, log| {
+        // a resume starts the run over: results from before it no longer say how the run stands
+        let last = log.iter().rev().filter_map(event)
+            .take_while(|e| *e != "resume_start" && *e != "plan_revise")   // both start the run over
+            .find(|e| matches!(*e, "run_done" | "run_failed" | "plan_ready" | "notes_pending" | "run_paused" | "run_resumed"));
+        (last.map(String::from), merges::waits(log))
+    });
+    STANDS.lock().unwrap_or_else(|e| e.into_inner()).insert(space.to_path_buf(), (size, now.clone()));
+    now
 }
 
 fn event(record: &Value) -> Option<&str> {
@@ -674,7 +685,7 @@ fn engine_alive(pid: i32) -> bool {
     if unsafe { libc::kill(pid, 0) } != 0 {
         return false;
     }
-    Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).output()
+    Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).no_grants().output()
         .map(|o| String::from_utf8_lossy(&o.stdout).contains("practorum.cli"))
         .unwrap_or(false)
 }
@@ -750,7 +761,7 @@ fn delete_after(pid: u32, file: &Path) -> bool {
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     c.process_group(0);
-    c.spawn().is_ok()
+    c.no_grants().spawn().is_ok()
 }
 
 /// The closed-app tick: collect the engines it starts while `tick` runs, then wait until each has its input.
@@ -781,7 +792,7 @@ fn spawn_engine_with(mut cmd: Command, dir: &Path, pid_name: &str, input: Option
         // translated here: wsl.exe's own /p does not take the `\\?\UNC\` form a folder inside WSL has
         cmd.env("PRACTORUM_WSL_PID", wsl::to_wsl(&linux.to_string_lossy()));
     }
-    let mut child = cmd.spawn().map_err(|e| format!("could not start the engine: {e}"))?;
+    let mut child = cmd.no_grants().spawn().map_err(|e| format!("could not start the engine: {e}"))?;
     if let Err(e) = fs::write(dir.join(pid_name), child.id().to_string()) {
         // without a pid file nothing could stop it later
         let _ = child.kill();
@@ -825,7 +836,7 @@ fn spawn_engine_with(mut cmd: Command, dir: &Path, pid_name: &str, input: Option
 /// Keep the computer from idle-sleeping while a run's engine lives (`caffeinate`, or `systemd-inhibit` on Linux, exits with it).
 fn keep_awake(pid: u32) {
     #[cfg(target_os = "macos")]
-    if let Ok(mut c) = Command::new("caffeinate").arg("-i").arg("-w").arg(pid.to_string()).spawn() {
+    if let Ok(mut c) = Command::new("/usr/bin/caffeinate").arg("-i").arg("-w").arg(pid.to_string()).no_grants().spawn() {
         std::thread::spawn(move || { let _ = c.wait(); });   // reap it when it exits
     }
     // logind's idle and sleep lock, held by a `tail` that ends with the engine
@@ -861,6 +872,8 @@ fn run_state_unlocked(space: &Path) -> &'static str {
         Some("run_paused") if alive => "paused",
         // Pause pressed: the builds in flight finish, then the engine waits
         _ if alive && space.join("run.pause").exists() => "paused",
+        // a feature waits for the user's yes before its merge (merges.rs); others may still build
+        _ if alive && !merges::open(space).is_empty() => "merge_waiting",
         _ if alive => "running",
         _ => "failed",
     }
@@ -890,6 +903,7 @@ struct RunSummary {
     modified: u64,
     branch: String,   // the PR's branch (practorum/<run dir>, as practorum/github.py names it), once a PR is open
     pr: String,       // documents/pr_url.txt: a web link only
+    merges: Vec<String>,   // merges that wait for the user's yes, as <feature>@<commit>
 }
 
 /// A run's features, how many merged, and its brief's first line, kept by the file's size and time: the palette, the
@@ -965,6 +979,7 @@ pub(crate) fn all_runs(repo: &str) -> Vec<RunSummary> {
             let pr = if pr.starts_with("https://") || pr.starts_with("http://") { pr } else { String::new() };
             let name: String = space.file_name().unwrap_or_default().to_string_lossy().into();
             runs.push(RunSummary {
+                merges: if matches!(status.as_str(), "merge_waiting" | "paused") { merges::open(&space) } else { Vec::new() },
                 branch: if pr.is_empty() { String::new() } else { format!("practorum/{name}") },
                 pr,
                 name,
@@ -1011,6 +1026,7 @@ fn read_run(space: String, log_gen: Option<u64>, log_from: Option<usize>) -> Res
         "status": status,
         "olderEngine": diagnostics::older_engine(&saved),
         "error": error,
+        "merges": merges::cards(sp, status),
         "features": features.get("features").cloned().unwrap_or(json!([])),
         "brief": features.get("brief").cloned().unwrap_or(json!("")),
         "assertions": features.get("assertions").cloned().unwrap_or(json!([])),
@@ -1070,6 +1086,7 @@ struct RunOptions {
     worktree_profile: Option<String>, // a worktree setup profile of the repo; none or "": its default
     readiness_block_tests: Option<bool>, // the readiness gate also blocks on a failing test command
     allow_notes: Option<bool>,  // the run does not wait for left-undone notes to be acknowledged
+    merge_approval: Option<String>, // wait for the user's yes before a merge: off | high | always
     skip_user_tests: Option<bool>, // wave 4: the plan's user tests are skipped (a notice says so)
     track: Option<String>,    // wave 4: the track that started it (its agents read its shared folder)
 }
@@ -1098,6 +1115,11 @@ fn run_option_args(o: &RunOptions) -> Result<Vec<String>, String> {
             return Err("the readiness gate is block, warn or off".into());
         }
         args.push(format!("--readiness={r}"));
+    }
+    match o.merge_approval.as_deref() {
+        None | Some("") => {}   // the engine asks as the project says
+        Some(m @ ("off" | "high" | "always")) => args.push(format!("--merge-approval={m}")),
+        Some(_) => return Err("ask before a merge is off, high or always".into()),
     }
     for (flag, value, what) in [("--budget-usd", o.budget_usd, "the USD budget"), ("--idle-minutes", o.idle_minutes, "the idle limit")] {
         match value {
@@ -1201,7 +1223,7 @@ fn approve(home: &Path, space: &Path) -> Result<(), String> {
 /// Reject a waiting plan: the engine records the end of the run; nothing is built.
 fn reject(home: &Path, space: &Path) -> Result<String, String> {
     let out = practorum_py(home).arg("approve").arg(format!("--space={}", space.display())).arg("--reject")
-        .output().map_err(|e| format!("could not reject the plan: {e}"))?;
+        .no_grants().output().map_err(|e| format!("could not reject the plan: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
@@ -1416,7 +1438,7 @@ fn submodule_names(dir: &Path) -> Vec<String> {
         c.arg("-C").arg(dir).env_remove("GIT_CONFIG_COUNT").env("GIT_NO_LAZY_FETCH", "1")
             .args(["-c", "core.fsmonitor=false", "config", "-z", "--name-only"]).args(&src)
             .args(["--get-regexp", r"^submodule\."]);
-        let Some(o) = wsl::inside(c).output().ok().filter(|o| o.status.success()) else { continue };
+        let Some(o) = wsl::inside(c).no_grants().output().ok().filter(|o| o.status.success()) else { continue };
         let mut names: Vec<String> = String::from_utf8_lossy(&o.stdout).split('\0')
             .filter_map(|k| k.strip_prefix("submodule.")?.rsplit_once('.').map(|(n, _)| n.to_string())).collect();
         names.dedup();
@@ -1432,7 +1454,7 @@ fn repo_config(dir: &Path) -> String {
     c.arg("-C").arg(dir).env_remove("GIT_CONFIG_COUNT")
         .args(["-c", "core.fsmonitor=false", "config", "--show-scope", "-z", "--get-regexp",
                r"^(filter\..+\.(clean|smudge|process)|lfs\.(customtransfer|extension)\..+|lfs\.standalonetransferagent|core\.(sshcommand|askpass|alternaterefscommand)|remote\..+\.(uploadpack|receivepack)|credential\.(.+\.)?helper|gpg\.(.+\.)?(program|defaultkeycommand)|merge\..+\.driver|core\.gitproxy|http\.(.+\.)?(proxy|sslverify)|remote\..+\.(proxy|proxyauthmethod)|http\.(.+\.)?(sslcainfo|sslcapath|sslcert|sslkey|sslbackend|pinnedpubkey|curloptresolve|proxysslcainfo|proxysslcert|proxysslkey|cookiefile|extraheader))$"]);
-    wsl::inside(c).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+    wsl::inside(c).no_grants().output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
 }
 
 /// Filter drivers the folder's own config sets, not the user's global or system config.
@@ -1534,7 +1556,7 @@ pub(crate) fn git_ok() -> Result<(), String> {
     if !OK.load(std::sync::atomic::Ordering::Relaxed) {
         let mut c = Command::new("git");
         c.arg("version");
-        let ok = wsl::inside(c).output().is_ok_and(|o| git_new_enough(&String::from_utf8_lossy(&o.stdout)));
+        let ok = wsl::inside(c).no_grants().output().is_ok_and(|o| git_new_enough(&String::from_utf8_lossy(&o.stdout)));
         if !ok {
             return Err("the app needs git 2.31 or newer".into());
         }
@@ -1552,7 +1574,7 @@ fn git_in(dir: &Path, args: &[&str], trusted: bool) -> Result<String, String> {
         return Err("This folder's own git filters do not run until you trust it, so the app changes no files here: \
                     trust the folder first".into());
     }
-    let out = git_cmd_in(dir, args, trusted).output().map_err(|e| format!("could not run git: {e}"))?;
+    let out = git_cmd_in(dir, args, trusted).no_grants().output().map_err(|e| format!("could not run git: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if err.is_empty() { format!("git {} failed", args.first().unwrap_or(&"")) } else { err });
@@ -1608,7 +1630,7 @@ fn work_diff(dir: &Path, base: &str) -> Result<String, String> {
             break;
         }
         // --no-index exits 1 when the files differ, which is the point here
-        if let Ok(o) = git_cmd(dir, &["diff", "--no-color", "--no-index", "--", "/dev/null", path]).output() {
+        if let Ok(o) = git_cmd(dir, &["diff", "--no-color", "--no-index", "--", "/dev/null", path]).no_grants().output() {
             t.push_str(&String::from_utf8_lossy(&o.stdout));
         }
     }
@@ -1794,7 +1816,7 @@ fn pause_run(space: String) -> Result<(), String> {
     }
     permissions::known(&space)?;
     let sp = Path::new(&space);
-    if run_state(sp) != "running" {
+    if !matches!(run_state(sp), "running" | "merge_waiting") {
         return Err("only a running run can be paused".into());
     }
     fs::write(sp.join("run.pause"), "1").map_err(|e| e.to_string())
@@ -1815,7 +1837,7 @@ fn skip_feature(space: String, feature: String) -> Result<(), String> {
     }
     permissions::known(&space)?;
     let sp = Path::new(&space);
-    if !matches!(run_state(sp), "running" | "paused") {
+    if !matches!(run_state(sp), "running" | "paused" | "merge_waiting") {
         return Err("only a feature of a running run can be skipped".into());
     }
     let plan = read_json(&sp.join("documents").join("features.json")).unwrap_or(json!({}));
@@ -1873,7 +1895,7 @@ fn open_pr(repo: String, space: String, base: Option<String>, draft: Option<bool
     permissions::known(&space)?;
     permissions::require_trusted_in(&state_dir(), &repo)?;
     cmd.env("PYTHONPATH", &home);
-    let out = cmd.output().map_err(|e| format!("could not run pr: {e}"))?;
+    let out = cmd.no_grants().output().map_err(|e| format!("could not run pr: {e}"))?;
     let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if msg.is_empty() {
@@ -1978,7 +2000,7 @@ fn pass_providers(cmd: &mut Command, sources: Option<String>) {
     // One line (JSON has no raw newline): the engine reads up to it, so a copy of the write end that another child got
     // while the pipe was being made (macOS sets close-on-exec after pipe()) cannot keep it waiting for an end of file
     std::thread::spawn(move || { let _ = write.write_all(format!("{text}\n").as_bytes()); });
-    cmd.env("PRACTORUM_PROVIDERS_FD", "3");
+    cmd.env(grants::HANDED_ON, "3");
     let fd = read.as_raw_fd();
     // SAFETY: only async-signal-safe calls (fcntl, dup2) between fork and exec
     unsafe {
@@ -2002,7 +2024,7 @@ fn pass_providers(cmd: &mut Command, sources: Option<String>) {
 /// Run a command with `input` on stdin: user text never becomes an argument or a temp file.
 fn run_with_stdin(mut cmd: Command, input: &str) -> std::io::Result<std::process::Output> {
     use std::process::Stdio;
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).no_grants().spawn()?;
     if let Some(mut stdin) = child.stdin.take() {
         // a child that exits without reading closes the pipe: its stderr below says why
         match stdin.write_all(input.as_bytes()) {
@@ -2038,7 +2060,7 @@ fn run_cancellable(mut cmd: Command, input: &str, call: &str) -> Result<std::pro
             Some(_) => return Err("that call is already running".into()),
             None => {}
         }
-        let child = cmd.spawn().map_err(|e| format!("could not start the agent call: {e}"))?;
+        let child = cmd.no_grants().spawn().map_err(|e| format!("could not start the agent call: {e}"))?;
         calls.insert(call.to_string(), (child.id() as i32, std::time::Instant::now()));
         child
     };
@@ -2093,9 +2115,9 @@ pub(crate) fn automations(state: &Path) -> serde_json::Map<String, Value> {
 
 /// The `automation install` settings `create_automation` passes from `extra` (each as `--<key>=<value>`, empty
 /// included: an empty model, effort, folder or description removes it).
-const AUTOMATION_EXTRA: [&str; 17] = ["schedule", "branch", "filter-path", "filter-op", "filter-value", "per-hour",
+const AUTOMATION_EXTRA: [&str; 18] = ["schedule", "branch", "filter-path", "filter-op", "filter-value", "per-hour",
                                       "model", "effort", "cwd", "description", "visualization", "memory", "evolve", "action", "channels",
-                                      "track", "emoji"];   // wave 4: track; wave 14: emoji
+                                      "track", "emoji", "merge-approval"];   // wave 4: track; wave 14: emoji
 
 /// Create, or replace (edit) by name. The schedule is for `cron`: `at` + `days`, or `every_minutes`
 /// (also a `github` poll interval), or `extra.schedule` (a cron expression or plain words).
@@ -2266,7 +2288,7 @@ fn ci_workflow(repo: String, template: String, engine: String, command: Option<S
 fn delete_automation(name: String, home_override: Option<String>) -> Result<String, String> {
     let home = engine_home_of(home_override)?;
     let out = practorum_py(&home).arg("automation").arg("remove").arg(format!("--name={name}"))
-        .output().map_err(|e| format!("could not remove automation: {e}"))?;
+        .no_grants().output().map_err(|e| format!("could not remove automation: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
@@ -2278,7 +2300,7 @@ fn set_automation_paused(name: String, paused: bool, home_override: Option<Strin
     let home = engine_home_of(home_override)?;
     let out = practorum_py(&home).arg("automation").arg(if paused { "pause" } else { "resume" })
         .arg(format!("--name={name}"))
-        .output().map_err(|e| format!("could not change the automation: {e}"))?;
+        .no_grants().output().map_err(|e| format!("could not change the automation: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
@@ -2308,7 +2330,7 @@ fn run_automation_in(state: &Path, name: String, home_override: Option<String>) 
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     cmd.process_group(0); // own group: the run is not tied to the window's signals
-    let mut child = cmd.spawn().map_err(|e| format!("could not start the automation: {e}"))?;
+    let mut child = cmd.no_grants().spawn().map_err(|e| format!("could not start the automation: {e}"))?;
     std::thread::spawn(move || { let _ = child.wait(); });   // reap it when it exits
     Ok(())
 }
@@ -2697,13 +2719,7 @@ fn write_answer(dir: &Path, id: &str, text: &str) -> Result<(), String> {
     if !dir.is_dir() {
         return Err("no such run or chat".into());
     }
-    let answers = dir.join("answers");
-    fs::create_dir_all(&answers).map_err(|e| e.to_string())?;
-    // temp file + rename: the helper never reads a half-written answer
-    let tmp = answers.join(format!("{id}.json.tmp"));
-    fs::write(&tmp, json!({ "text": text }).to_string())
-        .and_then(|_| fs::rename(&tmp, answers.join(format!("{id}.json"))))
-        .map_err(|e| e.to_string())
+    desk::files::put(dir, "answers", &format!("{id}.json"), json!({ "text": text }).to_string().as_bytes())
 }
 
 /// Set a chat's title from a fresh read of meta.json, under the lock the engine's meta writes take.
@@ -2762,7 +2778,7 @@ fn shell_vars_in(shell: &str, names: &[&str], env: &[(&str, &str)], wait: std::t
     let script: String = names.iter().map(|v| format!("printf '__FP__%s=%s__FP__' {v} \"${v}\"; ")).collect();
     let mut cmd = Command::new(shell);
     cmd.envs(env.iter().copied()).process_group(0);   // its own group, so a kill reaches what its profile started
-    let Ok(mut child) = cmd.args(["-ilc", &script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return vec![] };
+    let Ok(mut child) = cmd.args(["-ilc", &script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).no_grants().spawn() else { return vec![] };
     let mut stdout = child.stdout.take().expect("piped");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || { let mut b = Vec::new(); let _ = stdout.read_to_end(&mut b); let _ = tx.send(b); });
@@ -2778,10 +2794,18 @@ fn shell_vars_in(shell: &str, names: &[&str], env: &[(&str, &str)], wait: std::t
         .collect()
 }
 
-/// The login shell's environment for the engines: PATH always (the GUI one is bare); a proxy setting only when the app
-/// was not given one.
+/// The login shell's environment for the engines: PATH always (the GUI one is bare; on macOS only for what the app
+/// starts, grants.rs); a proxy setting only when the app was not given one.
 fn use_login_env() {
-    for (k, v) in login_shell_env(&[]) {
+    #[allow(unused_mut)]
+    let mut vars = login_shell_env(&[]);
+    #[cfg(target_os = "macos")]
+    {
+        let path = vars.iter().position(|(k, _)| k == "PATH").map(|i| vars.remove(i).1.into());
+        // SAFETY: as below
+        unsafe { grants::split_path(path) };
+    }
+    for (k, v) in vars {
         if k == "PATH" || std::env::var_os(&k).is_none() {
             // SAFETY: runs once at startup, before the app starts any other thread that reads the environment.
             unsafe { std::env::set_var(&k, v) };
@@ -2873,6 +2897,7 @@ pub fn run() {
             }
             watch::start(app.handle().clone());
             desk::start(app.handle().clone());   // before anything starts a turn
+            std::thread::spawn(browser::start);
             std::thread::spawn(|| {   // wave 12-chat: a closed-app tick under way ends first; from then on it leaves loops to us
                 if let Some(lock) = background::hold_app_lock(&state_dir(), true) {
                     let _ = APP_LOCK.set(lock);
@@ -2896,7 +2921,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            list_runs, read_run, start_run, approve_run, reject_run, stop_run, resume_run, ack_note, wake_run, pause_run, revise_run, skip_feature,
+            list_runs, read_run, start_run, approve_run, reject_run, stop_run, resume_run, ack_note, wake_run, pause_run, revise_run, skip_feature, merges::answer_merge, merges::set_merge_default, merges::merge_default,
             intake::intake_keys, intake::set_intake_key, readiness::project_readiness, git_diff, git_commits, git_merge_base, git_commit, git_pr, open_pr, brief_from_issue,
             connectors::read_connectors, connectors::save_connector, connectors::remove_connector,
             connectors::set_connector_enabled, connectors::test_connector, connectors::scan_mcp_imports,
@@ -3056,7 +3081,7 @@ pub fn run() {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -3265,7 +3290,7 @@ mod tests {
         assert_eq!(res.get("../../practorum/*.json").and_then(Value::as_str), Some("engine/practorum/"), "the secret rules and templates ship");
     }
 
-    fn tmp(name: &str) -> PathBuf {
+    pub(crate) fn tmp(name: &str) -> PathBuf {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("practorum-test-{name}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -3273,7 +3298,7 @@ mod tests {
     }
 
     /// A run folder `<tmp>/.practorum/run-1` with the given records in one session.
-    fn run_folder(name: &str, records: &[&str]) -> PathBuf {
+    pub(crate) fn run_folder(name: &str, records: &[&str]) -> PathBuf {
         let space = tmp(name).join(".practorum").join("run-1");
         fs::create_dir_all(space.join("sessions").join("orch")).unwrap();
         fs::write(space.join("sessions").join("orch").join("records.jsonl"), records.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
@@ -3281,7 +3306,7 @@ mod tests {
     }
 
     /// A live process whose command line names the engine module, without running any engine.
-    fn fake_engine() -> std::process::Child {
+    pub(crate) fn fake_engine() -> std::process::Child {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg("sleep 30; : practorum.cli");
         cmd.process_group(0);
@@ -3294,11 +3319,11 @@ mod tests {
         child.id() as i32
     }
 
-    fn has(tool: &str) -> bool {
+    pub(crate) fn has(tool: &str) -> bool {
         Command::new(tool).arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
     }
 
-    fn wait_for(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
+    pub(crate) fn wait_for(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
         let end = std::time::Instant::now() + Duration::from_secs(seconds);
         while std::time::Instant::now() < end {
             if done() {
@@ -3369,6 +3394,22 @@ mod tests {
         assert_eq!(ok(Some(&run.to_string_lossy()), Some("0f")), Err("name one run or one chat".to_string()));
         assert!(ok(Some(&run.to_string_lossy()), None).is_ok());
         assert!(run.join("answers").join("q-1.json").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn answers_messages_and_replies_are_not_written_through_a_link() {
+        let base = tmp("linked");
+        let (dir, out) = (base.join("run-1"), base.join("out"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        for sub in ["answers", "steer", "responses"] {
+            std::os::unix::fs::symlink(&out, dir.join(sub)).unwrap();
+        }
+        assert!(write_answer(&dir, "q-1", "x").is_err());
+        assert!(chat_tools::write_steer_value(&dir, &json!({"text": "x"})).is_err());
+        assert!(tracks::respond(&dir, "r-000000000001", &json!({"ok": true})).is_err());
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
     }
 
     #[test]
@@ -3532,6 +3573,10 @@ mod tests {
         assert_eq!(run_option_args(&o).unwrap(), ["--readiness-block-tests", "--allow-notes"]);
         let o = RunOptions { readiness_block_tests: Some(false), allow_notes: Some(false), ..Default::default() };
         assert!(run_option_args(&o).unwrap().is_empty(), "off is the engine's default");
+        let ask = |m: &str| run_option_args(&RunOptions { merge_approval: Some(m.into()), ..Default::default() });
+        assert_eq!((ask("high").unwrap(), ask("always").unwrap()), (vec!["--merge-approval=high".to_string()], vec!["--merge-approval=always".to_string()]));
+        assert_eq!(ask("off").unwrap(), ["--merge-approval=off"], "a picked Off is said: without it the engine asks as the project says");
+        assert!(ask("").unwrap().is_empty() && ask("--x").is_err());
         let o = RunOptions { track: Some("18f0da5".into()), ..Default::default() };
         assert_eq!(run_option_args(&o).unwrap(), ["--track=18f0da5"], "wave 4: its agents read the track's shared folder");
         assert!(run_option_args(&RunOptions { track: Some("../x".into()), ..Default::default() }).is_err());
@@ -3564,6 +3609,14 @@ mod tests {
         for bad in ["../x", ".hidden", "F1", "a/b", ""] {
             assert!(skip_feature(sp(), bad.into()).is_err(), "{bad}");
         }
+        // while a merge waits for the user's yes: that feature can be skipped, and the run paused
+        fs::remove_dir_all(space.join("skip")).unwrap();
+        writeln!(fs::OpenOptions::new().append(true).open(space.join("sessions/orch/records.jsonl")).unwrap(), "{}",
+                 r#"{"ts":"2","event":"merge_waiting","feature":"f1","commit":"c1"}"#).unwrap();
+        assert_eq!(run_state(&space), "merge_waiting");
+        skip_feature(sp(), "f1".into()).unwrap();
+        pause_run(sp()).unwrap();
+        assert_eq!(run_state(&space), "paused");
         let _ = engine.kill();
         let _ = engine.wait();
     }
@@ -4274,12 +4327,12 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         let out = install_automation("github".into(), "/r".into(), "the brief".into(), "n".into(), "fake".into(),
                                     None, None, Some(15), Some(true), None, None, Some(false),
                                     Some("issue".into()), Some("--bug".into()),
-                                    Some([("branch".to_string(), "main".to_string()), ("model".into(), "".into())].into()),
+                                    Some([("branch".to_string(), "main".to_string()), ("model".into(), "".into()), ("merge-approval".into(), "high".into())].into()),
                                     Some(home.to_string_lossy().into_owned())).unwrap();
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v, json!([["automation", "install", "--kind=github", "--repo=/r", "--brief=-", "--engine=fake",
                               "--name=n", "--every-minutes=15", "--ask=on", "--body=off", "--event=issue",
-                              "--label=--bug", "--branch=main", "--model="], "the brief"]));
+                              "--label=--bug", "--branch=main", "--merge-approval=high", "--model="], "the brief"]));
         let bad = install_automation("cron".into(), "/r".into(), "b".into(), "n".into(), "fake".into(), None, None, None,
                                     None, None, None, None, None, None, Some([("kind".to_string(), "x".to_string())].into()),
                                     Some(home.to_string_lossy().into_owned()));
@@ -4388,7 +4441,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         assert!(wait_for(10, || read_run(first.clone(), None, None).unwrap()["error"] == "cannot remove"));
     }
 
-    fn engine_home() -> PathBuf {
+    pub(crate) fn engine_home() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
@@ -4459,7 +4512,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
             Some(RunOptions { max_parallel: Some(2), max_attempts: Some(5), budget_steps: Some(40), budget_seconds: Some(600),
                               questions: Some(true), readiness: some("warn"), budget_usd: Some(2.5), idle_minutes: Some(5.0),
                               allow_no_e2e: Some(true), worktree_profile: some("Web"), readiness_block_tests: Some(true),
-                              allow_notes: Some(true), skip_user_tests: None, track: None })).unwrap());
+                              allow_notes: Some(true), merge_approval: some("high"), skip_user_tests: None, track: None })).unwrap());
         let mut status = "";
         wait_for(30, || { status = run_state(&space); status != "running" });
         assert_eq!(status, "awaiting", "engine.log: {}", fs::read_to_string(space.join("engine.log")).unwrap_or_default());
@@ -4470,6 +4523,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         assert_eq!((saved["max_parallel"].as_u64(), saved["max_attempts"].as_u64(), saved["budget_steps"].as_u64(), saved["budget_seconds"].as_f64()),
                    (Some(2), Some(5), Some(40), Some(600.0)), "the run limits reach the engine");
         assert_eq!(saved["readiness"], "warn");
+        assert_eq!(saved["merge_approval"], "high", "saved with the run, so approve and resume keep it");
         assert_eq!(saved["worktree_profile"], "Web", "the picked worktree profile is saved, so approve uses it");
         assert_eq!((saved["block_tests"].as_bool(), saved["block_notes"].as_bool()), (Some(true), Some(false)));
         let run = read_run(space.to_string_lossy().into(), None, None).unwrap();
@@ -4753,7 +4807,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg("cat <&\"$PRACTORUM_PROVIDERS_FD\"; echo; env");
         pass_providers(&mut cmd, Some(r#"{"gw":{"key":"sk-SECRET"}}"#.into()));
-        let out = String::from_utf8(cmd.output().unwrap().stdout).unwrap();
+        let out = String::from_utf8(cmd.no_grants().output().unwrap().stdout).unwrap();   // as an engine starts
         let (first, env) = out.split_once('\n').unwrap();
         assert_eq!(first, r#"{"gw":{"key":"sk-SECRET"}}"#, "the engine reads them on descriptor 3");
         assert!(!env.contains("sk-SECRET"), "no key in the environment `ps eww` shows: {env}");
@@ -4766,7 +4820,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
             let mut py = Command::new("python3");
             py.env("PYTHONPATH", &home).args(["-B", "-c", "import os, practorum.providers as p; print(sorted(p.PROVIDERS), 'PRACTORUM_PROVIDERS_FD' in os.environ)"]);
             pass_providers(&mut py, Some(r#"{"gw":{"key":"sk-SECRET"}}"#.into()));
-            assert_eq!(String::from_utf8(py.output().unwrap().stdout).unwrap().trim(), "['gw'] False");
+            assert_eq!(String::from_utf8(py.no_grants().output().unwrap().stdout).unwrap().trim(), "['gw'] False");
         }
     }
 

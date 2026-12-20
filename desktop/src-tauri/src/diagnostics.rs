@@ -19,6 +19,7 @@ use std::os::windows::process::CommandExt as _;
 use serde_json::{json, Value};
 
 use crate::{chats_root, check_runtime, practorum_home, projects, state_dir};
+use crate::grants::NoGrants as _;
 
 const TAIL: u64 = 256 * 1024;
 const NEWEST: usize = 10;
@@ -209,7 +210,7 @@ fn inside(bin: &str, args: &[&str]) -> Command {
 }
 
 fn first_line(bin: &str, args: &[&str]) -> Option<String> {
-    let out = inside(bin, args).stdin(Stdio::null()).output().ok()?;
+    let out = inside(bin, args).stdin(Stdio::null()).no_grants().output().ok()?;
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     out.status.success().then(|| text.lines().next().unwrap_or("").trim().to_string()).filter(|l| !l.is_empty())
 }
@@ -344,7 +345,7 @@ fn bundle(dir: &Path, name: &str, report: &Value, logs: &[(String, PathBuf)], ho
     let st = Command::new("/usr/bin/ditto").args(["-c", "-k", "--keepParent"]).arg(&folder).arg(&zip).status();
     // Linux has no ditto and often no zip; the engine's Python is there and keeps the folder's name the same way
     #[cfg(target_os = "linux")]
-    let st = Command::new(crate::python()).args(["-m", "zipfile", "-c"]).arg(&zip).arg(&folder).status();
+    let st = Command::new(crate::python()).args(["-m", "zipfile", "-c"]).arg(&zip).arg(&folder).no_grants().status();
     // Windows' own tar (10 and later) writes a zip for a .zip name (-a); python3 lives inside WSL there
     #[cfg(windows)]
     let st = Command::new("tar").args(["-a", "-c", "-f"]).arg(&zip).arg("-C").arg(dir).arg(name)
@@ -370,7 +371,7 @@ pub fn save_bug_report(home_override: Option<String>, with_logs: Option<bool>) -
 // ---------- finish-setup checklist ----------
 
 fn exit_ok(bin: &str, args: &[&str]) -> bool {
-    inside(bin, args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    inside(bin, args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).no_grants().status().is_ok_and(|s| s.success())
 }
 
 /// The engine's version, from its package (`__version__ = "…"` in practorum/__init__.py).
@@ -445,7 +446,7 @@ fn run_lines(argv: &[String], mut on_line: impl FnMut(&str)) -> Result<(bool, St
     use std::io::BufRead as _;
     let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
     let mut child = inside(&argv[0], &args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .spawn().map_err(|e| format!("could not run {}: {e}", argv[0]))?;
+        .no_grants().spawn().map_err(|e| format!("could not run {}: {e}", argv[0]))?;
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     let pipes: [Box<dyn std::io::Read + Send>; 2] = [Box::new(child.stdout.take().unwrap()), Box::new(child.stderr.take().unwrap())];
     for pipe in pipes {
@@ -484,7 +485,7 @@ pub fn update_cli(app: tauri::AppHandle, cli: String) -> Result<String, String> 
         return Err(format!("{runs} runs and {chats} chat turns are working: update when they are done"));
     }
     // where its program really is, behind any links
-    let real = inside("sh", &["-c", "p=$(command -v \"$1\") && { readlink -f \"$p\" || echo \"$p\"; }", "sh", &cli]).stdin(Stdio::null()).output().ok()
+    let real = inside("sh", &["-c", "p=$(command -v \"$1\") && { readlink -f \"$p\" || echo \"$p\"; }", "sh", &cli]).stdin(Stdio::null()).no_grants().output().ok()
         .filter(|o| o.status.success()).map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())).ok_or(format!("{cli} is not installed"))?;
     let argv = update_argv(&cli, &real).ok_or(format!("{cli} was installed in a way the app does not know: update it the way you installed it"))?;
     let h = home();
@@ -523,7 +524,7 @@ pub fn setup_status() -> Value {
 fn claude_signed_in(bin: &str) -> bool {
     let mut cmd = inside(bin, &["auth", "status", "--json"]);
     cmd.stdin(Stdio::null()).stderr(Stdio::null());
-    cmd.output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v["loggedIn"].as_bool()).unwrap_or(false)
+    cmd.no_grants().output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v["loggedIn"].as_bool()).unwrap_or(false)
 }
 
 /// glab's row: asked about only when a saved project's remote is on GitLab (`needed`), so a GitHub user sees no row.
@@ -575,7 +576,7 @@ fn probe_all(hosts: &[(&str, &str, &str)]) -> Vec<Value> {
     std::thread::scope(|s| {
         let jobs: Vec<_> = hosts.iter().map(|&(group, host, url)| s.spawn(move || {
             let out = inside("/usr/bin/curl", &["-sS", "-o", "/dev/null", "-w", "%{http_code} %{time_total}", "--max-time", "8", url])
-                .stdin(Stdio::null()).output();
+                .stdin(Stdio::null()).no_grants().output();
             let (status, detail) = match &out {
                 Ok(o) => classify(o.status.code(), &String::from_utf8_lossy(&o.stdout), &String::from_utf8_lossy(&o.stderr)),
                 Err(e) => ("fail", format!("curl could not run ({e})")),

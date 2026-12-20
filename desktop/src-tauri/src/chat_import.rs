@@ -6,6 +6,7 @@ use std::path::{Component, Path};
 use serde_json::Value;
 
 use super::{chats_root, practorum_py};
+use crate::grants::NoGrants as _;
 
 const KINDS: [&str; 2] = ["claude-code", "codex"];
 
@@ -35,7 +36,7 @@ fn run(kind: &str, file: Option<&str>, home_override: Option<String>) -> Result<
     if let Some(f) = file {
         cmd.arg(format!("--file={f}"));
     }
-    let out = cmd.output().map_err(|e| format!("could not run the engine: {e}"))?;
+    let out = cmd.no_grants().output().map_err(|e| format!("could not run the engine: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(err.trim().lines().last().filter(|l| !l.is_empty()).unwrap_or("the import failed").to_string());

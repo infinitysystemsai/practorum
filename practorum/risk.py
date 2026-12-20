@@ -5,14 +5,64 @@ dependency file changed; more than 400 changed lines or 20 files; a test file wa
 the run. The rule reads names and numbers only: what it cannot see is in docs/safety.md, Ask before merge.
 """
 from __future__ import annotations
+import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from . import gitutil
 from .contract import Feature
+from .wsl import to_wsl
 
 MAX_LINES, MAX_FILES = 400, 20
+APPROVALS = ("off", "high", "always")   # when a merge waits for the user's yes, the strictest last
+
+
+def approval(said) -> str | None:
+    """A saved choice: None when nothing was chosen; one that is not in APPROVALS asks always."""
+    return None if said is None or said == "" else said if isinstance(said, str) and said in APPROVALS else "always"
+
+
+def kept_approval(file: Path, pick) -> str | None:
+    """The choice `pick` finds in a file the app keeps: None when there is no file or no choice in it, "always" when the
+    file cannot be read or is not what the app writes, so a damaged file never lets a merge through."""
+    try:
+        return approval(pick(json.loads(file.read_text(encoding="utf-8"))))
+    except FileNotFoundError:
+        return None
+    except Exception:   # any wrong shape
+        return "always"
+
+
+def _project_choice(kept: dict, repo: str | Path):
+    """The choice in projects.json for `repo`: of the nearest project with a choice that it is or lies in, so a checkout
+    inside a project's `.practorum` and a folder of a project ask as that project, also when opened as their own."""
+    here = Path(os.path.realpath(repo))
+    if not isinstance(kept["projects"], list):
+        raise ValueError("projects is no list")
+    found = []
+    for p in kept["projects"]:
+        root = to_wsl(p["repo"])
+        if not os.path.isabs(root):
+            raise ValueError("a project without a folder")
+        depth = next((len(d.parts) for d in (here, *here.parents) if _same(root, d)), 0)
+        found += [(depth, p.get("defaults", {}).get("mergeApproval"))] if depth else []
+    return next((said for _, said in sorted(found, key=lambda x: -x[0]) if approval(said)), None)
+
+
+def _same(a: str, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)   # also through a link, and on a disk that ignores the case of names
+    except OSError:
+        return False
+
+
+def default_approval(repo: str | Path, state: Path) -> str:
+    """What a run of `repo` asks when nobody said: as its project says in the app, then as Settings say, then off. The app
+    keeps both in `state`, and shows the same (`mergeDefault` in desktop/ui/src/lib/settings.ts)."""
+    return (kept_approval(state / "projects.json", lambda kept: _project_choice(kept, repo))
+            or kept_approval(state / "merge-approval.json", lambda kept: kept["default"] or "unset") or "off")
 
 # whole words of a path (`author.py` is not about auth), two that follow each other in one name too (sign-in, SignIn)
 _WORDS = {

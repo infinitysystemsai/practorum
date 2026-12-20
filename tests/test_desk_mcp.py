@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from practorum import desk_mcp
-from practorum.chat import ChatStore, chat_turn, computer_allowed
+from practorum.chat import ChatStore, chat_tool, chat_turn, computer_allowed
 from practorum.engine.cli_agent import ASK, MAC, MAC_MARK, CliAgentEngine, CLAUDE_CODE, CODEX
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -176,7 +176,7 @@ class RequestTest(DeskCase):
         d = desk_mcp.Desk(self.dir)
         self.assertEqual((d.wait, d.pickup), (630, 10))
         desk = ROOT / "desktop" / "src-tauri" / "src" / "desk"
-        old = float(re.search(r"^const OLD: f64 = ([0-9.]+);", (desk / "mod.rs").read_text(), re.M)[1])
+        old = float(re.search(r"^pub\(crate\) const OLD: f64 = ([0-9.]+);", (desk / "mod.rs").read_text(), re.M)[1])
         deadline = int(re.search(r"^pub const DEADLINE: Duration = Duration::from_secs\((\d+)\);", (desk / "session.rs").read_text(), re.M)[1])
         self.assertLess(d.queue + d.pickup, old, "the app refuses an older request")
         self.assertGreater(d.wait, deadline, "the app gives up first, so its answer comes through")
@@ -546,6 +546,64 @@ class WiringTest(unittest.TestCase):
             args = eng._ask_server()["args"]
             self.assertEqual(args[args.index("--own") + 1].split(",") if "--own" in args else [], names if computer else [])
             self.assertEqual(json.loads(eng._codex_ask())["own"], names if computer else [])
+
+    def test_the_chat_says_once_which_tools_the_users_own_settings_hide(self):
+        from practorum.engine.cli_agent import MAC_TOOLS
+        ours = [f"mcp__{MAC}__{t}" for t in MAC_TOOLS] + [f"mcp__{ASK}__ask_user"]
+        up = [{"name": n, "status": "connected"} for n in (MAC, ASK)]
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": f"{root}/home"}):
+            repo, home = Path(root) / "repo", Path(root) / "home"
+            (repo / ".claude").mkdir(parents=True)
+            home.mkdir()
+            store, script = ChatStore(Path(root) / "chats"), Path(root) / "cli.py"
+            cid = store.new("claude-code", cwd=str(repo))
+            store.set_meta(cid, computer={"on": True, "apps": ["Notes"]})
+
+            def said(tools, servers=up, run=lambda eng: chat_turn(store, cid, "hello", eng)):
+                """What a turn adds to the chat whose CLI starts with these tools."""
+                lines = [{"type": "system", "subtype": "init", "tools": tools, "mcp_servers": servers}, {"type": "result", "result": "ok", "session_id": "s"}]
+                script.write_text("import sys\nsys.stdin.read()\n" + "".join(f"print({json.dumps(json.dumps(x))})\n" for x in lines))
+                eng, n = CliAgentEngine(CLAUDE_CODE), len(store.messages(cid))
+                stream = eng._stream
+                eng._stream = lambda argv, cwd, stdin, sink, **kw: stream([sys.executable, str(script), *argv[1:]], cwd, stdin or "", sink)
+                run(eng)
+                return [m["text"] for m in store.messages(cid)[n:] if m.get("kind") == "hidden_tools"]
+
+            self.assertEqual(said(["Read", *ours]), [])
+            less = [t for t in ours if not t.endswith(("__type", "__key"))]
+            no_file = "The agent did not get these tools: computer use (type, key). The likely cause is a deny rule in your own agent settings."
+            self.assertEqual(said(less), [no_file])
+            self.assertEqual(said(less), [], "not again in each turn")
+            store.set_meta(cid, session_id="s")
+            self.assertEqual(said(["Read"], run=lambda eng: chat_tool(store, cid, "compact", eng)), [], "a compaction needs no tools")
+            store.set_meta(cid, computer={"on": False})
+            self.assertEqual(len(said(["Read"])), 1)
+            store.set_meta(cid, computer={"on": True, "apps": ["Notes"]})
+            self.assertEqual(said(less), [], "said before")
+            # an agent with its own list of tools: nobody knows whether a deny rule is the cause, also when its file is not found
+            agents = repo / ".claude" / "agents" / "more"
+            agents.mkdir(parents=True)
+            (agents / "a.md").write_text("---\nname: short\ntools:\n- Read\n---\n")
+            (agents / "b.md").write_text("---\nname: whole\ndescription: All tools\n---\n")
+            (agents / "c.md").write_text("---\nname: without\ndisallowedTools: Bash\n---\n")
+            for agent, tool, cause in (("short", "type", False), ("without", "key", False), ("other:one", "see", False), ("whole", "press", True)):
+                store.set_meta(cid, agent=agent)
+                got = said([t for t in ours if not t.endswith(f"__{tool}")])
+                self.assertEqual(got, [f"The agent did not get these tools: computer use ({tool})." + (" The likely cause is a deny rule in your own agent settings." if cause else "")])
+            store.set_meta(cid, agent="short")
+            # a server that is not up yet: only what a rule names is known to be hidden
+            self.assertEqual(said(["Read"], [{"name": MAC, "status": "pending"}]), [])
+            (repo / ".claude" / "settings.json").write_text("no json")
+            local = repo / ".claude" / "settings.local.json"
+            local.write_text(json.dumps({"permissions": {"deny": [f"mcp__{MAC}__type", "Bash(rm *)", 7]}}))
+            text = f"The agent did not get these tools: computer use (type). The likely cause is a deny rule in {local}."
+            self.assertEqual(said(["Read"], [{"name": MAC, "status": "pending"}]), [text])
+            (home / "settings.json").write_text(json.dumps({"permissions": {"deny": [f"mcp__{MAC}", "mcp__*__ask_user"]}}))
+            got = said(["Read"])[0]
+            self.assertIn(f"computer use ({', '.join(MAC_TOOLS)}); questions to you (ask_user).", got)
+            self.assertTrue(got.endswith(f"in {local} or {home / 'settings.json'}."), got)
+            store.set_meta(cid, untrusted=True)   # no computer use there, and the folder's own settings do not count
+            self.assertEqual(said(["Read"]), [f"The agent did not get these tools: questions to you (ask_user). The likely cause is a deny rule in {home / 'settings.json'}."])
 
     def test_a_connector_with_a_name_of_our_own_servers_is_left_out_and_the_chat_says_so(self):
         taken = [MAC, "practorum.mac", "practorum.browser", f"{MAC}__x", ASK, "track"]

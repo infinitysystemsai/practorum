@@ -27,6 +27,7 @@
 pub mod oauth;
 
 use std::fs;
+use crate::grants::NoGrants as _;
 use std::io::{BufRead as _, Read as _, Write as _};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
@@ -635,7 +636,7 @@ fn test_stdio(server: &Value, timeout: Duration) -> Value {
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     cmd.process_group(0); // npx and friends start children: kill the whole group
-    let mut child = match cmd.spawn() {
+    let mut child = match cmd.no_grants().spawn() {
         Ok(c) => c,
         Err(e) => return outcome(Err(format!("could not start {command}: {e}")), String::new()),
     };
@@ -732,7 +733,7 @@ pub(crate) fn curl(method: &str, url: &str, headers: &[(&str, &str)], body: Opti
     }
     let mut child = crate::wsl::quiet(Command::new("curl")).args(["-q", "--config", "-"])   // -q first: the user's ~/.curlrc is not read
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .spawn().map_err(|e| format!("could not run curl: {e}"))?;
+        .no_grants().spawn().map_err(|e| format!("could not run curl: {e}"))?;
     let _ = child.stdin.take().unwrap().write_all(conf.as_bytes());
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -799,7 +800,7 @@ fn test_sse(server: &Value, timeout: Duration) -> Value {
     for (k, v) in &headers {
         conf.push_str(&format!("header = {}\n", curl_quote(&format!("{k}: {v}"))));
     }
-    let mut child = match crate::wsl::quiet(Command::new("curl")).args(["-q", "--config", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+    let mut child = match crate::wsl::quiet(Command::new("curl")).args(["-q", "--config", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).no_grants().spawn() {
         Ok(c) => c,
         Err(e) => return outcome(Err(format!("could not run curl: {e}")), String::new()),
     };
@@ -864,7 +865,7 @@ fn registry_fetch(query: &str, cursor: Option<&str>) -> Result<String, String> {
         cmd.arg("--data-urlencode").arg(format!("cursor={c}"));
     }
     let mut child = cmd.arg(REGISTRY).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .spawn().map_err(|e| format!("could not run curl: {e}"))?;
+        .no_grants().spawn().map_err(|e| format!("could not run curl: {e}"))?;
     let mut body = Vec::new();
     // the size limit also holds when the server sends no Content-Length
     let read = child.stdout.take().unwrap().take(REGISTRY_MAX + 1).read_to_end(&mut body);
@@ -1226,6 +1227,14 @@ for line in sys.stdin:
     elif m.get("method") == "notifications/initialized" and os.environ.get("HANG"):
         import time; time.sleep(60)
 "#;
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_tested_connector_does_not_go_by_the_apps_permissions() {
+        let who = tmp("grants").join("who");
+        test_stdio(&json!({ "command": "sh", "args": ["-c", crate::grants::probe::line(&who)] }), Duration::from_secs(20));
+        crate::grants::probe::assert_apart(&who);
+    }
 
     #[test]
     fn test_connector_talks_mcp_over_stdio_and_always_ends_the_server() {

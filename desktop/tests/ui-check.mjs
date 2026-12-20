@@ -91,7 +91,7 @@ window.__TAURI__ = { opener: { openUrl: async (u) => { window.__opened.push(u); 
   const sp = (args || {}).space || "";
   switch (cmd) {
     case "list_runs": t0 = t0 || Date.now(); if (cfg.listDelay) await __sleep(cfg.listDelay); return ["run-a", "run-old"].concat(cfg.listLive ? ["run-live"] : [])
-      .map((n, i) => ({ space: "/demo/.practorum/" + n, status: statusOf(n), features: cfg.runFeatures || 1, done: cfg.runDone || 0, modified: Math.floor(Date.now() / 1000) - 60 - i }));   // a minute ago: a done run is not yet folded into Older
+      .map((n, i) => ({ space: "/demo/.practorum/" + n, status: statusOf(n), features: cfg.runFeatures || 1, done: cfg.runDone || 0, modified: Math.floor(Date.now() / 1000) - 60 - i, ...(n === "run-a" && cfg.runExtra?.merges ? { merges: cfg.runExtra.merges.filter((m) => m.answered == null).map((m) => m.feature + "@" + m.commit) } : {}) }));   // a minute ago: a done run is not yet folded into Older
     case "read_run": {
       if (sp.includes("live")) liveReads++;
       const status = statusOf(sp), log = [{ ts: "2026-01-01T00:00:00Z", event: "plan_start" }];

@@ -1,4 +1,4 @@
-// The `desk` folder of a chat. The agent can swap a folder for a link at any moment, so on Unix each folder is opened once,
+// The folders in which an agent and the app leave files for each other (`desk` and `browser` of a chat, and others). The agent can swap a folder for a link at any moment, so on Unix each folder is opened once,
 // step by step and never through a link, and everything in it is done in that open folder, not by its path.
 
 use std::fs::{self, File};
@@ -61,8 +61,8 @@ impl Folder {
     fn create(&self, name: &str) -> io::Result<File> {
         at::open(&self.open, name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)
     }
-    pub fn rename(&self, from: &str, to: &str) -> bool {
-        at::rename(&self.open, from, to).is_ok()
+    pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        at::rename(&self.open, from, to)
     }
     pub fn remove(&self, name: &str) {
         let _ = at::remove(&self.open, name);
@@ -88,8 +88,8 @@ impl Folder {
     fn create(&self, name: &str) -> io::Result<File> {
         File::create_new(self.path.join(name))
     }
-    pub fn rename(&self, from: &str, to: &str) -> bool {
-        fs::rename(self.path.join(from), self.path.join(to)).is_ok()
+    pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        fs::rename(self.path.join(from), self.path.join(to))
     }
     pub fn remove(&self, name: &str) {
         let _ = fs::remove_file(self.path.join(name));
@@ -97,6 +97,11 @@ impl Folder {
     pub fn make(&self, name: &str) {
         let _ = fs::create_dir(self.path.join(name));
     }
+}
+
+/// `Folder::put` in the folder at `dir`, for the one who shows why it failed.
+pub fn put(dir: &Path, sub: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
+    Folder::open(dir).ok_or("no such folder")?.put(sub, name, bytes).map_err(|e| e.to_string())
 }
 
 impl Folder {
@@ -115,11 +120,15 @@ impl Folder {
         self.file(name).ok()?.metadata().ok()?.modified().ok()
     }
     /// In one step: nobody reads half of it.
-    pub fn write(&self, name: &str, bytes: &[u8]) {
+    pub fn write(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
         let tmp = format!("{name}.tmp");
         self.remove(&tmp);
-        if self.create(&tmp).and_then(|mut f| f.write_all(bytes)).is_ok() {
-            self.rename(&tmp, name);
-        }
+        self.create(&tmp)?.write_all(bytes)?;
+        self.rename(&tmp, name)
+    }
+    /// The same in the folder `sub`, which is made when there is none.
+    pub fn put(&self, sub: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.make(sub);
+        self.sub(sub).ok_or(io::ErrorKind::NotADirectory)?.write(name, bytes)
     }
 }

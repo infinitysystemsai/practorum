@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{all_runs, chats_root, event, log_size, projects, read_json, read_messages, state_dir, ts, with_log};
+use crate::grants::NoGrants as _;
 
 #[derive(Clone, Copy, Default)]
 struct Use {
@@ -422,7 +423,7 @@ fn pr_merged(repo: &str, url: &str, end: Instant) -> Option<bool> {
     }
     let mut git = std::process::Command::new("git");
     git.args(["-C", repo, "config", "--get-regexp", r"^remote\..*\.url$"]);
-    let out = crate::wsl::inside(git).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+    let out = crate::wsl::inside(git).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).no_grants().output().ok()?;
     let remotes: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.split_once(' ').map(|(_, u)| u.to_string())).collect();
     if !own_pr(url, &remotes) {
         return None;

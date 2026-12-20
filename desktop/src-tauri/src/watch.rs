@@ -112,6 +112,9 @@ fn run_stamp(space: &Path) -> u64 {
     for f in ["documents/features.json", "tree.json"] {
         file(&mut h, &space.join(f));
     }
+    for answer in sorted_dir(&space.join("merge")) {   // the user's answers to merges
+        file(&mut h, &answer);
+    }
     for m in ["run.approved", "run.stopped"] {
         space.join(m).exists().hash(&mut h);
     }
@@ -133,6 +136,7 @@ fn runs_stamp(dir: &Path) -> u64 {
         }
         alive(&space.join("run.pid")).hash(&mut h);
         super::terminal(&space).hash(&mut h);   // cached until the run's logs change size
+        super::merges::open(&space).hash(&mut h);
     }
     h.finish()
 }
@@ -315,7 +319,11 @@ mod tests {
 
         append(&log, r#"{"ts":"2","event":"agent_message"}"#);
         assert!(four(&mut w).is_empty(), "a log line that does not change the status");
-        append(&log, r#"{"ts":"3","event":"run_done"}"#);
+        append(&log, r#"{"ts":"3","event":"merge_waiting","feature":"a","commit":"c1"}"#);
+        assert_eq!(four(&mut w), vec![("runs-changed", target.clone())], "a merge waits");
+        append(&dir.join("run-1/merge/a.json"), r#"{"ok":true,"note":"","commit":"c1"}"#);
+        assert_eq!(four(&mut w), vec![("runs-changed", target.clone())], "it has an answer");
+        append(&log, r#"{"ts":"4","event":"run_done"}"#);
         assert_eq!(four(&mut w), vec![("runs-changed", target.clone())]);
         append(&dir.join("run-2/sessions/orch/records.jsonl"), r#"{"ts":"1","event":"plan_start"}"#);
         assert_eq!(four(&mut w), vec![("runs-changed", target.clone())]);

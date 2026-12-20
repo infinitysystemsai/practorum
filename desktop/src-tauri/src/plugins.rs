@@ -17,6 +17,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
+use crate::grants::NoGrants as _;
 
 const SCOPES: [&str; 3] = ["user", "project", "local"];
 
@@ -68,7 +69,7 @@ fn run(bin: &str, args: &[String], cwd: Option<&Path>) -> Result<String, String>
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }
-    let out = crate::wsl::inside(cmd).stdin(Stdio::null()).output().map_err(|e| format!("could not start claude: {e}"))?;
+    let out = crate::wsl::inside(cmd).stdin(Stdio::null()).no_grants().output().map_err(|e| format!("could not start claude: {e}"))?;
     let text = |b: &[u8]| String::from_utf8_lossy(b).trim().chars().take(600).collect::<String>();
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())

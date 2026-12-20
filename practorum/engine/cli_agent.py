@@ -11,6 +11,7 @@ without streaming.
 from __future__ import annotations
 import atexit
 import datetime as _dt
+import fnmatch
 import json
 import os
 import queue
@@ -1201,6 +1202,40 @@ class CliAgentEngine:
         """The tools of the computer-use server this turn gets: the app asks about each act, so a permission card hides what they carry."""
         return [f"mcp__{MAC}__{t}" for t in MAC_TOOLS] if self.computer else []
 
+    def _hidden_tools(self, init: dict, settings: list[Path], agent: str = "") -> str:
+        """What the chat says when the CLI starts a turn without some of our tools ("": it has them all). `settings`: the
+        user's files it reads; `agent`: the profile it runs as, which may have a tool list of its own."""
+        ours = [(MAC, "computer use", MAC_TOOLS if self.computer else ()), (BROWSER, "the Browser panel", BROWSER_READ if self.browser else ()),
+                (WS, "the track", WS_TOOLS if self.track else ()), (ASK, "questions to you", ("ask_user",) if (self.ask or {}).get("propose") else ())]
+        tools, servers = init.get("tools"), init.get("mcp_servers")
+        if not isinstance(tools, list) or not isinstance(servers, list):
+            return ""
+        up = {s.get("name") for s in servers if isinstance(s, dict) and s.get("status") == "connected"}
+        denied, found, gone = {}, set(), []
+        for f in settings:
+            try:
+                rules = json.loads(f.read_text())["permissions"]["deny"] if f.is_file() else []
+                denied[f] = [r for r in rules if isinstance(r, str)]
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                continue
+        for server, what, names in ours:
+            missing = []
+            for t in names:
+                name = f"mcp__{server}__{t}"
+                by = [f for f, rules in denied.items() if any(name.startswith(r + "__") or fnmatch.fnmatchcase(name, r) for r in rules)]
+                # a server that is still starting has no tools yet: then only a rule tells
+                if name not in tools and (by or server in up):
+                    missing.append(t)
+                    found.update(by)
+            if missing:
+                gone.append(f"{what} ({', '.join(missing)})")
+        if not gone:
+            return ""
+        text = f"The agent did not get these tools: {'; '.join(gone)}."
+        if not found and agent and skill_list.own_tool_list(agent, list(dict.fromkeys(f.parent / "agents" for f in settings))):
+            return text
+        return f"{text} The likely cause is a deny rule in {' or '.join(str(f) for f in settings if f in found) or 'your own agent settings'}."
+
     def _keep_own_names(self) -> None:
         """Leave out a connector whose tools would carry the name of one of our own servers: they are allowed without a
         question, and the chat keeps nothing of them. The user's file stays; the CLI gets a copy without it."""
@@ -1646,6 +1681,13 @@ class CliAgentEngine:
                     self.last_message_id = str(obj["uuid"])
                 if obj.get("type") == "result":
                     ended.set()
+                if sink and obj.get("type") == "system" and obj.get("subtype") == "init":
+                    settings = [Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"]
+                    if "--setting-sources" not in argv:   # with it (someone else's checkout) the folder's own do not load
+                        settings[:0] = [Path(cwd or ".") / ".claude" / n for n in ("settings.json", "settings.local.json")]
+                    text = self._hidden_tools(obj, settings, next((a[len("--agent="):] for a in argv if a.startswith("--agent=")), ""))
+                    if text:
+                        sink({"event": "notice", "kind": "hidden_tools", "text": text})
                 evs, s, f = _normalize(kind, obj)
                 for ev in evs:
                     if sink:

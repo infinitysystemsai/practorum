@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 
 use super::{chat_dir, chats_root, default_branch, dir_mtime, engine_alive, event, practorum_py, git, git_dir, launch_chat,
             read_json, read_messages, read_pid, spawn_engine, state_dir, state_lock, stop_engine, valid_chat_id};
+use crate::grants::NoGrants as _;
 
 const SEARCH_CAP: usize = 50;
 const SEARCH_TIME: Duration = Duration::from_secs(2);   // one page of the palette's search; "Search older" goes on
@@ -509,15 +510,9 @@ fn write_steer(dir: &Path, text: &str) -> Result<(), String> {
     write_steer_value(dir, &json!({ "text": text }))
 }
 
-fn write_steer_value(dir: &Path, v: &Value) -> Result<(), String> {
-    let to = dir.join("steer");
-    fs::create_dir_all(&to).map_err(|e| e.to_string())?;
+pub(crate) fn write_steer_value(dir: &Path, v: &Value) -> Result<(), String> {
     let n = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    // temp file + rename: the engine never reads half a message
-    let tmp = to.join(format!("{n}.json.tmp"));
-    fs::write(&tmp, v.to_string())
-        .and_then(|_| fs::rename(&tmp, to.join(format!("{n}.json"))))
-        .map_err(|e| e.to_string())
+    crate::desk::files::put(dir, "steer", &format!("{n}.json"), v.to_string().as_bytes())
 }
 
 fn side_busy(dir: &Path) -> bool {
@@ -760,7 +755,7 @@ fn setup_worktree(home: &Path, state: &Path, wt: &Path, profile: &str) -> Result
     if !profile.is_empty() {
         cmd.arg(format!("--profile={profile}"));   // one argument: a name can never pass for a flag
     }
-    let out = cmd.output().map_err(|e| format!("its setup could not start: {e}"))?;
+    let out = cmd.no_grants().output().map_err(|e| format!("its setup could not start: {e}"))?;
     if out.status.success() {
         return Ok(());
     }

@@ -22,8 +22,8 @@ What protects you is the **approval step** and, after it, a **sandbox** for file
   automation has **Ask before building** on: its run stops at the plan, you get a
   notification, and the plan waits in the Inbox. Automations saved before the switch, and
   ones you turn it off for, build at once. Use those on repos and briefs you trust.
-- **A merge can wait for you too.** With `--merge-approval high` or `always` a run asks before it merges a feature
-  (off by default). See [Ask before merge](#ask-before-merge).
+- **A merge can wait for you too.** With **Ask me before a merge** (Settings → General, off by default; `--merge-approval
+  high` or `always`) a run asks before it merges a feature. See [Ask before merge](#ask-before-merge).
 - **Chat levels are enforced by the agent CLI.** Each engine has its own levels, from read-only to Full
   access, and the menu says what each one allows. They map to the CLI's own permission and sandbox
   options. Codex gets Full access (no sandbox) only after you confirm a warning.
@@ -134,14 +134,31 @@ boundary: do not run work you do not trust with the sandbox as your only guard.
   (`sandbox-exec`, `bwrap`, `codex` or `""`); the feature panel shows it.
 
 **macOS permissions of the app.** macOS lets a program use the Accessibility and Screen Recording permission of the app
-that started it, even in the sandbox. So the programs the engine starts (agent CLIs, checks, setup commands and
-services) start without them: they cannot click or type in other apps, or read their windows, because Practorum may.
-Their own permission, if you gave it one, still counts. If that cannot be set up, the program does not start. This is
-also so in a chat with **computer use** on (below): there the app itself acts, never the agent's programs. Other macOS
-permissions (folders such as Documents, Full Disk Access, Automation, Local Network) probably follow the same rule, so
-macOS may ask for them again in the agent's name. Not covered yet: git, with the hooks, filters and signing programs
-that a trusted repo's own config names (the engine's commits and the app's Commit button), a worktree's cleanup
-command, a model source's key helper, the Terminal panel, a connector's test, and plugin and skill commands.
+that started it, even in the sandbox. So what Practorum starts gives them up first, and everything such a program starts
+goes without them too: they cannot click or type in other apps, or read their windows, because Practorum may. Their own
+permission, if you gave it one, still counts. If that cannot be set up, the program does not start.
+
+- **What gives them up**: the engine with all it starts (agent CLIs, checks, setup commands, services, a model source's
+  key helper, its own git with a trusted repo's filters and signing), the app's own git (Commit, push, pull, new
+  worktrees, with a trusted repo's hooks), `gh` and `glab`, the Terminal panel, a worktree's cleanup command, a
+  connector's test, plugin and skill commands, updates of the agent CLIs, and the macOS programs that read a PDF or an
+  office document for a preview, a search or an attachment. Those get a copy of the file. This is also so in a chat with
+  **computer use** on (below): there the app itself acts, never the agent's programs.
+- **A permission you give later** does not reach them either, nor a program that a hook or a cleanup command left running.
+- **What keeps them**: eight of Apple's own programs at their fixed places, with Practorum's own arguments: `screencapture`
+  and `sips` for the pictures of computer use, `open`, `afplay`, `ditto`, `du`, `security` and `launchctl`. Practorum itself
+  looks for programs only in the folders of macOS, so a program of the same name in your own PATH never runs with its
+  permissions, also not during an update of Practorum.
+- **Closed-app loops** are started by macOS as Practorum itself, which may have its permissions; the engine it starts does not.
+  An automation that fires on its own is started by macOS too, as the engine's Python and not by Practorum, so it should
+  not have Practorum's permissions. That was read from the code, not tested in the installed app.
+
+The folder questions of macOS go by the same rule. If a project is in Documents, Desktop, Downloads or iCloud Drive, or on
+an external or network disk, macOS can ask about the folder again in the name of git, `gh`, the engine's Python, the shell
+in the Terminal panel or an agent. Allow it, or that program cannot read the project. A preview works from a copy and does
+not ask again; only a file on another disk than your home folder is read where it is, so there macOS can ask for the
+preview too. Other permissions (Full Disk Access, Automation, Local Network) probably follow the same rule; that was not
+tested.
 
 ## Agent questions
 
@@ -234,6 +251,9 @@ each request, asks you, acts and answers. macOS only for now.
 - **An app list per chat.** Apps are told apart by **bundle identifier**, not by the name they show. A list entry is an
   app's name, resolved to its identifier when you save the list, or an identifier such as `com.apple.Safari`. The agent
   sees only a window of a listed app, never the whole screen.
+- **Tools that your own settings hide.** A deny rule in your Claude Code settings (a plugin may have written it) can take
+  some of these tools away from the agent. The chat then says which ones are missing and names the settings file when it
+  finds the rule. It says so once, not in each turn. Codex does not report its tools, so there the chat cannot tell.
 - **Code editors.** A code editor has a terminal inside: an agent that may use it can run commands there,
   outside its sandbox.
 - **A never list that wins over it**: terminals, System Settings, Keychain Access, Passwords and other password managers,
@@ -279,7 +299,8 @@ each request, asks you, acts and answers. macOS only for now.
   Shift too: the dialog and Settings show the keys for your keyboard. When no key types the sign, Settings says that the
   keys do not work on this keyboard.
 - **macOS permissions**: Practorum needs Accessibility (to read and use controls) and Screen Recording (for pictures). It
-  does not need Automation any more. The agent's programs do not get these permissions. At the first picture macOS may show
+  does not need Automation any more. Neither the agent's programs nor the Terminal panel, git or its hooks
+  get these permissions ([Sandbox](#sandbox) says how). At the first picture macOS may show
   its own window about screen recording, also when the permission is granted. It comes in front of your app for some seconds,
   and what you type then does not reach your app. Practorum cannot prevent that.
 
@@ -340,7 +361,10 @@ What stays open:
 ### Ask before merge
 
 `run --merge-approval` says when a feature that passed its checks waits for your yes before it is merged: `off` (the
-default), `always`, or `high`, only when the change is risky. The run shows what waits with `prac merge --space <run>`
+default), `always`, or `high`, only when the change is risky. In the app it is **Ask me before a merge** (Off, Risky
+changes, Always): the default in Settings → General, and a choice of its own for each run, track and automation. What
+waits shows as a card in the run and in the Inbox, with the reasons, the size, the change itself and the checks, and
+**Merge** and **Send back**. `prac merge --space <run>` shows it in a terminal
 (see [Command line](command-line.md#ask-before-merge)). A **yes** merges it. A **no** builds it again: the builder is told
 your note, and it counts as a failed attempt.
 
@@ -361,12 +385,13 @@ emptied but not deleted. Use `always` when that is not enough. The words are in 
 - Other features go on building. Features that depend on it, and later stages, wait too. An answer takes effect once the
   builds in progress have ended. Waiting uses no steps and no time budget.
 - Your answer counts only for the commit you were shown. One for another commit, or a damaged file, is ignored, and the run
-  log says so.
+  log says so. In the app the card then comes back with the reason.
 - When the branch moved before your yes, the merge gate runs again. When the code to merge is then no longer the same (the
   same files, from the same to the same content), the run asks again.
 - After a stop, a crash or another end, the finished work stays. A resume waits again without a new build. When the work is
   gone, the feature is built again and the log says why.
-- An automation asks too, when you set it (`automation install --merge-approval`). Nobody there means that it keeps waiting:
+- An automation asks too, when you set it (`automation install --merge-approval`), or when its track or, without a setting
+  of its own, the project or Settings say so. When the file that holds one of these choices is damaged, it asks before every merge. Nobody there means that it keeps waiting:
   it never merges by itself. While it waits, its next runs are skipped.
 - A feature that changes nothing is not asked about.
 
@@ -376,6 +401,10 @@ when the run starts. It is also kept in `~/.practorum/own-runs.txt`, so a change
 A commit cannot bring an answer either. A feature that changes files in a run folder (any `.practorum` but its `qa.md`)
 counts as failed and is not merged, whatever the setting says. An answer file that git tracks, or that is behind a link, is ignored.
 A run that asks does not start when its run folder goes through a link in the repo.
+The app writes an answer only for a run it started itself in a folder you trust, only while that change waits, and only
+once. With the Pro or Team relay your phone can answer too. A merge has an id of its own there, so a late answer never
+counts for another change. The phone gets the feature's description, the reasons without the file names, and the size; the
+change itself stays on this computer.
 Practorum cannot promise this:
 
 - With the sandbox off, or on a system without one: every command of the run can write the answer, or merge by itself.

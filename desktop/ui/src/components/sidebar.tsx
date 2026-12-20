@@ -16,7 +16,7 @@ import { BulkBar, offerUndo } from "@/components/bulk-bar"
 import { DeleteRunDialog } from "@/components/delete-run"
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import { locale, t } from "@/lib/i18n"
-import { age, base, runName, shownPath } from "@/lib/format"
+import { age, base, isLive, runName, shownPath } from "@/lib/format"
 import { snoozeTimes, useOrganize } from "@/lib/organize"
 import type { ListLook } from "@/lib/settings"
 import { shortcutOn } from "@/lib/shortcuts"
@@ -403,7 +403,7 @@ function NameDialog({ title, open, onClose, onSave, look, initial = "" }: { titl
 type Row = { key: string; label: string; status: string; meta: string; done: number; total: number; sel: boolean; pick: (e: React.MouseEvent) => void; space?: string; hint?: string
              items: InboxItem[]; project: string; branch?: string; pr?: number; modified?: number }
 export type Grouping = "none" | "status" | "project" | "time"
-const STATUS: [string, string][] = [["awaiting", "Plan waiting"], ["acknowledge", "Notes to acknowledge"], ["running", "Running"], ["paused", "Paused"], ["failed", "Failed"], ["stopped", "Stopped"], ["done", "Done"],
+const STATUS: [string, string][] = [["awaiting", "Plan waiting"], ["merge_waiting", "Merge waiting"], ["acknowledge", "Notes to acknowledge"], ["running", "Running"], ["paused", "Paused"], ["failed", "Failed"], ["stopped", "Stopped"], ["done", "Done"],
   ["older", "Older"], ["Unread", "Unread"], ["Read", "Read"]]
 const TIME: [string, string][] = [["today", "Today"], ["yesterday", "Yesterday"], ["week", "This week"], ["older", "Older"]]
 /** The time group of a last change (unix seconds), by calendar day here. */
@@ -475,7 +475,8 @@ export function ListPanel({ mode, repo, onPickRepo, runs, chats, currentRun, cur
         .map((c) => ({ key: "chat:" + c.id, label: c.title || t("chat"), status: "", meta: "", done: 0, total: 0, sel: isChat && c.id === currentChat, hint: hits?.[c.id] || undefined,
                        items: itemsOf((i) => i.chat === c.id), project: projectName(c.cwd || ""), branch: c.branch, modified: c.mtime,
                        pick: (e: React.MouseEvent) => (isChat ? onSelectChat(c.id, MAC ? e.metaKey : e.ctrlKey) : onOpen?.({ chat: c.id })) }))
-  const runRows: Row[] = !kinds.includes("run") ? [] : runs.filter((r) => (filter === "archived" ? archived.has(r.space) : !archived.has(r.space) && (filter === "all" || r.status === filter)) && (base(r.space) + " " + (r.title || "")).toLowerCase().includes(ql))
+  const runRows: Row[] = !kinds.includes("run") ? [] : runs.filter((r) => (filter === "archived" ? archived.has(r.space) : !archived.has(r.space) && (filter === "all" || r.status === filter
+        || (filter === "running" && r.status === "merge_waiting"))) && (base(r.space) + " " + (r.title || "")).toLowerCase().includes(ql))
         .map((r) => ({ key: "run:" + r.space, space: r.space, label: runName(r), status: r.status, meta: r.modified ? age(r.modified) : `${r.features}f`, done: r.done || 0, total: r.features, sel: !isChat && r.space === currentRun,
                      pick: () => (isChat ? onOpen?.({ space: r.space }) : onSelectRun(r.space)),
                      items: itemsOf((i) => i.space === r.space), project: projectName(repo), branch: r.branch, pr: Number(r.pr?.match(/\/pull\/(\d+)/)?.[1]) || undefined,
@@ -487,7 +488,7 @@ export function ListPanel({ mode, repo, onPickRepo, runs, chats, currentRun, cur
   // a built-in view on top of the filter: what changed today, what waits for you, runs with a pull request
   const dayAgo = now / 1000 - 86400, since = look.since ? now / 1000 - SINCE[look.since] : 0
   const narrowed = (builtin === "needs" ? allRows.filter((r) => r.items.length > 0) : builtin === "prs" ? allRows.filter((r) => !!r.pr)
-    : builtin === "activity" ? allRows.filter((r) => (r.modified || 0) > dayAgo || r.status === "running") : allRows)
+    : builtin === "activity" ? allRows.filter((r) => (r.modified || 0) > dayAgo || r.status === "running" || r.status === "merge_waiting") : allRows)
     .filter((r) => (r.modified || 0) >= since && (isChat || !look.pr || !!r.pr === (look.pr === "with")))
   // created: a run's folder name holds its start time, a chat's id is its start time in hex
   const created = (r: Row) => r.key.slice(r.key.indexOf(":") + 1).padStart(40, "0")
@@ -527,7 +528,7 @@ export function ListPanel({ mode, repo, onPickRepo, runs, chats, currentRun, cur
   const toggleArchive = async (space: string, sure = false) => {
     if (archived.has(space)) { await set("archived", org.archived.filter((s) => s !== space)); return }
     const st = runs.find((r) => r.space === space)?.status
-    if (!sure && (st === "running" || st === "paused")) { setArchAsk(space); return }
+    if (!sure && isLive(st)) { setArchAsk(space); return }
     setArchAsk(null)
     if (await set("archived", [...org.archived, space])) offerUndo([space], [], set, () => onChanged?.())
   }
@@ -770,7 +771,7 @@ export function ListPanel({ mode, repo, onPickRepo, runs, chats, currentRun, cur
                     {r.items.some((i) => i.seen) && !r.sel && <DropdownMenuItem className="row-unread" onClick={() => onMarkUnread(r.items.map((i) => i.id))}><Mail />{t("Mark as unread")}</DropdownMenuItem>}
                     {r.space && <DropdownMenuItem className="row-archive" onClick={() => toggleArchive(r.space!)}>
                       {archived.has(r.space) ? <><ArchiveRestore />{t("Unarchive")}</> : <><Archive />{t("Archive")}</>}</DropdownMenuItem>}
-                    {r.space && <DropdownMenuItem className="row-delete" variant="destructive" disabled={r.status === "running" || r.status === "paused"} onClick={() => setDeleting({ space: r.space!, name: r.label })}><Trash2 />{t("Delete…")}</DropdownMenuItem>}
+                    {r.space && <DropdownMenuItem className="row-delete" variant="destructive" disabled={isLive(r.status)} onClick={() => setDeleting({ space: r.space!, name: r.label })}><Trash2 />{t("Delete…")}</DropdownMenuItem>}
                     <DropdownMenuSeparator />
                     {snoozedTill(r.key) ? <DropdownMenuItem className="row-wake" onClick={() => snoozeRow(r.key, 0)}><AlarmClockOff />{t("Wake now")}</DropdownMenuItem> : (
                       <DropdownMenuGroup>
@@ -803,7 +804,7 @@ export function ListPanel({ mode, repo, onPickRepo, runs, chats, currentRun, cur
       <ConfirmDialog id="archive-confirm" open={!!archAsk} onCancel={() => setArchAsk(null)} onConfirm={() => archAsk && toggleArchive(archAsk, true)}
         title={t("Archive {name}?", { name: base(archAsk || "") })} confirm={t("Archive")}
         description={t("It is still working: archiving hides it from the list but does not stop it. Stop it first if it should not go on.")} />
-      {picking && <div className="sticky bottom-0 bg-sidebar"><BulkBar id="list-bulk" working={rows.filter((r) => r.status === "running" || r.status === "paused").map((r) => r.key)} keys={picked.filter((k) => rows.some((r) => r.key === k))} org={org} set={set} onDone={() => onChanged?.()} onClear={stopPicking}
+      {picking && <div className="sticky bottom-0 bg-sidebar"><BulkBar id="list-bulk" working={rows.filter((r) => isLive(r.status)).map((r) => r.key)} keys={picked.filter((k) => rows.some((r) => r.key === k))} org={org} set={set} onDone={() => onChanged?.()} onClear={stopPicking}
         archivedChats={chats.filter((c) => c.archived).map((c) => c.id)} /></div>}
       <span id="section-hint" className="sr-only">{t("Press Option Shift Up or Down to move the section.")}</span>
       <NameDialog title={naming?.kind === "section" ? t("New section") : naming?.kind === "section-rename" ? t("Rename section") : naming?.kind === "rename" ? t("Rename chat") : t("Save view")} open={!!naming}

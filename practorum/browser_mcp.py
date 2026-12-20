@@ -5,7 +5,7 @@ Only a chat whose Browser panel is open gets it (the app keeps `browser.on` in t
 an untrusted folder; a read-only turn gets the reading tools only. The panel file is checked again before every call.
 Each call files a request; the app's Browser panel runs it in its own tab through the page's preview script and answers:
 
-    browser/requests/<r>.json    {"id", "tool", "args", "at", "turn"}   (the app renames it <r>.taken once it took it)
+    browser/requests/<r>.json    {"id", "tool", "args", "at", "turn"}   (the app renames it <r>.taken, reads it and removes it)
     browser/responses/<r>.json   {"ok", "text", "stop"}
 
 The panel acts only on its own tabs, only on loopback pages it shows through its preview proxy, and the user can take

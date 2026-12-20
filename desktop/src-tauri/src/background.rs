@@ -8,6 +8,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use crate::grants::NoGrants as _;
 
 pub const LABEL: &str = "dev.practorum.desktop.loops";
 pub const FLAG: &str = "--tick-loops";
@@ -108,7 +109,7 @@ const TIMER: &str = "[Unit]\nDescription=Practorum loops and goals while the app
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn set_systemd(dir: &Path, systemctl: &Path, exe: &Path, on: bool, home: &str) -> Result<bool, String> {
     let (timer, service) = (dir.join(format!("{LABEL}.timer")), dir.join(format!("{LABEL}.service")));
-    let ctl = |args: &[&str]| Command::new(systemctl).arg("--user").args(args).output().map_err(|e| format!("systemctl: {e}"));
+    let ctl = |args: &[&str]| Command::new(systemctl).arg("--user").args(args).no_grants().output().map_err(|e| format!("systemctl: {e}"));
     let remove = || -> Result<(), String> {
         for f in [&timer, &service] { if f.exists() { fs::remove_file(f).map_err(|e| e.to_string())? } }
         Ok(())

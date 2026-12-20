@@ -14,7 +14,7 @@ import { BriefCheck } from "@/components/brief-check"
 import { EffortSelect, EngineSelect, ModelSelect } from "@/components/engine-select"
 import { TrustDialog, trustFolder } from "@/components/trust-dialog"
 import { base } from "@/lib/format"
-import { limitOf, runLimits, type Settings } from "@/lib/settings"
+import { limitOf, MERGE_ASK, MERGE_ASK_WHY, mergeFlag, runLimits, type Settings } from "@/lib/settings"
 import { didAct } from "@/lib/academy"
 import { useDiskCheck } from "@/components/disk-warning"
 import { invoke, type Project } from "@/lib/tauri"
@@ -36,8 +36,9 @@ const limitDefaults = (s: Settings): Limits => Object.fromEntries(LIMITS.map(([k
   const v = limitOf(s[k]); return [k, v === undefined || (k === "budgetUsd" && v === 0) ? "" : String(v)]
 })) as Limits
 
-export function NewRunDialog({ open, onOpenChange, repo, settings, onStarted, initialBrief = "", projectName, onSaveDefaults }: {
+export function NewRunDialog({ open, onOpenChange, repo, settings, onStarted, initialBrief = "", projectName, onSaveDefaults, mergeDflt }: {
   open: boolean; onOpenChange: (o: boolean) => void; repo: string; settings: Settings; onStarted: (space: string) => void
+  mergeDflt: string   // what a run here asks before a merge when nobody picks
   initialBrief?: string; projectName?: string; onSaveDefaults?: (d: NonNullable<Project["defaults"]>) => Promise<void>
 }) {
   const [issue, setIssue] = useState(""), [brief, setBrief] = useState(""), [err, setErr] = useState("")
@@ -47,15 +48,16 @@ export function NewRunDialog({ open, onOpenChange, repo, settings, onStarted, in
   const [limits, setLimits] = useState<Limits>(() => limitDefaults(settings))
   const [starting, setStarting] = useState(false), [reading, setReading] = useState(false), [trust, setTrust] = useState("")
   const busy = useRef(false)  // the keyboard shortcut does not see the disabled button
-  const [approve, setApprove] = useState(true)
+  const [approve, setApprove] = useState(true), [mergeAsk, setMergeAsk] = useState("off")
   const [allowNoE2e, setAllowNoE2e] = useState(false), [skipUserTests, setSkipUserTests] = useState(false)
   const [profiles, setProfiles] = useState<{ names: string[]; default: string }>({ names: [], default: "" }), [profile, setProfile] = useState("")
 
   const saved = useRef(settings); saved.current = settings
+  const dflt = useRef(mergeDflt); dflt.current = mergeDflt
   useEffect(() => {  // each open starts from the saved defaults; a settings change while it is open (Save as defaults, zoom) keeps the fields
     if (!open) return
     const settings = saved.current
-    setEngine(settings.engine || "claude-code"); setValidator(settings.validator ?? ""); setRoles(roleDefaults(settings)); setLimits(limitDefaults(settings)); setApprove(settings.approvePlan !== false)
+    setEngine(settings.engine || "claude-code"); setValidator(settings.validator ?? ""); setRoles(roleDefaults(settings)); setLimits(limitDefaults(settings)); setApprove(settings.approvePlan !== false); setMergeAsk(dflt.current)
     setAllowNoE2e(!!settings.allowNoE2e); setSkipUserTests(!!settings.skipUserTests)
     setIssue(""); setErr(""); setProfile("")
     if (initialBrief) setBrief(initialBrief)
@@ -89,7 +91,7 @@ export function NewRunDialog({ open, onOpenChange, repo, settings, onStarted, in
         options: {  // the app watches this run, so the planner may ask its questions here
           ...runLimits(limits), questions: true, readiness: settings.readiness || "block", allowNoE2e, skipUserTests,
           ...(profile ? { worktreeProfile: profile } : {}),
-          readinessBlockTests: !!settings.readinessTests, allowNotes: !!settings.allowNotes,
+          readinessBlockTests: !!settings.readinessTests, allowNotes: !!settings.allowNotes, mergeApproval: mergeFlag(mergeAsk, mergeDflt),
         },
       })
       onOpenChange(false); setBrief(""); onStarted(space); didAct("run-started")
@@ -141,6 +143,16 @@ export function NewRunDialog({ open, onOpenChange, repo, settings, onStarted, in
         <div className="flex items-center gap-2">
           <Switch id="run-approve" checked={approve} onCheckedChange={setApprove} />
           <Label htmlFor="run-approve" className="font-normal">{t("Ask me before building")}</Label>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-2">
+            <Label htmlFor="run-merge-ask" className="font-normal">{t("Ask me before a merge")}</Label>
+            <Select items={MERGE_ASK.map(([value, l]) => ({ value, label: t(l) }))} value={mergeAsk} onValueChange={(v) => setMergeAsk(String(v ?? "off"))}>
+              <SelectTrigger id="run-merge-ask" size="sm" className="w-40" aria-describedby="run-merge-ask-why"><SelectValue /></SelectTrigger>
+              <SelectContent>{MERGE_ASK.map(([v, l]) => <SelectItem key={v} value={v}>{t(l)}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <p id="run-merge-ask-why" className="text-xs text-muted-foreground">{t(MERGE_ASK_WHY[mergeAsk] || "")}</p>
         </div>
         <Collapsible>
           <CollapsibleTrigger render={<Button id="run-advanced" variant="ghost" size="xs" className="-ml-2 [&[data-panel-open]>svg]:rotate-90" />}>
@@ -198,7 +210,7 @@ export function NewRunDialog({ open, onOpenChange, repo, settings, onStarted, in
           {onSaveDefaults && <Button id="save-defaults" variant="ghost" className="mr-auto" title={t("New runs in this project start from these choices")}
             // limits as numbers (start_run takes numbers); an empty field is null: the engine's default, over the app's
             onClick={() => onSaveDefaults({ engine, validator, ...roles, ...Object.fromEntries(LIMITS.map(([k]) => [k, limitOf(limits[k]) ?? null])),
-                                            approvePlan: approve, allowNoE2e })}><Save />{t("Save as {name} defaults", { name: projectName ?? "" })}</Button>}
+                                            approvePlan: approve, mergeApproval: mergeAsk, allowNoE2e })}><Save />{t("Save as {name} defaults", { name: projectName ?? "" })}</Button>}
           <Button id="cancel" variant="outline" onClick={() => onOpenChange(false)}>{t("Cancel")}</Button>
           <Button id="start" disabled={starting} onClick={() => start()}>
             {starting ? <Loader2 className="animate-spin" /> : <Play className="fill-current" />}{starting ? t("Starting…") : t("Start run")}

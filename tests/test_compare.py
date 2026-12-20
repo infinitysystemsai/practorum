@@ -36,6 +36,21 @@ class CompareTest(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
+    def test_both_sides_ask_before_a_merge_as_the_project_says_or_the_flag(self):
+        (self.dir / "state").mkdir()
+        (self.dir / "state" / "projects.json").write_text(json.dumps({"projects": [
+            {"name": "p", "repo": str(self.repo), "defaults": {"mergeApproval": "always"}}]}))
+        for flag, want in (([], "always"), (["--merge-approval", "off"], "off"), ([], "high")):
+            if want == "high":
+                (self.dir / "state" / "projects.json").unlink()
+                (self.dir / "state" / "merge-approval.json").write_text('{"default": "high"}')
+            with mock.patch("subprocess.Popen", side_effect=OSError("stop here")) as start, contextlib.redirect_stderr(io.StringIO()), \
+                    mock.patch("practorum.gitutil.worktree_add"), mock.patch("practorum.gitutil.discard_work"), \
+                    mock.patch("practorum.gitutil.head", return_value="c1"):
+                cli.main(["compare", "--repo", str(self.repo), "--brief", str(self.brief), "--a", "fake", "--b", "fake:m", *flag])
+            argv = start.call_args.args[0]
+            self.assertEqual(argv[argv.index("--merge-approval") + 1], want)
+
     def test_compare_starts_two_runs_with_one_cohort(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

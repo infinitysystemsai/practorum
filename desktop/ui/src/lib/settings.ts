@@ -1,10 +1,13 @@
 // Saved preferences, same localStorage key as before so nothing is lost on upgrade.
+import { t } from "@/lib/i18n"
+
 export type Theme = "dark" | "light" | "system"
 /** How the sidebar list sorts and narrows its rows, and which row fields it hides (a saved view keeps the same; organize.rs checks it). */
 export type ListLook = { sort?: "activity" | "created" | "name"; since?: "day" | "week" | "month"; pr?: "with" | "without"; hide?: string[]
   kinds?: ("run" | "chat" | "ws")[] }   // the kinds the list shows in one list (unset: the page's own)
 export type Settings = {
   theme?: string; engine?: string; validator?: string; autoPr?: boolean; approvePlan?: boolean; sandbox?: boolean
+  mergeApproval?: string   // a run asks before it merges: off (unset), high (a risky change), always
   // run limits: a USD cap (0/unset: none), minutes without output before a build stops (unset: 10), plans without an end-to-end check
   budgetUsd?: number; idleMinutes?: number; allowNoE2e?: boolean; skipUserTests?: boolean
   // the readiness gate also blocks on a failing test command; a run ends without waiting for left-undone notes
@@ -46,6 +49,29 @@ export type Settings = {
   autosPausedByApp?: string[]    // automations "Pause all" in the menu-bar item paused, resumed by it again
   autoUpdate?: boolean           // look for a newer version at launch and daily (a build with an updater); on unless false
 }
+/** When a run waits for the user's yes before a merge, as the pickers show it. */
+export const MERGE_ASK: [string, string][] = [["off", "Off"], ["high", "Risky changes"], ["always", "Always"]]
+/** A saved choice: undefined when nothing was chosen; one that is not in MERGE_ASK asks always, as in the engine. */
+export const mergeChoice = (v: unknown) => v == null || v === "" ? undefined : MERGE_ASK.find(([x]) => x === v)?.[0] ?? "always"
+/** What a run in `repo` asks when nobody picked, the engine's rule (`default_approval` in practorum/risk.py): the nearest
+ *  project with a choice that it is or lies in, then Settings, then off. */
+export const mergeDefault = (repo: string, projects: { repo: string; defaults?: Record<string, unknown> }[]) => {
+  const holds = (p: { repo: string }) => repo === p.repo || repo.startsWith(p.repo + "/") || repo.startsWith(p.repo + "\\")
+  const near = projects.filter((p) => holds(p) && mergeChoice(p.defaults?.mergeApproval)).sort((a, b) => b.repo.length - a.repo.length)[0]
+  return mergeChoice(near?.defaults?.mergeApproval) ?? mergeChoice(loadSettings().mergeApproval) ?? "off"
+}
+/** What start_run gets for the choice on screen: an Off the engine takes by itself is not said, so an engine folder from
+ *  before the setting starts too. High and Always always are: such an engine then refuses instead of merging unasked. */
+export const mergeFlag = (value: string, dflt: string) => value === "off" && dflt === "off" ? undefined : value
+/** The choices with "nothing picked" first, as "", which names what it gives now. */
+export const mergeChoices = (dflt: string): [string, string][] =>
+  [["", t("As the project says ({value})", { value: t(MERGE_ASK.find(([v]) => v === dflt)![1]) })], ...MERGE_ASK.map(([v, l]): [string, string] => [v, t(l)])]
+/** What each choice does, in one sentence. */
+export const MERGE_ASK_WHY: Record<string, string> = {
+  off: "What passed its checks is merged at once.",
+  high: "A change that touches sign-in, secrets, payments, migrations, deploy files or dependencies, is large, deletes a test or was not in the first plan waits for your yes; the rest is merged at once.",
+  always: "Every change waits for your yes before it is merged.",
+}
 /** A saved run limit as a number: unset, "" or junk is undefined (older saves kept "3", newer keep 3). */
 export const limitOf = (v: unknown): number | undefined => {
   const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN
@@ -78,9 +104,9 @@ export function migrateChatDefault(s: Settings): Settings {
   for (const engine of ["claude-code", "codex"]) chat[engine] = { autonomy: "high", ...chat[engine] }
   return { ...s, chat, chatDefaultSet: true }
 }
-export type NotifyKind = "plan" | "question" | "paused" | "done" | "failed" | "chat" | "automation"
-export type InboxKind = "plan" | "paused" | "failed" | "done" | "chat" | "question" | "review" | "automation" | "proposal" | "track_message"
-export const INBOX_KINDS: InboxKind[] = ["plan", "question", "review", "automation", "proposal", "paused", "failed", "done", "chat", "track_message"]
+export type NotifyKind = "plan" | "merge" | "question" | "paused" | "done" | "failed" | "chat" | "automation"
+export type InboxKind = "plan" | "merge" | "paused" | "failed" | "done" | "chat" | "question" | "review" | "automation" | "proposal" | "track_message"
+export const INBOX_KINDS: InboxKind[] = ["plan", "merge", "question", "review", "automation", "proposal", "paused", "failed", "done", "chat", "track_message"]
 /** The kinds Settings → Inbox lets in. */
 export const inboxKinds = (s: Settings) => INBOX_KINDS.filter((k) => s.inboxKinds?.[k] !== false)
 const KEY = "practorum.settings"

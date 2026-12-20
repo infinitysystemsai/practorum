@@ -63,7 +63,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import codehost, connectors, runsecrets
+from . import codehost, connectors, risk, runsecrets
 from . import schedule as sched
 from .wsl import MARK, from_wsl
 from .gitutil import AGENT_CONFIG   # what a pull request must not change before an agent starts in its checkout
@@ -399,7 +399,8 @@ TEXT_MAX = 2000
 def _options(repo: str, given: dict | None, old: dict) -> dict:
     """The checked run options an entry keeps: model, effort, working folder (inside the repo), description,
     visualization (what a run's dashboard shows), memory (what runs keep in their notes), evolve (every N runs an
-    agent proposes changes; 0 is off), merge_approval (its runs wait for the user's yes before a merge: high, always or off).
+    agent proposes changes; 0 is off), merge_approval (its runs wait for the user's yes before a merge: high, always or off;
+    without it as the project says).
     A key not given keeps its old value; an empty one removes it."""
     out = {k: old[k] for k in OPTION_KEYS if old.get(k)}
     for k, v in (given or {}).items():
@@ -416,10 +417,10 @@ def _options(repo: str, given: dict | None, old: dict) -> dict:
                 continue
             out[k] = int(v)
             continue
-        if not v or (k, v) == ("merge_approval", "off"):
+        if not v:
             out.pop(k, None)
             continue
-        if k == "merge_approval" and v not in ("high", "always"):
+        if k == "merge_approval" and v not in risk.APPROVALS:
             raise ValueError(f"merge approval: use off, high or always, not {v!r}")
         if k == "model" and not _MODEL.match(v):
             raise ValueError(f"model: {v!r} is not a model id")
@@ -1942,6 +1943,16 @@ def _qa_in(entry: dict, log: Path, space: str, number: int, repo: Path, wt: Path
     return "done" if report.get("ok") else "failed (QA: a step failed)"
 
 
+def _merge_approval(entry: dict, home) -> str:
+    """When this automation's run asks before a merge: the stricter of its own setting and its track's. One that was not
+    set is as the project says."""
+    unset = risk.default_approval(entry["repo"], _home(home))
+    own = risk.approval(entry.get("merge_approval")) or unset
+    track = entry.get("track") and risk.kept_approval(_home(home) / "tracks" / str(entry["track"]) / "meta.json",
+                                                      lambda kept: risk.approval(kept.get("merge_approval")) or unset)
+    return max(own, track or "off", key=risk.APPROVALS.index)   # in no track, or its track is gone: its own
+
+
 def _run_brief(entry: dict, log: Path, space: str, home) -> str:
     fh = _practorum_home()
     given = entry.get("input")   # the composed brief (maybe with outside input): on stdin, never in a file or an argument
@@ -1950,7 +1961,7 @@ def _run_brief(entry: dict, log: Path, space: str, home) -> str:
             "--brief", "-" if given else entry["brief_file"], "--engine", entry["engine"], "--out", space]
     args += [f"--model={entry['model']}"] if entry.get("model") else []
     args += [f"--effort={entry['effort']}"] if entry.get("effort") else []
-    args += [f"--merge-approval={entry['merge_approval']}"] if entry.get("merge_approval") else []
+    args += [f"--merge-approval={_merge_approval(entry, home)}"]
     # saved with the run (space.json), so approving it in the app keeps the memory tools on, or off for outside input
     args += [f"--automation={entry.get('automation') or 'automation'}"] + (["--outside-input"] if outside else [])
     args += [f"--workdir={entry['cwd']}"] if entry.get("cwd") else []

@@ -5,6 +5,7 @@ import { t } from "@/lib/i18n"
 // one color per state, used by dots, badges and check chips
 const TONE: Record<string, string> = {
   awaiting: "text-warning bg-warning/10 border-warning/30",
+  merge_waiting: "text-warning bg-warning/10 border-warning/30",
   acknowledge: "text-warning bg-warning/10 border-warning/30",
   paused: "text-warning bg-warning/10 border-warning/30",
   running: "text-info bg-info/10 border-info/30",
@@ -15,13 +16,13 @@ const TONE: Record<string, string> = {
   pending: "text-muted-foreground bg-muted border-border",
   skipped: "text-muted-foreground bg-muted border-border",
 }
-const DOT: Record<string, string> = { awaiting: "bg-warning", acknowledge: "bg-warning", paused: "bg-warning", running: "bg-info", building: "bg-info", validating: "bg-warning", done: "bg-brand", failed: "bg-destructive" }
-const LABEL: Record<string, string> = { awaiting: "needs approval", acknowledge: "notes to acknowledge", validating: "checking", validated: "passed" }
+const DOT: Record<string, string> = { awaiting: "bg-warning", merge_waiting: "bg-warning", acknowledge: "bg-warning", paused: "bg-warning", running: "bg-info", building: "bg-info", validating: "bg-warning", done: "bg-brand", failed: "bg-destructive" }
+const LABEL: Record<string, string> = { awaiting: "needs approval", merge_waiting: "merge waits for you", acknowledge: "notes to acknowledge", validating: "checking", validated: "passed" }
 const LIVE = new Set(["running", "building", "validating"])
 
 // a shape per group, so a state does not rest on its colour alone: a ring waits for you, a square is paused, a diamond
 // failed, a disc works or is done
-const SHAPE: Record<string, string> = { awaiting: "ring", acknowledge: "ring", paused: "square", failed: "diamond" }
+const SHAPE: Record<string, string> = { awaiting: "ring", merge_waiting: "ring", acknowledge: "ring", paused: "square", failed: "diamond" }
 const SHAPE_CLASS: Record<string, string> = { ring: "rounded-full border-2 border-warning bg-transparent", square: "rounded-[1px]", diamond: "rotate-45 scale-90 rounded-[1px]" }
 
 /** A state in words, as a dot's label says it. */

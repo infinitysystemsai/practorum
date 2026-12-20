@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::reviews::{is_sha, pr_arg, QUERY_MAX};
+use crate::grants::NoGrants as _;
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub(crate) enum Host {
@@ -147,7 +148,7 @@ pub(crate) fn output_within(mut cmd: Command, input: Option<&str>, limit: Durati
     use std::io::{Read, Write};
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    let mut child = cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut child = cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped()).no_grants().spawn()?;
     if let (Some(text), Some(mut stdin)) = (input.map(str::to_string), child.stdin.take()) {
         std::thread::spawn(move || { let _ = stdin.write_all(text.as_bytes()); });   // a child that never reads must not hold us
     }

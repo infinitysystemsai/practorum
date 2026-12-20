@@ -170,7 +170,7 @@ pub(crate) fn work_in_flight(state: &Path, chats: &Path) -> (usize, usize) {
         .filter_map(|p| p["repo"].as_str().map(String::from))
         .filter(|r| repos.insert(r.clone()))
         .flat_map(|r| all_runs(&r))   // every live engine counts, whoever made its run folder
-        .filter(|r| matches!(r.status.as_str(), "running" | "paused"))
+        .filter(|r| matches!(r.status.as_str(), "running" | "paused" | "merge_waiting"))
         .count();
     let chats = fs::read_dir(chats).into_iter().flatten().flatten()
         .filter(|e| read_pid(&e.path().join("chat.pid")).is_some_and(engine_alive) && chat_state(&e.path()).1)
@@ -620,6 +620,9 @@ mod tests {
             if let Some(pid) = pid { fs::write(dir.join("chat.pid"), pid.to_string()).unwrap(); }
         }
         assert_eq!(work_in_flight(&state, &chats), (1, 1));
+        let log = repo.join(".practorum/run-live/sessions/orch/records.jsonl");
+        fs::write(&log, "{\"event\":\"merge_waiting\",\"feature\":\"a\",\"commit\":\"c1\"}\n").unwrap();
+        assert_eq!(work_in_flight(&state, &chats), (1, 1), "a run that waits for a yes to merge still has an engine");
         let _ = (run_engine.kill(), chat_engine.kill());
         let _ = (run_engine.wait(), chat_engine.wait());
         assert_eq!(work_in_flight(&state, &chats), (0, 0));

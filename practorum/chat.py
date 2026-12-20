@@ -229,6 +229,8 @@ def _thread_sink(store: ChatStore, cid: str):
                     store.append(cid, {"event": "notice", "kind": "model", "model": m, "text": f"Model changed to {m}"})
                 store.set_meta(cid, last_model=m)
             return
+        if rec.get("kind") == "hidden_tools" and any(m.get("text") == rec.get("text") for m in store.messages(cid) if m.get("kind") == "hidden_tools"):
+            return   # every turn finds it again: said once
         if rec.get("event") == "partial":
             if rec.get("new"):
                 buf.clear()
@@ -560,7 +562,8 @@ def compact(store: ChatStore, cid: str, engine) -> None:
         raise ValueError("there is nothing to compact yet: send a message first")
     if meta.get("engine") == "claude-code":
         engine.chat("/compact", cwd=meta.get("cwd") or None, resume_id=meta["session_id"], autonomy="off", untrusted=bool(meta.get("untrusted")), raw=True,
-                    sink=lambda rec: store.append(cid, rec) if rec.get("event") in ("usage", "notice") else None)
+                    # it needs no tools of ours: which ones are hidden is for the next message to say
+                    sink=lambda rec: store.append(cid, rec) if rec.get("event") in ("usage", "notice") and rec.get("kind") != "hidden_tools" else None)
         return
     text = summarize(store, cid, engine)
     store.set_meta(cid, session_id="", fork=False, resume_at="", seed=_track_intro(meta)

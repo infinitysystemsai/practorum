@@ -1,11 +1,13 @@
 // The relay (Pro and Team): while the signed-in account is entitled to `relay`, one WebSocket to
 // `<api>/v1/relay?client=desktop` tells the user's phone or browser how runs move (`run.update`) and asks it about plans
-// that wait (`approval.request`, kind "plan"). An `approval.answer` from there goes through the same commands as the
-// app's own buttons (approve_run; revise_run with a note; reject_run), and only for a run this app asked about. Signed
-// out, or without the entitlement, nothing connects. A dropped connection comes back after 1 s, 2 s, 4 s … up to 60 s.
+// and merges that wait (`approval.request`, kind "plan" or "merge"). An `approval.answer` from there goes through the same
+// commands as the app's own buttons (approve_run; revise_run with a note; reject_run; answer_merge, where a no sends the
+// change back), and only for a plan or a merge this app asked about. Signed out, or without the entitlement, nothing connects. A dropped connection comes back after 1 s, 2 s, 4 s … up to 60 s.
 //
 // A run's id on the relay is a hash of its folder, so no path or repo name leaves the machine; its title (the brief's
-// first line) and, for a plan, the features' descriptions do.
+// first line) and, for a plan, the features' descriptions do; for a merge the feature's description, the risk with its
+// reasons (without the file names in them) and how many files and lines. A merge is asked under its own id,
+// `<run id>:<hash of the feature and commit>`, so a late answer never counts for another change.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read, Write};
@@ -26,7 +28,7 @@ const POLL: Duration = Duration::from_secs(3);
 const PING: Duration = Duration::from_secs(30);
 /// The server closes a socket that sends more than 30 messages in 10 s; the rest wait for the next poll.
 const PER_POLL: usize = 8;
-const ACTIVE: [&str; 4] = ["running", "paused", "awaiting", "acknowledge"];
+const ACTIVE: [&str; 5] = ["running", "paused", "awaiting", "merge_waiting", "acknowledge"];
 
 pub fn state() -> &'static str {
     match STATE.load(Ordering::Relaxed) {
@@ -125,10 +127,15 @@ struct Run {
     space: String,
     status: String,
     title: String,
+    merges: Vec<Value>,   // those that wait for an answer, as their cards show them (merges.rs)
 }
 
 fn run_id(space: &str) -> String {
     Sha256::digest(space.as_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect()
+}
+
+fn merge_id(run: &str, m: &Value) -> String {
+    format!("{run}:{}", run_id(&format!("{}\n{}", m["feature"].as_str().unwrap_or(""), m["commit"].as_str().unwrap_or(""))))
 }
 
 /// The runs this app started, in every project.
@@ -137,7 +144,9 @@ fn runs_now() -> Vec<Run> {
     let mut repos = HashSet::new();
     crate::projects::load_or_empty(&state).iter().filter_map(|p| p["repo"].as_str().map(String::from)).filter(|r| repos.insert(r.clone()))
         .flat_map(|r| crate::list_runs_in(&state, &r))
-        .map(|r| Run { id: run_id(&r.space), title: (if r.title.is_empty() { &r.name } else { &r.title }).chars().take(200).collect(), status: r.status, space: r.space })
+        .map(|r| Run { id: run_id(&r.space), title: (if r.title.is_empty() { &r.name } else { &r.title }).chars().take(200).collect(),
+                       merges: crate::merges::cards(Path::new(&r.space), &r.status).into_iter().filter(|m| m["answered"].is_null()).collect(),
+                       status: r.status, space: r.space })
         .collect()
 }
 
@@ -156,11 +165,30 @@ fn summary(space: &str) -> String {
     if s.is_empty() { "A plan waits for approval.".into() } else { s }
 }
 
-/// What the relay was told: each run's (status, title), and the plans it was asked about (id → folder).
+/// What the phone shows for a merge that waits. A reason's file names (after its ": ") stay here.
+fn merge_summary(title: &str, m: &Value) -> String {
+    let mut s = format!("{title}\nMerge: {}\n{}", m["description"].as_str().filter(|d| !d.is_empty()).or(m["feature"].as_str()).unwrap_or(""),
+                        if m["risk"] == "high" { "High risk" } else { "Low risk" });
+    for r in m["reasons"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        s += &format!("\n- {}", r.split(": ").next().unwrap_or(""));
+    }
+    let n = |k: &str, one: &str| { let n = m[k].as_u64().unwrap_or(0); format!("{n} {one}{}", if n == 1 { "" } else { "s" }) };
+    s += &format!("\n{}, {}", n("files", "file"), n("lines", "line"));
+    s.chars().take(8000).collect()
+}
+
+/// What the relay was asked about, by the id it answers with.
+#[derive(Clone, Debug, PartialEq)]
+enum Asked {
+    Plan(String),   // the run's folder
+    Merge { space: String, feature: String, commit: String },
+}
+
+/// What the relay was told: each run's (status, title), and the plans and merges it was asked about.
 #[derive(Default)]
 struct Seen {
     runs: HashMap<String, (String, String)>,
-    asked: HashMap<String, String>,
+    asked: HashMap<String, Asked>,
 }
 
 /// The messages for what changed since the last poll, at most PER_POLL (the rest go next time). A run first seen is sent
@@ -172,20 +200,31 @@ fn changes(seen: &mut Seen, now: &[Run], summary: impl Fn(&str) -> String) -> Ve
             break;
         }
         let known = seen.runs.get(&r.id);
-        if known.is_some_and(|(s, t)| *s == r.status && *t == r.title) {
-            continue;
+        if !known.is_some_and(|(s, t)| *s == r.status && *t == r.title) {
+            if known.is_some() || ACTIVE.contains(&r.status.as_str()) {
+                out.push(json!({ "type": "run.update", "run_id": r.id, "state": r.status, "title": r.title }));
+                if r.status == "awaiting" && !seen.asked.contains_key(&r.id) {
+                    out.push(json!({ "type": "approval.request", "run_id": r.id, "kind": "plan", "summary": summary(&r.space) }));
+                    seen.asked.insert(r.id.clone(), Asked::Plan(r.space.clone()));
+                }
+            }
+            seen.runs.insert(r.id.clone(), (r.status.clone(), r.title.clone()));
         }
-        if known.is_some() || ACTIVE.contains(&r.status.as_str()) {
-            out.push(json!({ "type": "run.update", "run_id": r.id, "state": r.status, "title": r.title }));
-            if r.status == "awaiting" && !seen.asked.contains_key(&r.id) {
-                out.push(json!({ "type": "approval.request", "run_id": r.id, "kind": "plan", "summary": summary(&r.space) }));
-                seen.asked.insert(r.id.clone(), r.space.clone());
+        for m in &r.merges {   // also while the status stays: another one can wait
+            let id = merge_id(&r.id, m);
+            if out.len() < PER_POLL && !seen.asked.contains_key(&id) {
+                out.push(json!({ "type": "approval.request", "run_id": id, "kind": "merge", "summary": merge_summary(&r.title, m) }));
+                let text = |k: &str| m[k].as_str().unwrap_or("").to_string();
+                seen.asked.insert(id, Asked::Merge { space: r.space.clone(), feature: text("feature"), commit: text("commit") });
             }
         }
-        seen.runs.insert(r.id.clone(), (r.status.clone(), r.title.clone()));
     }
     let runs = &seen.runs;
-    seen.asked.retain(|id, _| runs.get(id).is_some_and(|(s, _)| s == "awaiting"));
+    let merges: HashSet<String> = now.iter().flat_map(|r| r.merges.iter().map(|m| merge_id(&r.id, m))).collect();
+    seen.asked.retain(|id, a| match a {
+        Asked::Plan(_) => runs.get(id).is_some_and(|(s, _)| s == "awaiting"),
+        Asked::Merge { .. } => merges.contains(id),
+    });
     out
 }
 
@@ -196,28 +235,32 @@ enum Decision {
     Reject,
 }
 
-/// An `approval.answer` for a plan this app asked about (taken: one answer per request); None for anything else.
-fn parse_answer(text: &str, asked: &mut HashMap<String, String>) -> Option<(String, Decision)> {
+/// An `approval.answer` for a plan or merge this app asked about (taken: one answer per request); None for anything else.
+fn parse_answer(text: &str, asked: &mut HashMap<String, Asked>) -> Option<(Asked, Decision)> {
     let m: Value = serde_json::from_str(text).ok()?;
     if m["type"] != "approval.answer" {
         return None;
     }
     let approve = m["approve"].as_bool()?;
-    let space = asked.remove(m["run_id"].as_str()?)?;
+    let about = asked.remove(m["run_id"].as_str()?)?;
     let note = m["note"].as_str().map(str::trim).filter(|n| !n.is_empty());
-    Some((space, match (approve, note) {
+    Some((about, match (approve, note) {
         (true, _) => Decision::Approve,
         (false, Some(n)) => Decision::Revise(n.to_string()),
         (false, None) => Decision::Reject,
     }))
 }
 
-/// The same commands the app's Approve, Request changes and Reject buttons call.
-fn apply(space: String, d: Decision) {
-    let done = match d {
-        Decision::Approve => crate::approve_run(space, None),
-        Decision::Revise(note) => crate::revise_run(space, note, None),
-        Decision::Reject => crate::reject_run(space, None).map(|_| ()),
+/// The same commands the app's Approve, Request changes and Reject buttons call, and Merge and Send back.
+fn apply(about: Asked, d: Decision) {
+    let done = match (about, d) {
+        (Asked::Plan(space), Decision::Approve) => crate::approve_run(space, None),
+        (Asked::Plan(space), Decision::Revise(note)) => crate::revise_run(space, note, None),
+        (Asked::Plan(space), Decision::Reject) => crate::reject_run(space, None).map(|_| ()),
+        (Asked::Merge { space, feature, commit }, d) => {
+            let ok = d == Decision::Approve;
+            crate::merges::answer_merge(space, feature, commit, ok, if let Decision::Revise(note) = d { Some(note) } else { None })
+        }
     };
     if let Err(e) = done {
         eprintln!("relay: could not apply an answer: {e}");
@@ -231,8 +274,8 @@ fn serve(mut ws: WebSocket<Box<dyn Stream>>, session: &str) -> Result<(), String
     loop {
         match ws.read() {
             Ok(Message::Text(t)) => {
-                if let Some((space, d)) = parse_answer(&t, &mut seen.asked) {
-                    apply(space, d);
+                if let Some((about, d)) = parse_answer(&t, &mut seen.asked) {
+                    apply(about, d);
                     polled = None;   // send the run's new state now
                 }
             }
@@ -264,7 +307,54 @@ mod tests {
     use super::*;
 
     fn run(id: &str, status: &str) -> Run {
-        Run { id: id.into(), space: format!("/r/.practorum/{id}"), status: status.into(), title: format!("title {id}") }
+        Run { id: id.into(), space: format!("/r/.practorum/{id}"), status: status.into(), title: format!("title {id}"), merges: Vec::new() }
+    }
+
+    fn merge(feature: &str, commit: &str) -> Value {
+        json!({ "feature": feature, "commit": commit, "description": "Keep the session", "risk": "high", "files": 1, "lines": 40,
+                "reasons": ["changes files about sign-in: src/secret-name.py", "is large: 900 changed lines"] })
+    }
+
+    #[test]
+    fn each_merge_that_waits_is_asked_once_and_its_answer_is_only_for_that_commit() {
+        let mut seen = Seen::default();
+        let sum = |_: &str| String::new();
+        let mut r = run("a", "merge_waiting");
+        r.merges = vec![merge("f1", "c1")];
+        let first = changes(&mut seen, std::slice::from_ref(&r), sum);
+        assert_eq!((first.len(), first[0]["state"].as_str(), first[1]["type"].as_str(), first[1]["kind"].as_str()),
+                   (2, Some("merge_waiting"), Some("approval.request"), Some("merge")), "{first:#?}");
+        let id = first[1]["run_id"].as_str().unwrap().to_string();
+        assert!(id.starts_with("a:") && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b':'), "an id the server takes: {id}");
+        let text = first[1]["summary"].as_str().unwrap();
+        assert_eq!(text, "title a\nMerge: Keep the session\nHigh risk\n- changes files about sign-in\n- is large\n1 file, 40 lines", "no file name leaves the machine");
+        assert!(changes(&mut seen, std::slice::from_ref(&r), sum).is_empty(), "asked once");
+        // another one waits while the run's status stays as it is
+        r.merges.push(merge("f2", "c2"));
+        let second = changes(&mut seen, std::slice::from_ref(&r), sum);
+        assert_eq!((second.len(), second[0]["type"].as_str()), (1, Some("approval.request")));
+        // the first one's commit changed: the old question is gone, so a late answer to it does nothing
+        r.merges[0] = merge("f1", "c9");
+        let third = changes(&mut seen, std::slice::from_ref(&r), sum);
+        assert!(third.len() == 1 && third[0]["run_id"] != id.as_str());
+        let answer = |id: &str, rest: &str| format!(r#"{{"type":"approval.answer","run_id":"{id}",{rest}}}"#);
+        assert_eq!(parse_answer(&answer(&id, r#""approve":true"#), &mut seen.asked), None);
+        let space = || "/r/.practorum/a".to_string();
+        assert_eq!(parse_answer(&answer(third[0]["run_id"].as_str().unwrap(), r#""approve":false,"note":" smaller ""#), &mut seen.asked),
+                   Some((Asked::Merge { space: space(), feature: "f1".into(), commit: "c9".into() }, Decision::Revise("smaller".into()))));
+        assert_eq!(parse_answer(&answer(second[0]["run_id"].as_str().unwrap(), r#""approve":true"#), &mut seen.asked),
+                   Some((Asked::Merge { space: space(), feature: "f2".into(), commit: "c2".into() }, Decision::Approve)));
+        assert_eq!(parse_answer(&answer("a", r#""approve":true"#), &mut seen.asked), None, "no plan of this run was asked about");
+        // an engine that ignored the answer waits on: asked again
+        assert_eq!(changes(&mut seen, std::slice::from_ref(&r), sum).len(), 2);
+        r.merges = Vec::new();
+        r.status = "running".into();
+        changes(&mut seen, std::slice::from_ref(&r), sum);
+        assert!(seen.asked.is_empty(), "nothing waits: nothing can be answered");
+        // many at once: the rest on the next poll
+        r.merges = (0..20).map(|i| merge(&format!("g{i}"), "c")).collect();
+        assert_eq!(changes(&mut seen, std::slice::from_ref(&r), sum).len(), PER_POLL);
+        assert_eq!(changes(&mut seen, std::slice::from_ref(&r), sum).len(), PER_POLL);
     }
 
     #[test]
@@ -290,18 +380,18 @@ mod tests {
 
     #[test]
     fn only_an_answer_about_a_plan_the_app_asked_about_is_applied_once() {
-        let mut asked = HashMap::from([("c".to_string(), "/r/.practorum/c".to_string()), ("d".to_string(), "/r/.practorum/d".to_string())]);
+        let mut asked = HashMap::from([("c".to_string(), Asked::Plan("/r/.practorum/c".into())), ("d".to_string(), Asked::Plan("/r/.practorum/d".into()))]);
         assert_eq!(parse_answer(r#"{"type":"approval.answer","run_id":"x","approve":true}"#, &mut asked), None, "not asked");
         assert_eq!(parse_answer(r#"{"type":"run.update","run_id":"c","approve":true}"#, &mut asked), None);
         assert_eq!(parse_answer(r#"{"type":"approval.answer","run_id":"c"}"#, &mut asked), None, "no decision");
         assert_eq!(parse_answer("not json", &mut asked), None);
         assert_eq!(parse_answer(r#"{"type":"approval.answer","run_id":"c","approve":true,"note":"ok"}"#, &mut asked),
-                   Some(("/r/.practorum/c".into(), Decision::Approve)));
+                   Some((Asked::Plan("/r/.practorum/c".into()), Decision::Approve)));
         assert_eq!(parse_answer(r#"{"type":"approval.answer","run_id":"c","approve":true}"#, &mut asked), None, "answered already");
         assert_eq!(parse_answer(r#"{"type":"approval.answer","run_id":"d","approve":false,"note":" Use SQLite "}"#, &mut asked.clone()),
-                   Some(("/r/.practorum/d".into(), Decision::Revise("Use SQLite".into()))));
+                   Some((Asked::Plan("/r/.practorum/d".into()), Decision::Revise("Use SQLite".into()))));
         assert_eq!(parse_answer(r#"{"type":"approval.answer","run_id":"d","approve":false,"note":"  "}"#, &mut asked),
-                   Some(("/r/.practorum/d".into(), Decision::Reject)));
+                   Some((Asked::Plan("/r/.practorum/d".into()), Decision::Reject)));
     }
 
     #[test]

@@ -20,9 +20,10 @@ import { ConfirmDialog } from "@/components/confirm-dialog"
 import { CiDialog, DashboardFrame, DescribeDialog, HealthDialog, ImproveDialog, type AgentDraft } from "@/components/automation-dialogs"
 import { EffortSelect, ModelSelect } from "@/components/engine-select"
 import { age, base, duration, repoOf } from "@/lib/format"
+import { MERGE_ASK_WHY, mergeChoice, mergeChoices, mergeDefault } from "@/lib/settings"
 import { ENGINES, engineName } from "@/lib/engines"
 import { didAct } from "@/lib/academy"
-import { invoke, type Automation, type AutomationEvent } from "@/lib/tauri"
+import { invoke, type Automation, type AutomationEvent, type Project } from "@/lib/tauri"
 import { locale, t } from "@/lib/i18n"
 import { QaStepList } from "./pr-panels"
 import { cn } from "@/lib/utils"
@@ -198,8 +199,8 @@ function fromAgent(d: AgentDraft): Draft {
 export type AutomationRequest = { open?: string; tab?: string; draft?: AgentDraft }   // tab: "dashboard" when it has one
 
 /** The add and edit form: a new automation (maybe from a template) or the Config tab of one. */
-function AutomationForm({ draft, editing, repo, engine, others, home, onSaved, onCancel, onChat }: {
-  draft: Draft; editing: boolean; repo: string; engine: string; others: string[]; home: string
+function AutomationForm({ draft, editing, repo, projects, engine, others, home, onSaved, onCancel, onChat }: {
+  draft: Draft; editing: boolean; repo: string; projects: Project[]; engine: string; others: string[]; home: string
   onSaved: () => void; onCancel: () => void
   onChat?: (what: { name: string; description: string; brief: string; engine: string }) => void   // set it up in a chat instead
 }) {
@@ -220,6 +221,7 @@ function AutomationForm({ draft, editing, repo, engine, others, home, onSaved, o
   const [every, setEvery] = useState(String(s.every ? (hours ? s.every / 60 : s.every) : 30)), [unit, setUnit] = useState(hours ? "h" : "min")
   // an automation saved before the switch existed has no `ask`: it keeps building at once
   const [ask, setAsk] = useState(editing ? !!draft.ask : draft.ask !== false)
+  const [mergePick, setMergePick] = useState(mergeChoice(draft.merge_approval) ?? ""), mergeDflt = mergeDefault(repo, projects)   // "": none picked, as the project says
   const [after, setAfter] = useState(draft.after ?? ""), [on, setOn] = useState<string>(draft.on ?? "any"), [body, setBody] = useState(!!draft.body)
   const [event, setEvent] = useState<string>(draft.event ?? "issue"), [label, setLabel] = useState(draft.label ?? "")
   const [poll, setPoll] = useState(String((draft.kind === "github" || draft.kind === "slack") && s.every ? s.every : 10))
@@ -249,6 +251,7 @@ function AutomationForm({ draft, editing, repo, engine, others, home, onSaved, o
     const trigger = kind === "after" ? { after, on } : kind === "webhook" ? { body } : kind === "github" ? { event, label: LABELED.includes(event) ? label.trim() : "" } : {}
     // run options go every time (empty removes one); the rest only for their kind
     const extra: Record<string, string> = { model, effort, cwd: cwd.trim(), description: desc.trim(), visualization: vis.trim(), memory: memory.trim(), evolve: evolve.trim() || "0",
+      ...(mergePick || draft.merge_approval ? { "merge-approval": mergePick } : {}),   // none picked: none stored; empty takes a saved one back
       ...(custom ? { schedule: text.trim() } : {}),
       ...(kind === "webhook" ? { "filter-path": fpath.trim(), "filter-op": fop, "filter-value": fval, "per-hour": perHour.trim() } : {}),
       ...(kind === "github" && BRANCHED.includes(event) ? { branch: branch.trim() } : {}),
@@ -444,6 +447,14 @@ function AutomationForm({ draft, editing, repo, engine, others, home, onSaved, o
             <span id="auto-ask-why" className="text-xs text-muted-foreground">{askForced ? t("Always on for this trigger: text from outside becomes part of the brief, so you review each plan in the Inbox.")
               : ask ? t("Each run stops at its plan; you approve it from the Inbox.") : t("Each run builds at once, with no plan review.")}</span></Label>
         </div>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="auto-merge-ask">{t("Ask before a merge")}</Label>
+          <Select items={mergeChoices(mergeDflt).map(([value, label]) => ({ value, label }))} value={mergePick} onValueChange={(v) => setMergePick(String(v ?? ""))}>
+            <SelectTrigger id="auto-merge-ask" size="sm" className="w-72" aria-describedby="auto-merge-ask-why"><SelectValue /></SelectTrigger>
+            <SelectContent>{mergeChoices(mergeDflt).map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
+          </Select>
+          <p id="auto-merge-ask-why" className="text-xs text-muted-foreground">{t(MERGE_ASK_WHY[mergePick || mergeDflt])}{ws ? " " + t("When its track is stricter, its track decides.") : ""}</p>
+        </div>
         {err && <p id="auto-err" className="text-sm text-destructive">{err}</p>}
       </div>
       <SheetFooter className="flex-row justify-end border-t">
@@ -480,8 +491,8 @@ function bySort({ key, desc }: { key: SortKey; desc: boolean }) {
   }
 }
 
-export function AutomationsView({ repo, engine, home, adding, setAdding, onNeedRepo, onOpenRun, request, onRequestDone }: {
-  repo: string; engine: string; home: string; adding: boolean; setAdding: (a: boolean) => void; onNeedRepo: () => void
+export function AutomationsView({ repo, projects, engine, home, adding, setAdding, onNeedRepo, onOpenRun, request, onRequestDone }: {
+  repo: string; projects: Project[]; engine: string; home: string; adding: boolean; setAdding: (a: boolean) => void; onNeedRepo: () => void
   onOpenRun: (space: string) => void; request?: AutomationRequest | null; onRequestDone?: () => void
 }) {
   const [list, setList] = useState<Automation[]>([]), [loaded, setLoaded] = useState(false), [loadErr, setLoadErr] = useState("")
@@ -516,6 +527,7 @@ export function AutomationsView({ repo, engine, home, adding, setAdding, onNeedR
   }, [load, busy])
   useEffect(() => { if (!adding) setDraft({}) }, [adding])   // closed: the next open starts blank
   const shown = detail && list.find((a) => a.name === detail.name)
+  const asks = shown ? mergeChoice(shown.merge_approval) ?? mergeDefault(shown.repo || repo, projects) : "off"
   /** "Set up in a chat": a chat in the repo that asks what it needs and ends with a proposal card, which the user saves. */
   async function setupInChat(w: { name: string; description: string; brief: string; engine: string }) {
     if (!repo) { onNeedRepo(); return }
@@ -625,7 +637,7 @@ export function AutomationsView({ repo, engine, home, adding, setAdding, onNeedR
                 <dt className="text-muted-foreground">{t("Next run")}</dt>
                 <dd id="auto-next">{nextRun(shown)}</dd>
                 <dt className="text-muted-foreground">{t("Plan review")}</dt>
-                <dd>{shown.ask ? t("Asks before building") : t("Builds at once")}{shown.stats?.awaiting ? " · " + t("{n} waited for approval", { n: shown.stats.awaiting }) : ""}</dd>
+                <dd>{shown.ask ? t("Asks before building") : t("Builds at once")}{asks !== "off" ? " · " + (asks === "always" ? t("asks before every merge") : t("asks before a risky merge")) : ""}{shown.stats?.awaiting ? " · " + t("{n} waited for approval", { n: shown.stats.awaiting }) : ""}</dd>
                 <dt className="text-muted-foreground">{t("Outcomes")}</dt>
                 <dd id="auto-outcomes">{t("{n} did work · {m} nothing to do", { n: shown.stats?.did_work ?? 0, m: shown.stats?.no_op ?? 0 })}</dd>
                 <dt className="text-muted-foreground">{t("Engine")}</dt>
@@ -705,7 +717,7 @@ export function AutomationsView({ repo, engine, home, adding, setAdding, onNeedR
             <TabsContent value="config" className="flex min-h-0 flex-col gap-4">
               {proposed?.name === shown.name && <p id="auto-proposed" className="mx-4 rounded-md border bg-muted/40 px-3 py-2 text-xs">{t("Proposed changes are filled in below. Check them; nothing is saved until you click Save.")}</p>}
               <AutomationForm key={proposed?.name === shown.name ? `${shown.name}:${proposed.n}` : shown.name}
-                draft={proposed?.name === shown.name ? proposed.draft : shown} editing repo={shown.repo || repo} engine={engine} others={list.map((a) => a.name)} home={home}
+                draft={proposed?.name === shown.name ? proposed.draft : shown} editing repo={shown.repo || repo} projects={projects} engine={engine} others={list.map((a) => a.name)} home={home}
                 onSaved={() => { setProposed(null); load(); setDetail({ ...detail, tab: "overview" }) }} onCancel={() => (detail.page ? setDetail({ ...detail, tab: "overview" }) : setDetail(null))} />
             </TabsContent>
           </Tabs>
@@ -859,7 +871,7 @@ export function AutomationsView({ repo, engine, home, adding, setAdding, onNeedR
             <SheetTitle>{t("New automation")}</SheetTitle>
             <SheetDescription>{t("Runs in")} <span className="font-medium text-foreground">{base(repo)}</span>.</SheetDescription>
           </SheetHeader>
-          <AutomationForm draft={draft} editing={false} repo={repo} engine={engine} others={list.map((a) => a.name)} home={home} onChat={setupInChat}
+          <AutomationForm draft={draft} editing={false} repo={repo} projects={projects} engine={engine} others={list.map((a) => a.name)} home={home} onChat={setupInChat}
             onSaved={() => { setAdding(false); load() }} onCancel={() => setAdding(false)} />
         </SheetContent>
       </Sheet>

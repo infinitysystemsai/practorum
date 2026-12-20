@@ -1,5 +1,7 @@
 """The risk of a change is a fixed rule over its files: each rule alone, none, a renamed file, and names that only look
 similar."""
+import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -176,6 +178,68 @@ class SameChangeTest(RiskCase):
         self.assertTrue(risk.same_change(self.repo, (base, shown), (moved, same)))
         indent = self.commit("a.py", "if x:\ny\n")
         self.assertFalse(risk.same_change(self.repo, (base, shown), (moved, indent)), "white space counts")
+
+
+class DefaultTest(unittest.TestCase):
+    """What a run asks when nobody said: the project, then Settings, then off; a file that cannot be trusted asks always."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state, self.repo = Path(tmp.name) / "state", Path(tmp.name) / "repo"
+        self.state.mkdir()
+        self.repo.mkdir()
+
+    def ask(self, projects=None, settings=None, repo=None) -> str:
+        for name, text in (("projects.json", projects), ("merge-approval.json", settings)):
+            (self.state / name).unlink(missing_ok=True)
+            if text is not None:
+                (self.state / name).write_text(text if isinstance(text, str) else json.dumps(text))
+        return risk.default_approval(repo or self.repo, self.state)
+
+    def of(self, choice=None, repo=None, **more) -> dict:
+        return {"projects": [{"name": "p", "repo": str(repo or self.repo), "defaults": {"mergeApproval": choice} if choice else {}, **more}]}
+
+    def test_the_project_then_settings_then_off(self):
+        other = self.of("always", "/elsewhere")
+        self.assertEqual(self.ask(), "off")
+        self.assertEqual(self.ask(settings={"default": "high"}), "high", "no project at all")
+        self.assertEqual(self.ask(other, {"default": "high"}), "high", "a repo that is no project")
+        self.assertEqual(self.ask(self.of(), {"default": "always"}), "always")
+        self.assertEqual(self.ask(self.of("off"), {"default": "always"}), "off")
+        self.assertEqual(self.ask(self.of("high")), "high")
+
+    def test_a_damaged_file_asks_always(self):
+        for text in ("", "{", "[]", "null", "7", "{}", '{"projects": {}}', '{"projects": [7]}', '{"projects": [{}]}', '{"projects": [{"repo": 7}]}',
+                     '{"projects": [{"repo": ""}]}', "[" * 100_000, json.dumps(self.of("sometimes")), json.dumps(self.of(["off"])),
+                     json.dumps(self.of(defaults=[])), json.dumps(self.of(defaults="off"))):
+            self.assertEqual(self.ask(text, {"default": "off"}), "always", text[:80])
+        for text in ("", "{", "[]", "{}", '{"default": "sometimes"}', '{"default": ["off"]}', '{"default": null}'):
+            self.assertEqual(self.ask(self.of(), text), "always", text)
+            self.assertEqual(self.ask(self.of("off"), text), "off", "the project said it: Settings are not asked")
+        self.assertEqual(self.ask(self.of(), {"default": "off"}), "off")
+        (self.state / "merge-approval.json").write_bytes(b"\xff\xfe")
+        self.assertEqual(risk.default_approval(self.repo, self.state), "always")
+        (self.state / "merge-approval.json").unlink()
+        (self.state / "merge-approval.json").mkdir()
+        self.assertEqual(risk.default_approval(self.repo, self.state), "always", "cannot be read")
+
+    def test_a_folder_of_a_project_is_that_project(self):
+        inner, side = self.repo / "web" / "app", self.repo / ".practorum" / "compare-1" / "a"
+        for d in (inner, side):
+            d.mkdir(parents=True)
+            self.assertEqual(self.ask(self.of("always"), {"default": "off"}, d), "always", str(d))
+        beside = self.repo.parent / "repo-two"
+        beside.mkdir()
+        self.assertEqual(self.ask(self.of("always"), None, beside), "off", "only the name starts the same")
+        both = {"projects": self.of("always")["projects"] + self.of("high", self.repo / "web")["projects"]}
+        self.assertEqual(self.ask(both, None, inner), "high", "the nearest project")
+        both["projects"][1]["defaults"] = {}
+        self.assertEqual(self.ask(both, {"default": "off"}, inner), "always", "the nearest one that chose")
+        link = self.repo.parent / "link"
+        link.symlink_to(self.repo)
+        self.assertEqual(self.ask(self.of("always"), None, link), "always")
+        if os.path.exists(str(self.repo).upper()):   # a disk that ignores the case of names
+            self.assertEqual(self.ask(self.of("always"), None, str(self.repo).upper()), "always")
 
 
 if __name__ == "__main__":

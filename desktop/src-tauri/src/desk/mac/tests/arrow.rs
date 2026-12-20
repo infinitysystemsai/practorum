@@ -39,7 +39,8 @@ fn host(name: String) {
     }));
     std::thread::spawn(move || {
         let d = MacDriver::new();
-        let app = d.resolve(&name).unwrap();
+        // a browser by its process: the user's may run too
+        let app = name.parse().map_or_else(|_| d.resolve(&name), |pid| app_id(&*ax::running(pid)?, pid)).unwrap();
         for line in std::io::stdin().lines() {
             let line = line.unwrap();
             let (what, arg) = line.split_once(' ').unwrap_or((&line, ""));
@@ -85,6 +86,7 @@ fn act_of(s: &Seen, line: &str) -> Act {
     match what {
         "click" => { let (x, y) = two(arg); Act::Click(x, y) }
         "press" => press_of(s, arg),
+        "page" => Act::Scroll(None, Dir::Down, arg.parse().unwrap()),
         "wheel" => Act::Scroll(Some(pick(s, arg).id.clone()), Dir::Down, 3),
         "set" => Act::SetText(pick(s, "Notes").id.clone(), arg.into()),
         "key" => Act::Key(arg.into()),

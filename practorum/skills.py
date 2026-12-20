@@ -67,6 +67,19 @@ def _scan(root: Path, off: dict) -> list[dict]:
     return out
 
 
+def own_tool_list(agent: str, folders: list[Path]) -> bool:
+    """Whether an agent profile says itself which tools it gets. `folders`: where profiles are, the ones that win first. One that
+    is not there (a plugin's, a built-in one) is not known, so it may."""
+    for md in (f for d in folders for f in sorted(d.rglob("*.md")) if f.is_file()):
+        try:
+            fm = _front_matter(md.read_text(errors="replace")[:20000])
+        except OSError:
+            continue
+        if (fm.get("name") or md.stem) == agent:
+            return "tools" in fm or "disallowedTools" in fm
+    return True
+
+
 def _json(p: Path) -> dict:
     try:
         v = json.loads(p.read_text())

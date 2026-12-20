@@ -105,7 +105,9 @@ Inspect, continue, or open a pull request for a run:
 
 ### Ask before merge
 
-With `--merge-approval high` a run waits for your yes before it merges a risky change, with `always` before each merge
+Without `--merge-approval` a run, and each side of a `compare`, asks as the project's default in the app says, then as
+Settings say, then not at all. A folder of a project counts as that project; a repo that is no project takes what Settings
+say. With `--merge-approval high` a run waits for your yes before it merges a risky change, with `always` before each merge
 (what is risky, and who can say yes: [Ask before merge](safety.md#ask-before-merge)):
 
     python3 -m practorum.cli run --repo <repo> --brief brief.txt --engine claude-code --merge-approval high
@@ -114,7 +116,7 @@ With `--merge-approval high` a run waits for your yes before it merges a risky c
     python3 -m practorum.cli merge --space <repo>/.practorum/run-* --feature login --reject --note "keep the old form"
 
 The answer is for the change the run shows at that moment. The setting is saved with the run, so `approve` and `resume`
-keep it. An answer you give while the run is stopped counts after a resume.
+keep it. An answer you give while the run is stopped counts after a resume. The app shows the same merges as cards.
 
 ### Check a merge record
 
@@ -168,9 +170,9 @@ falls back to Settings. A new chat works in the open project's repo. Projects ar
 - A file that cannot be read counts as no projects and is kept as `projects.json.bad` at the next save.
 - Removing a project only forgets it; its repo and runs stay.
 
-The **Inbox** (⌘I) lists what needs you across all projects and chats: plans waiting for approval,
+The **Inbox** (⌘I) lists what needs you across all projects and chats: plans waiting for approval, merges waiting for your yes,
 runs paused on a usage limit, failed runs, finished runs and chat turns, and agent questions with no
-answer yet. Each item can be opened, marked done, or acted on (Approve plan, Resume now, Answer).
+answer yet. Each item can be opened, marked done, or acted on (Approve plan, Merge or Send back, Resume now, Answer).
 The rail shows the number of unread items; what you open counts as read. Read and done state is saved
 in `~/.practorum/inbox.json`. The first look marks the runs and chat turns that had already finished as done.
 

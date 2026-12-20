@@ -43,7 +43,9 @@ mod tests {
         crate::spawn_engine_with(cmd, &dir, "chat.pid", None, None).unwrap();
         let pid: u32 = std::fs::read_to_string(dir.join("chat.pid")).unwrap().trim().parse().unwrap();
         let seen = (0..40).any(|_| { std::thread::sleep(std::time::Duration::from_millis(50)); caffeinated(pid) });
+        let answers = crate::grants::probe::answers_for(pid as i32);
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        assert_eq!(answers, pid as i32, "an engine does not go by the app's macOS permissions");
         assert!(seen, "a chat engine keeps the Mac awake");
     }
 }

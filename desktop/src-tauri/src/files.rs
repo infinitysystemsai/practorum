@@ -7,6 +7,7 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, UNIX_EPOCH};
+use crate::grants::NoGrants as _;
 
 const PREVIEW_CAP: u64 = 1024 * 1024;
 const IMAGE_CAP: u64 = 10 * 1024 * 1024;
@@ -356,12 +357,13 @@ function run(argv) {
 }"#;
 const FIND_PAGES: usize = 200;
 
-/// osascript's JavaScript `script` with `args`, its output read while it runs (a pipe holds 64 KB, and the script waits on a
-/// full one) and killed after PDF_TIMEOUT: its stdout, or the error to show.
-fn osa_js(script: &str, args: &[&std::ffi::OsStr], timeout_text: &str) -> Result<Vec<u8>, String> {
-    let mut child = Command::new("/usr/bin/osascript").args(["-l", "JavaScript", "-e", script]).args(args)
+/// osascript's JavaScript `script` with a copy of the PDF `full` (`cloned`) and `args`, its output read while it runs (a pipe
+/// holds 64 KB, and the script waits on a full one) and killed after PDF_TIMEOUT: its stdout, or the error to show.
+fn osa_js(script: &str, full: &Path, args: &[&std::ffi::OsStr], timeout_text: &str) -> Result<Vec<u8>, String> {
+    let copy = TempDir::new()?;   // its own: the pages are drawn into another, where every .png counts
+    let mut child = Command::new("/usr/bin/osascript").args(["-l", "JavaScript", "-e", script]).arg(cloned(&copy.0, full)).args(args)
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
-        .spawn().map_err(|e| mac_tool(e, "PDF renderer"))?;
+        .no_grants().spawn().map_err(|e| mac_tool(e, "PDF renderer"))?;
     fn drain(r: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || { let mut b = Vec::new(); if let Some(mut r) = r { let _ = r.read_to_end(&mut b); } b })
     }
@@ -385,10 +387,10 @@ fn osa_js(script: &str, args: &[&std::ffi::OsStr], timeout_text: &str) -> Result
 }
 
 /// A temp folder only this process made (0700, a fresh name), removed when dropped.
-struct TempDir(PathBuf);
+pub(crate) struct TempDir(pub(crate) PathBuf);
 
 impl TempDir {
-    fn new() -> Result<Self, String> {
+    pub(crate) fn new() -> Result<Self, String> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static N: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!("practorum-pdf-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
@@ -422,8 +424,8 @@ fn check_pdf(full: &Path) -> Result<(), String> {
 pub(crate) fn render_pdf_into(full: &Path, tmp: &Path, from: usize, count: usize) -> Result<(Vec<String>, usize, Vec<String>, bool), String> {
     let (from_s, count_s, width, cap) = (from.to_string(), count.min(PDF_PAGES).to_string(), PDF_WIDTH.to_string(), PDF_TEXT.to_string());
     let most = if from == 0 { PDF_TEXT_PAGES } else { 0 }.to_string();  // the text only with the first batch (the panel keeps it for find)
-    let args = [full.as_os_str(), tmp.as_os_str(), from_s.as_ref(), count_s.as_ref(), width.as_ref(), cap.as_ref(), most.as_ref()];
-    let stdout = osa_js(PDF_SCRIPT, &args, "the PDF took too long to draw")?;
+    let args = [tmp.as_os_str(), from_s.as_ref(), count_s.as_ref(), width.as_ref(), cap.as_ref(), most.as_ref()];
+    let stdout = osa_js(PDF_SCRIPT, full, &args, "the PDF took too long to draw")?;
     let said: serde_json::Value = serde_json::from_slice(&stdout).unwrap_or_default();
     let total = said["total"].as_u64().unwrap_or(0) as usize;
     let texts = said["texts"].as_array().map(|t| t.iter().take(PDF_TEXT_PAGES)
@@ -464,7 +466,7 @@ pub fn find_in_pdf(root: String, path: String, query: String) -> Result<serde_js
     let q: String = query.trim().to_lowercase().chars().take(200).collect();
     if q.is_empty() { return Ok(serde_json::json!([])) }
     let most = FIND_PAGES.to_string();
-    let out = osa_js(PDF_FIND_SCRIPT, &[full.as_os_str(), q.as_ref(), most.as_ref()], "the PDF took too long to search")?;
+    let out = osa_js(PDF_FIND_SCRIPT, &full, &[q.as_ref(), most.as_ref()], "the PDF took too long to search")?;
     let hits: Vec<serde_json::Value> = serde_json::from_slice(&out).map_err(|_| "could not search the PDF")?;
     Ok(hits.into_iter().take(FIND_PAGES).map(|h| serde_json::json!({
         "page": h["page"].as_u64().unwrap_or(0), "text": h["text"].as_str().unwrap_or("").chars().take(200).collect::<String>() })).collect())
@@ -487,10 +489,31 @@ fn ext_of(p: &Path) -> String {
     p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
 }
 
+/// `full` as a clone in `tmp`, for a converter: it goes without the app's permissions (grants.rs; older macOS loads the
+/// user's plug-ins into Quick Look), and so would ask for the Documents folder in its own name. A file that cannot be cloned
+/// (on another disk) is read where it is.
+pub(crate) fn cloned(tmp: &Path, full: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(name) = full.file_name() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let to = tmp.join(name);
+        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
+        // SAFETY: two paths that end in a zero byte and outlive the calls
+        if let (Ok(a), Ok(b)) = (c(full), c(&to)) && unsafe { libc::clonefile(a.as_ptr(), b.as_ptr(), 0) } == 0 {
+            // a "Locked" file's copy is locked too, and would stay behind; a compressed one is empty without its other flags
+            let (flags, locks) = (fs::metadata(&to).map_or(0, |m| std::os::macos::fs::MetadataExt::st_flags(&m)), libc::UF_IMMUTABLE | libc::UF_APPEND);
+            if flags & locks != 0 { unsafe { libc::chflags(b.as_ptr(), flags & !locks) }; }
+            return to;
+        }
+    }
+    let _ = tmp;
+    full.into()
+}
+
 /// Run a converter with no input or output, at most PDF_TIMEOUT.
 fn run_quiet(cmd: &mut Command) -> Result<(), String> {
     let mut child = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-        .spawn().map_err(|e| mac_tool(e, "converter"))?;
+        .no_grants().spawn().map_err(|e| mac_tool(e, "converter"))?;
     let end = Instant::now() + PDF_TIMEOUT;
     loop {
         if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
@@ -633,6 +656,7 @@ pub fn render_office(root: String, path: String) -> Result<String, String> {
     if !TEXTUTIL.contains(&ext.as_str()) && !QUICKLOOK.contains(&ext.as_str()) { return Err("not a document this preview shows".into()) }
     checked_size(&full)?;
     let tmp = TempDir::new()?;
+    let full = cloned(&tmp.0, &full);
     let html = if TEXTUTIL.contains(&ext.as_str()) {
         let out = tmp.0.join("out.html");
         run_quiet(Command::new("/usr/bin/textutil").args(["-convert", "html", "-output"]).arg(&out).arg(&full))?;
@@ -655,7 +679,7 @@ pub fn video_poster(root: String, path: String) -> Result<String, String> {
     let full = inside(&root, &path)?;
     if !VIDEO.contains(&ext_of(&full).as_str()) { return Err("not a video".into()) }
     let tmp = TempDir::new()?;
-    run_quiet(Command::new("/usr/bin/qlmanage").args(["-t", "-s", "800", "-o"]).arg(&tmp.0).arg(&full))?;
+    run_quiet(Command::new("/usr/bin/qlmanage").args(["-t", "-s", "800", "-o"]).arg(&tmp.0).arg(cloned(&tmp.0, &full)))?;
     let name = format!("{}.png", full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
     let png = fs::read(found(&tmp.0, &name).ok_or("no poster for this video")?).map_err(|e| e.to_string())?;
     if png.len() as u64 > IMAGE_CAP || image_type(&png) != Some("image/png") { return Err("no poster for this video".into()) }
@@ -977,9 +1001,72 @@ mod tests {
         fs::write(root.join("notes.txt"), "x").unwrap();
         assert!(render_office(r.clone(), "notes.txt".into()).is_err(), "only office documents");
         assert!(render_office(r.clone(), "../in.txt".into()).is_err());
-        let mine = fs::read_dir(std::env::temp_dir()).unwrap().filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("practorum-pdf-{}-", std::process::id()))).count();
-        assert_eq!(mine, 0, "no temp folder left behind");
+        assert_eq!(left_behind(), [""; 0]);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_locked_document_is_shown_and_its_copy_goes() {
+        let _one = PDF_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp("locked");
+        let root = d.join("repo");
+        fs::write(root.join("memo.rtf"), "{\\rtf1 Hello locked}").unwrap();
+        let flags = |f| assert_eq!(unsafe { libc::chflags(std::ffi::CString::new(root.join("memo.rtf").to_str().unwrap()).unwrap().as_ptr(), f) }, 0);
+        flags(libc::UF_IMMUTABLE);   // "Locked" in the Finder
+        let html = render_office(root.to_str().unwrap().into(), "memo.rtf".into());
+        flags(0);
+        assert!(html.unwrap().contains("Hello locked"));
+        assert_eq!(left_behind(), [""; 0]);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_copy_of_a_compressed_document_has_the_same_bytes() {
+        use std::os::macos::fs::MetadataExt as _;
+        let d = tmp("compressed");
+        let (plain, full) = (d.join("plain.rtf"), d.join("memo.rtf"));
+        let text = "Hello compressed ".repeat(10_000);
+        fs::write(&plain, &text).unwrap();
+        assert!(Command::new("/usr/bin/ditto").args(["--noclone", "--hfsCompression"]).args([&plain, &full]).status().unwrap().success());
+        let path = std::ffi::CString::new(full.to_str().unwrap()).unwrap();
+        let before = fs::metadata(&full).unwrap().st_flags();
+        assert_ne!(before & libc::UF_COMPRESSED, 0, "the file is compressed");
+        for lock in [0, libc::UF_IMMUTABLE, libc::UF_APPEND] {
+            let tmp = TempDir::new().unwrap();
+            assert_eq!(unsafe { libc::chflags(path.as_ptr(), before | lock) }, 0);
+            let copy = cloned(&tmp.0, &full);
+            assert_eq!(unsafe { libc::chflags(path.as_ptr(), before) }, 0);
+            assert_ne!(copy, full);
+            assert!(fs::read_to_string(&copy).unwrap() == text, "the copy reads as the file, lock {lock}");
+            assert_eq!(fs::metadata(&copy).unwrap().st_flags() & (libc::UF_IMMUTABLE | libc::UF_APPEND), 0);
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_pdf_is_read_from_a_copy_by_a_program_without_the_apps_permissions() {
+        let _one = PDF_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let pdf = tmp("pdf-apart").join("repo/t.pdf");
+        fs::write(&pdf, text_pdf()).unwrap();
+        const WHO: &str = "ObjC.import('unistd'); ObjC.bindFunction('responsibility_get_pid_responsible_for_pid', ['int', ['int']]); \
+            function run(argv) { return $.responsibility_get_pid_responsible_for_pid($.getpid()) + ' ' + argv.join(' ') }";
+        let said = String::from_utf8(osa_js(WHO, &pdf, &["more".as_ref()], "late").unwrap()).unwrap();
+        let (who, args) = said.trim().split_once(' ').unwrap();
+        assert_ne!(who.parse::<i32>().unwrap(), crate::grants::probe::answers_for(std::process::id() as i32), "it goes by the app");
+        assert!(args.ends_with(" more") && !args.contains(pdf.to_str().unwrap()), "{args}");
+    }
+
+    /// This process's temp folders that stay: another test's (a PDF attachment, a workbook) go within seconds.
+    #[cfg(target_os = "macos")]
+    fn left_behind() -> Vec<String> {
+        let mut left = vec![];
+        for _ in 0..200 {
+            left = fs::read_dir(std::env::temp_dir()).unwrap().filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with(&format!("practorum-pdf-{}-", std::process::id()))).collect();
+            if left.is_empty() { break }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        left
     }
 
     /// The PDF tests count this process's temp folders: one at a time.
@@ -1132,13 +1219,11 @@ a:hover{top:0} td {width: 50%; border-width: thin}</style>
         assert!(!dir.exists(), "the temp folder is removed");
         // the command makes and removes its own folder, also when drawing fails
         let r = root.to_str().unwrap().to_string();
-        let mine = || fs::read_dir(std::env::temp_dir()).unwrap().filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("practorum-pdf-{}-", std::process::id()))).count();
         let v = render_pdf(r.clone(), "doc.pdf".into(), None, None).unwrap();
         assert_eq!(v["total"], 2);
         fs::write(root.join("broken.pdf"), "%PDF-1.4\nnothing here").unwrap();
         assert_eq!(render_pdf(r.clone(), "broken.pdf".into(), None, None).unwrap_err(), "could not draw the PDF");
-        assert_eq!(mine(), 0, "no temp folder left behind");
+        assert_eq!(left_behind(), [""; 0]);
     }
 
     #[test]

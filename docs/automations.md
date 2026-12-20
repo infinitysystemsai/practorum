@@ -39,7 +39,11 @@ An automation runs a saved brief by itself. It has a name and one trigger:
   mention of you, or with `--emoji eyes` for each message you reacted to with that emoji instead. The message is
   appended to the brief as untrusted input, like a GitHub event.
 
-`--ask on|off` sets Ask before building (default on for a new automation; an edit keeps it).
+`--ask on|off` sets Ask before building (default on for a new automation; an edit keeps it). `--merge-approval
+off|high|always` sets [Ask before a merge](safety.md#ask-before-merge); without it
+(or with an empty value, which takes a saved one back) its runs ask as the project's default in the app says, then as
+Settings say, then not at all; a later change there counts for its next run. When the automation belongs to a track, the stricter of
+the two counts, also while the app is closed.
 `--model`, `--effort low|medium|high`, `--cwd web/app` (a folder inside the repo) and `--description` are kept per
 automation (an empty value removes one). The folder becomes the run's working folder (`run --workdir web/app`): the
 planner and the builders start there, and the checks (test commands, file checks, the tester) run there and see paths
