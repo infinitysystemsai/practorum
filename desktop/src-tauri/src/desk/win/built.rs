@@ -99,7 +99,7 @@ pub fn start(f: For, plan: &Plan) -> Result<Box<dyn Started>, String> {
         return Err(format!("The program could not be held in its job, so it was ended: {why}"));
     }
     p.pid = child.id() as i32;
-    p.started = started(p.pid).ok_or("The program ended at once.")?;
+    p.started = born(child.as_raw_handle()).ok_or("Windows did not say when the program started.")?;
     Ok(Box::new(p))
 }
 
@@ -209,11 +209,18 @@ fn open(pid: i32) -> Option<OwnedHandle> {
 /// When a process that still runs began, in 100 ns since 1601.
 pub fn started(pid: i32) -> Option<u64> {
     let h = open(pid)?;
-    let (mut code, mut t) = (0u32, [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4]);
+    let mut code = 0u32;
+    // SAFETY: an open handle and a place for its exit code
+    let runs = unsafe { GetExitCodeProcess(h.as_raw_handle(), &mut code) } != 0 && code == STILL_ACTIVE as u32;
+    born(h.as_raw_handle()).filter(|_| runs)
+}
+
+/// When the process of a handle began, also one that has ended since.
+fn born(h: HANDLE) -> Option<u64> {
+    let mut t = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
     let [born, ended, kernel, user] = &mut t;
     // SAFETY: an open handle and four places for the times
-    let ok = unsafe { GetExitCodeProcess(h.as_raw_handle(), &mut code) != 0 && GetProcessTimes(h.as_raw_handle(), born, ended, kernel, user) != 0 };
-    (ok && code == STILL_ACTIVE as u32).then(|| u64::from(born.dwHighDateTime) << 32 | u64::from(born.dwLowDateTime))
+    (unsafe { GetProcessTimes(h, born, ended, kernel, user) } != 0).then(|| u64::from(born.dwHighDateTime) << 32 | u64::from(born.dwLowDateTime))
 }
 
 /// The program file of a process.
