@@ -105,6 +105,10 @@ fn after_twenty_skips_a_job_has_no_more_tools_also_when_its_list_changed_meanwhi
     let a = r.says("j", "see", json!({ "app": "Notes" }));
     assert!(a.stop && !a.ok && a.text == MANY, "{}", a.text);
     assert!(r.says("k", "see", json!({ "app": "Notes" })).ok);
+    // what is over is not kept in memory
+    r.w.turns.lock().unwrap().retain(|t| t.0 != job("j"));
+    r.desk.tidy();
+    assert!(r.desk.lock().skips.is_empty());
 }
 
 #[test]
@@ -175,8 +179,15 @@ fn nothing_secret_is_kept_and_not_more_of_a_window_than_300_characters() {
     r.says("j", "press", json!({ "id": "1-2" }));
     let k = r.kept();
     assert!(!format!("{k:?}").contains("abc-value-1"));
-    // both: the value may be in the picture of the window
+    // in both: the value may be in the picture of the window
     assert!(k.iter().all(|k| k.picture.as_ref().is_err_and(|why| why.contains("password or a key"))), "{k:?}");
+
+    // a field with another name, when the agent says that it is a secret
+    let r = rig_jobs(Nobody::Skip);
+    r.says("j", "see", json!({ "app": "Notes" }));
+    r.says("j", "set_text", json!({ "id": "1-3", "text": "abc-value-2", "effect": "secret" }));
+    let k = &r.kept()[0];
+    assert!(!format!("{k:?}").contains("abc-value-2") && k.picture.is_err(), "{k:?}");
 
     let r = rig_jobs(Nobody::Skip);
     let long = ctl("1-2", "AXButton", &format!("Send {}", "x".repeat(500)));

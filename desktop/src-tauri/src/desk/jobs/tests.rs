@@ -859,7 +859,8 @@ fn a_skipped_act_is_kept_for_the_user_until_they_are_done_with_it() {
     assert_eq!((all.len(), &all[0]["what"], &all[0]["title"], &all[0]["kind"]), (1, &json!("Press “Send” in “Notes”"), &json!("run"), &json!("run")));
     assert!(all[0]["no_picture"].is_null());
     assert_eq!(asked::picture(state, ID, 1), Some(vec![1, 2, 3]));
-    assert_eq!(asked::picture(state, "../asked/x", 1), None);
+    fs::write(p.jobs.join("x-1.jpg"), "x").unwrap();
+    assert_eq!(asked::picture(state, "../x", 1), None);
     // it outlives the job and the next start of the app
     fs::remove_file(p.jobs.join(format!("{ID}.json"))).unwrap();
     p.round();
@@ -912,4 +913,15 @@ fn what_nobody_allows_is_read_from_the_rules_each_time() {
     p.app.rules.with(|l| l.rules.nobody = super::super::rules::Nobody::Allow(vec![super::super::rules::Kind::Send]));
     assert_eq!(skips(&p, ID, 3)["ok"], true);
     assert_eq!(p.d.acts().len(), 1);
+    // an automation may have its own answer
+    let auto = Auto { apps: vec![("Notes".into(), "com.apple.Notes".into())], nobody: Some(super::super::rules::Nobody::Skip) };
+    p.app.rules.with(|l| l.rules.automations = [("a".to_string(), auto)].into());
+    assert_eq!(p.done(ID, 5, "release", json!({}))["ok"], true);
+    p.job(OTHER);
+    let mut v = record(OTHER);
+    (v["kind"], v["automation"]) = (json!("task"), json!("a"));
+    p.file(OTHER, &v);
+    p.round();
+    assert_eq!(p.says(OTHER)["ok"], true, "{}", p.says(OTHER));
+    assert!(text(&skips(&p, OTHER, 1)).starts_with("Skipped"));
 }
