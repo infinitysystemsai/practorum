@@ -4,7 +4,7 @@ name: desk
 # each job writes a table with one line for each question. It runs on machines made for it and touches no real desktop.
 on:
   push:
-    branches: ['background-mode-2*', background-mode-3]
+    branches: ['background-mode-2*', background-mode-3, background-mode-3-built]
   workflow_dispatch:
 
 permissions:
@@ -20,7 +20,7 @@ env:
 
 jobs:
   windows:
-    if: github.ref_name != 'background-mode-3'
+    if: "!startsWith(github.ref_name, 'background-mode-3')"
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
@@ -63,7 +63,7 @@ jobs:
           path: C:\desk\out
 
   wsl:
-    if: github.ref_name != 'background-mode-3'
+    if: "!startsWith(github.ref_name, 'background-mode-3')"
     runs-on: windows-2025   # this image runs WSL 2 distributions
     timeout-minutes: 20
     steps:
@@ -92,7 +92,7 @@ jobs:
           path: C:\desk\results.md
 
   x11:
-    if: github.ref_name != 'background-mode-3'
+    if: "!startsWith(github.ref_name, 'background-mode-3')"
     strategy:
       fail-fast: false
       matrix:
@@ -131,7 +131,7 @@ jobs:
           path: ${{ runner.temp }}/out
 
   packages:
-    if: github.ref_name != 'background-mode-3'
+    if: "!startsWith(github.ref_name, 'background-mode-3')"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -166,7 +166,7 @@ jobs:
           path: ${{ runner.temp }}/out
 
   gnome:
-    if: github.ref_name != 'background-mode-3'
+    if: "!startsWith(github.ref_name, 'background-mode-3')"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -203,7 +203,7 @@ jobs:
           path: ${{ runner.temp }}/out
 
   pipewire-name:
-    if: github.ref_name != 'background-mode-3'
+    if: "!startsWith(github.ref_name, 'background-mode-3')"
     strategy:
       fail-fast: false
       matrix:
@@ -261,6 +261,44 @@ jobs:
         with:
           name: built-mac
           path: ${{ runner.temp }}/out
+
+  # the app a run built: windows, whose they are, and that all ends
+  built-app-mac:
+    if: startsWith(github.ref_name, 'background-mode-3')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri
+      - name: Build the test apps
+        run: |
+          mkdir -p "$RUNNER_TEMP/work"
+          $SPIKE3/built_mac.sh "$RUNNER_TEMP/work" "$(which python3)"
+          (cd "$RUNNER_TEMP/work/built" && npm install --no-audit --no-fund electron@45.8.2)
+      - name: The helper and the sandbox
+        run: sw_vers && python3 -m unittest -v tests.test_desk_start tests.test_sandbox
+      - name: Build UI   # the Rust build embeds it
+        run: npm --prefix desktop/ui ci && npm --prefix desktop/ui run build
+      - name: Ask
+        working-directory: desktop/src-tauri
+        run: |
+          export PRACTORUM_LIVE_DESK=1 PRACTORUM_BUILT=$RUNNER_TEMP/work/built PRACTORUM_PYTHON=$(which python3)
+          cargo test --lib desk::mac::built -- --nocapture
 
   built-x11:
     if: github.ref_name == 'background-mode-3'
