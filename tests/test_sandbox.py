@@ -334,19 +334,19 @@ class RealSandboxTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_a_bundled_xpc_service_cannot_be_started_out_of_the_sandbox(self):
-        # the escape: an .app the engine runs carries an XPC service; launchd would start it outside the sandbox. The host
-        # looks up its own bundled service by name; the profile must deny the lookup so launchd never starts it. A denial is
-        # asserted (marker absent, connection invalid) — no escape is produced, and the service only writes a marker if it runs.
+        # the escape: an .app the engine runs carries an XPC service; launchd would start it outside the sandbox. Two-sided,
+        # with the same harmless probe (the service only writes a marker file and exits): WITHOUT the deny it starts (marker
+        # appears) — proving the guard bites — and WITH the deny the lookup is refused and launchd never starts it. No
+        # escape is produced; the probe writes one marker and nothing else, and the bundle is removed with the test's temp dir.
         if not shutil.which("clang"):
             self.skipTest("needs clang to build the probe")
         name, marker = f"com.example.escape.{os.getpid()}", self.outside / "xpc-marker"
         app = self.outside / "Probe.app"
         (app / "Contents/MacOS").mkdir(parents=True)
         (app / f"Contents/XPCServices/{name}.xpc/Contents/MacOS").mkdir(parents=True)
-        svc = ('#include <xpc/xpc.h>\n#include <stdio.h>\n'
+        svc = ('#include <xpc/xpc.h>\n#include <stdio.h>\n#include <stdlib.h>\n'
                'static void peer(xpc_connection_t c){ xpc_connection_set_event_handler(c, ^(xpc_object_t m){\n'
-               '  if (xpc_get_type(m)==XPC_TYPE_DICTIONARY){ FILE *f=fopen("%s","w"); if(f){fputs("started",f);fclose(f);}\n'
-               '    xpc_object_t r=xpc_dictionary_create_reply(m); if(r){ xpc_dictionary_set_string(r,"s","alive"); xpc_connection_send_message(c,r);} } });\n'
+               '  if (xpc_get_type(m)==XPC_TYPE_DICTIONARY){ FILE *f=fopen("%s","w"); if(f){fputs("started",f);fclose(f);} exit(0); } });\n'
                '  xpc_connection_resume(c); }\nint main(void){ xpc_main(peer); return 0; }\n') % marker
         host = ('#include <xpc/xpc.h>\n#include <dispatch/dispatch.h>\n#include <stdio.h>\n#include <stdlib.h>\n'
                 'static volatile int done=0;\nint main(void){\n'
@@ -368,9 +368,38 @@ class RealSandboxTest(unittest.TestCase):
             f'<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{name}</string>'
             f'<key>CFBundleExecutable</key><string>{name}</string><key>CFBundlePackageType</key><string>XPC!</string>'
             '<key>XPCService</key><dict><key>ServiceType</key><string>Application</string></dict></dict></plist>')
-        r = subprocess.run(sandbox.wrap([str(app / "Contents/MacOS/host")], [self.tree]), capture_output=True, text=True, timeout=30)
-        self.assertFalse(marker.exists(), f"the bundled XPC service started outside the sandbox: {r.stdout}")
-        self.assertNotIn("REPLY-ALIVE", r.stdout, r.stdout + r.stderr)   # it was refused, not answered
+        deny = '(deny mach-lookup (xpc-service-name-regex #"."))'
+
+        def run(with_deny: bool):
+            argv = sandbox.wrap([str(app / "Contents/MacOS/host")], [self.tree])
+            self.assertIn(deny, argv[2])
+            if not with_deny:
+                argv = [*argv[:2], argv[2].replace(deny + "\n", ""), *argv[3:]]
+            if marker.exists():
+                marker.unlink()
+            return subprocess.run(argv, capture_output=True, text=True, timeout=30)
+
+        r0 = run(with_deny=False)   # the pre-fix profile: launchd starts the bundled service, the marker proves it ran
+        self.assertTrue(marker.exists(), f"probe did not start even without the deny: {r0.stdout} {r0.stderr}")
+        r1 = run(with_deny=True)    # the fix: the lookup is refused, launchd never starts it
+        self.assertFalse(marker.exists(), f"the bundled XPC service started under the deny: {r1.stdout}")
+        self.assertNotIn("REPLY-ALIVE", r1.stdout, r1.stdout + r1.stderr)
+
+    def test_a_normal_toolchain_build_still_runs_under_the_xpc_deny(self):
+        # the XPC-service deny must not break a real compile/link. swift build's own manifest sandbox cannot nest inside
+        # ours (a pre-existing limit, the same with or without the deny), so --disable-sandbox; the compile and link run
+        # under the deny. xcodebuild/XCBBuildService was also confirmed by hand to build under the deny (sandbox-fix-report.md).
+        if not shutil.which("swift"):
+            self.skipTest("needs the Swift toolchain")
+        pkg = self.tree / "hello"
+        (pkg / "Sources/hello").mkdir(parents=True)
+        (pkg / "Package.swift").write_text('// swift-tools-version:5.9\nimport PackageDescription\n'
+                                            'let package = Package(name: "hello", targets: [.executableTarget(name: "hello")])\n')
+        (pkg / "Sources/hello/main.swift").write_text('print("ok")\n')
+        argv = sandbox.wrap(["swift", "build", "--disable-sandbox"], [self.tree])
+        self.assertIn('(deny mach-lookup (xpc-service-name-regex #"."))', argv[2])
+        r = subprocess.run(argv, cwd=pkg, capture_output=True, text=True, timeout=400)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
 
     def test_a_sandboxed_check_cannot_write_outside(self):
         c = Check(id="c", kind="tests_pass", params={"command": f"sh -c 'echo x > {self.outside}/f'"})
