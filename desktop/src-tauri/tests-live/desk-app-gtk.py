@@ -2,6 +2,7 @@
 """The GTK app the live tests of desk/linux look at and act in: desk-app-gtk.py 3|4 [front|menus]. It prints one line for each
 thing that happens to it. With "front" it is the app the user works in: one text area, and a colour that is in no other. With
 "menus" it has what opens over a window, and a tab that is not open: SIGUSR1 opens the other one."""
+import os
 import signal
 import sys
 
@@ -105,7 +106,7 @@ def build(win) -> None:
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
     win.set_child(box) if V == "4" else win.add(box)
     win.set_title(TITLE)
-    win.set_default_size(560, 560)
+    win.set_default_size(*map(int, os.environ.get("DESK_SIZE", "560x560").split("x")))
     win.connect("notify::is-active", lambda w, _p: say(f"active {w.is_active()}"))
     if "menus" in sys.argv[2:]:
         menus(box)

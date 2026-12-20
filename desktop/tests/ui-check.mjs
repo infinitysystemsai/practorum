@@ -4520,6 +4520,23 @@ const CHECKS = [
     const gone = await __until(() => !__q("#computer-unconfirmed")), bar = await __until(() => __q("#chat-computer-bar .computer-state").textContent.startsWith("The agent may use “Notes”, “Safari”"));
     const r = { part, old, said, nothing, args: c.args, gone, bar, axe: found };
     return { ok: part && old && said.includes("“Notes”, “Safari”") && nothing && c.args.id === "c1" && c.args.on === true && c.args.apps.join() === "Notes,Safari" && gone && bar && !found.length, detail: JSON.stringify(r) };` },
+  { name: "background mode: where pictures need it, each confirmed app has a button for its window, and the dialog shows what was chosen", cfg: { axe: true }, body: `
+    ${axeScan} ${desk}
+    const r = {}, picks = [], before = __TAURI__.core.invoke, buttons = () => [...document.querySelectorAll(".computer-window")], says = () => __q("#computer-windows")?.textContent || "";
+    let answer; __TAURI__.core.invoke = (cmd, args) => cmd !== "pick_window" ? before(cmd, args) : (picks.push(args), new Promise((yes, no) => { answer = { yes, no }; }));
+    const is = (k) => { __desk.known = { on: true, apps: ["Notes", "Safari"], open: [], ...k }; __tell(); };
+    is({}); await __until(() => __q("#chat-tools")); __q("#chat-tools").click(); await __until(() => __q('[data-tool="computer"]')); __q('[data-tool="computer"]').click(); await __until(() => __q("#computer-dialog .computer-app"));
+    await __sleep(100); r.none = !buttons().length && !says();
+    is({ shares: [false, false] }); r.two = await __until(() => buttons().length === 2 && buttons().every((b) => b.textContent === "Choose its window")); await scan("to choose");
+    buttons()[1].click(); r.waits = await __until(() => says().includes("Choose the window of “Safari” in the list that your desktop shows") && buttons().every((b) => b.disabled));
+    answer.no("No window was chosen."); r.closed = await __until(() => document.body.textContent.includes("No window was chosen.") && buttons().every((b) => !b.disabled)) && !__q("#computer-shown");
+    buttons()[1].click(); picture(400, 300); is({ shares: [false, true] }); answer.yes(__desk.pic.jpeg_base64);
+    r.shown = await __until(() => __q("#computer-shown")?.textContent.includes("If it is not “Safari”, choose another one") && __q("#computer-shown img").naturalWidth === 400 && buttons()[1].textContent === "Choose another window"); await scan("chosen");
+    is({ shares: [false, false] }); r.ended = await __until(() => !__q("#computer-shown") && buttons()[1].textContent === "Choose its window");
+    is({ on: false, shares: [false, false] }); r.off = await __until(() => !buttons().length);
+    is({ open: ["Evil"], shares: [false, false] }); r.unconfirmed = await __until(() => buttons().length === 2 && buttons().every((b) => b.disabled));
+    const asked = picks.map((p) => p.chat + ":" + p.app).join();
+    return { ok: Object.values(r).every(Boolean) && asked === "c1:Safari,c1:Safari" && !found.length, detail: JSON.stringify({ ...r, asked, axe: found }) };` },
   { name: "background mode: a question in a chat that is not open gives one notification that names app and chat, not the text, and an Inbox item that cannot be answered there", cfg: {}, body: `
     ${desk}
     document.querySelectorAll("#chatlist .run")[1].click(); await __until(() => __q('#chat[data-chat="c2"]'));

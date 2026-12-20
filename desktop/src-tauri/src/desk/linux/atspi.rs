@@ -412,6 +412,14 @@ impl Bus for Atspi {
         rules::locked(hint, &savers().unwrap_or_else(|_| vec![None]))
     }
 
+    // only GNOME tells it
+    fn idle(&self) -> Option<Duration> {
+        const IDLE: &str = "org.gnome.Mutter.IdleMonitor";
+        let clock = short();
+        let ms = self.session(&clock).ok()?.one(call(IDLE, "/org/gnome/Mutter/IdleMonitor/Core", IDLE, "GetIdletime", &()), &clock).ok()??;
+        Some(Duration::from_millis(ms))
+    }
+
     fn process(&self, pid: i32) -> Option<Proc> {
         proc::process(pid)
     }

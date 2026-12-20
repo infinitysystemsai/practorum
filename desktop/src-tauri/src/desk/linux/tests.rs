@@ -3,6 +3,9 @@
 #[cfg(target_os = "linux")]
 mod live;
 mod hands;
+#[cfg(target_os = "linux")]
+mod portal;
+mod shared;
 
 use std::collections::HashSet;
 
@@ -32,6 +35,7 @@ pub struct World {
     silent: bool,
     open: bool,
     pub on: Option<bool>,
+    pub idle: Option<Duration>,
     pub switches: Vec<bool>,
     /// What each touch of an element does: its path → the change. Without one the app says yes and nothing happens.
     does: HashMap<String, Hook>,
@@ -88,6 +92,8 @@ impl Bus for Fake {
         self.st().on
     }
     fn switch(&self, on: bool) -> bool {
+        let slow = self.st().slow;
+        sleep(slow);
         let mut w = self.st();
         if !w.stuck {
             w.on = Some(on);
@@ -153,6 +159,9 @@ impl Bus for Fake {
         let f = self.st().on_lock.take();
         if let Some(f) = f { f() }
         !self.st().open
+    }
+    fn idle(&self) -> Option<Duration> {
+        self.st().idle
     }
     fn process(&self, pid: i32) -> Option<Proc> {
         self.st().procs.iter().find(|p| p.pid == pid).cloned()
@@ -920,6 +929,29 @@ fn gtk_4_lists_only_what_is_really_there() {
     // the last one in a place is on top only when it is there
     assert_eq!(d.target(&app, &Act::Click(15.0, 215.0)).unwrap().control.unwrap().name, "In first");
     assert_eq!(d.target(&app, &Act::Click(15.0, 345.0)).unwrap().control.unwrap().name, "OK");
+}
+
+#[test]
+fn a_button_is_not_pressed_when_the_label_that_names_it_changed() {
+    let (bus, d, app) = desk();
+    bus.st().add("/box", "/go", button("", [200, 10, 40, 20]));
+    bus.st().add("/box", "/says", label("Save", [250, 10, 40, 20]));
+    bus.st().label_of.insert("/go".into(), obj("/says"));
+    assert!(run(&d, &app, "Save", Act::Press).is_ok());
+    let b = bus.clone();
+    bus.st().meanwhile = Some(Box::new(move || b.st().el("/says").name = "Delete".into()));
+    assert_eq!(run(&d, &app, "Save", Act::Press), Err(Fail::LookAgain));
+    assert_eq!(bus.touched(), ["press 0 /go"]);
+}
+
+#[test]
+fn a_bus_that_hangs_does_not_hold_the_app_when_it_quits() {
+    let (bus, d, app) = desk();
+    d.see(&app).unwrap();
+    bus.st().slow = Duration::from_secs(5);
+    let t = Instant::now();
+    d.quit();
+    assert!(t.elapsed() < Duration::from_secs(2));
 }
 
 #[test]

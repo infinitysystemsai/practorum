@@ -129,6 +129,8 @@ pub trait Bus: Send + Sync {
     fn caret(&self, el: &Obj, clock: &Clock) -> Result<Option<(usize, usize)>, Miss>;
     /// Not known: true.
     fn locked(&self) -> bool;
+    /// Wayland: how long the user has used neither mouse nor keyboard. None: not known.
+    fn idle(&self) -> Option<Duration>;
     fn process(&self, pid: i32) -> Option<Proc>;
     fn processes(&self) -> Vec<Proc>;
     /// What a process that is not on the bus is built with.
@@ -162,6 +164,8 @@ pub struct Node {
     lists: bool,
     dialog: bool,
     pub web: bool,
+    /// The other element that names it, and the name it gave.
+    pub named_by: Option<(Obj, String)>,
     /// Inside a text field: content, not a label.
     in_field: bool,
     /// It did not say its description.
@@ -370,8 +374,10 @@ pub fn snap(bus: &dyn Bus, name: &str, roots: &[Obj], sys: System, noted: Option
     let by: HashMap<Obj, Said> = ask(bus, &by, kit, clock).map_err(miss)?.into_iter().zip(by).filter_map(|(s, o)| Some((o, s?))).collect();
     for ((label, hint), i) in labels.into_iter().zip(&bare) {
         // the label of a field may be a field: what is in that is no name
-        let name = label.and_then(|l| by.get(&l)).map(|s| s.name.trim()).filter(|n| !n.is_empty()).unwrap_or(hint.trim());
+        let label = label.and_then(|l| Some((by.get(&l)?.name.trim().to_string(), l))).filter(|l| !l.0.is_empty());
+        let name = label.as_ref().map_or(hint.trim(), |l| &l.0);
         (nodes[*i].name, nodes[*i].long) = (super::rules::cut(name, MAX_NAME).into(), name.chars().count() > MAX_NAME);
+        nodes[*i].named_by = label.map(|(name, l)| (l, name));
     }
     for i in bare {
         if nodes[i].name.is_empty() && !nodes[i].is_text() {
@@ -508,7 +514,7 @@ fn node(r: Raw, up: Option<usize>, before: &[Node], place: impl Fn(&Said) -> Opt
         writes: has("EditableText") && s.states & state::EDITABLE != 0,
         lists: has("Selection"),
         dialog: is_dialog(&s.role) || (up.is_none() && s.states & state::MODAL != 0),
-        web: r.web, in_field: r.in_field, unsaid: s.description.is_none(), long, hidden: false, menu: r.menu,
+        web: r.web, named_by: None, in_field: r.in_field, unsaid: s.description.is_none(), long, hidden: false, menu: r.menu,
     }
 }
 

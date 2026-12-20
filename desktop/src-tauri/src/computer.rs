@@ -71,6 +71,13 @@ pub(crate) fn set_in(root: &Path, state: &Path, id: &str, on: bool, apps: Vec<St
     Ok(c)
 }
 
+/// Wayland: the user chooses, in the picker of the desktop, the window of an app that its agent gets pictures of. Gives one of them.
+#[tauri::command(async)]
+pub fn pick_window(window: tauri::Window, chat: String, app: String) -> Result<String, String> {
+    let most = window.available_monitors().unwrap_or_default().iter().map(|m| m.scale_factor()).fold(1.0, f64::max);
+    desk::choose_window(&chat, &app, most).map(|jpeg| super::run_settings::base64(&jpeg))
+}
+
 #[cfg(target_os = "macos")]
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {

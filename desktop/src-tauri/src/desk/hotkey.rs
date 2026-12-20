@@ -1,6 +1,6 @@
 // The keys that stop every agent in the user's apps, from any app. They are registered with the system only while a chat has
 // computer use on or an agent has an app. The choice comes from Settings → Shortcuts and is kept in the state folder, so it
-// counts before a window has loaded. On macOS and X11: elsewhere no key is registered.
+// counts before a window has loaded. Not on Windows yet.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
@@ -33,6 +33,9 @@ enum Now {
     /// Another app has these keys for itself alone.
     Taken,
     Failed,
+    /// Wayland: the desktop gives no app keys everywhere, or the user said no there.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Refused,
 }
 
 /// What the window is told.
@@ -42,11 +45,13 @@ struct Said {
     /// The keys as the user presses them on this keyboard, and the choice they stand for.
     shown: String,
     choice: String,
+    /// `shown` is what the desktop calls its keys, not a name of ours.
+    words: bool,
 }
 
 static CHOICE: Mutex<Option<Choice>> = Mutex::new(None);
 static PAUSED: Mutex<Option<Instant>> = Mutex::new(None);
-static SAID: Mutex<Said> = Mutex::new(Said { now: Now::Idle, shown: String::new(), choice: String::new() });
+static SAID: Mutex<Said> = Mutex::new(Said { now: Now::Idle, shown: String::new(), choice: String::new(), words: false });
 static WAKE: OnceLock<Sender<()>> = OnceLock::new();
 
 /// Keys that can be registered for every app: with Control, Option or Command, and a key the system can name. The same rule
@@ -146,6 +151,26 @@ fn look(system: &mut impl Keys, has: &mut Option<String>, c: &Choice, place: Opt
     if c.on && place.is_none() { Now::Failed } else { now }
 }
 
+/// The keys a desktop on Wayland gives. It may ask the user, so what was refused is not asked for again before the choice changes.
+struct Given<T, F> {
+    ask: F,
+    keys: Option<T>,
+    refused: Option<String>,
+}
+
+impl<T, F: FnMut(&str) -> Option<T>> Keys for Given<T, F> {
+    fn add(&mut self, keys: &str) -> Now {
+        if self.refused.as_deref() != Some(keys) {
+            self.keys = (self.ask)(keys);
+            self.refused = self.keys.is_none().then(|| keys.into());
+        }
+        if self.refused.is_none() { Now::Works } else { Now::Refused }
+    }
+    fn remove(&mut self, _: &str) {
+        self.keys = None;
+    }
+}
+
 /// What the texts may say. `fresh`: the keyboard layout has just changed, and the app may still read the old one.
 fn promised(now: Now, fresh: bool) -> Now {
     if fresh && now == Now::Works { Now::Idle } else { now }
@@ -219,8 +244,8 @@ pub fn pause_stop_keys(on: bool, n: u64) {
     wake();
 }
 
-/// `{keys, now, choice}`: the keys as they are pressed on this keyboard, the choice they stand for, and whether they stop the
-/// agents from any app now: "works", "taken", "failed" or "idle".
+/// `{keys, now, choice, words}`: the keys as they are pressed on this keyboard, the choice they stand for, and whether they stop the
+/// agents from any app now: "works", "taken", "failed", "refused" or "idle". `words`: `keys` is a text of the desktop.
 #[tauri::command(async)]
 pub fn stop_keys() -> Value {
     let said = lock(&SAID).clone();
@@ -229,8 +254,9 @@ pub fn stop_keys() -> Value {
         Now::Works => "works",
         Now::Taken => "taken",
         Now::Failed => "failed",
+        Now::Refused => "refused",
     };
-    json!({ "keys": said.shown, "now": now, "choice": said.choice })
+    json!({ "keys": said.shown, "now": now, "choice": said.choice, "words": said.words })
 }
 
 // ---------- the system ----------
@@ -337,7 +363,7 @@ mod system {
                 let place = place(&c.keys, |n, shift, cmd| layout.as_ref().map_or("", |l| l.types(n, shift, cmd)).into());
                 let fresh = ax::layout_changed();
                 let now = look(&mut mac, &mut has, &c, place.as_ref(), crate::desk::in_use(), paused());
-                let said = Said { now: promised(now, fresh), shown: place.map_or(c.keys.clone(), |p| p.shown), choice: c.keys };
+                let said = Said { now: promised(now, fresh), shown: place.map_or(c.keys.clone(), |p| p.shown), choice: c.keys, words: false };
                 if std::mem::replace(&mut *lock(&SAID), said.clone()) != said {
                     let _ = app.emit("stop-keys-changed", ());
                 }
@@ -350,15 +376,16 @@ mod system {
     }
 }
 
-/// The X server. A key is taken by its number, so the choice is looked up on each layout of the keyboard of now; while another app has
-/// a menu open it gets every key.
+/// On X11 the X server, on Wayland the desktop. X11 takes a key by its number, so the choice is looked up on each layout of the
+/// keyboard of now; while another app has a menu open it gets every key.
 #[cfg(target_os = "linux")]
 mod system {
-    use std::sync::mpsc::channel;
+    use std::sync::mpsc::{channel, Receiver};
 
     use tauri::{AppHandle, Emitter as _, Listener as _};
 
     use super::*;
+    use crate::desk::linux::portal;
     use crate::desk::linux::x11::{StopKeys, Took};
     use crate::desk::system::System;
 
@@ -384,12 +411,12 @@ mod system {
 
     /// Called once, when the app starts.
     pub fn start(app: &AppHandle) {
-        if System::here() != System::X11 {
-            return;
-        }
         let (send, woken) = channel();
         let _ = WAKE.set(send.clone());
         app.listen_any("desk-changed", move |_| _ = send.send(()));
+        if System::here() == System::Wayland {
+            return start_wayland(app, woken);
+        }
         let app = app.clone();
         std::thread::spawn(move || {
             let stop = app.clone();
@@ -401,13 +428,46 @@ mod system {
                 let keys: Vec<String> = x.place(&c.keys).iter().map(|(key, mods)| format!("{key} {mods}")).collect();
                 let place = (!keys.is_empty()).then(|| Place { keys: keys.join(","), shown: c.keys.clone() });
                 let now = look(&mut x, &mut has, &c, place.as_ref(), crate::desk::in_use(), paused());
-                let said = Said { now, shown: c.keys.clone(), choice: c.keys };
-                if std::mem::replace(&mut *lock(&SAID), said.clone()) != said {
-                    let _ = app.emit("stop-keys-changed", ());
-                }
+                say(&app, Said { now, shown: c.keys.clone(), choice: c.keys, words: false });
                 // the end of a pause that nobody ended, and keys another app had
                 let again = if paused() { 1 } else if now == Now::Taken { 5 } else { 30 };
                 let _ = woken.recv_timeout(Duration::from_secs(again));
+                woken.try_iter().for_each(drop);
+            }
+        });
+    }
+
+    fn say(app: &AppHandle, said: Said) {
+        if std::mem::replace(&mut *lock(&SAID), said.clone()) != said {
+            let _ = app.emit("stop-keys-changed", ());
+        }
+    }
+
+    fn start_wayland(app: &AppHandle, woken: Receiver<()>) {
+        let (app, stop) = (app.clone(), app.clone());
+        std::thread::spawn(move || {
+            let pressed = move || if !paused() { crate::shell::stop_agents(&stop, None, true) };
+            let ask = |keys: &str| {
+                // nobody needs them any more while the user is asked
+                let over = || !crate::desk::in_use() || choice().keys != keys;
+                portal::keys(None, &portal::trigger(keys)?, pressed.clone(), &over)
+            };
+            let (mut given, mut has) = (Given { ask, keys: None, refused: None }, None);
+            loop {
+                let c = choice();
+                if !c.on {
+                    given.refused = None;
+                }
+                // the desktop took them back
+                if given.keys.as_ref().is_some_and(|k: &portal::Keys| !k.there()) {
+                    (given.keys, has) = (None, None);
+                }
+                let place = Place { keys: c.keys.clone(), shown: c.keys.clone() };
+                // a pause is looked at when they are pressed: to give them back and ask again might ask the user
+                let now = look(&mut given, &mut has, &c, Some(&place), crate::desk::in_use(), false);
+                let words = given.keys.as_ref().map(|k| k.shown.clone());
+                say(&app, Said { now, words: words.is_some(), shown: words.unwrap_or_else(|| c.keys.clone()), choice: c.keys });
+                let _ = woken.recv_timeout(Duration::from_secs(30));
                 woken.try_iter().for_each(drop);
             }
         });
@@ -468,6 +528,20 @@ mod tests {
         assert_eq!(step(&new, true, false), (Now::Works, vec!["-ctrl+alt+.".into(), "+meta+F6".into()]), "the old ones first");
         assert_eq!(step(&Choice { on: false, ..new.clone() }, true, false), (Now::Idle, vec!["-meta+F6".into()]), "turned off");
         assert_eq!(step(&new, false, false), (Now::Idle, no));
+    }
+
+    #[test]
+    fn keys_the_desktop_refused_are_not_asked_for_again() {
+        let (asked, says) = (std::cell::RefCell::new(vec![]), std::cell::Cell::new(None));
+        let mut g = Given { ask: |k: &str| { asked.borrow_mut().push(k.to_string()); says.get() }, keys: None, refused: None };
+        let mut has = None;
+        let mut want = |g: &mut _, k: Option<&str>| settle(g, &mut has, k.map(String::from));
+        assert_eq!((want(&mut g, Some("ctrl+F6")), want(&mut g, Some("ctrl+F6"))), (Now::Refused, Now::Refused));
+        assert_eq!((want(&mut g, None), want(&mut g, Some("ctrl+F6"))), (Now::Idle, Now::Refused), "also after a pause in the work");
+        says.set(Some(1));
+        assert_eq!((want(&mut g, Some("ctrl+F7")), want(&mut g, Some("ctrl+F7"))), (Now::Works, Now::Works));
+        assert_eq!(*asked.borrow(), ["ctrl+F6", "ctrl+F7"]);
+        assert_eq!((want(&mut g, None), g.keys), (Now::Idle, None), "given back");
     }
 
     #[test]

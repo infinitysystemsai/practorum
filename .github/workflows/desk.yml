@@ -151,6 +151,52 @@ jobs:
           name: desk-x11-${{ matrix.os }}
           path: ${{ runner.temp }}/out
 
+  wayland:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]   # GNOME before and after it has keys for every app
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri
+      - name: Fetch GNOME and what the app is built with
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gnome-shell xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk \
+            pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good at-spi2-core dbus \
+            python3-gi gir1.2-gtk-3.0 gir1.2-gtk-4.0 python3-gi-cairo python3-pyqt6 qt6-wayland >/dev/null
+          sudo apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev patchelf >/dev/null
+      - name: Build the app's tests
+        working-directory: desktop/src-tauri
+        run: |
+          mkdir -p ../ui/dist && echo '<html></html>' > ../ui/dist/index.html   # the page is in none of these tests
+          cargo test --locked --lib --no-run
+      - name: The driver in GNOME without a screen
+        working-directory: desktop/src-tauri
+        env:
+          PRACTORUM_LIVE_DESK: 1
+        run: |
+          export OUT=$RUNNER_TEMP/out PRACTORUM_STATE=$(mktemp -d) XDG_RUNTIME_DIR=$RUNNER_TEMP/run
+          export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME WAYLAND_DISPLAY=desk-0 GDK_BACKEND=wayland QT_QPA_PLATFORM=wayland
+          unset DISPLAY
+          mkdir -p "$OUT" && mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          dbus-run-session -- sh -c "pipewire >$OUT/pipewire.log 2>&1 & wireplumber >$OUT/wireplumber.log 2>&1 &
+            gnome-shell --headless --virtual-monitor 1280x800 --wayland-display desk-0 >$OUT/shell.log 2>&1 &
+            cargo test --locked --lib desk::linux -- --nocapture --test-threads=1"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desk-wayland-${{ matrix.os }}
+          path: ${{ runner.temp }}/out
+
   packages:
     if: github.ref_name != 'background-mode-2-linux'
     runs-on: ubuntu-24.04

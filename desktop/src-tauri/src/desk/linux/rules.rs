@@ -123,7 +123,7 @@ pub fn secret(role_name: &str, number: u32, text: &str) -> bool {
     const FIELDS: [&str; 7] = ["text", "entry", "text box", "editbar", "spin button", "search box", "combo box"];
     let field = FIELDS.contains(&role_name);
     let sign = || {
-        let first = text.chars().next().filter(|d| text.chars().all(|c| c == *d));
+        let first = text.chars().next().filter(|d| !d.is_whitespace() && text.chars().all(|c| c == *d));
         // a browser writes U+FFFC for each thing in a text, so a page is nothing but that
         first.is_some_and(|d| DOTS.contains(d) || (field && d != '\u{fffc}') && text.chars().nth(if d.is_alphanumeric() { 3 } else { 1 }).is_some())
     };
@@ -322,10 +322,10 @@ mod tests {
     #[test]
     fn a_password_field_is_known_by_its_role_or_by_its_dots() {
         assert!(secret("password text", 0, "") && secret("Passworttext", PASSWORD_TEXT, ""));
-        for dots in ["●●●●●●●●", "•", "•••", "**************", "---", "   ", "xxxx", "0000"] {
+        for dots in ["●●●●●●●●", "•", "•••", "**************", "---", "xxxx", "0000"] {
             assert!(secret("text", 61, dots), "{dots}");
         }
-        for text in ["", " ", "one", "* one", "•●", "-", "11", "00", "aaa", "1000"] {
+        for text in ["", " ", "   ", "\n\n", "one", "* one", "•●", "-", "11", "00", "aaa", "1000"] {
             assert!(!secret("text box", 61, text), "{text}");
         }
         // a page with two things in it, and a line

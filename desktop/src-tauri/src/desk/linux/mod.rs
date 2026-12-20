@@ -1,11 +1,11 @@
 // The Linux driver: looks at and acts in one app over the accessibility bus, the same on X11 and on Wayland, so the user keeps
-// the mouse, the keyboard and the app in front. The X server gives the picture, and after a yes the mouse; on Wayland there is
-// neither yet. It is not switched on. Every public call
-// may take some seconds when the app is slow: never call it on the main thread. The lock guards only this driver's notes and is
+// the mouse, the keyboard and the app in front. The X server gives the picture, and after a yes the mouse; on Wayland the user shares
+// a window for the picture, and there is no mouse. It is not switched on. Every public call may take some seconds when the app is slow: never call it on the main thread. The lock guards only this driver's notes and is
 // never held across a call to an app, so a hanging app delays nobody else.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -19,6 +19,7 @@ use read::{missed, own, Node, snap, stopped, tops, Bus, Clock, Installed, Miss, 
 use rules::{is_shared, readable, set_outcome, state, Kit};
 use screen::{covered, matched, shown, Screen};
 use switch::Switch;
+use wayland::{Top, Windows};
 
 #[cfg(target_os = "linux")]
 mod atspi;
@@ -27,10 +28,13 @@ mod line;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod proc;
 mod hands;
+#[cfg(target_os = "linux")]
+pub mod portal;
 mod read;
 mod rules;
 mod screen;
 mod switch;
+mod wayland;
 #[cfg(test)]
 mod tests;
 #[cfg(target_os = "linux")]
@@ -49,7 +53,9 @@ fn here() -> LinuxDriver {
     let sys = System::here();
     // an X server beside Wayland knows only some of the windows, and not who uses them
     let screen = (sys == System::X11).then(|| Arc::new(x11::X11::default()) as Arc<dyn Screen>);
-    LinuxDriver::new(sys, Arc::new(atspi::Atspi::default()), screen, Some(crate::state_dir().join("accessibility-on")))
+    let mut d = LinuxDriver::new(sys, Arc::new(atspi::Atspi::default()), screen, Some(crate::state_dir().join("accessibility-on")));
+    d.windows = (sys == System::Wayland).then(|| Windows::new(Arc::new(portal::Portal::default()), crate::state_dir().join("shared-windows.json")));
+    d
 }
 
 /// For an app to show its controls after it was told to; all reading before an act; waiting for a change to show; a question
@@ -127,6 +133,8 @@ pub struct LinuxDriver {
     bus: Arc<dyn Bus>,
     /// None: pictures and the mouse are not there.
     screen: Option<Arc<dyn Screen>>,
+    /// Wayland: the windows the user shares, for pictures.
+    windows: Option<Windows>,
     apps: Mutex<HashMap<Key, Notes>>,
     switch: Switch,
     next: AtomicU64,
@@ -271,7 +279,7 @@ type Field = (String, Option<(usize, usize)>);
 impl LinuxDriver {
     /// `mark`: the file that remembers a switch that is on.
     pub fn new(sys: System, bus: Arc<dyn Bus>, screen: Option<Arc<dyn Screen>>, mark: Option<std::path::PathBuf>) -> Self {
-        LinuxDriver { sys, screen, switch: Switch::new(bus.clone(), mark), bus, apps: Mutex::default(), next: AtomicU64::new(1), max_nodes: MAX_NODES }
+        LinuxDriver { sys, screen, windows: None, switch: Switch::new(bus.clone(), mark), bus, apps: Mutex::default(), next: AtomicU64::new(1), max_nodes: MAX_NODES }
     }
 
     // only for a short read or write of the notes; never call an app while this is held
@@ -317,12 +325,14 @@ impl LinuxDriver {
     /// must know what can be pressed.
     fn read(&self, o: &Open, first: bool) -> Result<Snap, Fail> {
         let (noted, known) = self.note(o, |n| (n.win.clone(), n.read))?;
+        // the one the user shares is the one there are pictures of
+        let shared = self.windows.as_ref().and_then(|w| w.of(&key_of(o.app))).or(noted.map(|w| w.0));
         let once = |clock: &Clock| {
             let roots = self.roots(o.app.pid, clock).map_err(|m| o.miss(m))?;
             if roots.is_empty() {
                 return Ok(None);
             }
-            snap(&*self.bus, &o.app.name, &roots, self.sys, noted.as_ref().map(|w| &w.0), first, self.max_nodes, clock).map(Some)
+            snap(&*self.bus, &o.app.name, &roots, self.sys, shared.as_ref(), first, self.max_nodes, clock).map(Some)
         };
         let t = Instant::now();
         loop {
@@ -444,9 +454,10 @@ impl LinuxDriver {
     /// The element as it is now, when it and what is in it are still what they were in the reading.
     fn still(&self, node: &Node, at: usize, s: &Snap, clock: &Clock) -> Result<Said, Miss> {
         let of: Vec<&Node> = std::iter::once(node).chain(s.inside(at).into_iter().take(MAX_PARTS)).collect();
-        let objs: Vec<Obj> = of.iter().map(|n| n.obj.clone()).collect();
+        let objs: Vec<Obj> = of.iter().map(|n| &n.obj).chain(node.named_by.as_ref().map(|l| &l.0)).cloned().collect();
         let now = self.bus.ask(&objs, s.kit, clock)?;
-        let same = now.len() == of.len() && of.iter().zip(&now).all(|(n, s)| s.as_ref().is_some_and(|s| n.still(s)));
+        let named = node.named_by.as_ref().is_none_or(|l| now.last().and_then(|s| s.as_ref()).is_some_and(|s| s.name.trim() == l.1));
+        let same = named && now.len() == objs.len() && of.iter().zip(&now).all(|(n, s)| s.as_ref().is_some_and(|s| n.still(s)));
         now.into_iter().next().flatten().filter(|_| same).ok_or(Miss::Gone)
     }
 
@@ -645,7 +656,11 @@ impl LinuxDriver {
     /// The picture of the window that was read, how many of its pixels one point is, whether others cover the window, and how it
     /// lies on it.
     fn picture(&self, o: &Open, s: &Snap) -> Result<(Vec<u8>, f64, bool, View), String> {
-        let screen = self.screen.as_deref().ok_or("taking one does not work on Linux yet")?;
+        if let Some(w) = &self.windows {
+            let (jpeg, scale, view) = w.picture(&key_of(o.app), &s.win, s.size(), &o.clock(READ))?;
+            return Ok((jpeg, scale, false, view));   // nobody tells what covers it
+        }
+        let screen = self.screen.as_deref().ok_or("this desktop gives none")?;
         let (clock, no) = (o.clock(READ), |_| "the X server did not answer".to_string());
         let all = screen.windows(&clock).map_err(no)?;
         let active = screen.active(&clock).map_err(no)?.map(|a| a.0);
@@ -660,6 +675,19 @@ impl LinuxDriver {
         let [x, y, w, h] = shown(win).map(f64::from);
         let corner = [(x - fit.corner[0]) / fit.scale, (y - fit.corner[1]) / fit.scale];
         Ok((jpeg, scale, covered(win, &all), View { corner, size: Some([w / fit.scale, h / fit.scale]) }))
+    }
+
+    /// The windows of every copy of an app.
+    fn windows_of(&self, id: &str) -> Vec<Top> {
+        let clock = Clock::new(READ, &NEVER);
+        let of = |app: AppId| {
+            let roots = self.roots(app.pid, &clock).ok()?;
+            let kit = self.bus.kit(roots.first()?, &clock).ok()?;
+            let size = |s: &Said| rules::place(kit, self.sys, s.place, s.place, [0, 0]).map(|p| [p[2], p[3]]);
+            let all = tops(&*self.bus, &roots, kit, &clock).ok()?.there;
+            Some(all.into_iter().filter_map(|(o, s)| Some((key_of(&app), o, size(&s)?))).collect::<Vec<_>>())
+        };
+        self.copies(id).into_iter().filter_map(|c| of(c.0)).flatten().collect()
     }
 
     /// The process of the app, or one that it started of the same program, as a browser does.
@@ -835,9 +863,41 @@ impl Driver for LinuxDriver {
         }
     }
 
+    fn shares(&self, id: &str) -> Option<bool> {
+        self.windows.as_ref().map(|w| w.has(id))
+    }
+
+    fn choose_window(&self, chat: &str, id: &str, most: f64) -> Result<Vec<u8>, String> {
+        let windows = self.windows.as_ref().ok_or("On this desktop no window has to be chosen.")?;
+        // before the picker, so that the app has time to show what it has
+        self.switch.on();
+        let r = if self.windows_of(id).is_empty() && { sleep(WAKE / 2); self.windows_of(id).is_empty() } {
+            Err("This app has no window that Practorum can read. Open it, then choose its window.".into())
+        } else {
+            windows.choose(chat, id, most, || self.windows_of(id))
+        };
+        if self.notes().is_empty() {
+            self.switch.off();
+            if !self.notes().is_empty() {
+                self.switch.on();   // a session began beside this
+            }
+        }
+        r
+    }
+
+    fn stop_sharing(&self, chat: Option<&str>) {
+        if let Some(w) = &self.windows {
+            w.end(chat);
+        }
+    }
+
     fn quit(&self) {
+        self.stop_sharing(None);
         self.notes().drain().for_each(|(_, n)| n.ended.store(true, Relaxed));
-        self.switch.off();
+        // the app closes also when the bus hangs; the mark it leaves puts the switch back at the next start
+        let (switch, (done, wait)) = (self.switch.clone(), channel());
+        std::thread::spawn(move || { switch.off(); done.send(()) });
+        let _ = wait.recv_timeout(Duration::from_secs(1));
     }
 
     fn activate(&self, app: &AppId) -> Result<(), Fail> {
@@ -856,7 +916,7 @@ impl Driver for LinuxDriver {
     }
 
     fn idle(&self) -> Duration {
-        self.screen.as_ref().and_then(|s| s.idle()).unwrap_or_default()
+        self.screen.as_ref().map_or_else(|| self.bus.idle(), |s| s.idle()).unwrap_or_default()
     }
 
     fn clicked(&self, app: &AppId, before: Option<&AppId>) -> Option<Duration> {

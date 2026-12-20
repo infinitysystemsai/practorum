@@ -193,9 +193,9 @@ export type DeskQuestion = { id: string; text: string; why: string; answers: str
 export type DeskRow = { chat: string; app: string; mode: "background" | "front"; waiting: boolean; question: DeskQuestion | null
   picture?: unknown }   // another value for each picture and place of the arrow; null: there is no picture
 export type DeskPicture = { jpeg_base64: string; arrow: [number, number] | null; app: string }   // arrow: a pixel of the picture
-export type DeskKnown = { on: boolean; apps: string[]; open: string[]; more: number }   // open: apps in the chat's list that the user did not confirm; more: how many of them are not named
+export type DeskKnown = { on: boolean; apps: string[]; open: string[]; more: number; shares?: boolean[] }   // shares: for each of `apps`, whether the user shares a window of it for pictures; not there where they need not; open: apps in the chat's list that the user did not confirm; more: how many of them are not named
 // stop_keys (desk/hotkey.rs): the keys as they are pressed on this keyboard, and the choice they stand for; idle: not registered now
-export type StopKeys = { keys: string; now: "idle" | "works" | "taken" | "failed"; choice?: string }
+export type StopKeys = { keys: string; now: "idle" | "works" | "taken" | "failed" | "refused"; choice?: string; words?: boolean }   // words: `keys` is a text of the desktop
 export type ChatLoop = { prompt: string; every: number; max: number; until?: string; runs: number; next: number; pending?: boolean
                          paused?: boolean; left?: number }   // loops.rs (left: seconds still to wait when it was paused)
 export type ChatHit = { id: string; title: string; snippet: string; archived?: boolean }   // search_chats

@@ -13,7 +13,7 @@ const LABEL = "Stop every agent in your apps, from any app";
 const KEYS = `
   const press = (test) => { const p = test.split("+"), key = p.pop();
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, metaKey: p.includes("meta"), shiftKey: p.includes("shift"), ctrlKey: p.includes("ctrl"), altKey: p.includes("alt") })); };
-  const says = (keys, now, choice = keys) => { window.__stopKeys = { keys, now, choice }; __on["stop-keys-changed"]?.({ payload: null }); };
+  const says = (keys, now, choice = keys, words) => { window.__stopKeys = { keys, now, choice, words }; __on["stop-keys-changed"]?.({ payload: null }); };
   const told = () => __calls.filter((x) => x.cmd === "set_stop_keys").map(({ args: { n, ...x } }) => JSON.stringify(x)), last = () => told().pop();
   const entry = () => __q('#shortcut-settings [data-shortcut="stop-everywhere"]'), text = () => entry().textContent, clash = () => __q("#shortcut-clash")?.textContent || "";
   const recording = () => document.documentElement.hasAttribute("data-recording-key"), pauses = () => __calls.filter((x) => x.cmd === "pause_stop_keys").map((x) => x.args.on).join();
@@ -79,6 +79,7 @@ export default (h) => [
     ${h.axeScan} ${KEYS} await toKeys(); const r = {}, says1 = (w) => __until(() => text().includes(w)), silent = () => __until(() => !__q("#stop-keys-note"));
     r.idle = await silent(); says("ctrl+alt+.", "taken"); r.taken = await says1("Another app uses these keys"); await scan("taken");
     says("ctrl+alt+.", "works"); r.works = await silent(); says("ctrl+alt+.", "failed"); r.failed = await says1("These keys do not work on this keyboard. Choose other keys.");
+    says("ctrl+alt+.", "refused"); r.refused = await says1("Your desktop does not give these keys to Practorum. To stop the agents, click Stop");
     __q("#shortcut-stop-everywhere").click(); r.turnedOff = await silent();
     return { ok: Object.values(r).every(Boolean) && !found.length, detail: JSON.stringify({ ...r, found }) };` },
   { name: "stop keys: the bar and the dialog name the real keys, and only while they work", cfg: {}, body: `
@@ -86,6 +87,7 @@ export default (h) => [
     rows(row()); await __until(() => bar().includes("Working in")); r.idle = !bar().includes("⌃");
     says("ctrl+alt+.", "works"); r.bar = await __until(() => bar().includes("⌃⌥. stops every agent"));
     says("ctrl+F6", "works"); r.real = await __until(() => bar().includes("⌃F6 stops every agent"));
+    says("Ctrl+Alt+Full Stop", "works", "ctrl+alt+.", true); r.words = await __until(() => bar().includes("Ctrl+Alt+Full Stop stops every agent")); says("ctrl+F6", "works");
     ${DIALOG} r.dialog = await __until(() => dialog() === "Click Stop in the chat, press ⌘. in Practorum, or ⌃F6 in any app.");
     says("ctrl+F6", "taken"); r.taken = await __until(() => !bar().includes("⌃") && dialog() === "Click Stop in the chat, or press ⌘. in Practorum.");
     return { ok: Object.values(r).every(Boolean), detail: JSON.stringify({ ...r, barSays: bar(), dialogSays: dialog() }) };` },

@@ -10,6 +10,8 @@ use crate::desk::linux::x11::{StopKeys, Took, X11};
 use crate::desk::linux::*;
 use crate::desk::system::never;
 
+mod gnome;
+
 const SECRET: &str = "open-sesame-42";
 
 /// One at a time: they share the screen.

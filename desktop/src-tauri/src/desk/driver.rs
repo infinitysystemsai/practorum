@@ -197,6 +197,17 @@ pub trait Driver: Send + Sync {
     fn asks(&self) {}
     /// The session ended: an act still typing stops, and what was switched on in the app to read it is put back.
     fn release(&self, app: &AppId);
+    /// Wayland: an app has a picture only once the user shares its window, see `choose_window`. Whether they do. None: not so here.
+    fn shares(&self, _id: &str) -> Option<bool> {
+        None
+    }
+    /// Opens the picker of the desktop for a chat and waits for the user; gives a picture of what they chose. Only by a click of the
+    /// user. `most`: how many pixels one point is on the sharpest monitor.
+    fn choose_window(&self, _chat: &str, _id: &str, _most: f64) -> Result<Vec<u8>, String> {
+        Err("On this desktop no window has to be chosen.".into())
+    }
+    /// Ends what is shared for a chat or all (None). Waits for nobody.
+    fn stop_sharing(&self, _chat: Option<&str>) {}
     /// The app quits: what was switched on outside it is put back.
     fn quit(&self) {}
     fn activate(&self, app: &AppId) -> Result<(), Fail>;
@@ -236,6 +247,7 @@ pub mod fake {
         locked: bool,
         results: VecDeque<Result<Outcome, Fail>>,
         acts: Vec<(AppId, Act, bool)>,
+        shared: Vec<(String, String)>,
         activated: Vec<AppId>,
         target: Target,
         released: Vec<AppId>,
@@ -340,6 +352,10 @@ pub mod fake {
         pub fn activated(&self) -> Vec<AppId> {
             self.st().activated.clone()
         }
+        /// The windows the user shares: the chat and the id of the app.
+        pub fn shared(&self) -> Vec<(String, String)> {
+            self.st().shared.clone()
+        }
     }
 
     impl Driver for FakeDriver {
@@ -401,6 +417,17 @@ pub mod fake {
         fn release(&self, app: &AppId) {
             self.starts("release");
             self.st().released.push(app.clone());
+        }
+        fn shares(&self, id: &str) -> Option<bool> {
+            Some(self.st().shared.iter().any(|s| s.1 == id))
+        }
+        fn choose_window(&self, chat: &str, id: &str, _: f64) -> Result<Vec<u8>, String> {
+            self.starts("choose");
+            self.st().shared.push((chat.into(), id.into()));
+            Ok(vec![7])
+        }
+        fn stop_sharing(&self, chat: Option<&str>) {
+            self.st().shared.retain(|s| chat.is_some_and(|c| c != s.0));
         }
         fn activate(&self, app: &AppId) -> Result<(), Fail> {
             let mut st = self.st();

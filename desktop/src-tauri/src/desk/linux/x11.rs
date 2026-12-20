@@ -40,7 +40,7 @@ const REST: Duration = Duration::from_millis(100);
 /// A button stays down for this long.
 const CLICK: u32 = 30;
 /// So large a window is never read; so many windows are looked at, and so many parts of one.
-const MAX_PIXELS: i64 = 36_000_000;
+pub const MAX_PIXELS: i64 = 36_000_000;
 const MAX_WINDOWS: usize = 256;
 /// So much that happened is taken in at once.
 const MAX_EVENTS: usize = 10_000;
@@ -549,7 +549,7 @@ fn made(k: u32) -> u32 {
     xkeysym::Keysym::new(k).key_char().filter(|c| !(0xff00..=0xffff).contains(&k) && !c.is_control()).map_or(k, |c| CHAR + c as u32)
 }
 
-fn jpeg(rgb: Vec<u8>, [w, h]: [i32; 2], scale: f64) -> Option<(Vec<u8>, f64)> {
+pub fn jpeg(rgb: Vec<u8>, [w, h]: [i32; 2], scale: f64) -> Option<(Vec<u8>, f64)> {
     let all = Pixbuf::from_mut_slice(rgb, Colorspace::Rgb, false, 8, w, h, w * 3);
     smaller([f64::from(w) / scale, f64::from(h) / scale], PICTURE_MAX, |wide, high| {
         let one = if (wide, high) == (w, h) { all.clone() } else { all.scale_simple(wide, high, InterpType::Bilinear)? };

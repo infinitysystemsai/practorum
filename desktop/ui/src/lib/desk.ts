@@ -59,9 +59,9 @@ export const tellStopKeys = (cmd: "set_stop_keys" | "pause_stop_keys", args: Rec
 /** The keys that stop every agent from any app, as the core has them. `signs`: what to show, only while they work.
  *  `signsOf`: the keys of any entry; these as they are pressed on this keyboard, where "." may need ⇧. */
 export function useStopKeys() {
-  const { now, keys, choice } = useSyncExternalStore(subscribeStopKeys, () => stop)
-  return { now, signs: now === "works" ? keySigns(keys).join("") : "",
-    signsOf: (s: Shortcut, all?: Record<string, string>) => s.everywhere && choice === keyOf(s, all) ? keySigns(keys).map(here) : signsOf(s, all) }
+  const { now, keys, choice, words } = useSyncExternalStore(subscribeStopKeys, () => stop)
+  return { now, signs: now !== "works" ? "" : words ? keys : keySigns(keys).join(""),
+    signsOf: (s: Shortcut, all?: Record<string, string>) => s.everywhere && choice === keyOf(s, all) ? (words ? [keys] : keySigns(keys).map(here)) : signsOf(s, all) }
 }
 
 /** The newest picture of a chat's agent, in memory only; null: there is none, undefined: not read yet. `row`: its picture
