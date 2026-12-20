@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 use super::*;
 use crate::desk::driver::fake::FakeDriver;
 use crate::desk::driver::{AppId, Control, Seen};
-use crate::desk::rules::{Auto, Lists, Project};
+use crate::desk::rules::{Auto, Lists, Project, Tied};
 
 const ID: &str = "00000000000a";
 const OTHER: &str = "00000000000b";
@@ -17,13 +17,21 @@ struct World_ {
     trusted: Cell<bool>,
     locked: Cell<bool>,
     about: RefCell<Option<About>>,
+    /// What the saved automation of an app task is now.
+    task: RefCell<Option<Tied>>,
 }
 
 impl Default for World_ {
     fn default() -> Self {
         let about = RefCell::new(Some(About { look: true, act: true, mouse: true, missing: vec![] }));
-        World_ { repo: "/r".into(), alive: true.into(), own: RefCell::new(Some(own("/r"))), state: "running".into(), trusted: true.into(), locked: false.into(), about }
+        World_ { repo: "/r".into(), alive: true.into(), own: RefCell::new(Some(own("/r"))), state: "running".into(), trusted: true.into(), locked: false.into(), about,
+                 task: RefCell::new(Some(tied())) }
     }
+}
+
+/// What the user saved in the app for the automation "a", and what it is now.
+fn tied() -> Tied {
+    Tied { brief_sha: "s".into(), repo: "/r".into(), engine: "claude-code".into(), trigger_sha: "t".into() }
 }
 
 fn own(repo: &str) -> Own {
@@ -48,6 +56,9 @@ impl Facts for World_ {
     }
     fn about(&self) -> Option<About> {
         self.about.borrow().clone()
+    }
+    fn task(&self, _: &JobFile) -> Option<Tied> {
+        self.task.borrow().clone()
     }
 }
 
@@ -148,7 +159,7 @@ fn text(v: &Value) -> &str {
 #[test]
 fn each_thing_that_must_be_so_refuses_with_its_own_words() {
     let file = |f: fn(&mut Value)| { let mut v = record(ID); f(&mut v); serde_json::from_value::<JobFile>(v).unwrap() };
-    let auto = Auto { apps: vec![("Notes".into(), "com.apple.Notes".into())], nobody: None };
+    let auto = Auto { apps: vec![("Notes".into(), "com.apple.Notes".into())], nobody: None, tied: Some(tied()) };
     let judge = |j: &JobFile, w: &World_| check(j, &Rules { automations: [("a".to_string(), auto.clone())].into(), ..rules(Path::new("/r")) }, w);
     for kind in ["run", "task"] {
         let mut j = file(|_| {});
@@ -329,7 +340,7 @@ fn each_mode_says_which_apps_a_job_gets() {
     r.all = vec![app("all")];
     let file = |kind: &str, name: Value| { let mut v = can_wait(ID); (v["kind"], v["automation"]) = (json!(kind), name); serde_json::from_value::<JobFile>(v).unwrap() };
     let got = |r: &Rules, j: &JobFile| apps_of(r, j, Path::new("/r")).map(|a| a.into_iter().map(|a| a.0).collect::<Vec<_>>().join(","));
-    r.automations = [("a".to_string(), Auto { apps: vec![app("its own")], nobody: None })].into();
+    r.automations = [("a".to_string(), Auto { apps: vec![app("its own")], nobody: None, tied: None })].into();
     for (lists, run, task) in [(Lists::Own, "Notes", "its own"), (Lists::Project, "Notes", "Notes"), (Lists::All, "all", "all")] {
         r.lists = lists;
         assert_eq!(got(&r, &file("run", json!("a"))).unwrap(), run, "{lists:?}");
@@ -1045,7 +1056,7 @@ fn what_nobody_allows_is_read_from_the_rules_each_time() {
     assert_eq!(skips(&p, ID, 3)["ok"], true);
     assert_eq!(p.d.acts().len(), 1);
     // an automation may have its own answer
-    let auto = Auto { apps: vec![("Notes".into(), "com.apple.Notes".into())], nobody: Some(super::super::rules::Nobody::Skip) };
+    let auto = Auto { apps: vec![("Notes".into(), "com.apple.Notes".into())], nobody: Some(super::super::rules::Nobody::Skip), tied: Some(tied()) };
     p.app.rules.with(|l| l.rules.automations = [("a".to_string(), auto)].into());
     assert_eq!(p.done(ID, 5, "release", json!({}))["ok"], true);
     p.job(OTHER);
@@ -1162,4 +1173,42 @@ fn only_the_newest_200_records_stay_and_a_number_is_not_used_again() {
     assert!(!asked.join(format!("{ID}-1.json")).exists() && !asked.join(format!("{ID}-1.jpg")).exists(), "the oldest went");
     let p = again(p);
     assert!(text(&skips(&p, ID, 3)).starts_with("Skipped (s2)"));
+}
+
+#[test]
+fn an_app_task_begins_only_as_the_user_saved_it_in_the_app() {
+    let file = |kind: &str| { let mut v = record(ID); (v["kind"], v["automation"]) = (json!(kind), json!("a")); serde_json::from_value::<JobFile>(v).unwrap() };
+    let rules = |tie: Option<Tied>| Rules { automations: [("a".to_string(), Auto { apps: vec![("Notes".into(), "com.apple.Notes".into())], nobody: None, tied: tie })].into(), ..rules(Path::new("/r")) };
+    let w = World_::default();
+    assert_eq!(check(&file("task"), &rules(Some(tied())), &w), Ok("/r".into()));
+    // the text, the repo, the engine, the trigger or what it does changed in a file; or it was never saved in the app
+    let changed = [
+        Tied { brief_sha: "other".into(), ..tied() }, Tied { repo: "/other".into(), ..tied() }, Tied { engine: "codex".into(), ..tied() },
+        Tied { trigger_sha: "other".into(), ..tied() },
+    ];
+    for now in changed.into_iter().map(Some).chain([None]) {
+        *w.task.borrow_mut() = now.clone();
+        assert_eq!(check(&file("task"), &rules(Some(tied())), &w), Err(CHANGED.into()), "{now:?}");
+        assert_eq!(check(&file("run"), &rules(Some(tied())), &w), Ok("/r".into()), "a run does not care");
+    }
+    *w.task.borrow_mut() = Some(tied());
+    assert_eq!(check(&file("task"), &rules(None), &w), Err(CHANGED.into()), "saved outside the app");
+    // it acts or it is nothing: where acting does not work, it does not begin; a run's tester may still look
+    *w.about.borrow_mut() = Some(About { look: true, act: false, mouse: false, missing: vec!["Allow it.".into(), "Then restart.".into()] });
+    assert_eq!(check(&file("task"), &rules(Some(tied())), &w), Err("Allow it. Then restart.".into()));
+    assert!(check(&file("run"), &rules(Some(tied())), &w).is_ok());
+}
+
+#[test]
+fn an_app_task_is_what_its_saved_entry_and_its_text_are_now() {
+    let p = place();
+    let here = Here(&p.app, Some(&p.desk));
+    let mut v = record(ID);
+    (v["kind"], v["automation"], v["brief_sha"]) = (json!("task"), json!("a"), json!("s1"));
+    let j = serde_json::from_value::<JobFile>(v).unwrap();
+    assert_eq!(here.task(&j), None, "no saved automation");
+    let entry = json!({ "kind": "cron", "repo": p.w.repo, "engine": "claude-code", "does": "app-task" });
+    fs::write(p.app.state.join("automations.json"), json!({ "a": entry }).to_string()).unwrap();
+    assert_eq!(here.task(&j), Some(Tied::of(&entry, "s1")));
+    assert_eq!(here.task(&JobFile { automation: Some("b".into()), ..j }), None);
 }

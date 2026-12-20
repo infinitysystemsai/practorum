@@ -1517,7 +1517,7 @@ class CliAgentEngine:
 
     def _run(self, prompt: str, cwd: str | Path, *, write: bool, sink=None,
              writable: list | None = None, timeout: float | None = None, env: dict | None = None,
-             untrusted: bool = False, job=None) -> str:
+             untrusted: bool = False, job=None, only_tools: bool = False) -> str:
         """One unstreamed call. With `writable`, a writing call may write only there (see practorum/sandbox.py);
         `env` adds variables (the services' ports).
 
@@ -1534,6 +1534,10 @@ class CliAgentEngine:
             self.computer = {"dir": str(job.folder), "job": job}
             writable = [*writable, job.reach()]
         argv = self._argv(self.backend.write_argv if write else self.backend.read_argv)
+        if only_tools and self.backend.name == "claude-code":   # an allow list: a tool a new CLI adds is not in it
+            argv[1:1] = ["--tools=ToolSearch", "--strict-mcp-config", "--disable-slash-commands"]   # ToolSearch loads the MCP tools
+        elif only_tools:   # Codex has no switch for its shell: it can read and nothing else, and not the jobs
+            argv = [x for a in argv for x in (_codex_shut(":read-only") if a == "--approve-for-me" else [a])]
         if untrusted:   # its hooks and .mcp.json would run commands; codex has no switch to skip them
             if self.backend.name != "claude-code":
                 raise ValueError(f"{self.name} cannot be told to ignore this folder's own agent settings; use Claude Code")
@@ -1550,7 +1554,7 @@ class CliAgentEngine:
             stdin = prompt
         if writable and self.backend.name != "codex":   # Codex keeps its own sandbox
             argv = sandboxing.wrap(argv, writable, self.model_hosts(), signin=self._signin(), source=self._on_source())
-        elif writable:
+        elif writable and not only_tools:
             argv = self._codex_network(argv, True, sink)
         elif self.backend.name == "codex" and not write and desk_job.wanted() and _codex_closes(desk_job.root()):
             at = argv.index("--sandbox")   # a read call: it reads everywhere else
@@ -1894,6 +1898,15 @@ class CliAgentEngine:
                         cwd, write=False, sink=sink, untrusted=self._built_tree())
         return [{"issue": r["scenario"], "ok": r["ok"], "note": r["evidence"]}
                 for r in user_test_results(out, issues, key="handled")]
+
+    def app_task(self, prompt: str, cwd: str | Path, job, timeout: float) -> str:
+        """An app task (practorum/app_task.py) in the empty folder `cwd`: its agent gets the tools of `job` for the user's apps and
+        nothing else. No connectors, run secrets, memory tools or skills; Claude Code has no built-in tool, so no shell and no
+        file tool; Codex, whose shell cannot be switched off, runs in its read-only sandbox."""
+        me = copy.copy(self)
+        me.mcp_config = me.ask = me.track = me.browser = None
+        me.read_dirs, me.permissions = [], {}
+        return me._run(prompt, cwd, write=True, writable=[cwd], timeout=timeout, job=job, only_tools=True)
 
     def user_test(self, scenarios: list[str], cwd: str | Path, sink=None, sandbox: bool = False,
                   env: dict | None = None) -> list[dict]:
