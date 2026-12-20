@@ -3,7 +3,7 @@
 // input, in the background, and ours carries a mark. The keyboard is heard only while an agent types with the real keyboard, and then
 // only that a key without our mark came, never which key: Practorum does not see what the user types.
 
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, Once};
 use std::time::Duration;
 
@@ -32,7 +32,11 @@ struct Heard {
 
 static HEARD: Mutex<Heard> = Mutex::new(Heard { hands: Hands::NONE, click: None, sending: false });
 /// When the newest key without our mark came, while the keyboard was heard; 0: none.
-static KEY: AtomicU32 = AtomicU32::new(0);
+pub(super) static KEY: AtomicU32 = AtomicU32::new(0);
+static UNHEARD: AtomicBool = AtomicBool::new(false);
+/// For the tests: how long the listener of the keyboard is slow to come, in ms.
+#[cfg(test)]
+pub(super) static SLOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn heard() -> MutexGuard<'static, Heard> {
     HEARD.lock().unwrap_or_else(|e| e.into_inner())
@@ -110,17 +114,31 @@ pub fn hearing_keys<T>(f: impl FnOnce() -> T) -> T {
     }
     let (tell, told) = std::sync::mpsc::channel();
     let _ = start(move || unsafe {
+        #[cfg(test)]
+        std::thread::sleep(Duration::from_millis(SLOW.load(Relaxed)));
         let mut m = MSG::default();
         let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);   // its line of messages, for the one that ends it
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_came), None, 0);
-        let _ = tell.send(hook.is_ok().then(|| GetCurrentThreadId()));
+        let _ = tell.send(hook.as_ref().map(|_| GetCurrentThreadId()).map_err(|e| e.to_string()));
         if let Ok(hook) = hook {
             while GetMessageW(&mut m, None, 0, 0).0 > 0 {}
             let _ = UnhookWindowsHookEx(hook);
+            KEY.store(0, Relaxed);   // the clock goes round in 50 days, and a time that old would look new
         }
     });
-    let _off = Off(told.recv_timeout(Duration::from_millis(500)).ok().flatten());
+    // it answers before it waits, also when it is slow to come, so the hook never stays on without someone who takes it off
+    let on = told.recv().unwrap_or_else(|_| Err("no thread for it".into())).map_err(|why| {
+        static SAID: Once = Once::new();
+        SAID.call_once(|| eprintln!("computer use: the keyboard is not heard while an agent types: {why}"));
+        UNHEARD.store(true, Relaxed);
+    });
+    let _off = Off(on.ok());
     f()
+}
+
+/// Whether the keyboard could not be heard while an agent typed, since this was last asked.
+pub fn unheard() -> bool {
+    UNHEARD.swap(false, Relaxed)
 }
 
 /// Must be quick: Windows waits for it with every key.

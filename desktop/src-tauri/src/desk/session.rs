@@ -37,6 +37,8 @@ const TEXT_MAX: usize = 8 * 1024;
 pub const PICTURE_MAX: usize = 1_500_000;
 const CONTROLS_MAX: usize = 500;
 const TYPE_MAX: usize = 2000;
+/// The order of the plan, for when the keyboard cannot be heard while an agent types.
+const UNHEARD: &str = "Practorum could not hear your keyboard while the agent typed. Press the stop keys to take over. A single key may not be noticed.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
@@ -469,6 +471,8 @@ struct Session {
     vain: Vec<Vain>,
     /// Front mode: where the user left the mouse to us. None after each answer, which they gave with it.
     pointer: Option<(f64, f64)>,
+    /// What the user was told in this turn that is said only once in it.
+    told: Vec<&'static str>,
 }
 
 impl Session {
@@ -1178,6 +1182,14 @@ impl Desk {
         Ok(true)
     }
 
+    /// To the user, once in a turn; also when the act ended the turn.
+    fn note_once(&self, job: &Job, what: &'static str, text: &str) {
+        let new = self.lock().mine(job).map_or(true, |s| !s.told.contains(&what) && { s.told.push(what); true });
+        if new {
+            self.world.note(&job.chat, text);
+        }
+    }
+
     /// Front mode: a mouse that was ours and is somewhere else now is the user's, and ends the turn.
     fn mouse_is_ours(&self, job: &Job) -> Result<(), Reply> {
         let left = self.lock().mine(job)?.pointer;
@@ -1227,6 +1239,9 @@ impl Desk {
             Err(f) => self.failed(&app, f),
         };
         self.world.note(&job.chat, &line);
+        if self.driver.keys_unheard() {
+            self.note_once(job, "unheard", UNHEARD);
+        }
         let pushed = pushed.unwrap_or_default();
         reply.text += &pushed;
         // the act is over: what ended the session meanwhile must not hide what it did
@@ -1286,7 +1301,7 @@ impl Desk {
         // the front stays locked there, and only the program in front, or one that it started, may change it
         let windows = !back && self.sys == System::Windows;
         if windows {
-            self.world.note(&job.chat, &format!("{who} came to the front, and {} did not let Practorum put your app back", self.sys.name()));
+            self.note_once(job, "put back", &format!("{who} came to the front, and {} did not let Practorum put your app back", self.sys.name()));
         }
         let done = match (back, windows) {
             (true, _) => "the app of the user was put back".into(),

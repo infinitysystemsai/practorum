@@ -227,6 +227,11 @@ pub trait Driver: Send + Sync {
     /// The app shows web pages in a window that takes no keys in the background: a browser, or an app built like one. Not
     /// known: true. Only asked on Windows, and not for the browsers `System` knows.
     fn is_web(&self, app: &AppId) -> bool;
+    /// Front mode: the keys of the user could not be heard while an agent typed, so a single one may have gone into its text.
+    /// Since this was last asked.
+    fn keys_unheard(&self) -> bool {
+        false
+    }
 }
 
 /// A driver for tests: records the acts, answers from what the test scripted. Touches no real app.
@@ -260,6 +265,7 @@ pub mod fake {
         about: Option<About>,
         web: bool,
         refused: Option<Fail>,
+        unheard: bool,
     }
 
     type Hook = (&'static str, Box<dyn FnOnce(&FakeDriver) + Send>);
@@ -324,6 +330,9 @@ pub mod fake {
         /// Not set: it can do all, and nothing is missing.
         pub fn set_about(&self, about: About) {
             self.st().about = Some(about);
+        }
+        pub fn set_unheard(&self) {
+            self.st().unheard = true;
         }
         pub fn set_web(&self, web: bool) {
             self.st().web = web;
@@ -464,6 +473,9 @@ pub mod fake {
         }
         fn is_web(&self, _: &AppId) -> bool {
             self.st().web
+        }
+        fn keys_unheard(&self) -> bool {
+            std::mem::take(&mut self.st().unheard)
         }
     }
 }

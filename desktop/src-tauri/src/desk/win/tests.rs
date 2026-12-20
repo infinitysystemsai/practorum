@@ -118,6 +118,7 @@ fn live() {
     go("front::what_comes_up_meanwhile_gets_nothing", 120);
     go("front::a_letter_presses_no_button", 60);
     go("front::return_in_a_browser_is_checked_or_refused_first", 120);
+    go("front::the_keyboard_is_heard_only_while_it_types", 60);
     go("sign::the_arrow_is_only_a_sign", 60);
     go("sign::the_keys_stop_an_agent_from_any_app", 120);
     go("it_knows_the_real_apps", 400);

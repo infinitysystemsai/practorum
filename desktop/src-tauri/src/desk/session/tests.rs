@@ -709,6 +709,32 @@ fn on_windows_a_third_app_that_an_act_brings_is_put_back_only_when_the_user_touc
 }
 
 #[test]
+fn the_user_hears_once_in_a_turn_what_the_system_did_not_let_practorum_do() {
+    let r = rig_on(System::Windows);
+    let said = |what: &str| r.w.notes.lock().unwrap().iter().filter(|n| n.1.contains(what)).count();
+    for _ in 0..2 {
+        r.look("a", "Notes");
+        r.d.on("act", |d| {
+            d.set_front(Some(app("Photos", 102)));
+            d.set_idle(None);
+            d.lock_front();
+            d.set_unheard();
+        });
+        let t = r.done("a", "press", press("1-1")).text;
+        assert!(t.contains("could not be put back"), "the agent hears it each time: {t}");
+        r.d.set_front(Some(editor()));
+    }
+    assert_eq!((said("did not let Practorum put your app back"), said("A single key may not be noticed")), (1, 1), "{:?}", r.w.notes.lock().unwrap());
+    // and again in the next turn; Notes came forward twice, and would need the mouse now
+    *r.w.turns.lock().unwrap() = vec![("a".into(), 3)];
+    r.d.set_seen(&app("Mail", 101), seen(vec![ctl("2-1", "AXButton", "Bold")]));
+    r.look("a", "Mail");
+    r.d.on("act", |d| d.set_unheard());
+    let t = r.done("a", "press", press("2-1")).text;
+    assert_eq!(said("A single key may not be noticed"), 2, "{t} {:?}", r.w.notes.lock().unwrap());
+}
+
+#[test]
 fn on_windows_the_mouse_is_ours_only_while_the_user_presses_nothing() {
     for (sys, waits) in [(System::Windows, true), (System::Mac, false)] {
         let r = rig_on(sys);

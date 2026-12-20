@@ -356,7 +356,7 @@ pub fn drawn_scale(h: isize) -> f64 {
     }
 }
 
-fn win(h: isize) -> Win {
+pub(super) fn win(h: isize) -> Win {
     unsafe {
         let class = class(h);
         let (pid, root) = owner_of(h, &class);
@@ -375,11 +375,20 @@ fn win(h: isize) -> Win {
     }
 }
 
-/// Every top-level window that is not hidden, the top one first.
-pub fn list() -> Vec<Win> {
+/// Every top-level window, also the hidden ones, the top one first.
+pub fn tops() -> Vec<isize> {
     let mut all: Vec<isize> = vec![];
     unsafe { let _ = EnumWindows(Some(add), LPARAM(&raw mut all as isize)); }
-    all.into_iter().filter(|h| unsafe { IsWindowVisible(hwnd(*h)) }.as_bool()).map(win).collect()
+    all
+}
+
+/// Every top-level window that is not hidden, the top one first.
+pub fn list() -> Vec<Win> {
+    tops().into_iter().filter(|h| is_visible(*h)).map(win).collect()
+}
+
+pub fn is_visible(h: isize) -> bool {
+    unsafe { IsWindowVisible(hwnd(h)) }.as_bool()
 }
 
 pub fn screens() -> Vec<Frame> {

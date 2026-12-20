@@ -281,6 +281,7 @@ each request, asks you, acts and answers. macOS only for now.
 - **The mouse only after a yes.** Some apps ignore acts in the background. The agent may then ask for the mouse: it counts
   for that app and that turn, starts when you have not used mouse and keyboard for 3 seconds, and moving the mouse ends the
   agent's work in other apps for the turn.
+- **On Windows, while an agent types with your real keyboard**, Practorum listens only to note that a key was pressed, never which key: Windows tells only of the newest input, so without it a single key of yours could land in the agent's text instead of stopping it.
 - **Keys are a short list**: plain keys and Shift+key, cmd+c/v/x/z/shift+z/a/s/f/w/t/n/l/r, and the arrows with
   cmd/alt/shift. Function keys and all other shortcuts are refused.
 - **What the chat keeps**: each act (the control, and the text it wrote), and each question with your answer. A question
