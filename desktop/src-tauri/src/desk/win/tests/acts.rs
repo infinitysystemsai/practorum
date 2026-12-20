@@ -334,6 +334,7 @@ fn a_stop_ends_an_act() {
     assert!(r == Ok(Outcome::NotKnown) && lines(&test.log(), "slow begins").len() == 2);
 
     // the same for what is asked of a control: that answers only when the app is through with it
+    wait(15, || (lines(&test.log(), "slow ends").len() == 2).then_some(())).unwrap();
     let menu = |item: &str| {
         assert_eq!(act(&d, &app, &Act::Press(id(&d, &app, "File"))), Ok(Outcome::Done));
         Act::Press(id(&d, &app, item))
@@ -513,6 +514,18 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     go("Explorer, an item", &explorer.1, &named("AXRow", "alpha"));
     go("Explorer, the same again", &explorer.1, &named("AXRow", "alpha"));
     let stayed = title(explorer.0.hwnd) == here;
+    let of = |h: isize| format!("{h:#x} {:?}", windows::class(h));
+    let opens = |what: &str| {
+        let keys = d.0.notes().get(&key_of(&explorer.1)).and_then(|n| n.keys);
+        say(&format!("    the keys there are for {:?}, its own focus is {}", keys.map(|k| of(k.0)), of(windows::focus(explorer.0.hwnd))));
+        let there = title(explorer.0.hwnd);
+        let r = go(what, &explorer.1, &|_| Some(Act::Key("enter".into())));
+        let now = title(explorer.0.hwnd);
+        say(&format!("    Explorer shows {now:?}"));
+        (r, now != there)
+    };
+    let opened = opens("Explorer, Return");
+    go("Explorer, Back", &explorer.1, &named("AXButton", "Back"));
     go("Explorer, Sort", &explorer.1, &named("", "Sort"));
     go("Explorer, by name", &explorer.1, &named("AXMenuItem", "Name"));
     go("Explorer, View", &explorer.1, &named("", "View"));
@@ -522,12 +535,7 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     let stayed = stayed && title(explorer.0.hwnd) == here;
     go("Explorer, a folder", &explorer.1, &named("AXRow", "alpha"));
     say(&format!("    Return there is judged by {:?}", d.target(&explorer.1, &Act::Key("enter".into())).map(|t| (t.control, t.under.len()))));
-    let of = |h: isize| format!("{h:#x} {:?}", windows::class(h));
-    let keys = d.0.notes().get(&key_of(&explorer.1)).and_then(|n| n.keys);
-    say(&format!("    the keys there are for {:?}, its own focus is {}", keys.map(|k| of(k.0)), of(windows::focus(explorer.0.hwnd))));
-    let opened = go("Explorer, Return", &explorer.1, &|_| Some(Act::Key("enter".into())));
-    say(&format!("    Explorer shows {:?}", title(explorer.0.hwnd)));
-    let opened = (opened, title(explorer.0.hwnd) != here);
+    let opened = [opened, opens("Explorer, Return again")];
 
     close(&explorer.0);
     let browser = open(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", &["--no-first-run".into(), "--no-default-browser-check".into(), format!("--user-data-dir={}", edge.display()), format!("file:///{page}")],
@@ -547,6 +555,14 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     go("Edge, Settings and more", &browser.1, &named("", "Settings and more"));
     go("Edge, Settings and more again", &browser.1, &named("", "Settings and more"));
     go("Edge, scroll", &browser.1, &|_| Some(Act::Scroll(None, crate::desk::driver::Dir::Down, 1)));
+    place(browser.0.hwnd, PLACE);
+    raise(user.window);
+    let (me, app, was) = (WinDriver(d.0.clone()), browser.1.clone(), title(browser.0.hwnd));
+    let read = apart(WHOLE, move || me.0.enter(&app, true).and_then(|e| me.0.read(&app, &e, true)).map(|r| crate::desk::look::covered(r.win.frame, &screens(), &above(&r.all, r.win.hwnd)))).unwrap();
+    sleep(Duration::from_millis(500));
+    say(&format!("    a covered page that is asked to show itself ({read:?}): {was:?}, then {:?}", title(browser.0.hwnd)));
+    place(browser.0.hwnd, [0, 0, 1000, 700]);
+    raise(browser.0.hwnd);
     go("Edge, a letter", &browser.1, &|_| Some(Act::Type("x".into())));
 
     close(&browser.0);
@@ -564,7 +580,7 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
         let _ = c.kill();
     }
     assert!(stayed, "two presses on an item opened it");
-    assert!(matches!(opened, (Some(Ok(Outcome::Done)), true) | (Some(Err(Fail::NeedsMouse(_))), false)), "Return in Explorer: {opened:?}");
+    assert!(opened.iter().all(|o| matches!(o, (Some(Ok(Outcome::Done)), true) | (Some(Err(Fail::NeedsMouse(_))), false))), "Return in Explorer: {opened:?}");
     assert_eq!((count, field), (Some(Ok(Outcome::Done)), Some(Ok(Outcome::Done))));
     assert_eq!((covered, hidden), (Some(Ok(Outcome::Done)), Some(Ok(Outcome::Done))));
     assert_ne!(nothing, Some(Ok(Outcome::Done)), "what the press before it did");
