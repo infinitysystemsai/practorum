@@ -287,6 +287,22 @@ class RealSandboxTest(unittest.TestCase):
         self.assertFalse(plist.exists())
         self.assertTrue(writes(""), "without the mark it does write: so the test asks something")
 
+    def test_no_sandboxed_command_may_write_the_copies_that_built_apps_run_from(self):
+        # the app starts a built app bundle from a copy there (desk/mac/built.rs), checked after it was made: no agent may change it
+        from practorum.worker import state_dir
+        state = Path(tempfile.mkdtemp(dir=self.outside))
+        with mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(state)}):
+            self.assertEqual(state_dir(), state)
+            copy = state / "desk-built" / "0a1b" / "0a1b-aabbccddeeff" / "B.app"
+            copy.mkdir(parents=True)
+            for mark in ("", "t-1"):
+                argv = sandbox.wrap(["sh", "-c", 'echo x > "$0/f"; mkdir "$0/Contents"; echo y > "$1/f"', str(copy), str(state / "other")],
+                                    [self.tree, state], launch=bool(mark), mark=mark)   # even where the state folder is writable
+                (state / "other").mkdir(exist_ok=True)
+                subprocess.run(argv, capture_output=True)
+                self.assertEqual(list(copy.iterdir()), [], mark)
+                self.assertEqual((state / "other" / "f").read_text(), "y\n", "a writable folder beside it takes it: so the test asks something")
+
     def test_writes_land_only_in_the_worktree(self):
         bad = self.sh(f"echo x > '{self.outside}/f'")
         self.assertNotEqual(bad.returncode, 0)

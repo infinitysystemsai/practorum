@@ -59,10 +59,11 @@ impl Ids {
     }
 }
 
-/// `worktree`: its real path. `ids`: what `Runs::ids` says of it. `installed`: whether the user has an app with that id.
-pub fn own(p: &Proc, worktree: &Path, ids: &Ids, installed: &dyn Fn(&str) -> bool) -> Own {
+/// `worktree`: its real path. `copies`: the real path of the folder of the copies that this job's programs start from (mac/built.rs
+/// `copies`). `ids`: what `Runs::ids` says of it. `installed`: whether the user has an app with that id.
+pub fn own(p: &Proc, worktree: &Path, copies: &Path, ids: &Ids, installed: &dyn Fn(&str) -> bool) -> Own {
     let Some(program) = p.program.as_deref().filter(|_| p.mine) else { return Own::No };
-    let built = program != worktree && program.starts_with(worktree);
+    let built = [worktree, copies].iter().any(|d| program != *d && program.starts_with(d));
     if !built && !(takes_a_script(program) && p.script.as_deref().is_some_and(|s| s.starts_with(worktree))) {
         return Own::No;
     }
@@ -81,12 +82,13 @@ mod tests {
     use super::*;
 
     const WT: &str = "/r/.practorum/run-1/wt";
+    const COPIES: &str = "/s/desk-built/job-1";
 
     fn proc(program: &str, script: Option<&str>) -> Proc {
         Proc { pid: 7, started: 1, program: Some(program.into()), script: script.map(Into::into), mine: true }
     }
     fn says(p: &Proc, id: &str) -> Own {
-        own(p, Path::new(WT), &Ids::new(None, id), &|id| id.eq_ignore_ascii_case("com.example.used"))
+        own(p, Path::new(WT), Path::new(COPIES), &Ids::new(None, id), &|id| id.eq_ignore_ascii_case("com.example.used"))
     }
 
     #[test]
@@ -109,7 +111,7 @@ mod tests {
             ([none, none], "", Own::IdNotKnown), ([none, none], "com.example.my", Own::IdNotKnown), ([used, used], "com.example.my", Own::IdNotKnown),
         ] {
             let ids = Ids::new(Some(&kept.map(|k| k.map(Into::into))), told);
-            assert_eq!(own(&p, Path::new(WT), &ids, &|id| id == "com.example.used"), is, "{kept:?} {told}");
+            assert_eq!(own(&p, Path::new(WT), Path::new(COPIES), &ids, &|id| id == "com.example.used"), is, "{kept:?} {told}");
             assert!(!ids.never(System::Mac, "My"));
         }
         let bad = "com.apple.systempreferences";
@@ -117,6 +119,14 @@ mod tests {
             assert!(Ids::new(Some(&kept.map(|k| k.map(Into::into))), told).never(System::Mac, "My"), "{kept:?} {told}");
         }
         assert!(Ids::new(None, bad).never(System::Mac, "My") && Ids::new(None, "").never(System::Mac, "System Settings"));
+    }
+
+    #[test]
+    fn what_runs_from_a_copy_of_this_job_is_own_and_from_another_jobs_is_not() {
+        assert_eq!(says(&proc("/s/desk-built/job-1/job-1-aabbccddeeff/My.app/Contents/MacOS/my", None), "com.example.my"), Own::Yes);
+        for p in ["/s/desk-built/job-2/job-2-aabbccddeeff/My.app/Contents/MacOS/my", COPIES] {
+            assert_eq!(says(&proc(p, None), "com.example.my"), Own::No, "{p}");
+        }
     }
 
     #[test]

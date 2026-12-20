@@ -122,42 +122,58 @@ pub struct For<'a> {
     pub log: File,
 }
 
-/// Starts what `plan` checked. It returns when the program runs, after some tenths of a second; at most 30 s.
-pub fn start(f: For, plan: &Plan) -> Result<Box<dyn Started>, String> {
-    // again, as late as this app can: the agent may have added such a part since `plan` (the race left is in fix3 report item 9)
-    let wt = f.worktree.canonicalize().map_err(|_| "The worktree of this run is not there.")?;
-    if let Some(what) = kept(&plan.program, &wt) {
-        return Err(crate::desk::built::kept_why(&plan.program.display().to_string(), &what));
-    }
-    launch(f, plan)
+/// The copies that the app bundles of a job start from, one folder for each start, named by its mark (as its note is). No sandboxed
+/// command may write there (sandbox.py `desk_built_root`), so what was checked in a copy is what runs.
+pub fn copies(state: &Path, job: &str) -> PathBuf {
+    notes(state).join(job)
 }
 
-/// `start` without the look at the bundle: for the live test of the sandbox behind it.
-fn launch(f: For, plan: &Plan) -> Result<Box<dyn Started>, String> {
+/// Starts what `plan` checked. A program in an app bundle starts from a copy of the bundle, which is checked again (`kept`): the
+/// agent can write the worktree at any time, also after `plan`, and the system keeps what it finds in a bundle that ran. It returns
+/// when the program runs, after some tenths of a second; at most 30 s.
+pub fn start(f: For, plan: &Plan) -> Result<Box<dyn Started>, String> {
+    from(f, plan, true)
+}
+
+/// `copied`: false only for the live test of the sandbox behind the check, which starts a bundle the check refuses from the worktree.
+fn from(f: For, plan: &Plan, copied: bool) -> Result<Box<dyn Started>, String> {
     crate::still_there(f.worktree)?;
+    let wt = f.worktree.canonicalize().map_err(|_| "The worktree of this run is not there.")?;
     let hidden = match f.hides { Some(false) => "no", Some(true) => "yes", None => "unknown" };
     let mark = new_mark(f.job)?;
     let home = home(f.state, f.job).map_err(|e| format!("The folder for the program's data could not be made, so it was not started: {e}"))?;
     let note = notes(f.state).join(&mark);
     let me = std::process::id() as i32;
-    // first: without it nobody could end the program after a crash
+    // first: without it nobody could end the program after a crash; and a copy without its note is taken away (`drop_copies`)
     fs::DirBuilder::new().recursive(true).mode(0o700).create(notes(f.state)).and_then(|_| fs::write(&note, format!("{me} {}", ax::started(me).unwrap_or(0))))
         .map_err(|e| format!("The note on the program could not be written, so it was not started: {e}"))?;
+    drop_copies(f.state);
+    let copy = copies(f.state, f.job).join(&mark);
+    let program = match bundle_root(&plan.program, &wt).filter(|_| copied) {
+        None => Ok(plan.program.clone()),
+        Some(app) => copy_bundle(app, &copy).and_then(|to| {
+            let program = to.join(plan.program.strip_prefix(app).unwrap_or(&plan.program));
+            match kept(&program, &copy) {
+                Some(what) => Err(crate::desk::built::kept_why(&plan.program.display().to_string(), &what)),
+                None => Ok(program),
+            }
+        }),
+    };
+    let gone = |why: String| {
+        let _ = fs::remove_dir_all(&copy);
+        let _ = fs::remove_file(&note);
+        why
+    };
+    let program = program.map_err(gone)?;
     let mut cmd = helper(f.state);
     cmd.arg("--worktree").arg(f.worktree).arg("--folder").arg(&plan.folder).args(["--mark", &mark, "--hidden", hidden, "--home"]).arg(home);
     for (name, port) in f.ports {
         cmd.arg("--port").arg(format!("{name}={port}"));
     }
-    cmd.arg("--").arg(&plan.program).args(&plan.args).stdin(Stdio::piped()).stderr(f.log);
-    let mut child = match cmd.no_grants().spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = fs::remove_file(&note);
-            return Err(format!("The helper that starts the program did not start: {e}"));
-        }
-    };
+    cmd.arg("--").arg(&program).args(&plan.args).stdin(Stdio::piped()).stderr(f.log);
+    let mut child = cmd.no_grants().spawn().map_err(|e| gone(format!("The helper that starts the program did not start: {e}")))?;
     let said = lines(&mut child);
-    let mut p = Program { child, said, state: f.state.into(), mark, pid: 0, started: 0, gone: false };
+    let mut p = Program { child, said, state: f.state.into(), mark, copy, program, pid: 0, started: 0, gone: false };
     let said = p.said.recv_timeout(STARTS).unwrap_or_default();
     if let (Some(pid), Some(started)) = (said["pid"].as_i64().and_then(|p| i32::try_from(p).ok()), said["started"].as_u64()) {
         (p.pid, p.started) = (pid, started);
@@ -166,6 +182,49 @@ fn launch(f: For, plan: &Plan) -> Result<Box<dyn Started>, String> {
     let why = said["error"].as_str().unwrap_or("The helper that starts the program gave no answer.").to_string();
     p.settle(&said);
     Err(why)   // dropping `p` ends what there may be
+}
+
+/// The app bundle that `program` (its real path) is in: the outermost folder in `wt` whose next step towards it is its Contents
+/// folder, as the disk finds that.
+fn bundle_root<'a>(program: &'a Path, wt: &Path) -> Option<&'a Path> {
+    let next_is_contents = |d: &Path| match (program.strip_prefix(d).ok().and_then(|r| r.iter().next()), contents(d)) {
+        (Some(next), Some(c)) => same(&d.join(next), &c),
+        _ => false,
+    };
+    program.ancestors().skip(1).take_while(|d| d.starts_with(wt)).filter(|d| next_is_contents(d)).last()
+}
+
+/// Copies the bundle `app` into the new folder `into`: APFS clones it at once, else it is copied, links as links. Its path.
+fn copy_bundle(app: &Path, into: &Path) -> Result<PathBuf, String> {
+    const CLONE_NOFOLLOW: u32 = 1;
+    let failed = |e: std::io::Error| format!("The app could not be copied to start it from there: {e}");
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(into.parent().unwrap_or(into)).map_err(failed)?;
+    fs::DirBuilder::new().mode(0o700).create(into).map_err(failed)?;
+    let to = into.join(app.file_name().unwrap_or_default());
+    let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(|_| "A path of the app holds a null character.".to_string());
+    // SAFETY: two paths that live for the call
+    if unsafe { libc::clonefile(c(app)?.as_ptr(), c(&to)?.as_ptr(), CLONE_NOFOLLOW) } == 0 {
+        return Ok(to);
+    }
+    let e = std::io::Error::last_os_error();
+    if !matches!(e.raw_os_error(), Some(libc::EXDEV | libc::ENOTSUP)) {
+        return Err(failed(e));
+    }
+    let ok = Command::new("/bin/cp").arg("-RP").arg(app).arg(&to).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).no_grants().status();
+    ok.map_err(failed)?.success().then_some(to).ok_or_else(|| "The app could not be copied to start it from there.".into())
+}
+
+/// Takes away the copies that no start holds any more: their note is gone, as their app was killed or ended them.
+fn drop_copies(state: &Path) {
+    let dirs = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect::<Vec<_>>();
+    for job in dirs(&notes(state)) {
+        for copy in dirs(&job) {
+            if copy.file_name().is_none_or(|m| !notes(state).join(m).is_file()) {
+                let _ = fs::remove_dir_all(&copy);
+            }
+        }
+        let _ = fs::remove_dir(&job);   // only when it is empty
+    }
 }
 
 /// Each line of a helper, as it comes.
@@ -186,18 +245,25 @@ struct Program {
     said: Receiver<Value>,
     state: PathBuf,
     mark: String,
+    /// The folder of its copy; there may be none.
+    copy: PathBuf,
+    /// What runs: the program in the copy, or in the worktree.
+    program: PathBuf,
     pid: i32,
     started: u64,
     gone: bool,
 }
 
 impl Program {
-    /// Takes what the helper said of the end. Only then is the note done with.
+    /// Takes what the helper said of the end. Only then are its copy and then its note done with.
     fn settle(&mut self, said: &Value) -> End {
         let end = end_in(said, &self.mark);
         if end == End::Gone {
             self.gone = true;
-            let _ = fs::remove_file(notes(&self.state).join(&self.mark));
+            if fs::remove_dir_all(&self.copy).is_ok() || !self.copy.exists() {
+                let _ = self.copy.parent().map(fs::remove_dir);   // the job's folder, when it is empty
+                let _ = fs::remove_file(notes(&self.state).join(&self.mark));
+            }
         }
         end
     }
@@ -219,6 +285,9 @@ impl Started for Program {
     }
     fn started(&self) -> u64 {
         self.started
+    }
+    fn program(&self) -> Option<PathBuf> {
+        Some(self.program.clone())
     }
     fn mine(&self, pid: i32) -> bool {
         marked(pid, &self.mark)
@@ -262,7 +331,8 @@ fn end_marks(state: &Path, marks: &[String]) -> Value {
 /// runs now has started is not touched. A note goes only when all of it is surely gone, and then the data of its job too.
 pub fn sweep(state: &Path) {
     let dir = notes(state);
-    let marks: Vec<String> = fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok()).filter(|m| is_mark(m)).filter(|m| {
+    let notes = fs::read_dir(&dir).into_iter().flatten().flatten().filter(|f| f.file_type().is_ok_and(|t| t.is_file()));
+    let marks: Vec<String> = notes.filter_map(|f| f.file_name().into_string().ok()).filter(|m| is_mark(m)).filter(|m| {
         let who = fs::read_to_string(dir.join(m)).unwrap_or_default();
         let app = who.split_once(' ').and_then(|(pid, at)| Some((pid.parse::<i32>().ok()?, at.parse::<u64>().ok()?)));
         app.is_none_or(|(pid, at)| pid == std::process::id() as i32 || ax::started(pid) != Some(at))
@@ -271,6 +341,7 @@ pub fn sweep(state: &Path) {
     for m in marks.iter().filter(|m| end_in(&said, m) == End::Gone) {
         let _ = fs::remove_file(dir.join(m));
     }
+    drop_copies(state);
     let names = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok()).collect::<Vec<_>>();
     let in_use = names(&dir);
     for job in names(&homes(state)).iter().filter(|j| !in_use.iter().any(|m| mark_of_job(m, j))) {
@@ -463,12 +534,7 @@ fn frameworks_own(link: &Path) -> bool {
 /// as another plain one, what cannot be read and too many files count as such a part. Whether a kept folder is there is asked of
 /// the disk, which folds case by its own rules. None: nothing, or no bundle.
 pub fn kept(program: &Path, wt: &Path) -> Option<String> {
-    // the outermost folder in the worktree whose next step towards the program is its Contents folder
-    let next_is_contents = |d: &Path| match (program.strip_prefix(d).ok().and_then(|r| r.iter().next()), contents(d)) {
-        (Some(next), Some(c)) => same(&d.join(next), &c),
-        _ => false,
-    };
-    let root = program.ancestors().skip(1).take_while(|d| d.starts_with(wt)).filter(|d| next_is_contents(d)).last()?;
+    let root = bundle_root(program, wt)?;
     let name = |p: &Path| p.strip_prefix(wt).unwrap_or(p).display().to_string();
     let folds = |c: char| !c.is_ascii() && c.to_lowercase().chain(c.to_uppercase()).any(|u| u.is_ascii());
     let (mut todo, mut files) = (vec![root.to_path_buf()], 0);
@@ -550,15 +616,17 @@ pub fn told_id(pid: i32) -> String {
     ax::running(pid).and_then(|a| a.bundleIdentifier()).map(|b| ax::string(&b)).unwrap_or_default()
 }
 
-/// Whether the user has an app with this id: one that is not in this worktree nor in a folder where runs build.
-pub fn installed(id: &str, worktree: &Path) -> bool {
+/// Whether the user has an app with this id: one that is not in this worktree, nor in a folder where runs build, nor a copy that
+/// the app started a built one from (`state`: the app's state folder).
+pub fn installed(id: &str, worktree: &Path, state: &Path) -> bool {
     let all = NSWorkspace::sharedWorkspace().URLsForApplicationsWithBundleIdentifier(&NSString::from_str(id));
-    all.iter().filter_map(|u| u.path()).any(|p| elsewhere(Path::new(&ax::string(&p)), worktree))
+    all.iter().filter_map(|u| u.path()).any(|p| elsewhere(Path::new(&ax::string(&p)), worktree, state))
 }
 
-fn elsewhere(app: &Path, worktree: &Path) -> bool {
+fn elsewhere(app: &Path, worktree: &Path, state: &Path) -> bool {
     let app = app.canonicalize().unwrap_or_else(|_| app.into());
-    !app.starts_with(worktree) && !app.components().any(|c| c.as_os_str() == ".practorum")
+    let copies = notes(state).canonicalize().unwrap_or_else(|_| notes(state));
+    !app.starts_with(worktree) && !app.starts_with(copies) && !app.components().any(|c| c.as_os_str() == ".practorum")
 }
 
 #[cfg(test)]

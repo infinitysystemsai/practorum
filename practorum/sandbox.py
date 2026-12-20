@@ -435,6 +435,13 @@ def desk_jobs_root() -> Path:
     return state_dir() / "desk-jobs"
 
 
+def desk_built_root() -> Path:
+    """Where the app keeps the copies that a run's built app bundles start from (desktop/src-tauri/src/desk/mac/built.rs), checked
+    after they were made: no sandboxed command may write there, so none can change one that was checked."""
+    from .worker import state_dir
+    return state_dir() / "desk-built"
+
+
 def _private_roots() -> list[str]:
     """Closed to every command wrapped here, but for its own folder inside."""
     return [os.path.realpath(p) for p in (qa_root(), desk_jobs_root())]
@@ -688,7 +695,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     mine = own + net["writable"]
     folders = mine + folders
     # a checkout's `.git` points git at its data: a build that changed it could make later git run code
-    protect = [os.path.join(f, ".git") for f in mine if os.path.lexists(os.path.join(f, ".git"))]
+    protect = [os.path.join(f, ".git") for f in mine if os.path.lexists(os.path.join(f, ".git"))] + [os.path.realpath(desk_built_root())]
     protect += [h for f in net["writable"] for h in _outside_hooks(f) + _bare_inside(f) if not any(_within(h, o) for o in own)]
     roots = list(dict.fromkeys(folders))
     merge_key = os.path.realpath(merge_key_dir())

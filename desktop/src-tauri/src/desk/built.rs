@@ -167,6 +167,10 @@ pub enum End {
 pub trait Started: Send {
     fn pid(&self) -> i32;
     fn started(&self) -> u64;
+    /// The program file that runs, where it is not the one of the plan: a copy of it (mac/built.rs).
+    fn program(&self) -> Option<PathBuf> {
+        None
+    }
     /// Whether a process is this program or something that it started, as the system tells it. Not sure: no.
     fn mine(&self, pid: i32) -> bool;
     /// Ends every process of it, children too. Where not all is gone, it is tried again at the latest when the app starts.
@@ -184,6 +188,8 @@ struct Run {
     /// The id in its app folder, read before it started and when it ran. Never read again: an agent can write there at any time.
     ids: [Option<String>; 2],
     is: Box<dyn Started>,
+    /// The program file that runs: `plan.program`, or a copy of it.
+    ran: PathBuf,
 }
 
 #[derive(Default)]
@@ -248,10 +254,11 @@ impl Runs {
         if full {
             return Err(format!("At most {MOST} programs run at once. Start one of them again to end the one that runs."));
         }
-        let id = || app_of(&plan.program).and_then(|a| f.id_of(a));
-        let before = id();
+        let before = app_of(&plan.program).and_then(|a| f.id_of(a));
         let is = go(&plan)?;
-        let new = Run { is, ids: [before, id()], plan };
+        let ran = is.program().unwrap_or_else(|| plan.program.clone());
+        let after = app_of(&ran).and_then(|a| f.id_of(a));   // of what runs: a copy, which no agent can write
+        let new = Run { is, ids: [before, after], plan, ran };
         let is = (new.is.pid(), new.is.started());
         let mut new = Some(new);
         self.with(job, |j| if !j.over { j.runs.extend(new.take()) });
@@ -271,7 +278,7 @@ impl Runs {
     /// process that went over to another program.
     pub fn ids(&self, job: &str, p: &Proc, told: &str) -> Ids {
         let jobs = super::lock(&self.jobs);
-        let run = jobs.get(job).and_then(|j| j.runs.iter().find(|r| (r.is.pid(), r.is.started(), Some(&r.plan.program)) == (p.pid, p.started, p.program.as_ref())));
+        let run = jobs.get(job).and_then(|j| j.runs.iter().find(|r| (r.is.pid(), r.is.started(), Some(&r.ran)) == (p.pid, p.started, p.program.as_ref())));
         Ids::new(run.map(|r| &r.ids), told)
     }
 

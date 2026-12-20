@@ -332,7 +332,7 @@ fn the_id_is_read_twice_for_a_start_and_kept_for_that_process_only() {
     for (said, is) in [([my, my], Own::Yes), ([used, used], Own::SameIdInstalled), ([used, my], Own::IdNotKnown), ([my, used], Own::IdNotKnown), ([None, my], Own::IdNotKnown), ([my, None], Own::IdNotKnown)] {
         let runs = Runs::default();
         runs.start("j", a_plan(MY), &Says(Mutex::new(said.into())), go(10, &n, End::Gone)).unwrap();
-        let own = |job: &str, p: &Proc, told: &str| own(p, Path::new("/w"), &runs.ids(job, p, told), &|id| id == "com.example.used");
+        let own = |job: &str, p: &Proc, told: &str| own(p, Path::new("/w"), Path::new("/s/desk-built/j"), &runs.ids(job, p, told), &|id| id == "com.example.used");
         for _ in 0..2 {
             assert_eq!(own("j", &at(10, 5, MY), ""), is, "{said:?}");
         }

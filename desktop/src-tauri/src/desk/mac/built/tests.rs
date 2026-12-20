@@ -59,8 +59,9 @@ fn the_arguments_of_a_process_are_read_without_its_name() {
 #[test]
 fn an_app_of_this_run_or_of_another_one_is_not_an_installed_one() {
     let wt = Path::new("/r/.practorum/run-1/wt");
-    for (p, is) in [("/Applications/My.app", true), ("/r/build/My.app", true), ("/r/.practorum/run-1/wt/My.app", false), ("/r/.practorum/run-2/wt/My.app", false), ("/r/wt/My.app", true)] {
-        assert_eq!(elsewhere(Path::new(p), wt), is, "{p}");
+    for (p, is) in [("/Applications/My.app", true), ("/r/build/My.app", true), ("/r/.practorum/run-1/wt/My.app", false), ("/r/.practorum/run-2/wt/My.app", false), ("/r/wt/My.app", true),
+                    ("/s/desk-built/0a1b/0a1b-aabbccddeeff/My.app", false), ("/s/desk-built-home/My.app", true)] {
+        assert_eq!(elsewhere(Path::new(p), wt, Path::new("/s")), is, "{p}");
     }
 }
 
@@ -113,8 +114,13 @@ impl Work {
     fn log(&self) -> String {
         fs::read_to_string(self.dir.join("log")).unwrap_or_default()
     }
+    /// The notes on marks in use: files, beside the folders of the copies.
     fn notes(&self) -> usize {
-        fs::read_dir(notes(&self.state)).map_or(0, |d| d.count())
+        fs::read_dir(notes(&self.state)).map_or(0, |d| d.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())).count())
+    }
+    /// The copies of a job's app bundles.
+    fn copies(&self, job: &str) -> Vec<PathBuf> {
+        fs::read_dir(self.state.join("desk-built").join(job)).into_iter().flatten().flatten().map(|e| e.path()).collect()
     }
 }
 
@@ -145,7 +151,7 @@ fn what_the_app_started_is_own_and_the_same_program_started_by_somebody_else_is_
     let pid = w.start(&runs, "0a1b", "waits", &[]);
     let other = w.start(&runs, "0a1c", "waits", &[]);   // another job's, from the same worktree
     let mut outside = Command::new(&file).spawn().unwrap();
-    let says = |job: &str, pid: i32| own(&proc_of(pid, &|p| runs.mine(job, p)).unwrap(), &w.wt, &Ids::new(None, "com.example.my"), &none);
+    let says = |job: &str, pid: i32| own(&proc_of(pid, &|p| runs.mine(job, p)).unwrap(), &w.wt, &copies(&w.state, job), &Ids::new(None, "com.example.my"), &none);
     assert_eq!((says("0a1b", pid), says("0a1b", other), says("0a1c", other)), (Own::Yes, Own::No, Own::Yes));
     assert_eq!(says("0a1b", outside.id() as i32), Own::No);
     assert_eq!(proc_of(pid, &|_| true).unwrap().program.as_deref(), Some(file.as_path()));
@@ -182,7 +188,7 @@ fn an_id_changed_after_the_start_changes_nothing() {
         let pid = w.start(&runs, "0a1b", "My.app", &[]);
         let says = || {
             let p = proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap();
-            own(&p, &w.wt, &runs.ids("0a1b", &p, &told_id(pid)), &|id| id == "com.example.used")
+            own(&p, &w.wt, &copies(&w.state, "0a1b"), &runs.ids("0a1b", &p, &told_id(pid)), &|id| id == "com.example.used")
         };
         assert_eq!(says(), is, "{first:?}");
         say(then);
@@ -373,6 +379,46 @@ fn a_name_the_disk_folds_to_another_is_no_way_around() {
 }
 
 #[test]
+fn an_app_bundle_runs_from_a_checked_copy_that_goes_with_its_end() {
+    let w = Work::new();
+    let app = bundle(&w, "Contents", "");
+    let runs = Runs::default();
+    let pid = w.start(&runs, "0a1b", "B.app", &[]);
+    let copies = w.copies("0a1b");
+    assert_eq!(copies.len(), 1, "one copy, named by the start's mark: {copies:?}");
+    let ran = proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap().program.unwrap();
+    assert_eq!(ran, copies[0].join("B.app/Contents/MacOS/b"), "the copy runs, not the worktree's bundle");
+    // what the agent adds to the worktree now is not in what runs
+    fs::create_dir_all(app.join("Contents/PlugIns/X.appex")).unwrap();
+    assert!(!copies[0].join("B.app/Contents/PlugIns").exists());
+    assert_eq!(runs.end("0a1b"), End::Gone);
+    assert!(w.copies("0a1b").is_empty() && w.notes() == 0, "{:?}", w.copies("0a1b"));
+    // a bare program is no bundle: it runs where it is, with no copy
+    let bare = w.waits("bare");
+    let pid = w.start(&runs, "0a1c", "bare", &[]);
+    assert_eq!(proc_of(pid, &|_| true).unwrap().program, Some(bare));
+    assert!(w.copies("0a1c").is_empty());
+    assert_eq!(runs.end("0a1c"), End::Gone);
+}
+
+#[test]
+fn copies_that_no_start_holds_any_more_go_at_the_next_start() {
+    let w = Work::new();
+    bundle(&w, "Contents", "");
+    let left = w.state.join("desk-built/0a1z/0a1z-aabbccddeeff/X.app");   // its app was killed: no note
+    fs::create_dir_all(&left).unwrap();
+    let runs = Runs::default();
+    w.start(&runs, "0a1b", "B.app", &[]);
+    assert!(!left.exists() && !w.state.join("desk-built/0a1z").exists());
+    let held = w.copies("0a1b");
+    assert_eq!(held.len(), 1);
+    w.start(&runs, "0a1c", "B.app", &[]);
+    assert!(held[0].exists(), "one that a start holds stays");
+    assert_eq!(runs.end_every(), End::Gone);
+    assert!(w.copies("0a1b").is_empty() && w.copies("0a1c").is_empty());
+}
+
+#[test]
 fn a_part_added_after_plan_is_refused_at_the_start() {
     let w = Work::new();
     let app = bundle(&w, "Contents", "");
@@ -381,6 +427,7 @@ fn a_part_added_after_plan_is_refused_at_the_start() {
     let runs = Runs::default();
     let e = runs.start("0a1b", p, &Disk, |p| start(w.job("0a1b"), p)).err().expect("it started");
     assert!(e.contains("Contents/PlugIns") && e.contains("which the system would keep"), "{e}");
+    assert!(w.copies("0a1b").is_empty() && w.notes() == 0, "a refused copy leaves nothing: {:?}", w.copies("0a1b"));
 }
 
 #[test]
@@ -400,7 +447,7 @@ fn an_interpreter_is_own_by_the_script_it_runs() {
     let is = || proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap();
     until(5.0, "the interpreter runs", || is().script.is_some());   // it may become another program first
     assert_eq!(is().script, Some(w.wt.join("a.py")));
-    assert_eq!(own(&is(), &w.wt, &Ids::new(None, "org.python.python"), &|_| false), Own::IdNotKnown);
+    assert_eq!(own(&is(), &w.wt, &copies(&w.state, "0a1b"), &Ids::new(None, "org.python.python"), &|_| false), Own::IdNotKnown);
     assert_eq!(runs.end("0a1b"), End::Gone);
 }
 
@@ -595,7 +642,7 @@ fn live_each_kind_of_program_shows_a_window_of_its_own_behind_the_app_in_front()
         let p = proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap();
         let ids = runs.ids("0a1b", &p, &told_id(pid));
         println!("{name}: {ids:?}, {:?}, {} processes", p.program.as_ref().and_then(|p| p.file_name()), ours(&runs, "0a1b").len());
-        assert_eq!(own(&p, &w.wt, &ids, &|id| installed(id, &w.wt)), is, "{name}: {p:?}");
+        assert_eq!(own(&p, &w.wt, &copies(&w.state, "0a1b"), &ids, &|id| installed(id, &w.wt, &w.state)), is, "{name}: {p:?}");
         assert_eq!(ax::front_pid(), front, "{name}: the app in front stays");
         all_end(&runs, "0a1b", name);
     }
@@ -609,7 +656,7 @@ fn live_the_same_program_started_outside_is_not_own() {
     let mut other = Command::new(w.wt.join("bare")).spawn().unwrap();
     let pid = window_of(15.0, |p| p == other.id() as i32).expect("a window");
     let p = proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap();
-    let is = own(&p, &w.wt, &Ids::new(None, ""), &|_| false);
+    let is = own(&p, &w.wt, &copies(&w.state, "0a1b"), &Ids::new(None, ""), &|_| false);
     all_end(&runs, "0a1b", "beside one from outside");
     let lives = runs_now(pid);
     other.kill().unwrap();
@@ -626,8 +673,8 @@ fn live_all_that_a_program_starts_is_own_and_ends_with_it() {
     until(20.0, "its programs start", || ["k-child", "k-session", "k-orphan", "k-own"].iter().all(|k| names().contains(*k)));
     println!("they are {:?}", names());
     all_end(&runs, "0a1b", "one with children");
-    let here = ax::pids().into_iter().filter_map(program_of).filter(|p| p.starts_with(&w.wt)).collect::<Vec<_>>();
-    assert!(here.is_empty(), "{here:?}");
+    let here = ax::pids().into_iter().filter_map(program_of).filter(|p| p.starts_with(&w.wt) || p.starts_with(&w.state)).collect::<Vec<_>>();
+    assert!(here.is_empty() && w.copies("0a1b").is_empty(), "{here:?} {:?}", w.copies("0a1b"));
 }
 
 #[test]
@@ -675,8 +722,8 @@ fn live_a_program_gives_the_system_no_job() {
 /// (SMAppService), nor a login item of the older call (SMLoginItemSetEnabled). In the marked sandbox each is refused and nothing
 /// is in launchd, during the job or after it. The same program without the sandbox does register each, so the test asks something;
 /// then all it made is taken away again, and seen to be gone.
-/// `plan` refuses such an app (its Contents/Library holds LaunchAgents and LoginItems), so this starts its program past `plan`: the
-/// sandbox is the second wall. The smd deny alone likely refuses both calls; that each deny line holds on its own (loginitemregisterd,
+/// `plan` refuses such an app (its Contents/Library holds LaunchAgents and LoginItems), so this starts its program past `plan` and
+/// past the check of the copy, from the worktree: the sandbox is the second wall. The smd deny alone likely refuses both calls; that each deny line holds on its own (loginitemregisterd,
 /// Background Task Management) is shown by the lookup test in tests/test_sandbox.py, not here.
 #[test]
 fn live_a_program_cannot_leave_a_background_item_behind() {
@@ -718,7 +765,7 @@ fn live_a_program_cannot_leave_a_background_item_behind() {
         let _ = fs::remove_file(&said);
         assert!(w.plan("SM.app", &[]).unwrap_err().contains("which the system would keep"));
         let p = Plan { program: sm.clone(), script: None, folder: w.wt.clone(), args: vec![how.to_string(), name.clone(), said_s.clone()] };
-        runs.start(ours, p, &Disk, |p| launch(w.job(ours), p)).unwrap_or_else(|e| panic!("{how}: {e}; it said: {}", w.log()));
+        runs.start(ours, p, &Disk, |p| from(w.job(ours), p, false)).unwrap_or_else(|e| panic!("{how}: {e}; it said: {}", w.log()));
         until(15.0, "it tries to register", || said.exists());
         let marked = fs::read_to_string(&said).unwrap_or_default();
         let while_job = registered(job);
