@@ -1,0 +1,57 @@
+// One WebSocket as a client: the relay's, and the voice services'. The caller gives the address and the headers; a key
+// goes in a header, never in the address, so that no error text can hold it.
+
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+
+use tungstenite::client::IntoClientRequest as _;
+use tungstenite::http::{HeaderName, HeaderValue};
+use tungstenite::WebSocket;
+
+pub trait Stream: Read + Write + Send {
+    /// The socket it reads from: on Windows a read timeout set on a clone of it does not count.
+    fn tcp(&self) -> &TcpStream;
+}
+impl Stream for TcpStream {
+    fn tcp(&self) -> &TcpStream { self }
+}
+impl Stream for rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+    fn tcp(&self) -> &TcpStream { &self.sock }
+}
+
+#[allow(deprecated)]   // ring, as preview.rs: already in the app through the updater
+fn tls() -> Result<Arc<rustls::ClientConfig>, String> {
+    use rustls_platform_verifier::BuilderVerifierExt as _;
+    static CFG: LazyLock<Result<Arc<rustls::ClientConfig>, String>> = LazyLock::new(|| {
+        let p = Arc::new(rustls::crypto::ring::default_provider());
+        let c = rustls::ClientConfig::builder_with_provider(p).with_safe_default_protocol_versions().map_err(|e| e.to_string())?
+            .with_platform_verifier().map_err(|e| e.to_string())?.with_no_client_auth();
+        Ok(Arc::new(c))
+    });
+    CFG.clone()
+}
+
+/// An open socket to a wss or ws address. A read of it waits a second at most.
+pub fn connect(url: &url::Url, headers: &[(&str, String)]) -> Result<WebSocket<Box<dyn Stream>>, String> {
+    let host = url.host_str().ok_or("bad server address")?.to_string();
+    let addr = (host.as_str(), url.port_or_known_default().unwrap_or(443)).to_socket_addrs().map_err(|e| e.to_string())?
+        .next().ok_or("the server has no address")?;
+    let mut req = url.as_str().into_client_request().map_err(|e| e.to_string())?;
+    for (name, value) in headers {
+        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| "a header has a bad name")?;
+        req.headers_mut().insert(name, HeaderValue::from_str(value).map_err(|_| "a key or session holds characters that cannot be sent")?);
+    }
+    let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(10)).map_err(|e| e.to_string())?;
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(20)));   // the handshake
+    let stream: Box<dyn Stream> = if url.scheme() == "wss" {
+        let name = rustls::pki_types::ServerName::try_from(host).map_err(|e| e.to_string())?;
+        Box::new(rustls::StreamOwned::new(rustls::ClientConnection::new(tls()?, name).map_err(|e| e.to_string())?, tcp))
+    } else {
+        Box::new(tcp)
+    };
+    let (ws, _) = tungstenite::client(req, stream).map_err(|e| format!("could not connect: {e}"))?;
+    let _ = ws.get_ref().tcp().set_read_timeout(Some(Duration::from_secs(1)));   // from now on a read waits a second at most
+    Ok(ws)
+}

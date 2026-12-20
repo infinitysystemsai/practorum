@@ -10,17 +10,16 @@
 // `<run id>:<hash of the feature and commit>`, so a late answer never counts for another change.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{ErrorKind, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
-use tungstenite::client::IntoClientRequest as _;
 use tungstenite::{Message, WebSocket};
+
+use crate::ws::Stream;
 
 /// 0 off, 1 connecting, 2 connected.
 static STATE: AtomicU8 = AtomicU8::new(0);
@@ -36,17 +35,6 @@ pub fn state() -> &'static str {
         1 => "connecting",
         _ => "off",
     }
-}
-
-trait Stream: Read + Write + Send {
-    /// The socket it reads from: on Windows a read timeout set on a clone of it does not count.
-    fn tcp(&self) -> &TcpStream;
-}
-impl Stream for TcpStream {
-    fn tcp(&self) -> &TcpStream { self }
-}
-impl Stream for rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
-    fn tcp(&self) -> &TcpStream { &self.sock }
 }
 
 /// The session to connect with, when the account may use the relay.
@@ -79,18 +67,6 @@ pub fn start() {
     });
 }
 
-#[allow(deprecated)]   // ring, as preview.rs: already in the app through the updater
-fn tls() -> Result<Arc<rustls::ClientConfig>, String> {
-    use rustls_platform_verifier::BuilderVerifierExt as _;
-    static CFG: LazyLock<Result<Arc<rustls::ClientConfig>, String>> = LazyLock::new(|| {
-        let p = Arc::new(rustls::crypto::ring::default_provider());
-        let c = rustls::ClientConfig::builder_with_provider(p).with_safe_default_protocol_versions().map_err(|e| e.to_string())?
-            .with_platform_verifier().map_err(|e| e.to_string())?.with_no_client_auth();
-        Ok(Arc::new(c))
-    });
-    CFG.clone()
-}
-
 /// The relay's URL for a server address: https → wss, http (a local server) → ws.
 fn relay_url(base: &str) -> Result<url::Url, String> {
     let mut u = url::Url::parse(base).map_err(|_| format!("not a server address: {base}"))?;
@@ -102,23 +78,7 @@ fn relay_url(base: &str) -> Result<url::Url, String> {
 }
 
 fn connect(base: &str, session: &str) -> Result<WebSocket<Box<dyn Stream>>, String> {
-    let url = relay_url(base)?;
-    let host = url.host_str().ok_or("bad server address")?.to_string();
-    let addr = (host.as_str(), url.port_or_known_default().unwrap_or(443)).to_socket_addrs().map_err(|e| e.to_string())?
-        .next().ok_or("the server has no address")?;
-    let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(10)).map_err(|e| e.to_string())?;
-    let _ = tcp.set_read_timeout(Some(Duration::from_secs(20)));   // the handshake
-    let stream: Box<dyn Stream> = if url.scheme() == "wss" {
-        let name = rustls::pki_types::ServerName::try_from(host).map_err(|e| e.to_string())?;
-        Box::new(rustls::StreamOwned::new(rustls::ClientConnection::new(tls()?, name).map_err(|e| e.to_string())?, tcp))
-    } else {
-        Box::new(tcp)
-    };
-    let mut req = url.as_str().into_client_request().map_err(|e| e.to_string())?;
-    req.headers_mut().insert("Authorization", format!("Bearer {session}").parse().map_err(|_| "bad session")?);
-    let (ws, _) = tungstenite::client(req, stream).map_err(|e| format!("could not connect: {e}"))?;
-    let _ = ws.get_ref().tcp().set_read_timeout(Some(Duration::from_secs(1)));   // from now on a read waits a second at most
-    Ok(ws)
+    crate::ws::connect(&relay_url(base)?, &[("Authorization", format!("Bearer {session}"))])
 }
 
 /// A run as the relay sees it.
