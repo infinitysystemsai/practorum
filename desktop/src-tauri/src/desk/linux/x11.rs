@@ -42,6 +42,8 @@ const CLICK: u32 = 30;
 /// So large a window is never read; so many windows are looked at, and so many parts of one.
 const MAX_PIXELS: i64 = 36_000_000;
 const MAX_WINDOWS: usize = 256;
+/// So much that happened is taken in at once.
+const MAX_EVENTS: usize = 10_000;
 
 /// Why a question has no answer.
 #[derive(Debug)]
@@ -78,6 +80,14 @@ x11rb::atom_manager! {
         _NET_WM_NAME,
         _NET_FRAME_EXTENTS,
         _GTK_FRAME_EXTENTS,
+        _NET_CURRENT_DESKTOP,
+        _NET_WM_DESKTOP,
+        _NET_WM_WINDOW_TYPE,
+        _NET_WM_WINDOW_TYPE_COMBO,
+        _NET_WM_WINDOW_TYPE_DND,
+        _NET_WM_WINDOW_TYPE_NOTIFICATION,
+        _NET_WM_WINDOW_TYPE_TOOLTIP,
+        _NET_WM_WINDOW_TYPE_UTILITY,
         UTF8_STRING,
     }
 }
@@ -117,6 +127,8 @@ struct X {
     kept: HashMap<u32, Kept>,
     ours: Option<Ours>,
     clicks: Arc<Clicks>,
+    /// A window that is never on the screen.
+    nowhere: u32,
 }
 
 /// The last click of the user, and how many of our own are on their way.
@@ -140,6 +152,9 @@ fn listen(clicks: Arc<Clicks>) -> Option<()> {
     conn.xinput_xi_select_events(root, &[xinput::EventMask { deviceid: ALL_MASTERS, mask }]).ok()?.check().ok()?;
     clicks.on.store(true, Relaxed);
     while let Ok(e) = conn.wait_for_event() {
+        if Arc::strong_count(&clicks) == 1 {
+            break;   // the connection it listens for is over
+        }
         // 4 to 7 are the wheel
         let Event::XinputRawButtonPress(e) = e else { continue };
         let ours = made.contains(&e.sourceid) && clicks.ours.load(Relaxed) > 0;   // only this thread takes from it
@@ -174,7 +189,9 @@ impl X {
             spawn(move || listen(heard));
         }
         let shapes = has(shape::X11_EXTENSION_NAME);
-        Some((X { conn, root, atoms, pictures, shapes, kept: HashMap::new(), ours: None, clicks }, mouse))
+        let nowhere = conn.generate_id().ok()?;
+        conn.create_window(0, nowhere, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, x11rb::COPY_FROM_PARENT, &CreateWindowAux::new()).ok()?.check().ok()?;
+        Some((X { conn, root, atoms, pictures, shapes, kept: HashMap::new(), ours: None, clicks, nowhere }, mouse))
     }
 
     // ---------- windows ----------
@@ -217,15 +234,21 @@ impl X {
         let old_name = c.get_property(false, id, AtomEnum::WM_NAME, AtomEnum::ANY, 0, MAX_NAME as u32)?;
         let (attributes, size, at) = (attributes.reply()?, size.reply()?, at.reply()?);
         let (name, old_name) = (name.reply()?.value, old_name.reply()?.value);
-        if attributes.map_state != MapState::VIEWABLE {
-            return Ok(None);
+        let away = attributes.map_state != MapState::VIEWABLE;
+        if away {
+            const ALL: u32 = !0;
+            let of = |w, what| Ok::<_, Bad>(self.numbers(w, what, 1)?.first().copied());
+            let (on, now) = (of(id, a._NET_WM_DESKTOP)?, of(self.root, a._NET_CURRENT_DESKTOP)?);
+            if on == now || on == Some(ALL) || on.is_none() || now.is_none() {
+                return Ok(None);   // it is minimized, or not there yet
+            }
         }
         let four = |what| self.numbers(id, what, 4).map(|v| <[u32; 4]>::try_from(v).unwrap_or_default().map(|n| n.min(10_000) as i32));
         let title = String::from_utf8_lossy(if name.is_empty() { &old_name } else { &name }).into_owned();
         Ok(Some(Win {
             id, frame: self.frame(id)?, pid: self.owner(id)?, says: self.numbers(id, a._NET_WM_PID, 1)?.first().map(|p| *p as i32),
             title: cut(&title, MAX_NAME).into(), area: [at.dst_x.into(), at.dst_y.into(), size.width.into(), size.height.into()],
-            around: four(a._NET_FRAME_EXTENTS)?, shadow: four(a._GTK_FRAME_EXTENTS)?,
+            around: four(a._NET_FRAME_EXTENTS)?, shadow: four(a._GTK_FRAME_EXTENTS)?, away,
         }))
     }
 
@@ -261,10 +284,15 @@ impl X {
 
     // ---------- a picture ----------
 
-    /// What happened to the windows that are kept, up to now.
-    fn heard(&mut self) -> Got<()> {
+    /// What happened to the windows that are kept, up to now. False: that is too much for one time.
+    fn heard(&mut self) -> Got<bool> {
         self.conn.sync()?;
+        let mut room = MAX_EVENTS;
         while let Some(e) = self.conn.poll_for_event()? {
+            if room == 0 {
+                return Ok(false);   // this one is drawn, or the next ones say what changed
+            }
+            room -= 1;
             match e {
                 Event::DamageNotify(d) => if let Some(k) = self.kept.get_mut(&d.drawable) {
                     cut_out(&mut k.left, [d.area.x.into(), d.area.y.into(), d.area.width.into(), d.area.height.into()]);
@@ -283,7 +311,7 @@ impl X {
                 _ => {}
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// One try at the picture of a window.
@@ -307,18 +335,27 @@ impl X {
             c.change_window_attributes(frame, &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY))?.check()?;
             // only the kind that a program that draws the whole screen leaves to others
             c.composite_redirect_window(frame, composite::Redirect::AUTOMATIC)?.check()?;
-            // made after that, so what the server itself put into the picture is never reported as drawn
+            // tells each part once, so an app that draws all the time does not fill the memory
             let damage = c.generate_id()?;
-            c.damage_create(damage, frame, damage::ReportLevel::RAW_RECTANGLES)?.check()?;
+            c.damage_create(damage, frame, damage::ReportLevel::DELTA_RECTANGLES)?.check()?;
             self.kept.insert(frame, Kept { pid, damage, size: [outer.width, outer.height], area, left: vec![area], whole: None, asked: false });
         }
-        self.heard()?;
+        if !self.heard()? {
+            return Ok(Shot::Wait);
+        }
         let Some(k) = self.kept.get_mut(&frame) else { return Err(Bad::Gone) };
         if k.area != area {
             k.area = area;
             k.afresh();
         }
         if !k.asked {
+            // at first the server counts the whole window as drawn, also what it put there itself: from here on only what the app draws
+            self.conn.damage_subtract(k.damage, x11rb::NONE, x11rb::NONE)?;
+            if !self.heard()? {
+                return Ok(Shot::Wait);
+            }
+            let Some(k) = self.kept.get_mut(&frame) else { return Err(Bad::Gone) };
+            k.afresh();
             k.asked = true;
             // each part is told to draw itself; one that only takes input says no, which is heard as an error and means nothing
             for part in self.within(w.id)? {
@@ -339,8 +376,7 @@ impl X {
         self.conn.free_pixmap(pixmap)?;
         let image = image?;
         // made anew while it was read: then it may be the picture of something else
-        self.heard()?;
-        if self.kept.get(&frame).is_none_or(|k| k.whole.is_none() || k.area != area) {
+        if !self.heard()? || self.kept.get(&frame).is_none_or(|k| k.whole.is_none() || k.area != area) {
             return Ok(Shot::Wait);
         }
         Ok(self.colours(&image, visual, [part[2], part[3]]).map_or(Shot::Not("this screen has colours that cannot be read"), |rgb| Shot::Is(rgb, [part[2], part[3]])))
@@ -381,11 +417,30 @@ impl X {
 
     // ---------- the mouse and the keys ----------
 
-    /// When anything was put in last, by whom ever.
-    fn last(&self) -> Got<Instant> {
-        let ago = self.conn.screensaver_query_info(self.root)?.reply()?.ms_since_user_input;
-        let now = Instant::now();
-        Ok(now.checked_sub(Duration::from_millis(ago.into())).unwrap_or(now))
+    /// When anything was put in last, by whom ever: not before and not after.
+    fn last(&self) -> Got<(Instant, Instant)> {
+        let before = Instant::now();
+        let ago = Duration::from_millis(self.conn.screensaver_query_info(self.root)?.reply()?.ms_since_user_input.into());
+        Ok([before, Instant::now()].map(|t| t.checked_sub(ago).unwrap_or(t)).into())
+    }
+
+    /// Whether a program has the keyboard for itself. Only asks: this window is never on the screen, so it never gets it.
+    fn grabbed(&self) -> Got<bool> {
+        let r = self.conn.grab_keyboard(false, self.nowhere, x11rb::CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)?.reply()?;
+        Ok(r.status != GrabStatus::NOT_VIEWABLE)
+    }
+
+    /// Whether a window the window manager does not know may be an open menu, and whether one that gets the keys. One without a kind may
+    /// be one.
+    fn menu(&self, w: u32) -> Got<Option<bool>> {
+        let (a, g) = (self.conn.get_window_attributes(w)?, self.conn.get_geometry(w)?);
+        let (a, g) = (a.reply()?, g.reply()?);
+        if a.map_state != MapState::VIEWABLE || a.class != WindowClass::INPUT_OUTPUT || g.width < 2 || g.height < 2 {
+            return Ok(None);
+        }
+        let (kinds, t) = (self.numbers(w, self.atoms._NET_WM_WINDOW_TYPE, 8)?, &self.atoms);
+        let others = [t._NET_WM_WINDOW_TYPE_TOOLTIP, t._NET_WM_WINDOW_TYPE_NOTIFICATION, t._NET_WM_WINDOW_TYPE_DND, t._NET_WM_WINDOW_TYPE_UTILITY];
+        Ok((!kinds.iter().any(|k| others.contains(k))).then(|| !kinds.contains(&t._NET_WM_WINDOW_TYPE_COMBO)))
     }
 
     fn spot(&self, (x, y): (i32, i32)) -> Got<Spot> {
@@ -415,8 +470,15 @@ impl X {
                 Err(e) => return Err(e),
             }
         }
-        let mut over = vec![];
+        let (mut over, mut menus) = (vec![], vec![]);
         for w in c.query_tree(self.root)?.reply()?.children.into_iter().rev() {
+            if !managed.iter().any(|m| m.0 == w) {
+                match self.menu(w) {
+                    Ok(Some(keys)) => menus.push((self.owner(w)?.unwrap_or(0), keys)),
+                    Ok(None) | Err(Bad::Gone) => {}
+                    Err(e) => return Err(e),
+                }
+            }
             match self.takes(w, x, y) {
                 Ok(true) => {
                     let client = managed.iter().find(|m| m.0 == w).map(|m| m.1);
@@ -426,7 +488,7 @@ impl X {
                 Err(e) => return Err(e),
             }
         }
-        Ok(Spot { active, keys, area, over, held: mask & (OTHERS | BUTTONS) != 0, caps: mask & LOCK != 0 })
+        Ok(Spot { active, keys, area, over, held: mask & (OTHERS | BUTTONS) != 0, caps: mask & LOCK != 0, grabbed: self.grabbed()?, menus })
     }
 
     /// Whether a window on the screen would take a click at this point.
@@ -479,9 +541,12 @@ impl X {
 fn keyboard(conn: &RustConnection, layout: usize) -> Got<Keyboard> {
     let (first, last) = (conn.setup().min_keycode, conn.setup().max_keycode);
     let r = conn.get_keyboard_mapping(first, last - first + 1)?.reply()?;
-    // the number pad makes digits only while Num Lock is on
-    let makes = r.keysyms.iter().map(|k| xkeysym::Keysym::new(*k).key_char().filter(|c| !(0xff00..=0xffff).contains(k) && !c.is_control()).map_or(*k, |c| CHAR + c as u32));
-    Ok(Keyboard { first, per: r.keysyms_per_keycode.into(), makes: makes.collect(), layout })
+    Ok(Keyboard { first, per: r.keysyms_per_keycode.into(), makes: r.keysyms.into_iter().map(made).collect(), layout })
+}
+
+/// An X number as `Keyboard` has it. The number pad makes digits only while Num Lock is on.
+fn made(k: u32) -> u32 {
+    xkeysym::Keysym::new(k).key_char().filter(|c| !(0xff00..=0xffff).contains(&k) && !c.is_control()).map_or(k, |c| CHAR + c as u32)
 }
 
 fn jpeg(rgb: Vec<u8>, [w, h]: [i32; 2], scale: f64) -> Option<(Vec<u8>, f64)> {
@@ -692,42 +757,151 @@ impl StopKeys {
         Some(StopKeys { conn, root })
     }
 
-    /// The number of the key and those held with it, for keys as the window names them ("ctrl+alt+.").
-    pub fn place(&self, keys: &str) -> Option<(u8, u16)> {
+    /// What each key makes alone and with Shift, on each of the layouts of the user. The list of old has only two of them.
+    fn layouts(&self) -> Option<Vec<(u8, [u32; 2])>> {
+        use x11rb::protocol::xkb::{ConnectionExt as _, MapPart, VMod, ID};
+        self.conn.xkb_use_extension(1, 0).ok()?.reply().ok().filter(|r| r.supported)?;
+        let no = MapPart::from(0u16);
+        let map = self.conn.xkb_get_map(ID::USE_CORE_KBD.into(), MapPart::KEY_SYMS, no, 0, 0, 0, 0, 0, 0, 0, 0, VMod::from(0u16), 0, 0, 0, 0, 0, 0).ok()?.reply().ok()?;
+        let first = usize::from(map.first_key_sym);
+        let keys = map.map.syms_rtrn?.into_iter().enumerate().filter_map(|(i, k)| Some((u8::try_from(first + i).ok()?, k)));
+        Some(keys.flat_map(|(key, k)| k.syms.chunks(usize::from(k.width.max(1))).map(|g| (key, [0, 1].map(|n| g.get(n).copied().unwrap_or(0)))).collect::<Vec<_>>()).collect())
+    }
+
+    /// The numbers of the keys and of those held with each, for keys as the window names them ("ctrl+alt+."). A sign may be on another key
+    /// on each layout, and the user can change the layout at any time: all of them. None: no key makes it.
+    pub fn place(&self, keys: &str) -> Vec<(u8, u16)> {
+        self.places(keys).unwrap_or_default()
+    }
+
+    fn places(&self, keys: &str) -> Option<Vec<(u8, u16)>> {
         let (mods, key) = keys.rsplit_once('+')?;
-        let all = keyboard(&self.conn, 0).ok()?;
         let bits = mods.split('+').map(|m| match m { "shift" => 1, "ctrl" => 1 << 2, "alt" => 1 << 3, "meta" => 1 << 6, _ => 0 }).fold(0, |a, b| a | b);
         let mut one = key.chars();
         if let (Some(c), None) = (one.next(), one.next()) {
-            let (key, how) = [0, 1].iter().find_map(|l| all.char(c.to_ascii_lowercase(), *l)).filter(|k| k.1 < 2)?;
-            return Some((key, bits | how as u16));
+            let sign = |n: u32| made(n) == CHAR + c.to_ascii_lowercase() as u32;
+            let mut out = vec![];
+            for (key, makes) in self.layouts()? {
+                if let Some(shift) = makes.iter().position(|n| sign(*n)).map(|how| bits | how as u16).filter(|m| !out.contains(&(key, *m))) {
+                    out.push((key, shift));
+                }
+            }
+            return Some(out);
         }
         let name = match key {
             "Backspace" => "delete".into(),
             "Delete" => "forwarddelete".into(),
             k => k.trim_start_matches("Arrow").to_lowercase(),
         };
-        Some((all.key(super::screen::number(&name)?)?, bits))
+        Some(vec![(keyboard(&self.conn, 0).ok()?.key(super::screen::number(&name)?)?, bits)])
     }
 
-    pub fn take(&self, (key, mods): (u8, u16)) -> Took {
-        for l in LOCKS {
+    /// All of them or none.
+    pub fn take(&self, keys: &[(u8, u16)]) -> Took {
+        for (key, l) in keys.iter().flat_map(|k| LOCKS.map(|l| (k, l))) {
+            let (key, mods) = *key;
             let r = self.conn.grab_key(false, self.root, ModMask::from(mods | l), key, GrabMode::ASYNC, GrabMode::ASYNC).map(|c| c.check());
             let theirs = match r {
                 Ok(Ok(())) => continue,
                 Ok(Err(ReplyError::X11Error(e))) => e.error_kind == x11rb::protocol::ErrorKind::Access,
                 _ => false,
             };
-            self.let_go((key, mods));
+            self.let_go(keys);
             return if theirs { Took::Theirs } else { Took::No };
         }
         Took::Yes
     }
 
-    pub fn let_go(&self, (key, mods): (u8, u16)) {
-        for l in LOCKS {
+    pub fn let_go(&self, keys: &[(u8, u16)]) {
+        for ((key, mods), l) in keys.iter().flat_map(|k| LOCKS.map(|l| (*k, l))) {
             let _ = self.conn.ungrab_key(key, self.root, ModMask::from(mods | l));
         }
         let _ = self.conn.sync();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ME: i32 = 1;
+    const RED: u32 = 0xff0000;
+
+    /// An app and what lies over it, over a connection of their own. They are known to no window manager.
+    struct Painter {
+        conn: RustConnection,
+        root: u32,
+        pen: u32,
+    }
+
+    impl Painter {
+        fn new() -> Painter {
+            let (conn, screen) = RustConnection::connect(None).unwrap();
+            let (root, pen) = (conn.setup().roots[screen].root, conn.generate_id().unwrap());
+            conn.create_gc(pen, root, &CreateGCAux::new().foreground(RED)).unwrap();
+            Painter { conn, root, pen }
+        }
+        // without a ground of its own a new window shows what was on the screen there
+        fn window(&self, ground: Option<u32>) -> u32 {
+            let (w, aux) = (self.conn.generate_id().unwrap(), CreateWindowAux::new().override_redirect(1).event_mask(EventMask::EXPOSURE));
+            let aux = ground.map_or(aux, |g| aux.background_pixel(g));
+            self.conn.create_window(x11rb::COPY_DEPTH_FROM_PARENT, w, self.root, 10, 10, 200, 100, 0, WindowClass::INPUT_OUTPUT, x11rb::COPY_FROM_PARENT, &aux).unwrap();
+            self.conn.map_window(w).unwrap();
+            self.conn.sync().unwrap();
+            w
+        }
+        fn draw(&self, w: u32) {
+            self.conn.poly_fill_rectangle(w, self.pen, &[Rectangle { x: 0, y: 0, width: 600, height: 600 }]).unwrap();
+            self.conn.sync().unwrap();
+        }
+    }
+
+    fn win(id: u32, width: i32) -> Win {
+        Win { id, frame: id, pid: Some(ME), says: None, title: String::new(), area: [10, 10, width, 100], around: [0; 4], shadow: [0; 4], away: false }
+    }
+
+    /// The colour of its first pixel, after at most this many tries. `meanwhile`: what the app does after each.
+    fn shot(x: &mut X, w: &Win, meanwhile: impl Fn()) -> Option<[u8; 3]> {
+        (0..30).find_map(|_| {
+            let Shot::Is(rgb, _) = x.shot(w).unwrap() else { sleep(Duration::from_millis(20)); meanwhile(); return None };
+            assert!(rgb.chunks(3).all(|p| p == &rgb[..3]));
+            Some([rgb[0], rgb[1], rgb[2]])
+        })
+    }
+
+    fn live() -> bool {
+        std::env::var("PRACTORUM_LIVE_DESK").is_ok_and(|v| v == "1") && crate::desk::system::System::here() == crate::desk::system::System::X11
+    }
+
+    #[test]
+    fn a_window_its_app_did_not_draw_gives_no_picture() {
+        if !live() {
+            return;
+        }
+        let (p, (mut x, _)) = (Painter::new(), X::connect().unwrap());
+        p.window(Some(0x00ff00));   // on the screen at this place
+        let app = win(p.window(None), 200);
+        assert_eq!(shot(&mut x, &app, || {}), None, "what is in it is of another app");
+        assert_eq!(shot(&mut x, &app, || p.draw(app.id)), Some([255, 0, 0]));
+    }
+
+    #[test]
+    fn an_app_that_draws_all_the_time_is_not_listened_to() {
+        if !live() {
+            return;
+        }
+        let (p, (mut x, _)) = (Painter::new(), X::connect().unwrap());
+        let app = win(p.window(None), 200);
+        assert!(shot(&mut x, &app, || p.draw(app.id)).is_some());
+        (0..500).for_each(|_| p.draw(app.id));
+        x.conn.sync().unwrap();
+        let told = std::iter::from_fn(|| x.conn.poll_for_event().unwrap()).filter(|e| matches!(e, Event::DamageNotify(_))).count();
+        assert_eq!(told, 0);
+        // with another size it must be drawn again
+        p.conn.configure_window(app.id, &ConfigureWindowAux::new().width(300)).unwrap();
+        p.conn.sync().unwrap();
+        let wide = win(app.id, 300);
+        assert_eq!(shot(&mut x, &wide, || {}), None);
+        assert!(shot(&mut x, &wide, || p.draw(app.id)).is_some());
     }
 }

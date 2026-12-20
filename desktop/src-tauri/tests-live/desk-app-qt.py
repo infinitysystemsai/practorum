@@ -49,11 +49,12 @@ def put(w, name: str):
 
 def menus():
     put(QtWidgets.QPushButton("Count"), "Count").clicked.connect(count)
+    put(QtWidgets.QLineEdit(), "Report name").textChanged.connect(lambda t: say(f"text Report name={t}"))
     put(QtWidgets.QComboBox(), "Colour").addItems(["Red", "Green", "Blue"])
     bar = QtWidgets.QMenuBar()
     file = bar.addMenu("File")
-    file.addAction("Open")
-    file.addAction("Close")
+    for what in ("Open", "Close", "Delete"):
+        file.addAction("&" + what).triggered.connect(lambda *_, what=what: say(f"chosen {what}"))
     column.addWidget(bar)
     more = put(QtWidgets.QPushButton("More"), "More")
     more.setMenu(file)

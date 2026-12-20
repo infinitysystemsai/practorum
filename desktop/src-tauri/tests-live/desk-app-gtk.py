@@ -60,14 +60,21 @@ def coloured(box, name: str, colour: str, fill: bool = False) -> None:
 def menus(box) -> None:
     count = put(box, Gtk.Button(label="Count"), "Count")
     count.connect("clicked", lambda _b: say("pressed Count"))
+    name = put(box, Gtk.Entry(), "Report name")
+    name.connect("changed", lambda e: say(f"text Report name={e.get_text()}"))
     colour = Gtk.ComboBoxText()
     for c in ("Red", "Green", "Blue"):
         colour.append_text(c)
     colour.set_active(0)
     put(box, colour, "Colour")
     model, file = Gio.Menu(), Gio.Menu()
-    file.append("Open", "app.open")
-    file.append("Close", "app.close")
+    acts = Gio.SimpleActionGroup()
+    for what in ("Open", "Close", "Delete"):
+        act = Gio.SimpleAction.new(what.lower(), None)
+        act.connect("activate", lambda _a, _v, what=what: say(f"chosen {what}"))
+        acts.add_action(act)
+        file.append("_" + what, "app." + what.lower())
+    box.insert_action_group("app", acts)
     model.append_submenu("File", file)
     if V == "4":
         put(box, Gtk.DropDown.new_from_strings(["One", "Two"]), "Number")

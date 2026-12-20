@@ -16,6 +16,9 @@ use crate::desk::risk::line_break;
 /// For the window manager to bring an app to the front.
 const FRONT: Duration = Duration::from_millis(1000);
 
+const MENU: &str = "a menu is open, which takes the keys: press its line, or close it";
+const GRABBED: &str = "another program has the keyboard for itself, as an open menu does: ask the user to close it";
+
 /// The window that was read, on the screen.
 pub(super) struct Hands<'a> {
     screen: &'a dyn Screen,
@@ -41,6 +44,10 @@ impl Hands<'_> {
     fn ours(&self, o: &Open, at: (i32, i32), pointer: Option<(f64, f64)>) -> Result<Spot, Fail> {
         o.alive()?;
         undisturbed(o.driver, o.app, true, pointer, o.since)?;
+        // what the user typed is not told from the pointer
+        if self.screen.idle().unwrap_or_default() < o.since.elapsed() {
+            return Err(other("the user used the keyboard or the mouse"));
+        }
         let spot = self.screen.spot(at, &o.clock(ASK)).map_err(|m| o.miss(m))?;
         if spot.active != Some(self.win.id) {
             return Err(Fail::Other(format!("{} is no longer in front", o.app.name)));
@@ -61,12 +68,18 @@ impl Hands<'_> {
         if hit { Ok(()) } else { Err(other("something else is over that point")) }
     }
 
-    fn may_type(&self, o: &Open) -> Result<(), Fail> {
+    /// `close`: what is sent is the key that closes a menu of the app itself.
+    fn may_type(&self, o: &Open, close: bool) -> Result<(), Fail> {
         let spot = self.ours(o, self.middle(), o.pointer())?;
         if spot.keys != Some(self.win.frame) {
             return Err(other("another window has the keyboard"));
         }
-        // a screen that is locked, or a menu: the window manager does not know them, and they take the keys from the window below
+        // a menu takes the keys wherever it is, and nobody judged its lines
+        let own: Vec<bool> = spot.menus.iter().filter(|m| o.driver.part_of(o.app, m.0)).map(|m| m.1).collect();
+        if (spot.grabbed || own.contains(&true)) && (own.is_empty() || !close) {
+            return Err(other(if own.is_empty() { GRABBED } else { MENU }));
+        }
+        // a screen that is locked: the window manager does not know it, and it takes the keys from the window below
         if spot.over.first().is_some_and(|w| !w.managed && w.pid != o.app.pid) {
             return Err(other("something else is over the window"));
         }
@@ -81,15 +94,16 @@ impl Hands<'_> {
         })
     }
 
-    /// Do `what` with the real pointer at a point, then put the pointer back, if the user did not take it.
-    fn point(&self, o: &Open, at: (i32, i32), what: Vec<Put>) -> Result<(), Fail> {
+    /// Do `what` with the real pointer at a point, then put the pointer back, if the user did not take it. `same`: what was judged is
+    /// still there.
+    fn point(&self, o: &Open, at: (i32, i32), what: Vec<Put>, same: impl FnOnce() -> Result<(), Fail>) -> Result<(), Fail> {
         let was = o.pointer().ok_or(Fail::LookAgain)?;
         self.may_point(o, at, Some(was))?;
         self.send(o, vec![Put::Move(at.0, at.1)])?;
         let goal = (f64::from(at.0), f64::from(at.1));
         let r = if self.screen.pointer() == Some(goal) {
             sleep(Duration::from_millis(30));
-            self.may_point(o, at, Some(goal)).and_then(|()| self.send(o, what)).map(|()| {
+            same().and_then(|()| self.may_point(o, at, Some(goal))).and_then(|()| self.send(o, what)).map(|()| {
                 // the app must have taken it before the pointer leaves
                 sleep(Duration::from_millis(80));
             })
@@ -176,22 +190,23 @@ impl LinuxDriver {
         for i in &f.touched {
             self.still(&s.nodes[*i], *i, s, &clock).map_err(|m| o.miss(m))?;
         }
+        let same = || self.same_spot(o, act, way, f, s);
         match way {
             Way::Click(x, y) => {
                 const LEFT: u8 = 1;
-                hands.point(o, hands.pixel((*x, *y)), vec![Put::Button(LEFT, true), Put::Button(LEFT, false)])
+                hands.point(o, hands.pixel((*x, *y)), vec![Put::Button(LEFT, true), Put::Button(LEFT, false)], same)
             }
             Way::Wheel => {
                 let Act::Scroll(_, dir, pages) = act else { return Err(Fail::LookAgain) };
                 // one step is about three lines, a page about ten
                 let (button, steps) = (match dir { Dir::Up => 4, Dir::Down => 5, Dir::Left => 6, Dir::Right => 7 }, usize::from((*pages).clamp(1, 20)) * 3);
                 let on = f.at.and_then(|i| s.middle(i)).map_or_else(|| hands.middle(), |p| hands.pixel(p));
-                hands.point(o, on, [Put::Button(button, true), Put::Button(button, false)].repeat(steps))
+                hands.point(o, on, [Put::Button(button, true), Put::Button(button, false)].repeat(steps), same)
             }
             Way::Key(combo) => {
                 let stroke = self.keyboard(o, &hands)?.combo(combo)?;
                 self.focus_stays(o, f, s)?;
-                hands.may_type(o)?;
+                hands.may_type(o, combo.key == "escape" && stroke.with.is_empty())?;
                 hands.send(o, stroke.puts())
             }
             Way::Type => {
@@ -200,6 +215,19 @@ impl LinuxDriver {
             }
             _ => Err(Fail::LookAgain),
         }
+    }
+
+    /// Right before a button goes down: what the act may hit is what was judged, and it is where it was.
+    fn same_spot(&self, o: &Open, act: &Act, way: &Way, f: &Found, s: &Snap) -> Result<(), Fail> {
+        let now = self.read(o, true)?;
+        let found = self.find(o, act, &now)?;
+        let hit = |f: &Found, s: &Snap| f.touched.iter().map(|i| (s.nodes[*i].obj.clone(), s.nodes[*i].control(String::new()).frame)).collect::<Vec<_>>();
+        let goes = match (way, super::way(self.sys, act, &found, &now, true)?) {
+            (Way::Click(x, y), Way::Click(a, b)) => (*x, *y) == (a, b),
+            (Way::Wheel, Way::Wheel) => true,
+            _ => false,
+        };
+        if goes && now.win == s.win && f.target.holds(&found.target) && hit(f, s) == hit(&found, &now) { Ok(()) } else { Err(Fail::LookAgain) }
     }
 
     fn keyboard(&self, o: &Open, hands: &Hands) -> Result<super::screen::Keyboard, Fail> {
@@ -224,7 +252,7 @@ impl LinuxDriver {
             if i > 0 && line_break(c) && !self.same_return(o, f)? {
                 return Err(other("another button would take Return"));
             }
-            hands.may_type(o)?;
+            hands.may_type(o, false)?;
             hands.send(o, stroke.puts())
         };
         strokes.iter().enumerate().try_for_each(|(i, (c, stroke))| one(i, *c, stroke).map_err(|f| match f {

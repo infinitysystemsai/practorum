@@ -12,7 +12,7 @@ use crate::desk::driver::{picture_width, Combo, Fail};
 /// x, y, width, height in pixels.
 pub type Area = [i32; 4];
 
-/// A window the window manager knows, on the screen.
+/// A window the window manager knows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Win {
     pub id: u32,
@@ -27,6 +27,8 @@ pub struct Win {
     /// Left, right, top, bottom: what the window manager draws around it, and the shadow the app draws inside of it.
     pub around: [i32; 4],
     pub shadow: [i32; 4],
+    /// It is on another desktop of the window manager, so it is not on the screen.
+    pub away: bool,
 }
 
 /// How the places in a tree lie in a window: pixels for one point, and the pixel of the window where 0,0 is.
@@ -66,6 +68,10 @@ pub fn matched<'a>(all: &'a [Win], pid: i32, kit: Kit, title: &str, size: Option
     if mine.is_empty() {
         return Err("it is not sure which window is its own, as with an app from Flatpak");
     }
+    let mine: Vec<&Win> = mine.into_iter().filter(|w| !w.away).collect();
+    if mine.is_empty() {
+        return Err("its window is on another desktop: the user must switch to that one, or bring the window to this one");
+    }
     let size = size.ok_or("its window does not say how large it is")?;
     let fits: Vec<(&Win, Fit)> = mine.iter().filter_map(|w| Some((*w, fit(kit, size, w)?))).collect();
     let named = |is: &dyn Fn(&str) -> bool| fits.iter().filter(|w| is(&w.0.title)).copied().collect::<Vec<_>>();
@@ -88,8 +94,11 @@ pub fn matched<'a>(all: &'a [Win], pid: i32, kit: Kit, title: &str, size: Option
     }
 }
 
-/// Takes `hole` out of the areas in `left`.
+/// Takes `hole` out of the areas in `left`. Not when these are too many parts already: then it counts as still left.
 pub fn cut_out(left: &mut Vec<Area>, hole: Area) {
+    if left.len() > MAX_PARTS {
+        return;
+    }
     let edges = |a: Area| [i64::from(a[0]), i64::from(a[1]), i64::from(a[0]) + i64::from(a[2]), i64::from(a[1]) + i64::from(a[3])];
     let h = edges(hole);
     *left = left.iter().flat_map(|a| {
@@ -102,11 +111,13 @@ pub fn cut_out(left: &mut Vec<Area>, hole: Area) {
     }).collect();
 }
 
+const MAX_PARTS: usize = 4096;
+
 /// Whether no part of a window is left uncovered by those above it. `all`: the lowest one first.
 pub fn covered(w: &Win, all: &[Win]) -> bool {
     let part = shown(w);
     let mut left = vec![[w.area[0] + part[0], w.area[1] + part[1], part[2], part[3]]];
-    for over in all.iter().skip_while(|o| o.id != w.id).skip(1) {
+    for over in all.iter().skip_while(|o| o.id != w.id).skip(1).filter(|o| !o.away) {
         let s = shown(over);
         cut_out(&mut left, [over.area[0] + s[0], over.area[1] + s[1], s[2], s[3]]);
     }
@@ -138,13 +149,14 @@ pub struct Ours {
     pub user: Instant,
 }
 
-/// When the user's last input was. `last`: the last one at all; the X server counts ours with it.
-pub fn users(last: Instant, ours: Option<Ours>) -> Instant {
-    // the way to the server and back, and its whole milliseconds
-    const NEAR: Duration = Duration::from_millis(10);
+/// When the user's last input was. `last`: the last one at all, as early and as late as it may have been; the X server counts ours
+/// with it.
+pub fn users(last: (Instant, Instant), ours: Option<Ours>) -> Instant {
+    // the server tells whole milliseconds
+    const NEAR: Duration = Duration::from_millis(3);
     match ours {
-        Some(o) if last + NEAR >= o.from && last <= o.to + NEAR => o.user,
-        _ => last,
+        Some(o) if last.1 + NEAR >= o.from && last.0 <= o.to + NEAR => o.user,
+        _ => last.1,
     }
 }
 
@@ -178,6 +190,11 @@ pub struct Spot {
     /// A button or a key that changes others is down; Caps Lock is on.
     pub held: bool,
     pub caps: bool,
+    /// A program has the keyboard for itself, as with an open menu or a locked screen.
+    pub grabbed: bool,
+    /// The windows anywhere on the screen that may be an open menu: the process, 0 when not known, and whether its app gives it the keys
+    /// also when it has not the keyboard for itself. A list that helps to type leaves the letters to the field.
+    pub menus: Vec<(i32, bool)>,
 }
 
 /// The X server: all this driver asks of it. The tests have a scripted one. Every call ends in 2 s.
@@ -293,6 +310,10 @@ impl Keyboard {
 
     pub fn combo(&self, c: &Combo) -> Result<Stroke, Fail> {
         let none = || Fail::Other(format!("this keyboard has no key for {:?}", c.key));
+        // what its keys make is not listed
+        if self.layout > 1 && number(&c.key).is_none_or(|n| n >= CHAR) {
+            return Err(none());
+        }
         let mut one = c.key.chars();
         let (key, shift) = match (number(&c.key), one.next(), one.next()) {
             (Some(n), ..) if n < CHAR => (self.key(n).ok_or_else(none)?, c.shift),
@@ -321,7 +342,7 @@ mod tests {
     use crate::desk::system::System;
 
     fn win(id: u32, pid: i32, title: &str, area: Area) -> Win {
-        Win { id, frame: id + 100, pid: Some(pid), says: Some(pid), title: title.into(), area, around: [1, 1, 20, 4], shadow: [0; 4] }
+        Win { id, frame: id + 100, pid: Some(pid), says: Some(pid), title: title.into(), area, around: [1, 1, 20, 4], shadow: [0; 4], away: false }
     }
 
     #[test]
@@ -345,6 +366,10 @@ mod tests {
         let same = [one.clone(), win(2, 42, "Notes", [0, 0, 640, 600])];
         assert_eq!((find(&same, "Notes", size, Some(2)), find(&same, "Notes", size, Some(1))), (Ok(2), Ok(1)), "the active one");
         assert!(find(&same, "Notes", size, None).is_err());
+        // on another desktop: that is said, and one that is here is taken
+        let gone = Win { id: 3, away: true, ..one.clone() };
+        assert!(find(std::slice::from_ref(&gone), "Notes", size, None).unwrap_err().contains("another desktop"));
+        assert_eq!(find(&[gone, one.clone()], "Notes", size, None), Ok(1));
         // Qt writes the app behind it
         let qt = [win(1, 42, "Notes — Writer", [0, 0, 640, 600]), win(2, 42, "Notes 2", [0, 0, 640, 600])];
         assert_eq!(find(&qt, "Notes", size, None), Ok(1));
@@ -382,6 +407,10 @@ mod tests {
         assert!(!left.is_empty(), "no number runs over");
         cut_out(&mut left, [-10, -10, 1000, 1000]);
         assert!(left.is_empty());
+        // an app that draws single points everywhere: the list has an end, and the window does not become whole by it
+        left = vec![[0, 0, 30_000, 30_000]];
+        (0..20_000).for_each(|i| cut_out(&mut left, [(i % 100) * 7 + 1, (i / 100) * 7 + 1, 1, 1]));
+        assert!(!left.is_empty() && left.len() <= MAX_PARTS + 4, "{}", left.len());
     }
 
     #[test]
@@ -392,7 +421,8 @@ mod tests {
         assert!(!covered(&me, &[me.clone(), left.clone()]));
         assert!(covered(&me, &[me.clone(), left.clone(), right.clone()]));
         // a shadow covers nothing
-        assert!(!covered(&me, &[me.clone(), left, Win { shadow: [10, 0, 0, 0], ..right }]));
+        assert!(!covered(&me, &[me.clone(), left, Win { shadow: [10, 0, 0, 0], ..right.clone() }]));
+        assert!(!covered(&me, &[me.clone(), win(2, 7, "", [0, 0, 200, 300]), Win { away: true, ..right }]), "one that is not on the screen");
     }
 
     #[test]
@@ -411,13 +441,17 @@ mod tests {
     fn our_own_input_is_not_the_users() {
         let t = Instant::now() + Duration::from_secs(100);
         let at = |ms: u64| t + Duration::from_millis(ms);
+        let users = |last: Instant, ours| users((last, last), ours);
         assert_eq!(users(at(500), None), at(500));
         let ours = Some(Ours { from: at(1000), to: at(1040), user: at(200) });
-        for last in [995, 1000, 1030, 1045] {
+        for last in [998, 1000, 1030, 1042] {
             assert_eq!(users(at(last), ours), at(200), "{last}");
         }
-        assert_eq!(users(at(1100), ours), at(1100), "the user came after it");
+        assert_eq!(users(at(1045), ours), at(1045), "the user came right after it");
         assert_eq!(users(at(900), ours), at(900));
+        // the answer of a slow server may mean any moment of a while
+        assert_eq!(super::users((at(1020), at(1120)), ours), at(200));
+        assert_eq!(super::users((at(1080), at(1120)), ours), at(1120));
     }
 
     /// A German keyboard with a Serbian one as the second layout, as the server lists them.
@@ -457,6 +491,7 @@ mod tests {
             assert_eq!(of(0, k), Some(want), "{k}");
         }
         assert_eq!(of(1, "ctrl+a"), Some((38, vec![37])), "a layout without Latin letters");
+        assert_eq!((of(2, "ctrl+a"), of(3, "space"), of(2, "enter")), (None, None, Some((36, vec![]))), "nobody knows what a third layout makes");
         for k in ["ctrl+z", "f5", "ctrl+@", "tab"] {
             assert_eq!(of(0, k), None, "{k}");
         }

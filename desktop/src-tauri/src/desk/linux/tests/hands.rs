@@ -107,7 +107,7 @@ impl Screen for FakeScreen {
         for (i, c) in ('a'..='z').enumerate() {
             key(10 + i, &[CHAR + c as u32, CHAR + c.to_ascii_uppercase() as u32]);
         }
-        for (k, n) in [(50, 0xffe1), (51, 0xffe3), (52, 0xff0d), (53, CHAR + 0x20)] {
+        for (k, n) in [(50, 0xffe1), (51, 0xffe3), (52, 0xff0d), (53, CHAR + 0x20), (54, 0xff1b)] {
             key(k, &[n]);
         }
         Ok(Keyboard { first: 0, per: 8, makes, layout: 0 })
@@ -144,9 +144,9 @@ impl Screen for FakeScreen {
 fn hands() -> (Arc<Fake>, Arc<FakeScreen>, LinuxDriver, AppId) {
     let (bus, _, app) = desk();
     bus.st().procs.push(proc(77, 1, "editor", "/usr/bin/editor"));
-    let win = |id: u32, pid: i32, title: &str, area| Win { id, frame: id + 10, pid: Some(pid), says: Some(pid), title: title.into(), area, around: [0; 4], shadow: [0; 4] };
+    let win = |id: u32, pid: i32, title: &str, area| Win { id, frame: id + 10, pid: Some(pid), says: Some(pid), title: title.into(), area, around: [0; 4], shadow: [0; 4], away: false };
     let wins = vec![win(NOTES, 42, "My notes", [100, 50, 400, 400]), win(OTHER, 77, "Letter", [0, 0, 300, 300])];
-    let spot = Spot { active: Some(OTHER), keys: Some(12), area: Some([0, 0, 300, 300]), over: vec![over(12, 77), over(11, 42)], held: false, caps: false };
+    let spot = Spot { active: Some(OTHER), keys: Some(12), area: Some([0, 0, 300, 300]), over: vec![over(12, 77), over(11, 42)], held: false, caps: false, ..Spot::default() };
     let screen = Arc::new(FakeScreen(Mutex::new(Desk {
         wins, spot, active: Some(OTHER), pointer: Some((5.0, 6.0)), sent: vec![], on: None, inside: vec![42], zoom: 1.0, no_picture: None, stays: false, silent: false, none: false,
         idle: Some(Duration::from_secs(60)), clicked: None, forgotten: vec![], activated: vec![], sizes: vec![], meanwhile: None,
@@ -341,7 +341,7 @@ fn side_by_side() -> (Arc<Fake>, Arc<FakeScreen>, LinuxDriver, AppId, Act) {
     bus.st().add("/box", "/next", button("Next", [117, 305, 44, 34]));
     bus.st().add("/box", "/more", button("More", [167, 305, 44, 34]));
     bus.st().add("/more", "/inner", label("Delete everything", [170, 308, 20, 10]));
-    let spot = Spot { active: Some(NOTES), keys: Some(NOTES + 10), area: Some([100, 50, 400, 400]), over: vec![over(NOTES + 10, 42)], held: false, caps: false };
+    let spot = Spot { active: Some(NOTES), keys: Some(NOTES + 10), area: Some([100, 50, 400, 400]), over: vec![over(NOTES + 10, 42)], held: false, caps: false, ..Spot::default() };
     (screen.st().active, screen.st().spot) = (Some(NOTES), spot);
     d.see(&app).unwrap();
     (bus, screen, d, app, Act::Click(153.0, 317.0))
@@ -389,7 +389,7 @@ fn the_button_return_presses_is_looked_at_again() {
     let (bus, screen, d, app) = hands();
     types(&bus, &screen);
     bus.st().add("/box", "/ok", Said { states: ON | state::IS_DEFAULT, ..button("Next", [10, 300, 80, 20]) });
-    let spot = Spot { active: Some(NOTES), keys: Some(NOTES + 10), area: Some([100, 50, 400, 400]), over: vec![over(NOTES + 10, 42)], held: false, caps: false };
+    let spot = Spot { active: Some(NOTES), keys: Some(NOTES + 10), area: Some([100, 50, 400, 400]), over: vec![over(NOTES + 10, 42)], held: false, caps: false, ..Spot::default() };
     (screen.st().active, screen.st().spot) = (Some(NOTES), spot);
     d.see(&app).unwrap();
     let key = Act::Key("enter".into());
@@ -456,7 +456,7 @@ fn text_is_typed_key_by_key_and_read_back() {
 
 #[test]
 fn typing_ends_when_the_user_the_focus_or_a_stop_comes() {
-    for (n, says) in [(0, "stopped"), (1, "moved the mouse"), (2, "the focus moved"), (3, "another window has the keyboard"), (4, "over the window"), (5, "Caps Lock"), (6, "held down"), (7, "locked")] {
+    for (n, says) in [(0, "stopped"), (1, "moved the mouse"), (2, "the focus moved"), (3, "another window has the keyboard"), (4, "over the window"), (5, "Caps Lock"), (6, "held down"), (7, "locked"), (8, "the user used the keyboard"), (9, "a menu is open"), (10, "another program has the keyboard")] {
         let (bus, screen, d, app) = hands();
         types(&bus, &screen);
         d.see(&app).unwrap();
@@ -470,7 +470,10 @@ fn typing_ends_when_the_user_the_focus_or_a_stop_comes() {
                 4 => s.spot.over.insert(0, Over { frame: 99, pid: 5, managed: false }),
                 5 => s.spot.caps = true,
                 6 => s.spot.held = true,
-                _ => b.st().open = false,
+                7 => b.st().open = false,
+                8 => s.idle = Some(Duration::ZERO),
+                9 => s.spot.menus.push((42, true)),
+                _ => s.spot.grabbed = true,
             }
         });
         match with_mouse(&d, &app, &Act::Type("abc".into())) {
@@ -478,6 +481,65 @@ fn typing_ends_when_the_user_the_focus_or_a_stop_comes() {
             r => panic!("{n}: {r:?}"),
         }
         assert_eq!(screen.sent(), [Put::Key(10, true), Put::Key(10, false), Put::Key(11, true), Put::Key(11, false)], "{n}");
+    }
+}
+
+#[test]
+fn no_key_goes_out_while_a_menu_is_open() {
+    // whose window it is, whether it gets the keys, whether a program has the keyboard for itself; then what is said about a letter,
+    // and whether Escape goes
+    let cases: [(Option<(i32, bool)>, bool, Option<&str>, bool); 7] = [
+        (Some((42, true)), true, Some("a menu is open"), true), (Some((42, true)), false, Some("a menu is open"), true),
+        (Some((42, false)), true, Some("a menu is open"), true), (None, true, Some("another program"), false),
+        (Some((77, true)), true, Some("another program"), false),
+        // a list that helps to type, and what another app has on the screen without taking the keys
+        (Some((42, false)), false, None, true), (Some((77, true)), false, None, true),
+    ];
+    for (n, (menu, grabbed, says, escape)) in cases.into_iter().enumerate() {
+        for key in ["d", "enter", "escape", "shift+escape"] {
+            let (bus, screen, d, app) = hands();
+            types(&bus, &screen);
+            d.see(&app).unwrap();
+            screen.activate(NOTES, &Clock::new(ASK, &NEVER)).unwrap();
+            (screen.st().spot.menus, screen.st().spot.grabbed) = (menu.into_iter().collect(), grabbed);
+            let r = with_mouse(&d, &app, &Act::Key(key.into()));
+            match says.filter(|_| key != "escape" || !escape) {
+                Some(says) => assert!(why(r).contains(says) && screen.sent().is_empty(), "{n} {key}"),
+                None => assert!(!screen.sent().is_empty(), "{n} {key}: {r:?}"),
+            }
+        }
+    }
+    // a line of it is pressed over the bus, as before
+    let (bus, screen, d, app) = hands();
+    bus.st().add("/win", "/menu", said("menu", "", ON, [0, 0, 100, 100], &[], &[]));
+    bus.st().add("/menu", "/line", said("menu item", "Copy", ON, [0, 0, 100, 20], &["click"], &["Action"]));
+    let press = Act::Press(id_of(&d, &app, "Copy"));
+    (screen.st().spot.menus, screen.st().spot.grabbed) = (vec![(42, true)], true);
+    assert!(with_mouse(&d, &app, &press).is_ok());
+    assert!(bus.touched() == ["press 0 /line"] && screen.sent().is_empty());
+}
+
+#[test]
+fn what_is_under_the_pointer_is_read_again_before_the_button_goes_down() {
+    let swap = |w: &mut World| {
+        let (a, b) = (w.el("/count").place, w.el("/tick").place);
+        (w.el("/count").place, w.el("/tick").place) = (b, a);
+    };
+    let changes: [(&str, fn(&mut World)); 5] = [
+        ("two change places", swap),
+        ("a new one lies over it", |w| w.add("/box", "/new", button("Delete all", [0, 0, 200, 60]))),
+        ("it moved, and is still under the point", |w| w.el("/count").place = (Some([12, 10, 80, 20]), Some([12, 10, 80, 20]))),
+        ("it has another name", |w| w.el("/count").name = "Send".into()),
+        ("it went away", |w| _ = w.els.remove(&obj("/count"))),
+    ];
+    for press in [false, true] {
+        for (what, change) in changes {
+            let (bus, screen, d, app) = hands();
+            let act = if press { Act::Press(id_of(&d, &app, "Count")) } else { d.see(&app).unwrap(); Act::Click(50.0, 20.0) };
+            screen.when(move |_, p| if matches!(p, Put::Move(150, _)) { change(&mut bus.st()) });
+            assert_eq!(with_mouse(&d, &app, &act), Err(Fail::LookAgain), "{what}, {press}");
+            assert_eq!(screen.sent(), [Put::Move(150, 70), Put::Move(5, 6)], "{what}, {press}");
+        }
     }
 }
 

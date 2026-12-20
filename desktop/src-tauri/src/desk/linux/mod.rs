@@ -846,7 +846,7 @@ impl Driver for LinuxDriver {
             return Err(Fail::LookAgain);
         }
         let all = screen.windows(&Clock::new(ASK, &NEVER)).map_err(|m| missed(m, "the X server"))?;
-        let top = all.iter().rev().find(|w| w.pid == Some(app.pid)).ok_or_else(|| Fail::Other(format!("{} has no window on this screen", app.name)))?;
+        let top = all.iter().rev().find(|w| w.pid == Some(app.pid) && !w.away).ok_or_else(|| Fail::Other(format!("{} has no window on this screen", app.name)))?;
         self.bring(app, top.id, screen, &NEVER)
     }
 

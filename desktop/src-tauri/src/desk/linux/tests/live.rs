@@ -579,6 +579,11 @@ struct Pair {
 
 /// The app of the user and the one to work in, which lies at 40,40.
 fn pair(cmd: &[&str]) -> Pair {
+    pair_with(cmd, "Pad")
+}
+
+/// `has`: a control that is there when it is ready.
+fn pair_with(cmd: &[&str], has: &str) -> Pair {
     let d = driver();
     let front = App::start(&["python3", &file("desk-app-gtk.py"), "3", "front"]);
     front.says("focus Typing");
@@ -591,7 +596,7 @@ fn pair(cmd: &[&str]) -> Pair {
         let title = d.copies(&app.id).into_iter().find(|c| c.0.pid == app.pid).and_then(|c| c.1)?;
         Some((app, title))
     });
-    wait("its controls", || d.see(&app).ok().filter(|s| s.controls.iter().any(|c| c.name == "Pad")));
+    wait("its controls", || d.see(&app).ok().filter(|s| s.controls.iter().any(|c| c.name == has)));
     sh("xdotool", &["mousemove", "5", "5"]);
     Pair { d, front, fid, test, app, title }
 }
@@ -661,6 +666,9 @@ fn a_point_near_the_right_edge_of_a_wide_window_is_hit() {
     assert_eq!(target.control.as_ref().map(|c| c.name.as_str()), Some("Edge"));
     println!("  {x},{y} of the picture: {:?}", p.d.act(&p.app, &act, &target, true));
     p.test.says("pressed Edge");
+    sh("wmctrl", &["-r", &p.title, "-t", "1"]);
+    let gone = wait("it went to the other desktop", || p.d.see(&p.app).unwrap().no_picture);
+    assert!(gone.contains("another desktop"), "{gone}");
     p.d.release(&p.app);
     p.d.release(&p.fid);
 }
@@ -745,8 +753,135 @@ fn it_works_by_hand_after_a_yes() {
         let then = told();
         sleep(Duration::from_millis(500));
         assert_eq!(told(), then, "nothing after Stop");
+
+        // the user types while the agent does
+        d.see(app).unwrap();
+        let t = d.target(app, &act).unwrap();
+        let before = told();
+        let r = std::thread::scope(|s| {
+            let typing = s.spawn(|| d.act(app, &act, &t, true));
+            wait("the first letters", || (told() > before + 5).then_some(()));
+            for _ in 0..10 {
+                sh("xdotool", &["key", "Shift_L"]);
+                sleep(Duration::from_millis(30));
+            }
+            typing.join().unwrap()
+        });
+        println!("  the user typed: {r:?}");
+        assert!(matches!(&r, Err(Fail::Partly(why, Some((n, 1500)))) if *n > 0 && (why.contains("used the keyboard") || why.contains("held down"))));
         d.release(&p.fid);
     }
+}
+
+/// Presses a thing that opens a menu, which the driver itself leaves alone.
+fn open_menu(d: &LinuxDriver, app: &AppId, name: &str) {
+    let clock = Clock::new(READ, &NEVER);
+    let s = d.read(&d.enter(app, true).unwrap(), true).unwrap();
+    let el = s.nodes.iter().find(|n| n.press && n.name == name).unwrap_or_else(|| panic!("no {name}")).obj.clone();
+    d.bus.press(&el, 0, &clock).ok();
+    wait("the menu", || menu_open(d).then_some(()));
+    sleep(Duration::from_millis(300));
+}
+
+fn menu_open(d: &LinuxDriver) -> bool {
+    let s = d.screen.as_ref().unwrap().spot((0, 0), &Clock::new(ASK, &NEVER)).unwrap();
+    s.grabbed || !s.menus.is_empty()
+}
+
+#[test]
+fn no_key_goes_into_an_open_menu() {
+    let Some(_one) = live() else { return };
+    if system() != System::X11 {
+        return;
+    }
+    let close = |d: &LinuxDriver| wait("no menu", || {
+        if menu_open(d) { sh("xdotool", &["key", "Escape"]); sleep(Duration::from_millis(200)); }
+        (!menu_open(d)).then_some(())
+    });
+    let no = |r: Result<Outcome, Fail>, says: &str| assert!(matches!(&r, Err(Fail::Other(why)) if why.contains(says)), "{r:?}");
+    // what it chooses with the letter when the user types it: only then the test means something
+    for (kit, cmd, menu, chooses) in [("gtk3", ["desk-app-gtk.py", "3"], "List", true), ("gtk4", ["desk-app-gtk.py", "4"], "More", false), ("qt5", ["desk-app-qt.py", "5"], "More", true)] {
+        println!("{kit}, a menu is open");
+        let p = pair_with(&["python3", &file(cmd[0]), cmd[1], "menus"], "Report name");
+        put(&p.title, [40, 40, -1, -1], false);
+        put("Desk front gtk3", [1500, 40, 560, 560], true);
+        let (d, app) = (&p.d, &p.app);
+        sleep(Duration::from_millis(1500));
+        let act = |act: Act| {
+            d.see(app).unwrap();
+            let r = d.target(app, &act).and_then(|t| d.act(app, &act, &t, true));
+            println!("  {act:?}: {r:?}");
+            r
+        };
+        let [l, t, r, b] = in_picture(&d.see(app).unwrap(), "Report name");
+        act(Act::Click((l + r) / 2.0, (t + b) / 2.0)).unwrap();
+        assert_eq!(act(Act::Type("x".into())), Ok(Outcome::Done));
+        p.test.says("text Report name=x");
+        assert!(!menu_open(d), "nothing that is always there counts as one");
+
+        open_menu(d, app, menu);
+        sleep(Duration::from_millis(1500));
+        no(act(Act::Type("d".into())), "a menu is open");
+        no(act(Act::Key("enter".into())), "a menu is open");
+        assert!(!lock(&p.test.said).iter().any(|l| l.starts_with("chosen") || l.contains("=xd")), "{:?}", lock(&p.test.said));
+        // Escape closes it, and that is all it does
+        act(Act::Key("escape".into())).unwrap();
+        wait("it is closed", || (!menu_open(d)).then_some(()));
+        assert!(!lock(&p.test.said).iter().any(|l| l.starts_with("chosen")));
+        if chooses {
+            open_menu(d, app, menu);
+            sh("xdotool", &["key", "d"]);
+            p.test.says("chosen Delete");
+        }
+        close(d);
+
+        // a menu of another app, which is not in front
+        let other = App::start(&["python3", &file("desk-app-gtk.py"), "3", "menus"]);
+        let oid = of(d, other.pid());
+        wait("its controls", || d.see(&oid).ok().filter(|s| s.controls.iter().any(|c| c.name == "List")));
+        put(&p.title, [40, 40, -1, -1], true);
+        open_menu(d, &oid, "List");
+        sleep(Duration::from_millis(1500));
+        no(act(Act::Type("d".into())), "another program has the keyboard");
+        no(act(Act::Key("escape".into())), "another program has the keyboard");
+        assert!(menu_open(d) && !lock(&other.said).iter().any(|l| l.starts_with("chosen")));
+        sh("xdotool", &["key", "d"]);
+        other.says("chosen Delete");
+        close(d);
+        d.release(&oid);
+        d.release(app);
+        d.release(&p.fid);
+    }
+}
+
+#[test]
+fn the_stop_keys_work_on_every_layout() {
+    let Some(_one) = live() else { return };
+    if system() != System::X11 {
+        return;
+    }
+    sh("setxkbmap", &["us,fr,de"]);
+    sleep(Duration::from_millis(300));
+    let hits = Arc::<std::sync::atomic::AtomicUsize>::default();
+    let heard = hits.clone();
+    let keys = StopKeys::new(move || _ = heard.fetch_add(1, Relaxed), || {}).unwrap();
+    let place = keys.place("ctrl+alt+/");
+    println!("the keys of / on us, fr, de: {place:?}");
+    const SHIFT: u16 = 1;
+    let with = |m: u16| 1 << 2 | 1 << 3 | m;
+    assert_eq!(place, [(16, with(SHIFT)), (60, with(SHIFT)), (61, with(0))]);
+    assert_eq!(keys.take(&place), Took::Yes);
+    let screen = X11::default();
+    for (n, (key, mods)) in place.iter().enumerate() {
+        use crate::desk::linux::screen::Put;
+        let held: &[u8] = if mods & SHIFT != 0 { &[37, 64, 50] } else { &[37, 64] };
+        let all = held.iter().map(|k| Put::Key(*k, true)).chain([Put::Key(*key, true), Put::Key(*key, false)]).chain(held.iter().map(|k| Put::Key(*k, false)));
+        screen.send(all.collect(), &Clock::new(ASK, &NEVER)).unwrap();
+        sleep(Duration::from_millis(800));
+        assert_eq!(hits.load(Relaxed), n + 1, "key {key}");
+    }
+    keys.let_go(&place);
+    sh("setxkbmap", &["us"]);
 }
 
 #[test]
@@ -761,11 +896,12 @@ fn the_stop_keys_come_from_every_app() {
     let heard = hits.clone();
     let keys = StopKeys::new(move || _ = heard.fetch_add(1, Relaxed), || {}).unwrap();
     let other = StopKeys::new(|| {}, || {}).unwrap();
-    let place = keys.place("ctrl+alt+.").unwrap();
+    let place = keys.place("ctrl+alt+.");
+    assert_eq!(place.len(), 1);
     let press = || { sh("xdotool", &["key", "ctrl+alt+period"]); sleep(Duration::from_millis(800)) };
     press();
     assert_eq!(hits.load(Relaxed), 0);
-    assert_eq!((keys.take(place), other.take(place)), (Took::Yes, Took::Theirs));
+    assert_eq!((keys.take(&place), other.take(&place)), (Took::Yes, Took::Theirs));
     for n in 1..=3 {
         press();
         assert_eq!(hits.load(Relaxed), n);
@@ -774,9 +910,9 @@ fn the_stop_keys_come_from_every_app() {
         }
     }
     sh("xdotool", &["key", "Num_Lock"]);
-    keys.let_go(place);
+    keys.let_go(&place);
     press();
     assert_eq!(hits.load(Relaxed), 3);
-    assert_eq!(other.take(place), Took::Yes);
+    assert_eq!(other.take(&place), Took::Yes);
     println!("stop keys: {place:?}");
 }

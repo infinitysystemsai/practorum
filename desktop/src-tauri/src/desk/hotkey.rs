@@ -350,8 +350,8 @@ mod system {
     }
 }
 
-/// The X server. A key is taken by its number, so the choice is looked up on the keyboard of now; while another app has a menu open
-/// it gets every key.
+/// The X server. A key is taken by its number, so the choice is looked up on each layout of the keyboard of now; while another app has
+/// a menu open it gets every key.
 #[cfg(target_os = "linux")]
 mod system {
     use std::sync::mpsc::channel;
@@ -362,15 +362,14 @@ mod system {
     use crate::desk::linux::x11::{StopKeys, Took};
     use crate::desk::system::System;
 
-    // the keys as `Place` has them: the number of the key and of those held with it
-    fn numbers(keys: &str) -> Option<(u8, u16)> {
-        let (key, mods) = keys.split_once(' ')?;
-        Some((key.parse().ok()?, mods.parse().ok()?))
+    // the keys as `Place` has them: the number of each key and of those held with it
+    fn numbers(keys: &str) -> Option<Vec<(u8, u16)>> {
+        keys.split(',').map(|k| k.split_once(' ')).map(|k| Some((k?.0.parse().ok()?, k?.1.parse().ok()?))).collect()
     }
 
     impl Keys for StopKeys {
         fn add(&mut self, keys: &str) -> Now {
-            match numbers(keys).map(|k| self.take(k)) {
+            match numbers(keys).map(|k| self.take(&k)) {
                 Some(Took::Yes) => Now::Works,
                 Some(Took::Theirs) => Now::Taken,
                 _ => Now::Failed,
@@ -378,7 +377,7 @@ mod system {
         }
         fn remove(&mut self, keys: &str) {
             if let Some(k) = numbers(keys) {
-                self.let_go(k);
+                self.let_go(&k);
             }
         }
     }
@@ -399,7 +398,8 @@ mod system {
             let mut has = None;
             loop {
                 let c = choice();
-                let place = x.place(&c.keys).map(|(key, mods)| Place { keys: format!("{key} {mods}"), shown: c.keys.clone() });
+                let keys: Vec<String> = x.place(&c.keys).iter().map(|(key, mods)| format!("{key} {mods}")).collect();
+                let place = (!keys.is_empty()).then(|| Place { keys: keys.join(","), shown: c.keys.clone() });
                 let now = look(&mut x, &mut has, &c, place.as_ref(), crate::desk::in_use(), paused());
                 let said = Said { now, shown: c.keys.clone(), choice: c.keys };
                 if std::mem::replace(&mut *lock(&SAID), said.clone()) != said {
