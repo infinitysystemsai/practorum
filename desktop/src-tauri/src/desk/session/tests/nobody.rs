@@ -391,3 +391,79 @@ fn asking_for_the_mouse_waits_and_a_yes_starts_front_mode() {
     // front mode is on now, so the next ask for the mouse says so
     assert!(r.says("j", "ask_for_mouse", json!({ "reason": "again" })).text.contains("You may use the mouse in"));
 }
+
+impl Rig {
+    fn step_job(&self, id: &str, tool: &str, args: Value) -> Step {
+        self.desk.step(&mut self.ask(id, tool, args))
+    }
+}
+
+/// A risky click on a dialog the user was asked about: a "Send" button, one thing under the point, a default button.
+fn asked_target() -> Target {
+    Target {
+        control: Some(ctl("c", "AXButton", "Send")),
+        under: vec![ctl("u", "AXStaticText", "To: a@b")],
+        default: Some(ctl("d", "AXButton", "OK")),
+        dialog: String::new(),
+        partial: false,
+        unsaid: false,
+    }
+}
+
+/// See the app, click the risky dialog, and say yes: a one-use `once` is now stored for exactly this click.
+fn once_click(r: &Rig) {
+    r.d.set_target(asked_target());
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut j = r.ask("j", "click", json!({ "app": "Notes", "x": 15.0, "y": 25.0 }));
+    assert_eq!(r.desk.step(&mut j), Step::Ask);
+    r.jsay("j", "do_it_once").unwrap();
+    assert!(r.reply(&mut j).ok);
+}
+
+fn click() -> Value {
+    json!({ "app": "Notes", "x": 15.0, "y": 25.0 })
+}
+
+#[test]
+fn a_once_yes_still_goes_when_nothing_changed() {
+    let r = rig_jobs(Nobody::Wait);
+    once_click(&r);
+    assert!(r.says("j", "click", click()).ok);
+    assert_eq!(r.d.acts().len(), 1);
+}
+
+#[test]
+fn a_once_yes_does_not_cover_a_changed_default_button() {
+    let r = rig_jobs(Nobody::Wait);
+    once_click(&r);
+    r.d.set_target(Target { default: Some(ctl("d", "AXButton", "Delete all")), ..asked_target() });
+    assert_eq!(r.step_job("j", "click", click()), Step::Ask);
+    assert!(r.d.acts().is_empty());
+}
+
+#[test]
+fn a_once_yes_does_not_cover_a_changed_control_under_the_point() {
+    let r = rig_jobs(Nobody::Wait);
+    once_click(&r);
+    r.d.set_target(Target { under: vec![ctl("u", "AXStaticText", "To: a@b"), ctl("u2", "AXButton", "Attach")], ..asked_target() });
+    assert_eq!(r.step_job("j", "click", click()), Step::Ask);
+    assert!(r.d.acts().is_empty());
+}
+
+#[test]
+fn a_once_yes_does_not_cover_a_window_now_read_only_in_part() {
+    let r = rig_jobs(Nobody::Wait);
+    once_click(&r);
+    r.d.set_target(Target { partial: true, ..asked_target() });
+    assert_eq!(r.step_job("j", "click", click()), Step::Ask);
+    assert!(r.d.acts().is_empty());
+}
+
+#[test]
+fn a_once_yes_does_not_cover_a_new_kind_of_risk() {
+    let r = rig_jobs(Nobody::Wait);
+    once_click(&r);
+    // the target holds, but the agent now says the click also pays: a kind the user did not see
+    assert_eq!(r.step_job("j", "click", json!({ "app": "Notes", "x": 15.0, "y": 25.0, "effect": "pay" })), Step::Ask);
+    assert!(r.d.acts().is_empty());
+}

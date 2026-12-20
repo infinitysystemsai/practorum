@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use super::driver::{parse_combo, private_use, stayed, About, Act, AppId, Combo, Control, Dir, Driver, Effect, Fail, Outcome, Target};
 use super::gate::{access, decide, Now, Session as Gate, Verdict};
 use super::jobs::Owner;
-use super::risk::{invisible, is_secret, line_break, returns, risk, with_amounts, Risk};
+use super::risk::{invisible, is_secret, line_break, returns, risk, with_amounts, Kinds, Risk};
 use super::rules::Nobody;
 use super::system::{never, System};
 
@@ -443,6 +443,8 @@ struct Question {
     until: Duration,
     /// A job's "wait for me" question: the act it waits to do, to redo once after a yes or to record as a skip after a no.
     act: Option<(Act, Effect, bool)>,
+    /// The kinds of risk the user saw, so a yes never covers an act that later has a new kind.
+    kinds: Kinds,
 }
 
 /// What the window shows of an app, and the point where the agent acts.
@@ -480,11 +482,40 @@ impl Vain {
     }
     fn is(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> bool {
         let thing = |t: &Target| t.control.as_ref().map(|c| (c.role.clone(), c.name.clone(), c.frame));
-        let act = match (&self.act, Vain::bare(act)) {
-            (Act::Click(x, y), Act::Click(u, v)) => (x - u).hypot(y - v) < 8.0,
-            (a, b) => *a == b,
-        };
-        act && same(&self.app, app) && self.front_mode == front_mode && self.target.dialog == target.dialog && thing(&self.target) == thing(target)
+        act_same(&self.act, act) && same(&self.app, app) && self.front_mode == front_mode && self.target.dialog == target.dialog && thing(&self.target) == thing(target)
+    }
+}
+
+/// The same act, by its bare form; a click within 8 points is the same place. `bare`: an act already put through `Vain::bare`.
+fn act_same(bare: &Act, act: &Act) -> bool {
+    match (bare, Vain::bare(act)) {
+        (Act::Click(x, y), Act::Click(u, v)) => (x - u).hypot(y - v) < 8.0,
+        (a, b) => *a == b,
+    }
+}
+
+/// A "wait for me" yes: the one act the agent may redo once, until `until`. The match is as strict as the question the user saw:
+/// the same process, front mode and act, the whole target still holds (`Target::holds` checks the control, what is under the
+/// point, the default button, the dialog and whether less was read), and no kind of risk the user did not see.
+struct Once {
+    app: AppId,
+    act: Act,
+    target: Target,
+    kinds: Kinds,
+    front_mode: bool,
+    /// The app's look when the user was asked; a later look that changes it clears the yes.
+    shows: Option<u64>,
+    until: Duration,
+}
+
+impl Once {
+    fn covers(&self, app: &AppId, act: &Act, target: &Target, kinds: Kinds, front_mode: bool, now: Duration) -> bool {
+        now < self.until
+            && same(&self.app, app)
+            && self.front_mode == front_mode
+            && act_same(&self.act, act)
+            && self.target.holds(target)
+            && kinds.within(self.kinds)
     }
 }
 
@@ -520,8 +551,8 @@ struct Session {
     /// Where the agent acts in the picture of that app.
     arrow: Option<(AppId, [f64; 2])>,
     question: Option<Question>,
-    /// After a "wait for me" yes: the one act on the one target the agent may redo, until this time. One use.
-    once: Option<(Vain, Duration)>,
+    /// After a "wait for me" yes: the one act on the one target the agent may redo. One use.
+    once: Option<Once>,
     waits: Option<AppId>,
     /// What changed nothing, since an act may last have worked or a look showed something new.
     vain: Vec<Vain>,
@@ -747,7 +778,7 @@ impl Desk {
                     let why = format!("the agent says: “{}”", clean(&reason, 300));
                     // the mouse comes to the front, so only Wait asks; Skip and ticks never move it with nobody there
                     return if known.nobody == Nobody::Wait {
-                        self.wait_for_user(job, app, None, &why)
+                        self.wait_for_user(job, app, None, Kinds::default(), &why)
                     } else {
                         Err(self.skip(job, &app, None, &why, "Nobody is there to allow it."))
                     };
@@ -913,7 +944,7 @@ impl Desk {
     #[allow(clippy::too_many_arguments)]
     fn ask(&self, job: &mut Job, app: AppId, target: Option<Target>, text: String, kept: String, why: String, answers: &'static [&'static str]) -> Result<Step, Reply> {
         let id = crate::account::random_token().map_err(no)?;
-        self.lock().mine(job)?.question = Some(Question { id: id.clone(), app, target, text, kept, why, answers, answer: None, until: job.until, act: None });
+        self.lock().mine(job)?.question = Some(Question { id: id.clone(), app, target, text, kept, why, answers, answer: None, until: job.until, act: None, kinds: Kinds::default() });
         job.question = Some(id);
         self.driver.asks();
         self.world.changed();
@@ -1151,6 +1182,10 @@ impl Desk {
             s.seen.retain(|l| !same(&l.app, app));
             s.seen.push(Look { app: app.clone(), ids: seen.controls.iter().map(|c| c.id.clone()).collect(), jpeg: jpeg.clone(), pictured, unkept, scale: seen.scale, n, shows });
             s.arrow = None;
+            // a yes is for the window the user saw: a later look that changed it takes the yes away
+            if s.once.as_ref().is_some_and(|o| same(&o.app, app) && o.shows != Some(shows)) {
+                s.once = None;
+            }
         }
         self.world.changed();
         let mut text = format!("The window of {}.", quoted(&app.name));
@@ -1259,10 +1294,12 @@ impl Desk {
         if matches!(job.owner, Owner::Job(_)) {
             risk = with_amounts(risk, act, &target);
         }
-        // a "wait for me" yes lets this one act on this one target through once; a restart or other act or text does not match
+        // a "wait for me" yes lets this one act on this one target through once; a restart, other act or text, a changed window
+        // or a new kind of risk does not match
+        let now_kinds = match risk { Risk::Risky(_, k) => k, _ => Kinds::default() };
         let once_hit = {
             let at = self.world.now();
-            self.lock().mine(job)?.once.as_ref().is_some_and(|(v, until)| at < *until && v.is(&app, act, &target, front_mode))
+            self.lock().mine(job)?.once.as_ref().is_some_and(|o| o.covers(&app, act, &target, now_kinds, front_mode, at))
         };
         let approved = once_hit || job.approved.as_ref().is_some_and(|(a, t)| same(a, &app) && t.holds(&target));
         // read again: the target took time, and the user may have come, stopped or switched off since
@@ -1283,7 +1320,7 @@ impl Desk {
                 self.ask(job, app, Some(target), text, kept, format!("It asks because {why}."), answers)
             }
             Verdict::Skip(why) => Err(self.skip(job, &app, Some((act, &target, effect)), why, "Nobody is there to allow it.")),
-            Verdict::AskWait(why) => self.wait_for_user(job, app, Some((act.clone(), target, effect, front_mode)), why),
+            Verdict::AskWait(why) => self.wait_for_user(job, app, Some((act.clone(), target, effect, front_mode)), now_kinds, why),
             Verdict::Go if front_mode && !self.settled(job)? => self.wait(job, &app, target),
             Verdict::Go => {
                 if once_hit {
@@ -1360,7 +1397,7 @@ impl Desk {
 
     /// "Wait for me": nobody is there, but the user chose to be asked. A question goes to the Inbox and the tool call stays open;
     /// meanwhile the app is free for a chat and the job's clocks stand still. `what` None: the agent asked for the mouse.
-    fn wait_for_user(&self, job: &mut Job, app: AppId, what: Option<(Act, Target, Effect, bool)>, why: &str) -> Result<Step, Reply> {
+    fn wait_for_user(&self, job: &mut Job, app: AppId, what: Option<(Act, Target, Effect, bool)>, kinds: Kinds, why: &str) -> Result<Step, Reply> {
         // one question at a time: a second request of the same job waits for the first answer
         if self.lock().mine(job)?.question.is_some() {
             return Err(no("A question about this job is already waiting for the user. Wait for that answer first."));
@@ -1384,7 +1421,7 @@ impl Desk {
             let mut st = self.lock();
             let s = st.mine(job)?;
             let id = crate::account::random_token().map_err(no)?;
-            s.question = Some(Question { id: id.clone(), app: app.clone(), target, text, kept, why: why.into(), answers: WAIT_ANSWERS, answer: None, until: now + WAIT_FOR_USER, act });
+            s.question = Some(Question { id: id.clone(), app: app.clone(), target, text, kept, why: why.into(), answers: WAIT_ANSWERS, answer: None, until: now + WAIT_FOR_USER, act, kinds });
             job.question = Some(id);
             // let go of the app so a chat may use it; its look stays for the picture and the re-try
             s.holds.retain(|h| !same(&h.0, &app));
@@ -1407,8 +1444,10 @@ impl Desk {
         if q.answer == Some("do_it_once") {
             match &q.target {
                 Some(t) => {
-                    let v = Vain { app: q.app.clone(), act: Vain::bare(&act), target: t.clone(), front_mode, times: 0 };
-                    self.lock().mine(job)?.once = Some((v, self.world.now() + ONCE_GOOD));
+                    let mut st = self.lock();
+                    let s = st.mine(job)?;
+                    let shows = s.seen.iter().find(|l| same(&l.app, &q.app)).map(|l| l.shows);
+                    s.once = Some(Once { app: q.app.clone(), act: Vain::bare(&act), target: t.clone(), kinds: q.kinds, front_mode, shows, until: self.world.now() + ONCE_GOOD });
                 }
                 None => self.lock().mine(job)?.gate.use_front_mode(&q.app),   // the mouse, at once: the user is there now
             }

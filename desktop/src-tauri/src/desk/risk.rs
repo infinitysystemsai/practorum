@@ -37,6 +37,10 @@ impl Kinds {
     fn none(self) -> bool {
         self.0 == 0
     }
+    /// Whether all of these kinds are among `more`: a once-yes does not count when the act now has a kind the user did not see.
+    pub fn within(self, more: Kinds) -> bool {
+        self.0 & !more.0 == 0
+    }
     /// Whether there is something in it and all of it is ticked. There is no box for `Secret` and `Other`.
     pub fn ticked(self, ticks: &[Tick]) -> bool {
         let may = ticks.iter().fold(Kinds::default(), |all, t| {
