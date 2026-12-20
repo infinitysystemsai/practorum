@@ -175,13 +175,15 @@ impl Rules {
         json!({ "project": here, "closed": self.closed })
     }
 
-    /// Whose list a chat that works `here` uses, when not its own: `{project}`, null for the list for everything.
+    /// Whose list a chat that works `here` uses, when not its own: `{project}`, null for the list for everything, and the `ids` on
+    /// it, so a yes counts for these apps only.
     pub(super) fn shared(&self, here: &Value) -> Option<Value> {
-        match self.lists {
-            Lists::Own => None,
-            Lists::All => Some(json!({ "project": null })),
-            Lists::Project => (!here.is_null()).then(|| json!({ "project": here })),
-        }
+        let (project, apps) = match self.lists {
+            Lists::Own => return None,
+            Lists::All => (Value::Null, self.all.clone()),
+            Lists::Project => (here.clone(), self.project(Path::new(here.as_str()?)).apps),
+        };
+        Some(json!({ "project": project, "ids": apps.iter().map(|a| &a.1).collect::<Vec<_>>() }))
     }
 
     /// The app's own name, when the user knows it by another one.
@@ -556,21 +558,28 @@ impl Store {
     }
 
     /// `ask`: the user's yes to what gets wider, which no page can give. Nothing is locked while it is open. `chats`: those with
-    /// computer use on now. `close`: turns it off in one that the dialog had no room for.
-    fn set(&self, change: Change, chats: impl Fn() -> Vec<Chat>, find: impl Fn(&str) -> Option<App>, close: impl Fn(&str) -> Result<(), String>, ask: impl FnOnce(&[String]) -> bool) -> Result<(), String> {
+    /// computer use on now, with their titles when asked for. `close`: turns it off in one that the dialog had no room for.
+    fn set(&self, change: Change, chats: impl Fn(bool) -> Vec<Chat>, find: impl Fn(&str) -> Option<App>, close: impl Fn(&str) -> Result<(), String>, ask: impl FnOnce(&[String]) -> bool) -> Result<(), String> {
         let old = self.rules();
         let new = self.changed(&old, change, find)?;
         if new == old { return Ok(()) }
-        let before = chats();
+        let before = chats(true);
         let (more, left) = fitting(self.sys, &old, &new, &before)?;
         if !more.is_empty() {
             if !ask(&more) { return Err("nothing changed: the user did not agree".into()) }
-            let on = |c: Vec<Chat>| c.into_iter().map(|c| (c.id, c.copy)).collect::<Vec<_>>();
-            if on(chats()) != on(before) { return Err("the chats changed while you were asked, so nothing was saved: try again".into()) }
         }
+        // a title needs the rules, whose lock is held the second time
+        let same = |before: Vec<&Chat>| {
+            let now = chats(false);
+            let same = more.is_empty() || now.iter().map(|c| (&c.id, &c.copy)).eq(before.iter().map(|c| (&c.id, &c.copy)));
+            if same { Ok(()) } else { Err("the chats changed while you were asked, so nothing was saved: try again".to_string()) }
+        };
+        same(before.iter().collect())?;
         left.iter().try_for_each(|c| close(&c.id))?;   // before anything gets wider
         self.with(|l| {
             if l.rules != old { return Err("the rules changed in the meantime, so nothing was saved: try again".into()) }
+            // a chat that the user confirms from here on waits for the new rules (`App::allow`)
+            same(before.iter().filter(|c| !left.iter().any(|l| l.id == c.id)).collect())?;
             let marked = self.mark(&new);   // before they count
             if more.is_empty() && (marked.is_ok() || old.beyond_chats()) { l.rules = Rules { closed: old.closed, ..new.clone() } }   // less counts also when the file cannot be written
             marked?;
@@ -635,7 +644,8 @@ pub fn desk_rules() -> Value {
 
 #[tauri::command(async)]
 pub fn set_desk_rules(app: AppHandle, change: Change) -> Result<Value, String> {
-    let chats = || super::APP.confirmed().into_iter().filter(|c| is_on(&c.1)).map(|(id, copy)| Chat { title: super::chat_title(&id), id, copy }).collect();
+    let title = |id: &str, titled: bool| if titled { super::chat_title(id) } else { String::new() };
+    let chats = |titled| super::APP.confirmed().into_iter().filter(|c| is_on(&c.1)).map(|(id, copy)| Chat { title: title(&id, titled), id, copy }).collect();
     let find = |name: &str| super::DESK.as_ref()?.app_of(name);
     let saved = super::APP.rules.set(change, chats, find, |chat| super::switched_off(chat, false), |more| {
         crate::permissions::ask_native(&app, "Give agents more access?", &more.join("\n\n"), "Allow", None) == Some(true)

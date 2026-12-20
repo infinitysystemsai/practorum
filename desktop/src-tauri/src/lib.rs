@@ -2509,6 +2509,7 @@ fn launch_chat(mut cmd: Command, root: &Path, id: &str, message: String, read_on
     // `--message -`: a message that starts with "-" must not be parsed as an option
     cmd.arg("--store").arg(root).arg("--id").arg(id).arg("--message").arg("-");
     let turn = desk::turn_starts(id, read_only, &desk::read_meta(&dir).unwrap_or_default());
+    if desk::shares_list(id) { cmd.arg("--shared-apps"); }
     spawn_engine(cmd, &dir, "chat.pid", Some(message), env).inspect_err(|e| {
         desk::turn_ends(turn);
         // no engine will close this turn

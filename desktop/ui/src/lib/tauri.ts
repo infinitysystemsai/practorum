@@ -194,7 +194,7 @@ export type DeskRow = { chat: string; app: string; mode: "background" | "front";
   picture?: unknown }   // another value for each picture and place of the arrow; null: there is no picture
 export type DeskPicture = { jpeg_base64: string; arrow: [number, number] | null; app: string }   // arrow: a pixel of the picture
 export type DeskKnown = { on: boolean; apps: string[]; open: string[]; more: number   // open: apps in the chat's list that the user did not confirm; more: how many of them are not named
-  shared?: { project: string | null } | null }   // the list is the one of this project, or (null) the one for everything
+  shared?: { project: string | null; ids: string[] } | null }   // the list is the one of this project, or (null) the one for everything; ids: the apps on it
 // desk_rules (desk/rules.rs): the app lists, what happens when nobody is there, and what works on this system
 export type DeskLists = "own" | "project" | "all"
 export type DeskKind = "send" | "delete" | "pay"

@@ -210,21 +210,24 @@ impl App {
     /// The user saved the switch and these apps for a chat: the name as typed, and the id. `offs`: the count when the
     /// user did that; a Stop since then wins over on. `shown`: the shared list the window showed, as `list` gave it.
     fn allow(&self, chat: &str, on: bool, apps: &[(String, String)], offs: u64, shown: Option<&Value>) -> Result<(), String> {
-        let (rules, here) = (self.rules.rules(), self.project_now(chat, &self.meta_of(chat)));
-        // an agent can write the folder in the chat's file: a yes counts only for what the user saw
-        if on && rules.shared(&here).as_ref() != shown {
-            return Err("this chat uses another list now than the one you saw, so nothing was confirmed: look at it and try again".into());
-        }
-        let mut copy = rules.beside(&here);
-        self.with_confirmed(|file, all| {
-            if on && self.offs.load(Ordering::Relaxed) != offs {
-                return Err("computer use was switched off in the meantime".into());
+        let here = self.project_now(chat, &self.meta_of(chat));
+        // the rules stay as they are until the yes is in: their lock first, then the one of `confirmed`, as in `Store::set`
+        self.rules.with(|l| {
+            // an agent can write the folder in the chat's file: a yes counts only for what the user saw
+            if on && l.rules.shared(&here).as_ref() != shown {
+                return Err("this chat uses another list now than the one you saw, so nothing was confirmed: look at it and try again".into());
             }
-            let apps: Vec<Value> = apps.iter().map(|(name, id)| json!({ "name": name, "id": id })).collect();
-            (copy["on"], copy["apps"]) = (json!(on), json!(apps));
-            all.insert(chat.into(), copy);
-            let saved = crate::permissions::write_json(file, &Value::Object(all.clone()));
-            saved.inspect_err(|_| _ = all.remove(chat))
+            let mut copy = l.rules.beside(&here);
+            self.with_confirmed(|file, all| {
+                if on && self.offs.load(Ordering::Relaxed) != offs {
+                    return Err("computer use was switched off in the meantime".into());
+                }
+                let apps: Vec<Value> = apps.iter().map(|(name, id)| json!({ "name": name, "id": id })).collect();
+                (copy["on"], copy["apps"]) = (json!(on), json!(apps));
+                all.insert(chat.into(), copy);
+                let saved = crate::permissions::write_json(file, &Value::Object(all.clone()));
+                saved.inspect_err(|_| _ = all.remove(chat))
+            })
         })
     }
 
@@ -567,6 +570,11 @@ pub(crate) fn turn_starts(chat: &str, read_only: bool, meta: &Value) -> u64 {
     APP.turn_starts(chat, read_only, meta)
 }
 
+/// Whether a chat uses a list that is not its own.
+pub(crate) fn shares_list(chat: &str) -> bool {
+    APP.chat_now(chat).1.is_some()
+}
+
 /// The turn that was started last in this chat folder.
 pub(crate) fn turn_of(dir: &Path) -> Option<u64> {
     let chat = dir.file_name()?.to_str()?;
@@ -674,7 +682,7 @@ pub fn desk_status() -> Vec<Value> {
 }
 
 /// What of a chat's switch and app list the user confirmed in the app: `{on, apps, open, more, shared}`; `open` waits for a confirmation;
-/// `shared`: null, or `{project}`, whose list it is (null: the one for everything).
+/// `shared`: null, or whose list it is: `{project, ids}` (project null: the one for everything).
 #[tauri::command(async)]
 pub fn desk_confirmed(chat: String) -> Value {
     APP.list(&chat)

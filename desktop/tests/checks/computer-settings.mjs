@@ -34,7 +34,7 @@ const LINUX = { ...FULL, lists: "own", system: { name: "Linux", windows: false, 
 
 export default ({ axeScan, axeResult, desk, openChat }) => {
   // a chat whose project's list is shared, with its computer use window open
-  const shared = `${desk} const orig = __TAURI__.core.invoke; __TAURI__.core.invoke = async (cmd, args) => cmd === "desk_confirmed" ? { ...await orig(cmd, args), shared: { project: window.__shared || "/work/demo" } } : orig(cmd, args);
+  const shared = `${desk} const orig = __TAURI__.core.invoke; __TAURI__.core.invoke = async (cmd, args) => cmd === "desk_confirmed" ? { ...await orig(cmd, args), shared: { project: window.__shared || "/work/demo", ids: ["com.apple.mail"] } } : orig(cmd, args);
     ${openChat} __desk.known = { on: true, apps: ["Mail"], open: [], more: 0 }; __tell(); __q("#chat-tools").click(); (await __until(() => __q('[data-tool="computer"]'))).click();`;
   return [
   { name: "computer use settings: everything is off at the start, and only what counts is shown", cfg: {}, body: `
@@ -138,7 +138,7 @@ export default ({ axeScan, axeResult, desk, openChat }) => {
     const conf = () => __q("#computer-confirm"), sent = () => __calls.filter((x) => x.cmd === "set_chat_computer"), r = {};
     __desk.known = { on: false, apps: ["Mail"], open: [], more: 0 }; __tell(); r.ready = await __until(() => conf() && !conf().disabled);
     window.__shared = "/work/other"; __tell(); await __until(() => __q("#computer-shared").textContent.includes("“other”")); const t0 = performance.now(); conf().click(); r.early = conf().disabled && !sent().length;
-    await __until(() => !conf().disabled); r.wait = performance.now() - t0 > 400; conf().click(); r.sent = await __until(() => sent().length === 1 && sent()[0].args.shared.project === "/work/other");
+    await __until(() => !conf().disabled); r.wait = performance.now() - t0 > 400; conf().click(); r.sent = await __until(() => sent().length === 1 && JSON.stringify(sent()[0].args.shared) === '{"project":"/work/other","ids":["com.apple.mail"]}');
     return { ok: Object.values(r).every(Boolean), detail: JSON.stringify(r) };` },
 
   ...["light", "dark"].flatMap((theme) => [
