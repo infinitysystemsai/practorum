@@ -388,6 +388,47 @@ fn when_practorum_quits_a_question_that_waits_is_a_skip_at_once() {
     assert_eq!(p.log(ID).iter().filter(|l| l.0 == "skipped").count(), 1, "{:?}", p.log(ID));
 }
 
+impl Place {
+    /// A question waits for request 2, and request 3 came in the same moment and was refused.
+    fn asking_with_another(&self) -> Vec<Request> {
+        self.waits();
+        self.file(ID, &can_wait(ID));
+        fs::create_dir_all(self.jobs.join(ID).join("desk/requests")).unwrap();
+        fs::create_dir_all(self.jobs.join(ID).join("desk/responses")).unwrap();
+        self.round();
+        assert_eq!(self.done(ID, 1, "see", json!({"app": "Notes"}))["ok"], true);
+        self.ask(ID, 2, "press", json!({"id": "1-2"}));
+        let mut open = self.app.take();
+        work(&self.desk, &self.app, &mut open);
+        self.ask(ID, 3, "set_text", json!({"id": "1-3", "text": "x"}));
+        // as if it was taken before the question opened
+        let asked = self.says(ID)["asked"].clone();
+        let mut v = self.says(ID);
+        v["asked"]["rids"] = json!([asked["rids"][0], "d-000000000003"]);
+        fs::write(self.jobs.join(format!("{ID}.app.json")), v.to_string()).unwrap();
+        open.extend(self.app.take());
+        work(&self.desk, &self.app, &mut open);
+        assert!(text(&self.answer(ID, 3).unwrap()).contains("is waiting for the user"));
+        open
+    }
+}
+
+#[test]
+fn a_quit_or_the_next_start_answers_only_the_call_that_waits() {
+    let p = place();
+    let _open = p.asking_with_another();
+    p.app.jobs_quit();
+    assert!(text(&p.answer(ID, 2).unwrap()).starts_with("Skipped (s1)"));
+    assert!(text(&p.answer(ID, 3).unwrap()).contains("is waiting for the user"), "the refusal stays");
+    // the next start, after Practorum ended without quitting: an answer not read yet stays too
+    let p = place();
+    let _open = p.asking_with_another();
+    let p = p.restart();
+    p.round();
+    assert!(text(&p.answer(ID, 2).unwrap()).starts_with("Skipped (s1)"));
+    assert!(text(&p.answer(ID, 3).unwrap()).contains("is waiting for the user"), "the refusal stays");
+}
+
 #[test]
 fn stop_and_pause_close_a_question_and_the_clock_runs_again() {
     // Stop

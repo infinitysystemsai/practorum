@@ -1027,7 +1027,8 @@ impl Desk {
             let s = st.mine(job)?;
             // the agent that waits for the answer is gone (it ended, or its call did): the question is over, and the clocks run again
             if let Some(q) = s.question.as_mut().filter(|q| q.id == id && q.answers == WAIT_ANSWERS && q.open(now, wall)) {
-                if asker.is_some_and(|a| a != q.asker) {
+                // only a known process that changed: the app learns of a new one up to a second late
+                if q.asker.is_some() && asker.is_some_and(|a| a != q.asker) {
                     q.answer = Some(GONE);
                 }
             }

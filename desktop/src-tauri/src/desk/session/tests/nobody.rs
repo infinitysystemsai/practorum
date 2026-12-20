@@ -735,3 +735,15 @@ fn a_changed_list_during_a_question_lets_the_clocks_run_again() {
     assert!(!r.reply(&mut press).ok);
     assert!(r.w.waiting.lock().unwrap().is_empty(), "the clocks run again");
 }
+
+#[test]
+fn a_question_asked_before_the_agents_process_was_known_stays_open_when_it_becomes_known() {
+    let r = rig_jobs(Nobody::Wait);
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut press = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    // the app reads the agent's process only each second
+    *r.w.asker.lock().unwrap() = Some((500, 9));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    assert!(!r.jq("j").is_null());
+}
