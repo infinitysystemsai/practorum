@@ -550,6 +550,21 @@ def _temps() -> list[str]:
     return list(dict.fromkeys(map(_real, [os.environ.get("TMPDIR") or "/tmp", "/tmp", "/private/tmp", "/private/var/folders"])))
 
 
+def mark_names(mark: str) -> tuple[str, str]:
+    """Two names of services that nobody offers: the first is refused in the sandbox with this mark and nowhere else, the second in
+    no sandbox of ours. Both refused is a sandbox that refuses all it does not know (desktop/src-tauri/src/desk/mac/built.rs)."""
+    if not re.fullmatch(r"[a-z0-9-]{1,64}", mark):
+        raise ValueError(f"{mark!r} is no mark: only a-z, 0-9 and -")
+    return f"com.practorum.job.{mark}", f"com.practorum.nojob.{mark}"
+
+
+def _marked(mark: str) -> str:
+    """The rules of a marked sandbox. Whoever started the program ends all that has the mark, so the program may not end that one
+    first, nor have the system start something for it: no signals to others, no helper services."""
+    return ('(deny signal)\n(allow signal (target same-sandbox))\n(deny mach-lookup (xpc-service-name-regex #"."))\n'
+            f"(deny mach-lookup (global-name {_quote(mark_names(mark)[0])}))\n")
+
+
 def _quote(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -557,7 +572,7 @@ def _quote(s: str) -> str:
 def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (), hide: list[str] = (),
             limited: bool = False, git_under: list[str] = (), own: list[str] = (), ports: list[int] = (),
             fixed: list[str] = (), noexec: list[str] = (), launch: bool = False, private: list[str] = (), sockets: list[str] = (),
-            doors: list[str] = ()) -> str:
+            doors: list[str] = (), mark: str = "") -> str:
     """A sandbox-exec profile: everything allowed, file writes only under `folders` and `prefixes`,
     never to `protect`; no reads under `hide`; no starting apps through LaunchServices and no Apple events (both run
     outside). `limited`: outbound connections only to localhost:`ports` and the unix sockets under `own`: no other local
@@ -571,7 +586,8 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
     write or connect to a socket in (even under a default writable folder), but for its `own` roots inside them.
     `sockets`: when given, the only places (roots of its own) of named pipes it may write to and of unix sockets it may connect
     to, with _SOCKETS. So it may not bring one there: not move one, nor a folder that could have one out of the shared temp
-    folders (which also keeps it from removing a folder there). `doors`: folders whose sockets and named pipes it may not use."""
+    folders (which also keeps it from removing a folder there). `doors`: folders whose sockets and named pipes it may not use.
+    `mark`: see wrap."""
     allow = [f"(subpath {_quote(f)})" for f in dict.fromkeys(folders)] + [f"(prefix {_quote(p)})" for p in prefixes]
     # the last matching rule wins, so the allow list overrides the deny before it, and `protect` overrides both
     # shortcut: a folder with a socket in a tool cache may still be moved, as package managers move folders there
@@ -611,22 +627,30 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
     return ("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write*\n  " + "\n  ".join(allow) + ")\n"
             + deny + '(deny mach-lookup (global-name-prefix "com.apple.coreservices.") (global-name-prefix "com.apple.lsd."))\n'
             + ('(allow mach-lookup (global-name "com.apple.coreservices.launchservicesd"))\n' if launch else "")
-            + '(deny appleevent-send)\n')
+            + '(deny appleevent-send)\n' + (_marked(mark) if mark else ""))
 
 
 SECURITY = "/usr/bin/security"
 
 
 def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = False, launch: bool = False,
-         source: bool = False) -> list[str]:
+         source: bool = False, mark: str = "") -> list[str]:
     """`argv` run so that it may write only under `writable` (folders or files) and the defaults above. With the
     network limited, it reaches outside only `hosts` (the model host: host:port each) and the user's hosts.
     `signin`: `argv` is the agent CLI, which reads and saves its sign-in in the Keychain (with `security`); anything
     else may neither read the Keychain files nor run `security` (a copy of it would still find no file to read).
     In a run with a hidden secret (gateway.hide) its tools get the placeholders and go through this process's proxy.
     `launch`: `argv` is the QA browser from an app bundle (see profile). `source`: `argv` is the agent CLI on a model
-    source: without `signin` it still reads its settings and skills in its own folder."""
+    source: without `signin` it still reads its settings and skills in its own folder.
+    `mark`: `argv` is a program that a run built (desk_start.py). macOS passes the sandbox on to all that it starts, and nobody can
+    leave it, so the mark in it tells whose a process is."""
     k, net = kind(), settings()
+    if mark:
+        mark_names(mark)
+        if not launch:
+            raise ValueError("a mark is only for a program that may show a window")
+        if k != "sandbox-exec":   # never without it
+            raise RuntimeError("only the sandbox of macOS can mark a program")
     limited = net["network"] == "limited"
     if limited and k != "sandbox-exec":   # never run it open instead
         raise RuntimeError("the network limit for sandboxed builds works only on macOS: set it to open in Settings")
@@ -676,7 +700,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
         return [SANDBOX_EXEC, "-p", profile(folders, prefixes, protect + net["hidden"] + closed, hide, limited, net["writable"], own, ports,
                                             [*(f for f in roots if f != "/dev"), run_temp(), *above],
                                             [] if signin else [SECURITY], launch, private,
-                                            [*own, run_temp()] if runsecrets.HIDING else [], terminals),
+                                            [*own, run_temp()] if runsecrets.HIDING else [], terminals, mark),
                 # its own tmux and screen keep their sockets elsewhere
                 "/usr/bin/env", *(x for n in _TERMINAL for x in ("-u", n)), f"TMUX_TMPDIR={run_temp()}", f"SCREENDIR={run_temp()}", *via, *argv]
     inside = [p for f in net["writable"] for p in _git_inside(f, names=(".git", ".practorum"))]

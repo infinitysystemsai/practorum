@@ -1,0 +1,247 @@
+"""The helper that starts a program a run built (practorum/desk_start.py): its sandbox, its mark, its environment, its end.
+
+The real ones (macOS) are programs without a window; the windows are asked in desktop/src-tauri/src/desk/mac/built/tests.rs.
+"""
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from practorum import desk_start, procs, sandbox
+
+ROOT = Path(__file__).resolve().parents[1]
+HELPER = [sys.executable, "-I", "-B", str(ROOT / "practorum" / "desk_start.py")]
+
+
+class MarkTest(unittest.TestCase):
+    def test_the_jobs_name_refused_and_the_other_one_allowed_is_ours_and_nothing_else_is(self):
+        def said(job, other, lives=True):
+            answers = dict(zip(sandbox.mark_names("a-1"), (job, other)))
+            with mock.patch.object(desk_start, "_refused", lambda pid, name: answers[name]), mock.patch.object(desk_start, "_lives", lambda pid: lives):
+                return desk_start.marked(7, "a-1")
+        self.assertIs(said(1, 0), True)
+        self.assertIs(said(1, 1), False)   # another sandbox, that refuses all it does not know
+        self.assertIs(said(0, 0), False)
+        self.assertIs(said(0, 1), False)
+        for error in ((-1, 0), (1, -1), (-1, -1)):
+            self.assertIs(said(*error), False)
+        self.assertIsNone(said(1, 1, lives=False))   # the system says so of a process that is gone
+
+
+class Table:
+    """Processes made up: pid -> whether it is ours. `born` is called before each list is read."""
+    def __init__(self, ours, others=(1, 2), stays=(), born=lambda t: None):
+        self.now = {**{p: True for p in ours}, **{p: False for p in others}}
+        self.stays, self.born, self.killed = set(stays), born, []
+
+    def pids(self):
+        self.born(self)
+        return list(self.now)
+
+    def look(self, pid, mark):
+        return self.now.get(pid)
+
+    def kill(self, pid, sig):
+        self.killed.append(pid)
+        assert sig == signal.SIGKILL
+        if self.now.get(pid) is False:
+            raise AssertionError("somebody else's process")
+        if pid not in self.now:
+            raise ProcessLookupError
+        if pid not in self.stays:
+            del self.now[pid]
+
+    def end(self, limit=5.0):
+        with mock.patch.object(desk_start, "marked", self.look), mock.patch.object(desk_start, "pids", self.pids), mock.patch.object(os, "kill", self.kill):
+            return desk_start.end("a-1", limit=limit)
+
+
+class EndTest(unittest.TestCase):
+    def test_every_process_with_the_mark_ends_and_no_other(self):
+        t = Table([10, 11, 12, 13])   # a child, one in a session of its own, an orphan, one that answers for itself: only the mark counts
+        self.assertEqual(t.end(), [])
+        self.assertEqual(sorted(t.killed), [10, 11, 12, 13])
+        self.assertEqual(list(t.now), [1, 2])
+
+    def test_one_born_while_they_end_ends_too(self):
+        births = iter([None, 20, 21, None, 22])   # the last one after a round that found nothing
+        t = Table([10], born=lambda t: (lambda p: p and t.now.update({p: True}))(next(births, None)))
+        self.assertEqual(t.end(), [])
+        self.assertEqual(sorted(t.killed), [10, 20, 21, 22])
+
+    def test_a_new_one_gone_before_it_was_asked_may_have_left_another(self):
+        n = iter(range(100, 200))
+
+        def born(t):   # each starts the next and ends; the first three are too fast to be asked
+            p = next(n)
+            t.now = {k: v for k, v in t.now.items() if v is not None}
+            t.now[p] = None if p < 103 else True if p == 103 else False
+        t = Table([], born=born)
+        self.assertEqual(t.end(), [])
+        self.assertEqual(t.killed, [103])
+
+    def test_what_cannot_be_ended_is_named_after_the_limit(self):
+        t = Table([10, 11], stays=[11])
+        began = time.monotonic()
+        self.assertEqual(t.end(limit=0.3), [11])
+        self.assertLess(time.monotonic() - began, 2)
+
+
+class EnvTest(unittest.TestCase):
+    def test_a_program_gets_the_ports_and_nothing_of_the_engine_or_the_users_secrets(self):
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin", "HOME": "/h", "LC_ALL": "C", "HTTPS_PROXY": "http://p:1", "PRACTORUM_STATE": "/s",
+                                          "PRACTORUM_PROVIDERS_FD": "3", "SOME_TOKEN": "t", "OWN_KEY": "k", "PYTHONPATH": "/x", "DYLD_INSERT_LIBRARIES": "/x",
+                                          "PRACTORUM_PORT_OLD": "1"}, clear=True):
+            self.assertEqual(desk_start.env_for({"PRACTORUM_PORT_WEB": 4100}),
+                             {"PATH": "/usr/bin", "HOME": "/h", "LC_ALL": "C", "HTTPS_PROXY": "http://p:1", "PRACTORUM_PORT_WEB": "4100"})
+
+    def test_a_port_is_a_name_of_a_service_and_a_number(self):
+        self.assertEqual(desk_start.port("PRACTORUM_PORT_WEB=4100"), ("PRACTORUM_PORT_WEB", 4100))
+        for bad in ("PATH=1", "PRACTORUM_PORT_WEB=", "PRACTORUM_PORT_WEB=0", "PRACTORUM_PORT_WEB=65536", "PRACTORUM_PORT_WEB=*", "PRACTORUM_PORT_web=1", "PRACTORUM_PORT_A=1\n"):
+            with self.assertRaises(ValueError, msg=bad):
+                desk_start.port(bad)
+
+
+# starts itself again in each way a program can leave the one that started it; each copy writes its pid and waits
+FAMILY = """import ctypes, os, sys, time
+here, way = sys.argv[1:3]
+def note(name):
+    open(os.path.join(here, name + ".tmp"), "w").write(str(os.getpid()))
+    os.rename(os.path.join(here, name + ".tmp"), os.path.join(here, name + ".pid"))
+def start(name, disclaim=False):
+    argv = [sys.executable, __file__, here, name]
+    if not disclaim:
+        return os.posix_spawn(argv[0], argv, os.environ)
+    c, attr, pid = ctypes.CDLL(None), ctypes.c_void_p(), ctypes.c_int()
+    c.posix_spawnattr_init(ctypes.byref(attr))
+    c.responsibility_spawnattrs_setdisclaim(ctypes.byref(attr), 1)
+    c.posix_spawn(ctypes.byref(pid), argv[0].encode(), None, ctypes.byref(attr), (ctypes.c_char_p * 5)(*map(str.encode, argv), None),
+                  (ctypes.c_char_p * (len(os.environb) + 1))(*[k + b"=" + v for k, v in os.environb.items()], None))
+if way == "main":
+    start("child")
+    start("own", disclaim=True)
+    if not os.fork():
+        os.setsid()
+        if not os.fork():
+            start("session")
+        os._exit(0)
+note(way)
+print("here is", way, flush=True)
+time.sleep(60)
+"""
+
+
+@unittest.skipUnless(sys.platform == "darwin", "the sandbox of macOS")
+class RealTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.wt = self.tmp / "wt"
+        self.wt.mkdir()
+        self.mark = f"t{os.getpid()}-{len(self.id())}-{time.monotonic_ns()}"
+        self.log = self.tmp / "out.log"
+        self.env = {**os.environ, "PRACTORUM_STATE": str(self.tmp / "state"), "SOME_TOKEN": "not-for-it"}
+        self.addCleanup(desk_start.end, self.mark)
+
+    def start(self, *program, more=()):
+        with self.log.open("ab") as log:
+            p = subprocess.Popen([*HELPER, "--worktree", self.wt, "--folder", self.wt, "--mark", self.mark, *more, "--", *program],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, env=self.env, start_new_session=True)
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.stdin.close(), p.stdout.close()))
+        return p, json.loads(p.stdout.readline())
+
+    def family(self):
+        (self.wt / "family.py").write_text(FAMILY)
+        p, said = self.start(sys.executable, str(self.wt / "family.py"), str(self.wt), "main")
+        self.assertIn("pid", said, self.log.read_text())
+        names = ("main", "child", "own", "session")
+        end = time.monotonic() + 10
+        while not all((self.wt / f"{n}.pid").exists() for n in names):
+            self.assertLess(time.monotonic(), end, self.log.read_text())
+            time.sleep(0.05)
+        pids = {n: int((self.wt / f"{n}.pid").read_text()) for n in names}
+        self.assertEqual(pids["main"], said["pid"])
+        self.assertEqual(said["started"], desk_start.desk_job.proc_started(said["pid"]))
+        for n, pid in pids.items():
+            self.assertIs(desk_start.marked(pid, self.mark), True, n)
+            self.assertIs(desk_start.marked(pid, self.mark + "0"), False, n)   # another job's
+        return p, pids
+
+    def gone(self, pids, seconds):
+        end = time.monotonic() + seconds
+        while left := [n for n, p in pids.items() if desk_start.marked(p, self.mark)]:
+            self.assertLess(time.monotonic(), end, left)
+            time.sleep(0.02)
+
+    def test_all_it_started_has_the_mark_and_ends_when_the_app_lets_go(self):
+        p, pids = self.family()
+        p.stdin.close()
+        self.gone(pids, 2)
+        self.assertEqual(json.loads(p.stdout.readline()), {"left": {self.mark: []}})
+        self.assertEqual(p.wait(5), 0)
+        self.assertIn("here is main", self.log.read_text())
+
+    def test_a_stop_of_the_helper_ends_them_and_one_that_was_killed_is_cleaned_up_after(self):
+        p, pids = self.family()
+        p.send_signal(signal.SIGTERM)
+        self.gone(pids, 2)
+        p.wait(5)
+        for f in self.wt.glob("*.pid"):
+            f.unlink()
+        p, pids = self.family()
+        p.kill()
+        p.wait()
+        r = subprocess.run([*HELPER, "--end", self.mark, "t-none"], capture_output=True, text=True, env=self.env, timeout=20)
+        self.assertEqual(json.loads(r.stdout), {"left": {self.mark: [], "t-none": []}}, r.stderr)
+        self.gone(pids, 0)
+
+    def test_the_program_writes_only_in_its_worktree_and_cannot_end_the_helper(self):
+        outside = self.tmp / "wt-2"
+        outside.mkdir()
+        self.env["PRACTORUM_STATE"] = str(self.tmp / "state")
+        script = self.wt / "a.py"
+        script.write_text("import json, os, signal, sys, time\n"
+                          "out = {'cwd': os.getcwd(), 'env': sorted(os.environ)}\n"
+                          "try:\n    os.kill(os.getppid(), signal.SIGKILL); out['kill'] = 'done'\n"
+                          "except OSError as e:\n    out['kill'] = e.errno\n"
+                          "open('said.tmp', 'w').write(json.dumps(out)); os.rename('said.tmp', 'said.json'); time.sleep(60)\n")
+        p, said = self.start(sys.executable, str(script), more=("--port", "PRACTORUM_PORT_WEB=4100"))
+        self.assertIn("pid", said)
+        end = time.monotonic() + 10
+        while not (self.wt / "said.json").exists():
+            self.assertLess(time.monotonic(), end, self.log.read_text())
+            time.sleep(0.05)
+        out = json.loads((self.wt / "said.json").read_text())
+        self.assertEqual((out["cwd"], out["kill"]), (str(self.wt), 1))   # EPERM
+        self.assertIn("PRACTORUM_PORT_WEB", out["env"])
+        self.assertEqual([n for n in out["env"] if n in ("SOME_TOKEN", "PRACTORUM_STATE", "PYTHONPATH")], [])
+        self.assertIsNone(p.poll())
+
+    def test_what_does_not_start_says_why_and_leaves_nothing(self):
+        p, said = self.start("/usr/bin/false")
+        self.assertIn("ended at once, with code 1", said["error"])
+        self.assertEqual(p.wait(10), 0)
+        (self.wt / "link").symlink_to(self.tmp)
+        for folder in (self.tmp, self.wt / "link"):
+            r = subprocess.run([*HELPER, "--worktree", self.wt, "--folder", folder, "--mark", self.mark, "--", "/usr/bin/true"],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, env=self.env, timeout=20)
+            self.assertIn("not in the worktree", json.loads(r.stdout)["error"])
+
+    def test_without_the_answer_of_the_system_nothing_starts(self):
+        for broken in ({"_refused": mock.Mock(side_effect=AttributeError("no such call"))}, {"_refused": lambda pid, name: 0}, {"_refused": lambda pid, name: 1}):
+            with mock.patch.multiple(desk_start, START=0.5, **broken), mock.patch.object(procs, "spawn", wraps=procs.spawn) as spawn:
+                with self.assertRaisesRegex(RuntimeError, "does not tell Practorum which windows"):
+                    desk_start.reads_marks(self.mark, str(self.wt))
+            for c in spawn.mock_calls:
+                self.assertIn("/bin/cat", c.args[0] if c.args else ["/bin/cat"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -79,6 +79,29 @@ class ProfileTest(unittest.TestCase):
             self.assertNotIn(lsd, sandbox.wrap(["x"], ["/w"])[2])
             self.assertIn(lsd, sandbox.wrap(["x"], ["/w"], launch=True)[2])
 
+    def test_a_mark_is_one_refused_name_and_only_for_a_program_that_may_show_a_window(self):
+        with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
+            p = sandbox.wrap(["x"], ["/w"], launch=True, mark="0a1b-2")[2]
+            self.assertIn('(deny mach-lookup (global-name "com.practorum.job.0a1b-2"))\n', p)
+            self.assertNotIn("nojob", p)
+            # all else is as without it
+            extra = sandbox._marked("0a1b-2")
+            self.assertTrue(p.endswith(extra))
+            self.assertEqual(p.removesuffix(extra), sandbox.wrap(["x"], ["/w"], launch=True)[2])
+            for bad in ('a"b', "a\nb", "a\n", "A", "a b", "a.b", "é", "x" * 65):
+                with self.assertRaises(ValueError, msg=bad):
+                    sandbox.wrap(["x"], ["/w"], launch=True, mark=bad)
+            with self.assertRaises(ValueError):
+                sandbox.wrap(["x"], ["/w"], mark="a")
+            for how in ({}, {"signin": True}, {"source": True}, {"hosts": ["a.example:443"]}):   # a check and a service; the agents
+                p = sandbox.wrap(["x"], ["/w"], **how)[2]
+                self.assertNotIn("com.practorum.", p)
+                self.assertNotIn("launchservicesd", p)
+                self.assertNotIn("signal", p)
+        for none in ("bwrap", ""):
+            with mock.patch.object(sandbox, "kind", return_value=none), self.assertRaises(RuntimeError):
+                sandbox.wrap(["x"], ["/w"], launch=True, mark="a")
+
     def test_odd_paths_are_refused(self):
         with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             for bad in ("relative/dir", "/a\nb", "/a\x00b"):
