@@ -651,7 +651,7 @@ fn it_knows_the_real_apps() {
     let dirs = [format!("--user-data-dir={}", home.display()), format!("--extensions-dir={}", home.join("ext").display())];
     children.extend(start(&std::env::var("DESK_CODE").unwrap(), &[&dirs[0], &dirs[1], "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", "--disable-gpu-sandbox"]).ok());
     let (w, app) = new_app(&old, 60, |w| w.class == "Chrome_WidgetWin_1" && w.title.contains("Visual Studio Code")).expect("VS Code");
-    let first = d.see(&app).unwrap();
+    let first = wait(30, || d.see(&app).ok()).expect("a look");   // while it starts it may not answer
     assert!(first.left_out || first.controls.len() > 10, "a page that is not there yet is something left out");
     let (ready, ms) = timed(|| wait(60, || d.see(&app).ok().filter(|s| s.controls.len() > 10)));
     say(&format!("    code: {} controls at first, left out {}; its page is there {}, {ms} ms later", first.controls.len(), first.left_out, ready.is_some()));

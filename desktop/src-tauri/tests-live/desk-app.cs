@@ -91,7 +91,7 @@ class DeskApp : Form
         var pad = Add(new Panel { BackColor = Color.FromArgb(255, 0, 255) }, "Pad", 20, 330, 520, 100);
         if (Array.IndexOf(a, "restless") < 0) return;
         var moves = new Timer { Interval = 30, Enabled = true };
-        moves.Tick += delegate { pad.Left = pad.Left == 20 ? 21 : 20; };
+        moves.Tick += delegate { pad.Left = 20 + (pad.Left - 19) % 40; };
     }
 
     void More()
