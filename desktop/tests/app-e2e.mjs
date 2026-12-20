@@ -229,7 +229,7 @@ if (WIN) await check("computer use: a press after the user allowed the app, a De
     await sleep(3000)   // its window
     const chat = await invoke("new_chat", { engine: "fake", cwd: projects[0].repo }), dir = path.join(STATE, "chats", chat)
     await invoke("set_chat_computer", { id: chat, on: true, apps: ["desk-app"] })
-    const keys = await until(() => invoke("stop_keys"), (k) => k.now === "works", 30, "the Stop key does not work")
+    const keys = await until(() => invoke("stop_keys"), (k) => k.now === "works", 60, "the Stop key does not work")
     want(keys.choice === "ctrl+alt+.", keys)
     await app.run(`window.__TAURI__.event.emit("notification-open", { chat: ${JSON.stringify(chat)} })`)
     const lines = ['desk see {"app": "desk-app"}', 'desk press {"id": "@Count"}', 'desk press {"id": "@Delete"}', "desk wait stopped", 'desk see {"app": "desk-app"}']

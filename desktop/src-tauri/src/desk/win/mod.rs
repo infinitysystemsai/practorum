@@ -1,9 +1,7 @@
 // The Windows driver: looks at and acts in one app through UI Automation, window pictures and messages to its windows, so the user
-// keeps the mouse, the keyboard and the app in front; with the mouse only after the user said yes. `driver` gives none yet, so
-// computer use stays off here.
+// keeps the mouse, the keyboard and the app in front; with the mouse only after the user said yes.
 // Each slow call runs on a thread of its own and is left behind when an app does not answer, so a hanging app delays nobody else;
 // the lock guards only this driver's notes and is never held across a call to an app.
-#![cfg_attr(not(test), allow(dead_code))]   // until `driver` gives it
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -52,8 +50,10 @@ const WINDOW: Duration = Duration::from_secs(3);
 const MAX_NODES: usize = 4000;
 const MAX_CONTROLS: usize = 500;
 
+/// Made once, by `desk::start` from the app's setup: it listens to the mouse as raw input, which must come after the event loop
+/// has its own listener (the later one wins).
 pub(super) fn driver() -> Option<Arc<dyn Driver>> {
-    None
+    Some(Arc::new(WinDriver::new()))
 }
 
 /// One reading: how long it may take, and the Stop of its session.

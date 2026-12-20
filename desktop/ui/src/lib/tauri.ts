@@ -188,6 +188,8 @@ export type ChatData = { id: string; meta?: { title?: string; engine?: string; c
   msgGen?: number; msgFrom?: number   // messages from msgFrom on; 0: the whole chat (read_chat in lib.rs)
   tail?: string }   // the reply being written while a turn is open (tail.json)
 export type Computer = { on?: boolean; apps?: string[] }   // computer use: off unless the user turned it on (computer.rs)
+/** What computer use can do on this computer (computer.rs `computer_here`): each line a sentence of the core. */
+export type ComputerHere = { available: boolean; mouse: boolean; limited: string[]; missing: string[] }
 // desk_status: a chat that has one of the user's apps now; `question` waits for a yes or no (desktop/src-tauri/src/desk)
 export type DeskQuestion = { id: string; text: string; why: string; answers: string[]; mouse: boolean }
 export type DeskRow = { chat: string; app: string; mode: "background" | "front"; waiting: boolean; question: DeskQuestion | null

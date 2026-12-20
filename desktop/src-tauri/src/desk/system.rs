@@ -58,6 +58,21 @@ impl System {
         }
     }
 
+    /// What does not work here, for the user in the dialog of computer use, as the live tests measured it.
+    pub fn limits(self) -> &'static [&'static str] {
+        match self {
+            Windows => &[
+                "Apps that run as administrator: Windows does not let Practorum see or use them.",
+                "Browsers and Electron apps, such as Edge and VS Code: the agent can set a field's text and press, but not type \
+                 or press Return there; for that it needs your mouse.",
+                "Some parts of apps answer only to your mouse, such as the menus of Notepad and the text in VS Code's editor.",
+                "Windows asks no permission for this: an agent that runs without the sandbox can reach your apps past these \
+                 questions.",
+            ],
+            Mac | X11 | Wayland => &[],
+        }
+    }
+
     /// Why an agent does not get the mouse, where the driver has none for it.
     pub fn no_mouse(self) -> &'static str {
         match self {
@@ -369,9 +384,20 @@ mod tests {
     #[test]
     fn no_text_for_windows_or_linux_speaks_of_a_mac() {
         for sys in [Windows, X11, Wayland] {
-            for t in [sys.name().to_string(), format!("this {}", sys.computer()), sys.keys().into(), sys.not_allowed("to read it"), sys.no_mouse().into()] {
+            let limits = sys.limits().iter().map(|l| l.to_string());
+            for t in [sys.name().to_string(), format!("this {}", sys.computer()), sys.keys().into(), sys.not_allowed("to read it"), sys.no_mouse().into()].into_iter().chain(limits) {
                 assert!(["mac", "cmd", "system settings"].iter().all(|w| !t.to_lowercase().contains(w)), "{sys:?}: {t}");
             }
         }
+    }
+
+    #[test]
+    fn the_dialog_says_what_does_not_work_on_windows_as_measured() {
+        let all = Windows.limits().join(" ");
+        for said in ["as administrator", "Electron", "set a field's text", "your mouse", "Notepad", "without the sandbox"] {
+            assert!(all.contains(said), "{said}: {all}");
+        }
+        assert!(Windows.limits().iter().all(|l| l.ends_with('.') && l.len() < 300), "{all}");
+        assert!(Mac.limits().is_empty(), "the Mac's dialog stays as it is");
     }
 }

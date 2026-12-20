@@ -9,12 +9,15 @@ import { t } from "@/lib/i18n"
 import { LivePicture, Said } from "@/components/desk-view"
 import { useArmed, useDeskFailed, useDeskKnown, useDeskPicture, useStopKeys } from "@/lib/desk"
 import { quoteNames } from "@/lib/format"
-import { invoke, onEvent, type Computer, type DeskKnown, type DeskRow } from "@/lib/tauri"
+import { MAC } from "@/lib/platform"
+import { invoke, onEvent, type Computer, type ComputerHere, type DeskKnown, type DeskRow } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { toastError, errorText } from "@/lib/errors"
 
-// what an agent never operates, in words (the list in desktop/src-tauri/src/desk/gate.rs decides)
-const NEVER = "Terminal and other terminals, System Settings, Keychain Access, password managers, Script Editor, Automator and Practorum itself"
+// what an agent never operates, in words (the lists in desktop/src-tauri/src/desk/system.rs decide), and apps to name
+const NEVER = MAC ? "Terminal and other terminals, System Settings, Keychain Access, password managers, Script Editor, Automator and Practorum itself"
+  : "Terminal, Command Prompt, PowerShell and other terminals, Settings, Control Panel, Task Manager, Registry Editor, password managers, apps that run as administrator and Practorum itself"
+const EXAMPLES = MAC ? "Safari or Notes" : "Notepad or Edge"
 
 /** Stop computer use in this chat, or in every chat: its agent does nothing more in other apps, and the switch is off. */
 export async function stopComputer(id?: string) {
@@ -55,6 +58,9 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
   const yes = known?.apps ?? [], open_ = known?.open ?? [], more = known?.more ?? 0
   const unconfirmed = !!known && (open_.length > 0 || more > 0 || (on && !known.on)), held = busy || !known || unconfirmed
   const { signs } = useStopKeys()
+  // off the Mac, which has its two permissions below: what works here and what the user must do first
+  const [here, setHere] = useState<ComputerHere | null>(null)
+  useEffect(() => { if (open && !MAC) invoke<ComputerHere>("computer_here").then(setHere, () => setHere(null)) }, [open])
   const [picking, setPicking] = useState(""), [shown, setShown] = useState<{ app: string; jpeg: string } | null>(null), at = useRef("")
   useEffect(() => { at.current = open ? chat : ""; setShown(null) }, [open, chat])
   // the picker of the desktop: the user chooses there, and sees here what they chose
@@ -100,12 +106,14 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
             </div>
           </div>
         )}
+        {!!here?.missing.length && <ul id="computer-missing" role="alert" className="flex flex-col gap-1 rounded-lg border border-warning/40 bg-warning/5 p-3 text-xs">
+          {here.missing.map((m) => <li key={m} className="wrap-anywhere">{m}</li>)}</ul>}
         {known === null && <p id="computer-unread" role="alert" className="rounded-lg border border-warning/40 bg-warning/5 p-3 text-xs">{t("Practorum could not read which apps you confirmed, so you can only turn computer use off.")}</p>}
         <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
           <label htmlFor="computer-on" className="flex flex-col gap-1 text-sm font-medium">{t("Let the agent use this Mac")}
             <span className="text-xs font-normal text-muted-foreground">{untrusted ? t("This chat's folder is not trusted, so this stays off.") : t("For the next turns of this chat (not with Plan first or Read only).")}</span>
           </label>
-          <Switch id="computer-on" checked={on} disabled={busy || (!on && (untrusted || held))} onCheckedChange={turn} />
+          <Switch id="computer-on" checked={on} disabled={busy || (!on && (untrusted || held || here?.available === false))} onCheckedChange={turn} />
         </div>
         <div className="flex flex-col gap-2">
           <p className="text-sm font-medium" id="computer-apps-label">{t("Apps it may operate")}</p>
@@ -117,7 +125,7 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
                   {known.shares[i] ? t("Choose another window") : t("Choose its window")}</Button>}
                 <Button size="icon-xs" variant="ghost" aria-label={t("Remove {name}", { name: a })} disabled={held} onClick={() => save({ on: !!known?.on, apps: yes.filter((x) => x !== a) })}><X /></Button>
               </li>
-            )) : known && <li className="text-xs text-muted-foreground">{t("None yet: add the apps the task needs, by name (for example Safari or Notes).")}</li>}
+            )) : known && <li className="text-xs text-muted-foreground">{t("None yet: add the apps the task needs, by name (for example {examples}).", { examples: EXAMPLES })}</li>}
           </ul>
           {known?.shares && <p id="computer-windows" role="status" className="text-xs text-muted-foreground">
             {picking ? t("Choose the window of “{app}” in the list that your desktop shows.", { app: picking }) : t("For pictures of an app, choose its window. Your desktop shows you while it is shared. Without it the agent works with the names of buttons and fields.")}</p>}
@@ -140,17 +148,22 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
             <li>{t("the first time it uses each app")}</li>
             <li>{t("each time before it sends, deletes or pays, or writes into a field for a password or a key")}</li>
             <li>{t("when it is not sure what a click or key does, until you allow that for the app; Return or Space that may press or send something asks each time")}</li>
-            <li>{t("before it uses your mouse; moving the mouse then stops it")}</li>
+            {here?.mouse !== false && <li>{t("before it uses your mouse; moving the mouse then stops it")}</li>}
           </ul>
           <p className="font-medium">{t("To stop it at once")}</p>
           <p id="computer-stop-how" className="text-muted-foreground">{signs ? t("Click Stop in the chat, press ⌘. in Practorum, or {keys} in any app.", { keys: signs })
             : t("Click Stop in the chat, or press ⌘. in Practorum.")}</p>
           <p className="font-medium">{t("Pictures")}</p>
           <p className="text-muted-foreground">{t("Pictures of these apps go to your AI provider. The chat does not keep them.")}</p>
-          <p className="font-medium">{t("macOS permissions")}</p>
-          <Permissions open={open} />
-          <p className="text-muted-foreground">{t("Practorum needs both. You can turn them off in System Settings › Privacy & Security any time.")}</p>
-          <p id="computer-first-picture" className="text-muted-foreground">{t("At the first picture macOS may show a window about screen recording in front of your app. Practorum cannot prevent that.")}</p>
+          {MAC ? <>
+            <p className="font-medium">{t("macOS permissions")}</p>
+            <Permissions open={open} />
+            <p className="text-muted-foreground">{t("Practorum needs both. You can turn them off in System Settings › Privacy & Security any time.")}</p>
+            <p id="computer-first-picture" className="text-muted-foreground">{t("At the first picture macOS may show a window about screen recording in front of your app. Practorum cannot prevent that.")}</p>
+          </> : !!here?.limited.length && <>
+            <p className="font-medium">{t("What it cannot do here")}</p>
+            <ul id="computer-limited" className="flex list-disc flex-col gap-0.5 pl-4 text-muted-foreground">{here.limited.map((l) => <li key={l}>{l}</li>)}</ul>
+          </>}
         </div>
       </DialogContent>
     </Dialog>

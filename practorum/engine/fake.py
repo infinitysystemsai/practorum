@@ -15,6 +15,7 @@ the retry path can be exercised in tests. Two more line forms:
 """
 from __future__ import annotations
 import json
+import re
 import time
 from pathlib import Path
 
@@ -29,6 +30,7 @@ class FakeEngine:
                  limit_once: set[str] | None = None, limit_lifts_in: float | None = 0.3,
                  handoffs: dict[str, dict] | None = None, replans: dict[str, str] | None = None):
         self.name = label
+        self.computer: dict | None = None   # {"dir", "system"}: a chat turn may use the user's apps (see `_desk`)
         # feature id -> the builder's notes ({"left_undone": [...], "issues_found": [...]}) it hands off
         self.handoffs = dict(handoffs or {})
         # feature id -> the brief lines a re-plan of that feature returns (see Practorum._replan)
@@ -121,7 +123,9 @@ class FakeEngine:
             sid = f"{sid}-fork"
         if sink:
             sink({"event": "reasoning", "text": f"thinking about: {message[:60]}"})
-        if spec:
+        if self.computer and any(line.startswith("desk ") for line in message.splitlines()):
+            reply = self._desk(message, sink)
+        elif spec:
             reply = ("Here is my plan:\n1. Add a `theme` setting.\n2. Add a toggle on the "
                      "Settings page.\nI will verify with the existing UI tests.")
             if sink:
@@ -135,6 +139,31 @@ class FakeEngine:
             if sink:
                 sink({"event": "agent_message", "text": reply})
         return reply, sid
+
+    def _desk(self, message: str, sink=None) -> str:
+        """Computer use, for the end-to-end check of the installed app: each line `desk <tool> <JSON arguments>` is one call,
+        where an argument "@<name>" is the id of the control of that name in the newest see, and `desk wait <file>` waits up
+        to 5 minutes for that file in the chat folder. Each answer is one line: the tool, ok or refused, and the app's own
+        sentence; what the app showed is data and is kept nowhere."""
+        from .. import desk_mcp
+        from .cli_agent import MAC_MARK
+        desk, ids, out = desk_mcp.Desk(self.computer["dir"], system=self.computer["system"]), {}, []
+        for line in message.splitlines():
+            _, tool, rest = (line.split(" ", 2) + ["", ""])[:3] if line.startswith("desk ") else ("", "", "")
+            if tool == "wait":
+                until = time.monotonic() + 300
+                while not (Path(self.computer["dir"]) / rest).exists() and time.monotonic() < until:
+                    time.sleep(0.2)
+            elif tool:
+                args = {k: ids.get(v[1:], v) if isinstance(v, str) and v.startswith("@") else v for k, v in json.loads(rest or "{}").items()}
+                r = desk_mcp.call_tool(desk, tool, args)
+                text = r["content"][-1]["text"]
+                if tool == "see":
+                    ids = {m.group(2): m.group(1) for m in re.finditer(r"^(\S+) \S+ \u201c(.*?)\u201d", text, re.M)}
+                out.append(f"{tool}: {'refused' if r.get('isError') else 'ok'}: {text.partition(MAC_MARK)[0].strip()}")
+                if sink:
+                    sink({"event": "agent_message", "text": out[-1]})
+        return "\n".join(out)
 
     def judge(self, feature: Feature, cwd: Path, sink=None) -> tuple[bool, str]:
         """Review role: a second opinion after the deterministic checks pass.
