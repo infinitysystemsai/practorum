@@ -504,6 +504,21 @@ class WaitTest(JobCase):
             self.now.t += 60
             self.assertAlmostEqual(b.remaining()["seconds"], 1800 - 600 - 30 - 60 - 30, delta=31)
 
+    def test_the_runs_time_does_not_run_out_while_it_is_held(self):
+        b = budget.Budget(max_seconds=1800, max_steps=100)
+        with mock.patch.object(budget.time, "monotonic", self.now):
+            b.start()
+            self.now.t += 600
+            b.hold()
+            self.now.t += 7200
+            # a parallel build checks meanwhile, and the status line shows what is left
+            self.assertEqual(b.remaining()["seconds"], 1200)
+            b.check()
+            b.spend()
+            b.go_on()
+            self.now.t += 60
+            self.assertEqual(b.remaining()["seconds"], 1140)
+
     def call(self, waiting, said=None):
         """A fake agent whose one tool call takes 1.5 s, past its limit of 0.5 s."""
         if said is None:

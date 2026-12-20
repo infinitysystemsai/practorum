@@ -86,15 +86,23 @@ class Budget:
             raise BudgetExceeded(f"cost budget exceeded (${self.used_usd:.2f} of ${self.max_usd:.2f}"
                                  + (", estimated at API prices)" if self.estimated else ")"))
 
+    def _elapsed(self) -> float:
+        """The time run, without what stands still now (`go_on` takes the held time off `started`)."""
+        with self._lock:
+            if not self.started:
+                return 0.0
+            now = time.monotonic()
+            return now - self.started - (now - self._held_since if self._holds > 0 else 0.0)
+
     def check(self) -> None:
         self.check_cost()
         if self.used_steps > self.max_steps:
             raise BudgetExceeded(f"step budget exceeded ({self.used_steps}/{self.max_steps})")
-        if self.started and (time.monotonic() - self.started) > self.max_seconds:
+        if self._elapsed() > self.max_seconds:
             raise BudgetExceeded(f"time budget exceeded (> {self.max_seconds}s)")
 
     def remaining(self) -> dict:
-        elapsed = (time.monotonic() - self.started) if self.started else 0.0
+        elapsed = self._elapsed()
         return {"steps": self.max_steps - self.used_steps,
                 "seconds": round(self.max_seconds - elapsed, 1),
                 **({"usd": round(self.max_usd - self.used_usd, 4)} if self.max_usd else {})}
