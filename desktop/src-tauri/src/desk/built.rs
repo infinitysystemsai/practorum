@@ -46,6 +46,9 @@ pub trait Files {
     fn which(&self, name: &str) -> Option<PathBuf>;
     /// The real path of the user's own Library, which a started program may not read; None: there is none.
     fn library(&self) -> Option<PathBuf>;
+    /// What in the app bundle around `program` (a program file in `wt`) the system would keep and could start after the test, outside
+    /// it: an extension, a login item, a URL scheme. None: nothing, or no bundle. What cannot be read in full counts as such.
+    fn kept(&self, program: &Path, wt: &Path) -> Option<String>;
 }
 
 /// Programs that run the file named first in their arguments, without the endings and versions a name may have.
@@ -100,9 +103,8 @@ pub fn plan(sys: System, a: &Ask, worktree: &Path, f: &dyn Files) -> Result<Plan
         if !f.can_run(&program) {
             return Err(format!("{} is not a file that can be run.", a.program));
         }
-        if let Some(part) = kept_part(&program, &wt, f).filter(|_| sys == System::Mac) {
-            return Err(format!("{} holds {}, which the system would keep and could start after the test, outside it. Build it without that \
-                                to test it here.", a.program, part.strip_prefix(&wt).unwrap_or(&part).display()));
+        if let Some(what) = (sys == System::Mac).then(|| f.kept(&program, &wt)).flatten() {
+            return Err(kept_why(&a.program, &what));
         }
         return Ok(Plan { program, script: None, folder, args: a.args.clone() });
     }
@@ -138,15 +140,10 @@ fn main_file(app: &Path, name: &str, f: &dyn Files) -> Result<PathBuf, String> {
     if file.starts_with(app) { Ok(file) } else { Err(format!("The program file that the Info.plist of {name} names is not in it.")) }
 }
 
-/// Parts of a bundle that the system finds and keeps on its own once the app has run: app extensions, Quick Look and Spotlight
-/// plug-ins, login items, launchd jobs, privileged helpers and system extensions. Any of them could start after the job, unsandboxed.
-const KEPT: &[&str] = &["PlugIns", "Extensions", "Library/QuickLook", "Library/Spotlight", "Library/LoginItems", "Library/SystemExtensions",
-                        "Library/LaunchAgents", "Library/LaunchDaemons", "Library/LaunchServices"];
-
-/// Such a part in a bundle that `program` is in, up to the worktree (also when the program file itself is asked for).
-fn kept_part(program: &Path, wt: &Path, f: &dyn Files) -> Option<PathBuf> {
-    program.ancestors().skip(1).take_while(|d| d.starts_with(wt)).map(|d| d.join("Contents")).filter(|c| program.starts_with(c))
-        .flat_map(|c| KEPT.iter().map(move |k| c.join(k))).find(|p| f.real(p).is_some())
+/// Why a program in an app bundle that holds `what` is not started: the system would keep that part and could start it later.
+pub fn kept_why(program: &str, what: &str) -> String {
+    format!("{program} holds {what}, which the system would keep and could start after the test, outside it. Build it without that to \
+             test it here.")
 }
 
 /// The `.app` folder that a program file is the program of.

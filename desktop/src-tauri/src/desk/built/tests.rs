@@ -54,13 +54,14 @@ impl Files for Disk {
     fn is_dir(&self, p: &Path) -> bool { self.is(p, '/') }
     fn can_run(&self, p: &Path) -> bool { self.is(p, '*') }
     fn main_of(&self, app: &Path) -> Option<String> {
-        Some(match app.file_name()?.to_str()? { "My.app" | "Ext.app" => "my", "Up.app" => "../../../my", "Gone.app" => "gone", _ => return None }.into())
+        Some(match app.file_name()?.to_str()? { "My.app" => "my", "Up.app" => "../../../my", "Gone.app" => "gone", _ => return None }.into())
     }
     fn id_of(&self, _: &Path) -> Option<String> { None }
     fn which(&self, name: &str) -> Option<PathBuf> {
         ["python3", "java", "node", "open"].contains(&name).then(|| Path::new("/usr/bin").join(name))
     }
     fn library(&self) -> Option<PathBuf> { Some("/u/Library".into()) }
+    fn kept(&self, _: &Path, _: &Path) -> Option<String> { None }
 }
 
 fn ask(program: &str, folder: &str, args: &[&str]) -> Result<Plan, String> {
@@ -84,23 +85,32 @@ fn an_interpreter_in_the_users_library_is_refused_with_why() {
 
 #[test]
 fn an_app_with_parts_the_system_keeps_and_starts_later_is_refused_with_why() {
-    // an extension, a Quick Look plug-in, a login item: registered once the app runs, started later outside the job
-    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
-    for part in KEPT {
-        let app = format!("{WT}/Ext.app");
-        let mut d = disk();
-        d.0.extend([(leak(app.clone()), leak(format!("{app}/"))), (leak(format!("{app}/Contents/MacOS/my")), leak(format!("{app}/Contents/MacOS/my*"))),
-                    (leak(format!("{app}/Contents/{part}")), leak(format!("{app}/Contents/{part}/"))),
-                    (leak(format!("{app}/Contents/{part}/X.appex/Contents/MacOS/x")), leak(format!("{app}/Contents/{part}/X.appex/Contents/MacOS/x*")))]);
-        // the app, its program file named itself, and a program inside such a part
-        for program in ["Ext.app", "Ext.app/Contents/MacOS/my", &format!("Ext.app/Contents/{part}/X.appex/Contents/MacOS/x")] {
-            let a = Ask { program: program.into(), folder: "".into(), args: vec![] };
-            let e = plan(System::Mac, &a, Path::new(WT), &d).expect_err(program);
-            assert!(e.contains(&format!("holds Ext.app/Contents/{part}, which the system would keep")) && e.contains("Build it without"), "{program}: {e}");
-            assert!(plan(System::Windows, &a, Path::new(WT), &d).is_ok(), "{program}: a Mac matter");
-        }
+    // what the bundle holds is the disk's to tell (mac/built.rs kept, tested on a real disk there); here: that plan asks and refuses
+    for program in ["My.app", "My.app/Contents/MacOS/my"] {
+        let a = Ask { program: program.into(), folder: "".into(), args: vec![] };
+        let e = plan(System::Mac, &a, Path::new(WT), &Keeps(disk())).expect_err(program);
+        assert_eq!(e, kept_why(program, "My.app/Contents/PlugIns"));
+        assert!(e.contains("which the system would keep") && e.contains("Build it without"), "{e}");
+        assert!(plan(System::Windows, &a, Path::new(WT), &Keeps(disk())).is_ok(), "{program}: a Mac matter");
+        assert!(ask(program, "", &[]).is_ok(), "a plain app still starts");
     }
-    assert!(ask("My.app", "", &[]).is_ok() && ask("My.app/Contents/MacOS/my", "", &[]).is_ok(), "a plain app still starts");
+}
+
+/// The made-up disk, on which the app in the worktree holds an extension.
+struct Keeps(Disk);
+
+impl Files for Keeps {
+    fn real(&self, p: &Path) -> Option<PathBuf> { self.0.real(p) }
+    fn is_dir(&self, p: &Path) -> bool { self.0.is_dir(p) }
+    fn can_run(&self, p: &Path) -> bool { self.0.can_run(p) }
+    fn main_of(&self, app: &Path) -> Option<String> { self.0.main_of(app) }
+    fn id_of(&self, app: &Path) -> Option<String> { self.0.id_of(app) }
+    fn which(&self, name: &str) -> Option<PathBuf> { self.0.which(name) }
+    fn library(&self) -> Option<PathBuf> { self.0.library() }
+    fn kept(&self, program: &Path, wt: &Path) -> Option<String> {
+        assert_eq!(wt, Path::new(WT));
+        program.starts_with(Path::new(WT).join("My.app")).then(|| "My.app/Contents/PlugIns".into())
+    }
 }
 
 #[test]
@@ -311,6 +321,7 @@ impl Files for Says {
     }
     fn which(&self, _: &str) -> Option<PathBuf> { None }
     fn library(&self) -> Option<PathBuf> { None }
+    fn kept(&self, _: &Path, _: &Path) -> Option<String> { None }
 }
 
 #[test]

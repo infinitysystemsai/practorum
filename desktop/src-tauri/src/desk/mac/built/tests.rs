@@ -222,6 +222,93 @@ fn a_jobs_data_folder_that_is_a_link_is_refused() {
     assert_eq!(home(&w.state, "0a1c").unwrap(), homes(&w.state).join("0a1c"));   // a folder made before is used again
 }
 
+/// An app bundle `B.app` in the worktree, whose program waits, with an Info.plist that holds `extra` (plist text). `contents`: how
+/// its Contents folder is spelled. Its path.
+fn bundle(w: &Work, contents: &str, extra: &str) -> PathBuf {
+    let app = w.wt.join("B.app");
+    let _ = fs::remove_dir_all(&app);
+    fs::create_dir_all(app.join(contents).join("MacOS")).unwrap();
+    fs::copy(w.waits("waits"), app.join(contents).join("MacOS/b")).unwrap();
+    fs::write(app.join(contents).join("Info.plist"), plist("b", extra)).unwrap();
+    app
+}
+
+fn plist(program: &str, extra: &str) -> String {
+    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>{program}</string>\
+             <key>CFBundleIdentifier</key><string>test.kept.{program}</string>{extra}</dict></plist>")
+}
+
+#[track_caller]
+fn kept_refused(w: &Work, what: &str) {
+    let e = w.plan("B.app", &[]).expect_err(what);
+    assert!(e.contains(what) && e.contains("which the system would keep"), "{what}: {e}");
+}
+
+#[test]
+fn a_part_the_system_keeps_is_found_however_its_folders_are_spelled() {
+    let w = Work::new();
+    for (contents, part) in [("Contents", "PlugIns"), ("Contents", "plugins"), ("contents", "PlugIns"), ("CONTENTS", "Library/loginitems")] {
+        let app = bundle(&w, contents, "");
+        assert!(w.plan("B.app", &[]).is_ok(), "{contents}: a plain app plans");
+        fs::create_dir_all(app.join(contents).join(part)).unwrap();
+        kept_refused(&w, &format!("{contents}/{part}"));
+    }
+}
+
+#[test]
+fn a_part_the_system_keeps_is_found_at_any_depth_and_in_what_each_info_plist_declares() {
+    let w = Work::new();
+    // a folder of that kind in a bundle inside, an extension anywhere, a link that leads out of the bundle
+    for part in ["Contents/Frameworks/H.app/Contents/Library/LoginItems", "Contents/Frameworks/K.framework/Versions/A/Contents/PlugIns",
+                 "Contents/Resources/X.appex", "Contents/Resources/q.qlgenerator", "Contents/Library/Spotlight", "Contents/Extensions"] {
+        let app = bundle(&w, "Contents", "");
+        fs::create_dir_all(app.join(part)).unwrap();
+        kept_refused(&w, part.rsplit('/').next().unwrap());
+    }
+    let app = bundle(&w, "Contents", "");
+    std::os::unix::fs::symlink(&w.dir, app.join("Contents/Resources")).unwrap();
+    kept_refused(&w, "Contents/Resources");
+    // what lets the system open the app later, outside the job: in its own Info.plist, or in a helper's inside it
+    for key in ["CFBundleURLTypes", "CFBundleDocumentTypes", "UTExportedTypeDeclarations", "NSServices", "SMPrivilegedExecutables",
+                "SMAuthorizedClients", "NSExtension", "EXAppExtensionAttributes"] {
+        bundle(&w, "Contents", &format!("<key>{key}</key><array/>"));
+        kept_refused(&w, key);
+        let app = bundle(&w, "Contents", "");
+        let helper = app.join("Contents/Frameworks/H.xpc/Contents");
+        fs::create_dir_all(&helper).unwrap();
+        fs::write(helper.join("Info.plist"), plist("h", &format!("<key>{key}</key><dict/>"))).unwrap();
+        kept_refused(&w, key);
+    }
+    let helper = bundle(&w, "Contents", "").join("Contents/Frameworks/H.app/Contents");
+    fs::create_dir_all(&helper).unwrap();
+    fs::write(helper.join("Info.plist"), plist("h", "<key>LSUIElement</key><true/>")).unwrap();
+    assert!(w.plan("B.app", &[]).is_ok(), "a helper without a Dock icon, as Electron has, is no such part");
+    fs::write(helper.join("Info.plist"), plist("h", "<key>LSBackgroundOnly</key><true/>")).unwrap();
+    kept_refused(&w, "LSBackgroundOnly");
+    fs::write(helper.join("Info.plist"), "not a plist").unwrap();
+    kept_refused(&w, "an Info.plist that could not be read");
+    // a framework's own links stay in it
+    let app = bundle(&w, "Contents", "");
+    let fw = app.join("Contents/Frameworks/K.framework");
+    fs::create_dir_all(fw.join("Versions/A/Resources")).unwrap();
+    std::os::unix::fs::symlink("A", fw.join("Versions/Current")).unwrap();
+    std::os::unix::fs::symlink("Versions/Current/Resources", fw.join("Resources")).unwrap();
+    fs::write(fw.join("Versions/A/Resources/Info.plist"), plist("k", "")).unwrap();
+    assert!(w.plan("B.app", &[]).is_ok(), "{:?}", w.plan("B.app", &[]));
+    assert!(w.plan("B.app/Contents/MacOS/b", &[]).is_ok());
+}
+
+#[test]
+fn a_part_added_after_plan_is_refused_at_the_start() {
+    let w = Work::new();
+    let app = bundle(&w, "Contents", "");
+    let p = w.plan("B.app", &[]).unwrap();
+    fs::create_dir_all(app.join("Contents/PlugIns/X.appex")).unwrap();   // the agent, between the check and the start
+    let runs = Runs::default();
+    let e = runs.start("0a1b", p, &Disk, |p| start(w.job("0a1b"), p)).err().expect("it started");
+    assert!(e.contains("Contents/PlugIns") && e.contains("which the system would keep"), "{e}");
+}
+
 #[test]
 fn the_library_that_plan_keeps_out_is_the_one_of_the_account() {
     // the account record, read from outside the code: a $HOME-based library() would not be held to it
@@ -327,6 +414,8 @@ fn the_disk_reads_an_app_folder_in_both_forms_and_waits_for_nobody() {
     fs::remove_file(&plist).unwrap();
     assert!(Command::new("/usr/bin/mkfifo").arg(&plist).status().unwrap().success());
     assert!(real().is_err());
+    fs::remove_file(&plist).unwrap();
+    fs::write(&plist, "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>my</string></dict></plist>").unwrap();
     // a link on the way, and the same folder by it
     std::os::unix::fs::symlink(&w.dir, w.wt.join("out")).unwrap();
     assert!(w.plan("out/wt/My.app/Contents/MacOS/my", &[]).is_ok(), "it leads back into the worktree");
@@ -555,7 +644,7 @@ fn live_a_program_cannot_leave_a_background_item_behind() {
         let _ = fs::remove_file(&said);
         assert!(w.plan("SM.app", &[]).unwrap_err().contains("which the system would keep"));
         let p = Plan { program: sm.clone(), script: None, folder: w.wt.clone(), args: vec![how.to_string(), name.clone(), said_s.clone()] };
-        runs.start(ours, p, &Disk, |p| start(w.job(ours), p)).unwrap_or_else(|e| panic!("{how}: {e}; it said: {}", w.log()));
+        runs.start(ours, p, &Disk, |p| launch(w.job(ours), p)).unwrap_or_else(|e| panic!("{how}: {e}; it said: {}", w.log()));
         until(15.0, "it tries to register", || said.exists());
         let marked = fs::read_to_string(&said).unwrap_or_default();
         let while_job = registered(job);
