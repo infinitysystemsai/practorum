@@ -180,6 +180,16 @@ class ProfileTest(unittest.TestCase):
         i = argv[1].index(qa + "/p1", _last(argv[1], qa))
         self.assertEqual(argv[1][i - 1:i + 2], ["--bind", qa + "/p1", qa + "/p1"])
 
+    def test_linux_closes_the_copies_of_built_apps_also_before_there_is_one(self):
+        # bwrap binds only what exists: made now, else a command could make the folder and leave in it what a start later copies near
+        built = os.path.realpath(sandbox.desk_built_root())
+        shutil.rmtree(built, ignore_errors=True)
+        with mock.patch.object(sandbox, "kind", return_value="bwrap"):
+            argv = sandbox.wrap(["make"], ["/w/tree"])
+        i = argv.index(built)
+        self.assertEqual(argv[i - 1:i + 2], ["--ro-bind", built, built])
+        self.assertEqual(stat.S_IMODE(os.stat(built).st_mode), 0o700)
+
     def test_claude_builds_are_wrapped_and_codex_keeps_its_own_sandbox(self):
         seen = []
         for backend in (CLAUDE_CODE, CODEX):

@@ -766,8 +766,11 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
         out += ["--ro-bind", p, p]
     for f in own if run_dirs else []:   # a build's own worktree inside a run folder stays writable
         out += ["--bind-try", f, f]
+    # the copies of built apps, made now if missing: else a command could make the folder, and what it put there would be near
+    # what a start copies later
+    os.makedirs(os.path.realpath(desk_built_root()), mode=0o700, exist_ok=True)
     for p in protect:   # shortcut: bwrap binds only what is there, so a bare repository's missing commondir may be made
-        out += ["--ro-bind", p, p] if os.path.lexists(p) else []
+        out +=["--ro-bind", p, p] if os.path.lexists(p) else []
     # Linux keeps claude's sign-in in a file and every other secret in Secret Service, reached over the session bus, which is
     # closed to the agent CLI too.
     # A CLI saves a sign-in by renaming a new file over it, which drops a mask on the file itself: so whole folders,
