@@ -1,7 +1,7 @@
 // The app the live tests of desk/win build (with the csc.exe of Windows, so C# 5), look at and act in. It prints one line
 // for each thing that happens to it and never puts itself in front. Started with "front x y width height" it is the app the
 // user works in: one text area, in front, over that place. Started with "hang" it answers nobody from the fifth second on, with
-// "unaware" it does not know that a screen can be scaled.
+// "unaware" it does not know that a screen can be scaled, with "more" it has other kinds of controls.
 using System;
 using System.Drawing;
 using System.Windows.Forms;
@@ -49,6 +49,7 @@ class DeskApp : Form
         }
         Text = "Desk test";
         Bounds = new Rectangle(60, 60, 640, 560);
+        if (Array.IndexOf(a, "more") >= 0) { More(); return; }
         var count = Add(new Button { Text = "Count" }, "Count", 20, 20, 120, 30);
         count.Click += delegate { Say("pressed name=Count " + ++presses); };
         Add(new Button { Text = "Nothing" }, "Nothing", 150, 20, 120, 30);
@@ -72,6 +73,46 @@ class DeskApp : Form
         watch.Tick += delegate { if (page.TopIndex != top) { top = page.TopIndex; Say("scrolled Long page to " + top); } };
         // draws itself and answers the mouse only: nothing to press. Its colour is nowhere else, so a picture can be measured by it
         Add(new Panel { BackColor = Color.FromArgb(255, 0, 255) }, "Pad", 20, 330, 520, 100);
+    }
+
+    void More()
+    {
+        var menu = new MenuStrip();
+        var file = new ToolStripMenuItem("File");
+        file.DropDownOpened += delegate { Say("menu opened"); };
+        file.DropDownClosed += delegate { Say("menu closed"); };
+        file.DropDownItems.Add("New report", null, delegate { Say("menu New report"); });
+        menu.Items.Add(file);
+        Controls.Add(menu);
+        var size = Add(new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList }, "Size", 20, 40, 120, 24);
+        size.Items.AddRange(new object[] { "Small", "Large" });
+        size.DropDown += delegate { Say("size opened"); };
+        size.SelectedIndexChanged += delegate { Say("size " + size.SelectedItem); };
+        foreach (string n in new[] { "First", "Second" })
+        {
+            var radio = Add(new RadioButton { Text = n }, n, n == "First" ? 160 : 260, 40, 90, 24);
+            radio.CheckedChanged += delegate { Say("radio " + radio.Name + " " + radio.Checked); };
+        }
+        var slow = Add(new Button { Text = "Slow" }, "Slow", 370, 40, 80, 24);
+        slow.Click += delegate { Say("slow begins"); System.Threading.Thread.Sleep(6000); Say("slow ends"); };
+        var leave = Add(new Button { Text = "Leave" }, "Leave", 460, 40, 80, 24);
+        leave.Click += delegate { Say("leaves"); Close(); };
+        var tabs = Add(new TabControl(), "Tabs", 20, 80, 250, 80);
+        tabs.TabPages.Add("Left"); tabs.TabPages.Add("Right");
+        tabs.SelectedIndexChanged += delegate { Say("tab " + tabs.SelectedTab.Text); };
+        var tree = Add(new TreeView(), "Folders", 290, 80, 250, 80);
+        tree.Nodes.Add("Letters"); tree.Nodes.Add("Photos");
+        tree.AfterSelect += delegate { Say("tree " + tree.SelectedNode.Text); };
+        var icons = Add(new ListView { View = View.LargeIcon, MultiSelect = false }, "Icons", 20, 180, 250, 120);
+        foreach (string n in new[] { "alpha", "beta" }) icons.Items.Add(n);
+        icons.SelectedIndexChanged += delegate { if (icons.SelectedItems.Count > 0) Say("icon " + icons.SelectedItems[0].Text); };
+        icons.ItemActivate += delegate { Say("opened " + icons.SelectedItems[0].Text); };
+        var rich = Add(new RichTextBox(), "Rich", 290, 180, 250, 120);
+        rich.TextChanged += delegate { Say("text Rich=" + rich.Text.Replace("\n", "|")); };
+        var chat = Add(new TextBox(), "Chat", 20, 330, 250, 24);
+        var send = Add(new Button { Text = "Send" }, "Send", 290, 330, 80, 24);
+        send.Click += delegate { Say("sent " + chat.Text); chat.Clear(); };
+        AcceptButton = send;
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetProcessDPIAware();

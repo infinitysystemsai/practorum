@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,18 +35,25 @@ use crate::desk::system::System;
 /// The most that a call which has no limit of its own may take.
 pub const CALL: Duration = Duration::from_secs(2);
 
-/// Do it on a thread of its own, which counts in real pixels and may use COM. None: no answer within `limit`; the thread is left
-/// behind.
-pub fn apart<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+/// Do it on a thread of its own, which counts in real pixels and may use COM. Gives where its answer comes. None: there is no such
+/// thread, and nothing is done.
+pub fn start<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<Receiver<T>> {
     // while this is held, each thread that did not choose belongs to the many-threaded part of COM
     static COM: LazyLock<bool> = LazyLock::new(|| unsafe { CoIncrementMTAUsage() }.is_ok());
     let (done, answer) = channel();
-    let com = *COM;
+    if !*COM {
+        return None;
+    }
     std::thread::Builder::new().name("desk".into()).spawn(move || {
         unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let _ = done.send(f());
-    }).ok().filter(|_| com)?;
-    answer.recv_timeout(limit).ok()
+    }).ok()?;
+    Some(answer)
+}
+
+/// The same, and wait for it. None: no answer within `limit`; the thread is left behind.
+pub fn apart<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    start(f)?.recv_timeout(limit).ok()
 }
 
 /// The same for a question that may never be answered: while a thread left behind by it is there, no second one is made.
@@ -415,10 +422,43 @@ pub fn web(wins: &[&Win]) -> Option<bool> {
     (!wins.is_empty()).then(|| wins.iter().any(|w| is_web(&w.class) || inner(w.root).into_iter().any(|c| is_web(&class(c)))))
 }
 
+/// Whether the app started a program that shows web pages for it. It may draw into a window of the app, so no window tells of it.
+pub fn has_webview(pid: i32) -> bool {
+    let Some(all) = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok().map(Held) else { return true };
+    let mut p = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut more = unsafe { Process32FirstW(all.0, &mut p) };
+    while more.is_ok() {
+        if p.th32ParentProcessID as i32 == pid && utf16(&p.szExeFile).eq_ignore_ascii_case("msedgewebview2.exe") {
+            return true;
+        }
+        more = unsafe { Process32NextW(all.0, &mut p) };
+    }
+    false
+}
+
 /// The window that takes the keys of the thread of `h`, while that is not in front too. 0: none.
 pub fn focus(h: isize) -> isize {
     let mut g = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
     unsafe { GetGUIThreadInfo(thread_and_pid(h).0, &mut g) }.map_or(0, |()| g.hwndFocus.0 as isize)
+}
+
+/// The window that gets what the user types now.
+pub fn user_focus() -> isize {
+    let mut g = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    unsafe { GetGUIThreadInfo(0, &mut g) }.map_or(0, |()| g.hwndFocus.0 as isize)
+}
+
+pub fn exists(h: isize) -> bool {
+    unsafe { IsWindow(Some(hwnd(h))) }.as_bool()
+}
+
+/// Whether `h` is this window or one in it.
+pub fn is_in(root: isize, h: isize) -> bool {
+    h == root || unsafe { IsChild(hwnd(root), hwnd(h)) }.as_bool()
+}
+
+pub fn is_on(h: isize) -> bool {
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd(h)) }.as_bool()
 }
 
 /// Whether the window takes messages at all. Windows itself calls an app hung only after 5 s.

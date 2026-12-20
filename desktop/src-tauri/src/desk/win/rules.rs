@@ -2,11 +2,12 @@
 // Which window of a Store app is its own is ported from winlist.rs, and what counts as a dialog from uia.rs, of the Windows
 // client of Freefall 0.3.0, MIT, Copyright (c) 2026 Freefall contributors; the licence text is in THIRD-PARTY-NOTICES.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::desk::driver::{Act, Control, Fail, Target, NO_DIALOG_TEXT};
+use crate::desk::driver::{parse_combo, Act, Control, Dir, Fail, Outcome, Target, NO_DIALOG_TEXT};
+use crate::desk::evidence::{Lines, VALUE};
 use crate::desk::look::{is_holder, said, words, Frame};
 use crate::desk::risk::{presses, returns};
 use crate::desk::system::{never, System};
@@ -293,6 +294,10 @@ pub struct Can {
     /// The old default action has a name.
     pub default: bool,
     pub scroll: bool,
+    /// There is more of it to the sides; up or down.
+    pub pages: [bool; 2],
+    /// It can be scrolled to.
+    pub show: bool,
     /// Its text can be set.
     pub write: bool,
 }
@@ -319,6 +324,8 @@ pub struct Raw {
     pub dialog: bool,
     pub modal: bool,
     pub can: Can,
+    /// Whether it is on, chosen, open, and how far it is scrolled, as Windows numbers these.
+    pub state: [Option<i32>; 4],
     /// On the screen.
     pub frame: Frame,
 }
@@ -338,6 +345,8 @@ pub struct Node {
     pub cut: bool,
     /// Return presses it.
     pub default: bool,
+    /// The text in a field that is not secret. None: it did not say.
+    pub value: Option<String>,
 }
 
 /// The name macOS has for such a control: the risk rules and the replies go by these.
@@ -396,10 +405,13 @@ fn name(r: &Raw) -> String {
 }
 
 impl Node {
+    pub fn is_web(&self) -> bool {
+        self.web || self.role == "AXWebArea" || self.raw.framework == "Chrome"
+    }
     pub fn new(raw: Raw, parent: Option<(usize, &Node)>) -> Node {
         let role = role(&raw, parent.map(|p| p.1));
         let (web, in_field) = parent.map_or((false, false), |(_, p)| (p.web || p.role == "AXWebArea", p.in_field || p.is_text()));
-        Node { role, name: name(&raw), up: parent.map_or(0, |p| p.0), web, in_field, raw, cut: false, default: false }
+        Node { role, name: name(&raw), up: parent.map_or(0, |p| p.0), web, in_field, raw, cut: false, default: false, value: Some(String::new()) }
     }
     pub fn press(&self) -> bool {
         use kind::*;
@@ -419,6 +431,25 @@ impl Node {
         // the tips of an app may be there all the time, out of sight and without a size
         let open = !self.raw.offscreen || (self.raw.frame[2] >= 1.0 && self.raw.frame[3] >= 1.0);
         open && !self.raw.password && (self.raw.dialog || self.raw.modal || (self.raw.kind == kind::WINDOW && self.raw.class == "#32770"))
+    }
+    /// Its text may be asked for, and changes with what is typed or chosen.
+    pub fn has_value(&self) -> bool {
+        !self.raw.password && (self.is_text() || self.raw.kind == kind::COMBO_BOX)
+    }
+    pub fn is_chosen(&self) -> bool {
+        self.raw.state[1] == Some(1)
+    }
+    /// Still the one that was read, right before something is done to it. It may have moved.
+    pub fn still(&self, now: &Node) -> bool {
+        let who = |n: &Node| (n.raw.key.clone(), n.raw.pid, n.role, n.name.clone(), n.raw.name.is_none(), n.raw.password, n.raw.enabled);
+        who(self) == who(now)
+    }
+    /// One line that changes when what it shows changes. None: it says nothing of itself.
+    fn line(&self, origin: Frame) -> Option<String> {
+        let [x, y, w, h] = self.raw.frame;
+        let mute = self.raw.name.is_none() || (self.role == "AXGroup" && self.name.is_empty());
+        let (value, at) = (self.value.as_ref().filter(|_| !mute)?, [x - origin[0], y - origin[1], w, h].map(f64::round));
+        Some(format!("{} {:?} {} {:?} {at:?}{VALUE}{value}", self.role, self.name, self.raw.enabled, self.raw.state))
     }
     pub fn control(&self, id: String, view: &View) -> Control {
         Control { id, role: self.role.into(), name: self.name.clone(), secure: self.raw.password, can_press: self.press(), frame: view.to_picture(self.raw.frame) }
@@ -443,7 +474,8 @@ pub struct Tree {
     pub unread: bool,
     /// Something the app does not show here keeps the window from taking input.
     pub disabled: bool,
-    /// The control that takes the keys of this window.
+    /// The window in it that gets keys that are posted, 0 when none is known, and the control that has them there.
+    pub keys: isize,
     pub focus: Option<usize>,
     pub view: View,
 }
@@ -468,6 +500,35 @@ impl Tree {
     /// A web engine makes its controls only after it was asked for them.
     pub fn wakes(&self) -> bool {
         self.nodes.iter().filter(|n| n.web && (n.press() || n.is_text())).count() < 3
+    }
+
+    /// What a web engine draws, also where it has no window of its own.
+    pub fn is_web(&self) -> bool {
+        self.nodes.iter().any(Node::is_web)
+    }
+    /// The window of Windows that this control is in.
+    pub fn window_of(&self, i: usize) -> isize {
+        self.chain(i).into_iter().map(|i| self.nodes[i].raw.hwnd).find(|h| *h != 0).unwrap_or(0)
+    }
+    /// What is at a point of the picture, and that point on the screen.
+    pub fn spot(&self, x: f64, y: f64) -> Option<(usize, (f64, f64))> {
+        let at = self.view.to_screen(x, y)?;
+        Some((self.at(at.0, at.1)?, at))
+    }
+    /// The area around this control, or itself, that can be scrolled this way. No control: the only one there is.
+    pub fn area(&self, at: Option<usize>, across: bool) -> Option<usize> {
+        let can = |i: &usize| self.nodes[*i].raw.can.scroll && self.nodes[*i].raw.can.pages[usize::from(!across)];
+        match at {
+            Some(i) => self.chain(i).into_iter().find(can),
+            None => {
+                let mut all = (0..self.nodes.len()).filter(can);
+                all.next().filter(|_| all.next().is_none())
+            }
+        }
+    }
+    /// What every element says. Compare two of them only when both are of the whole window.
+    pub fn lines(&self) -> Lines<Vec<i32>> {
+        self.nodes.iter().map(|n| (n.raw.key.clone(), n.line(self.view.frame))).collect::<HashMap<_, _>>()
     }
 
     /// Marks the buttons Return presses. Asked only when it is needed: one question for each button. A web page has its own rules.
@@ -610,6 +671,8 @@ impl Tree {
             Act::Type(_) | Act::Key(_) => match self.focus {
                 Some(i) if !is_holder(n(i).role) => (Some(i), vec![]),
                 Some(i) if presses(act) && n(i).press() => (None, vec![i]),   // a row: no known control, but Space presses it
+                // the keys go to a list: Return opens what is chosen in it
+                Some(i) if presses(act) => (None, self.within(i).into_iter().filter(|i| n(*i).is_chosen() && n(*i).press()).collect()),
                 _ => (None, vec![]),
             },
             Act::Scroll(None, ..) | Act::Open => (None, vec![]),
@@ -642,6 +705,210 @@ impl Tree {
                               dialog: self.dialog(), partial: self.partial, unsaid };
         Ok((control, target))
     }
+}
+
+// ---------- acts ----------
+
+/// Whether an act may still send something. The one who does it and the one who waits for it share this: who gives up knows then
+/// whether something was sent, and nothing is sent after that.
+#[derive(Default)]
+pub struct Go(Mutex<Stage>);
+
+#[derive(Default)]
+struct Stage {
+    over: bool,
+    began: bool,
+    typed: Option<(usize, usize)>,
+}
+
+impl Go {
+    fn stage(&self) -> MutexGuard<'_, Stage> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Must be short. `typed`: how many characters of how many are there after it.
+    pub fn send<T>(&self, typed: Option<(usize, usize)>, send: impl FnOnce() -> T) -> Result<T, Fail> {
+        let mut s = self.stage();
+        if s.over {
+            return Err(Fail::Other("stopped".into()));
+        }
+        s.began = true;
+        let r = send();
+        s.typed = typed;
+        Ok(r)
+    }
+    pub fn is_over(&self) -> bool {
+        self.stage().over
+    }
+    /// What is said of the act when nobody waits for it any more.
+    pub fn give_up(&self, why: Fail) -> Fail {
+        let mut s = self.stage();
+        s.over = true;
+        if s.began { why.began(s.typed) } else { why }
+    }
+}
+
+pub fn needs_mouse(why: &str) -> Fail {
+    Fail::NeedsMouse(why.into())
+}
+
+pub const NO_PRESS: &str = "what is there takes no press in the background";
+pub const NO_SET: &str = "this field does not let its text be set";
+pub const NO_KEYS: &str = "what has the focus there takes no keys; set_text may work";
+
+/// What a window does with messages that are posted to it while it is not in front.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Takes {
+    pub text: bool,
+    pub keys: bool,
+    pub click: bool,
+}
+
+/// Only what was tried, see `tests.rs`. Never a window of a web engine, where a click takes the front, and never a console.
+/// `files`: the app is the one for files.
+pub fn takes(class: &str, files: bool) -> Takes {
+    let class = class.to_lowercase();
+    // Windows Forms puts its own names around those of Windows
+    let forms = class.strip_prefix("windowsforms10.").and_then(|c| c.split('.').next());
+    match forms.unwrap_or(&class) {
+        "edit" => Takes { text: true, keys: true, click: true },
+        "window" if forms.is_some() => Takes { text: true, keys: true, click: true },
+        "listbox" => Takes { text: false, keys: true, click: true },
+        "directuihwnd" if files => Takes { text: false, keys: true, click: false },
+        _ => Takes::default(),
+    }
+}
+
+/// How a control is pressed without the mouse.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    Invoke,
+    Toggle,
+    Select,
+    /// Or close it, when it is open.
+    Expand,
+    Default,
+    Set(String),
+    /// So many pages, to the sides or not, back or on.
+    Pages { across: bool, back: bool, n: u8 },
+    Show,
+}
+
+/// None: by a click on it, since its list tells the app nothing when one is chosen in another way. `class`: of its window.
+pub fn press(n: &Node, class: &str, files: bool) -> Result<Option<Ask>, Fail> {
+    use kind::*;
+    let can = n.raw.can;
+    let item = matches!(n.raw.kind, LIST_ITEM | TREE_ITEM | DATA_ITEM);
+    if !n.press() {
+        return Err(needs_mouse(NO_PRESS));
+    }
+    Ok(Some(match () {
+        _ if (item || n.raw.kind == TAB_ITEM) && can.select => {
+            if takes(class, files).click { return Ok(None) }
+            Ask::Select
+        }
+        // nobody was asked whether it may be opened
+        _ if item && (files || !(can.invoke || can.toggle || can.expand)) => return Err(needs_mouse("a press would open it")),
+        _ if can.invoke => Ask::Invoke,
+        _ if can.toggle => Ask::Toggle,
+        _ if can.select => Ask::Select,
+        _ if can.expand => Ask::Expand,
+        _ => Ask::Default,
+    }))
+}
+
+pub fn pages(dir: Dir, n: u8) -> Ask {
+    Ask::Pages { across: matches!(dir, Dir::Left | Dir::Right), back: matches!(dir, Dir::Up | Dir::Left), n: n.clamp(1, 20) }
+}
+
+/// What came back from an app that was asked to do something.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Said {
+    Yes,
+    /// Nothing, or an error that may also come after it was done: a button that opens a dialog answers when that is closed.
+    Unsure,
+    /// It is switched off.
+    Off,
+    /// It does not do that.
+    No,
+}
+
+/// `code`: of the call itself; None: the control did not even have it.
+pub fn answer(code: Option<u32>) -> Said {
+    match code {
+        Some(0) => Said::Yes,
+        Some(0x8004_0200) => Said::Off,
+        None | Some(0x8004_0204 | 0x8013_1509) => Said::No,
+        Some(_) => Said::Unsure,
+    }
+}
+
+/// What an act came to. `changed`: None when that is not known. `hidden`: a web engine that nobody sees may report what was before.
+pub fn verdict(changed: Option<bool>, said: Said, hidden: bool, refused: &str) -> Result<Outcome, Fail> {
+    match (changed, said) {
+        (Some(true), _) => Ok(Outcome::Done),
+        (_, Said::No) => Err(needs_mouse(refused)),
+        (_, Said::Off) => Err(Fail::Other("it is switched off now".into())),
+        (Some(false), Said::Yes) if !hidden => Ok(Outcome::NoVisibleChange),
+        _ => Ok(Outcome::NotKnown),
+    }
+}
+
+/// Whether a field shows only signs in the place of what it holds, though it does not say that it is secret.
+pub fn masked(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| "•●*∗⁎✱∙◦⬤⚫■▪".contains(c))
+}
+
+/// A key that is posted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stroke {
+    Char(char),
+    /// Its number, and whether it is one of those between the letters and the block of numbers.
+    Key(u16, bool),
+}
+
+pub const RETURN: Stroke = Stroke::Key(0x0d, false);
+
+/// A posted key comes without Ctrl, Alt or Shift: an app asks the keyboard for these, which is the user's.
+pub fn stroke(k: &str) -> Result<Stroke, Fail> {
+    let c = parse_combo(System::Windows, k).ok_or_else(|| Fail::Other(format!("{k:?} is not a key")))?;
+    if c.cmd || c.ctrl || c.alt {
+        return Err(needs_mouse("shortcuts do not arrive in the background"));
+    }
+    let mut one = c.key.chars();
+    if let (Some(letter), None) = (one.next(), one.next()) {
+        let mut up = letter.to_uppercase();
+        return match (c.shift, up.next(), up.next()) {
+            (false, ..) => Ok(Stroke::Char(letter)),
+            (true, Some(u), None) if u != letter => Ok(Stroke::Char(u)),
+            _ => Err(needs_mouse("Shift with this key does not arrive in the background; type_text may work")),
+        };
+    }
+    let key = match c.key.as_str() {
+        "enter" => RETURN,
+        "tab" => Stroke::Key(0x09, false),
+        "space" => Stroke::Key(0x20, false),
+        "delete" => Stroke::Key(0x08, false),
+        "escape" => Stroke::Key(0x1b, false),
+        "forwarddelete" => Stroke::Key(0x2e, true),
+        "pageup" => Stroke::Key(0x21, true),
+        "pagedown" => Stroke::Key(0x22, true),
+        "end" => Stroke::Key(0x23, true),
+        "home" => Stroke::Key(0x24, true),
+        "left" => Stroke::Key(0x25, true),
+        "up" => Stroke::Key(0x26, true),
+        "right" => Stroke::Key(0x27, true),
+        "down" => Stroke::Key(0x28, true),
+        f => match f.strip_prefix('f').and_then(|n| n.parse::<u16>().ok()).filter(|n| (1..=12).contains(n)) {
+            Some(n) => Stroke::Key(0x6f + n, false),
+            None => return Err(Fail::Other(format!("{k:?} is not a key"))),
+        },
+    };
+    if c.shift { Err(needs_mouse("Shift with this key does not arrive in the background")) } else { Ok(key) }
+}
+
+/// A line break of any kind is one Return.
+pub fn letters(text: &str) -> Vec<char> {
+    text.replace("\r\n", "\n").chars().map(|c| if crate::desk::risk::line_break(c) { '\n' } else { c }).collect()
 }
 
 #[cfg(test)]
@@ -887,7 +1154,7 @@ mod tests {
     fn raw(kind: i32, name: &str) -> Raw {
         Raw { kind, name: Some(name.into()), enabled: true, pid: 7, frame: [0.0, 0.0, 10.0, 10.0], ..Default::default() }
     }
-    const INVOKE: Can = Can { invoke: true, toggle: false, select: false, expand: false, default: false, scroll: false, write: false };
+    const INVOKE: Can = Can { invoke: true, toggle: false, select: false, expand: false, default: false, scroll: false, pages: [false; 2], show: false, write: false };
     const SELECT: Can = Can { invoke: true, select: true, ..INVOKE };
     const WRITE: Can = Can { invoke: false, write: true, ..INVOKE };
 
@@ -1074,6 +1341,143 @@ mod tests {
         assert!(matches!(t.find(&Act::Key("enter".into()), &[]), Err(Fail::Other(_))));
         t.focus = None;
         assert_eq!(t.find(&Act::Scroll(None, Dir::Down, 1), &[]).unwrap().1.control, None);
+    }
+
+    #[test]
+    fn who_gives_up_on_an_act_knows_whether_something_was_sent() {
+        let why = || Fail::Other("stopped".into());
+        let go = Go::default();
+        assert_eq!(go.give_up(why()), why(), "nothing was done");
+        assert_eq!(go.send(None, || panic!("after the Stop")), Err::<(), _>(why()));
+        let go = Go::default();
+        assert_eq!(go.send(None, || 7), Ok(7));
+        assert_eq!(go.give_up(why()), Fail::Partly("stopped".into(), None));
+        assert!(go.is_over() && go.send(None, || ()).is_err());
+        let go = Go::default();
+        go.send(Some((1, 9)), || ()).unwrap();
+        go.send(Some((2, 9)), || ()).unwrap();
+        assert_eq!(go.give_up(why()), Fail::Partly("stopped".into(), Some((2, 9))));
+    }
+
+    #[test]
+    fn only_windows_that_were_tried_get_posted_input() {
+        let t = |class: &str| { let t = takes(class, false); (t.text, t.keys, t.click) };
+        for class in ["Edit", "WindowsForms10.EDIT.app.0.34f5582_r6_ad1", "WindowsForms10.Window.8.app.0.34f5582_r6_ad1"] {
+            assert_eq!(t(class), (true, true, true), "{class}");
+        }
+        for class in ["ListBox", "WindowsForms10.LISTBOX.app.0.34f5582_r6_ad1"] {
+            assert_eq!(t(class), (false, true, true), "{class}");
+        }
+        for class in ["Chrome_WidgetWin_1", "Chrome_RenderWidgetHostHWND", "MozillaWindowClass", "ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "Button", "WindowsForms10.BUTTON.app.0.1",
+                      "Window", "DirectUIHWND", "Windows.UI.Core.CoreWindow", "InputSiteWindowClass", "#32770", "edit.window", ""] {
+            assert_eq!(t(class), (false, false, false), "{class}");
+        }
+        assert_eq!(takes("DirectUIHWND", true), Takes { keys: true, ..Takes::default() }, "the files of Explorer");
+        assert_eq!(takes("Chrome_WidgetWin_1", true), Takes::default());
+    }
+
+    #[test]
+    fn a_press_on_an_item_chooses_it_and_never_opens_it() {
+        let how = |kind, can, class: &str, files| press(&Node::new(Raw { can, ..raw(kind, "x") }, None), class, files);
+        let old = Can { default: true, ..Can::default() };
+        let all = Can { toggle: true, select: true, expand: true, ..INVOKE };
+        for kind in [LIST_ITEM, TREE_ITEM, DATA_ITEM, TAB_ITEM] {
+            assert_eq!(how(kind, all, "DirectUIHWND", true), Ok(Some(Ask::Select)), "{kind}");
+            assert_eq!(how(kind, all, "WindowsForms10.LISTBOX.app.0.1", false), Ok(None), "a classic list hears only a click");
+        }
+        for kind in [LIST_ITEM, TREE_ITEM, DATA_ITEM] {
+            assert!(matches!(how(kind, INVOKE, "DirectUIHWND", true), Err(Fail::NeedsMouse(_))), "{kind}: it would open");
+            assert!(matches!(how(kind, old, "x", false), Err(Fail::NeedsMouse(_))), "{kind}: the old action opens it too");
+        }
+        assert_eq!(how(LIST_ITEM, INVOKE, "x", false), Ok(Some(Ask::Invoke)));
+        // the others, in this order
+        assert_eq!(how(BUTTON, all, "x", false), Ok(Some(Ask::Invoke)));
+        assert_eq!(how(CHECK_BOX, Can { invoke: false, ..all }, "x", false), Ok(Some(Ask::Toggle)));
+        assert_eq!(how(RADIO_BUTTON, Can { select: true, ..old }, "x", false), Ok(Some(Ask::Select)));
+        assert_eq!(how(COMBO_BOX, Can { expand: true, ..old }, "x", false), Ok(Some(Ask::Expand)));
+        assert_eq!(how(BUTTON, old, "x", false), Ok(Some(Ask::Default)));
+        assert!(matches!(how(TEXT, old, "x", false), Err(Fail::NeedsMouse(_))));
+        assert!(matches!(press(&Node::new(Raw { can: all, enabled: false, ..raw(BUTTON, "x") }, None), "x", false), Err(Fail::NeedsMouse(_))));
+    }
+
+    #[test]
+    fn done_needs_a_change_and_no_change_needs_a_clear_yes() {
+        let v = |changed, said, hidden| verdict(changed, said, hidden, "no");
+        for said in [Said::Yes, Said::Unsure, Said::Off, Said::No] {
+            assert_eq!(v(Some(true), said, true), Ok(Outcome::Done), "{said:?}: it was read");
+        }
+        assert_eq!(v(Some(false), Said::Yes, false), Ok(Outcome::NoVisibleChange));
+        assert_eq!(v(Some(false), Said::Yes, true), Ok(Outcome::NotKnown), "a web page that nobody sees");
+        assert_eq!(v(Some(false), Said::Unsure, false), Ok(Outcome::NotKnown), "no answer in time");
+        assert_eq!(v(None, Said::Yes, false), Ok(Outcome::NotKnown));
+        for changed in [Some(false), None] {
+            assert_eq!(v(changed, Said::No, false), Err(Fail::NeedsMouse("no".into())));
+            assert!(matches!(v(changed, Said::Off, false), Err(Fail::Other(_))));
+        }
+        assert_eq!([Some(0), Some(0x80131505), Some(0x80040201), Some(0x80131509), Some(0x80040204), Some(0x80040200), None].map(answer),
+                   [Said::Yes, Said::Unsure, Said::Unsure, Said::No, Said::No, Said::Off, Said::No]);
+    }
+
+    #[test]
+    fn a_posted_key_has_no_shift_and_no_ctrl() {
+        assert_eq!(["enter", "a", "shift+a", "backspace", "delete", "down", "f5", "%"].map(|k| stroke(k).unwrap()),
+                   [RETURN, Stroke::Char('a'), Stroke::Char('A'), Stroke::Key(8, false), Stroke::Key(0x2e, true), Stroke::Key(0x28, true), Stroke::Key(0x74, false), Stroke::Char('%')]);
+        for k in ["ctrl+s", "cmd+s", "alt+f4", "shift+tab", "shift+1", "shift+enter", "ctrl+enter"] {
+            assert!(matches!(stroke(k), Err(Fail::NeedsMouse(_))), "{k}");
+        }
+        assert!(matches!(stroke("win+r"), Err(Fail::Other(_))) && matches!(stroke(""), Err(Fail::Other(_))));
+        assert_eq!(letters("a\r\nb\rc\u{2028}👍").iter().collect::<String>(), "a\nb\nc\n👍");
+    }
+
+    #[test]
+    fn a_control_is_asked_again_before_something_is_done_to_it() {
+        let n = || Node::new(raw(BUTTON, "Send"), None);
+        let now = |f: fn(&mut Raw)| { let mut r = raw(BUTTON, "Send"); f(&mut r); n().still(&Node::new(r, None)) };
+        assert!(now(|_| ()) && now(|r| r.frame[0] += 9.0));
+        for f in [|r: &mut Raw| r.name = Some("Delete".into()), |r: &mut Raw| r.kind = LINK, |r: &mut Raw| r.password = true, |r: &mut Raw| r.pid = 8,
+                  |r: &mut Raw| r.key = vec![9], |r: &mut Raw| r.enabled = false, |r: &mut Raw| r.name = None] {
+            assert!(!now(f));
+        }
+    }
+
+    #[test]
+    fn a_field_for_a_secret_says_nothing_of_its_text() {
+        let mut t = tree(vec![(0, window()), (0, Raw { password: true, ..raw(EDIT, "Password") }), (0, raw(EDIT, "Name")), (0, raw(COMBO_BOX, "Size")), (0, raw(BUTTON, "Save"))]);
+        assert_eq!([1, 2, 3, 4].map(|i| t.nodes[i].has_value()), [false, true, true, false]);
+        let before = t.lines();
+        t.nodes[2].value = Some("Report".into());
+        assert_ne!(t.lines()[&t.nodes[2].raw.key], before[&t.nodes[2].raw.key]);
+        t.nodes[2].value = None;
+        assert_eq!(t.lines()[&t.nodes[2].raw.key], None, "it did not say, which is no change");
+        assert!(masked("••••") && masked("***") && !masked("") && !masked("a*"));
+    }
+
+    #[test]
+    fn web_pages_count_also_without_a_window_of_their_own() {
+        let of = |r: Raw| tree(vec![(0, window()), (0, r)]).is_web();
+        assert!(of(Raw { framework: "Chrome".into(), ..raw(50033, "") }) && of(Raw { id: "RootWebArea".into(), ..raw(DOCUMENT, "Page") }));
+        assert!(!of(Raw { framework: "XAML".into(), ..raw(BUTTON, "Save") }));
+    }
+
+    #[test]
+    fn return_in_a_list_is_judged_by_what_is_chosen_there() {
+        let row = |name: &str, on| Raw { can: SELECT, state: [None, Some(on), None, None], ..raw(LIST_ITEM, name) };
+        let mut t = tree(vec![(0, window()), (0, Raw { hwnd: 7, ..raw(LIST, "Items") }), (1, row("alpha", 0)), (1, row("setup.exe", 1))]);
+        t.focus = t.focus_in(7);
+        let hit = |act: Act| t.find(&act, &[]).unwrap().1;
+        assert_eq!(hit(Act::Key("enter".into())).under.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["setup.exe"]);
+        assert!(hit(Act::Key("down".into())).under.is_empty());
+        assert_eq!((t.window_of(3), t.window_of(0)), (7, 0));
+    }
+
+    #[test]
+    fn a_control_is_scrolled_in_the_area_around_it() {
+        let area = |pages| Raw { can: Can { scroll: true, pages, ..Can::default() }, ..raw(LIST, "") };
+        let t = tree(vec![(0, window()), (0, area([false, true])), (1, area([true, false])), (2, raw(TEXT, "Line")), (0, raw(TEXT, "Beside"))]);
+        assert_eq!((t.area(Some(3), false), t.area(Some(3), true), t.area(Some(4), false)), (Some(1), Some(2), None));
+        assert_eq!((t.area(None, false), t.area(None, true)), (Some(1), Some(2)), "the only one");
+        let t = tree(vec![(0, window()), (0, area([false, true])), (0, area([false, true]))]);
+        assert_eq!(t.area(None, false), None, "which of the two");
     }
 
     #[test]

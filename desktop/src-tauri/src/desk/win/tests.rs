@@ -17,11 +17,13 @@ use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, mouse_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_ESCAPE};
 use ::windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::windows::{drawn_scale, hwnd, program_of, thread_and_pid};
+use super::windows::{apart, drawn_scale, hwnd, program_of, thread_and_pid};
 use super::*;
 use crate::desk::driver::{Control, Effect};
 use crate::desk::risk::{risk, Risk};
 use crate::desk::system::{never, System};
+
+mod acts;
 
 const PLACE: [i32; 4] = [60, 60, 640, 560];
 const OVER: [i32; 4] = [40, 40, 690, 620];
@@ -98,7 +100,13 @@ fn live() {
     go("it_leaves_out_what_another_app_puts_into_a_window", 60);
     go("it_stops_between_two_questions", 60);
     go("it_knows_the_real_apps", 400);
+    go("acts::it_acts_in_a_covered_app_while_the_user_types", 180);
+    go("acts::it_acts_on_more_kinds_of_controls", 180);
+    go("acts::a_stop_ends_an_act", 90);
+    go("acts::it_posts_nothing_once_another_app_is_in_the_window", 60);
+    go("acts::the_user_keeps_everything_while_it_acts_in_real_apps", 400);
     set_scale(2);
+    go("acts::a_posted_click_lands_in_an_app_that_windows_stretches", 60);
     go("it_fits_the_picture_to_an_app_that_windows_stretches", 60);
     set_scale(0);
     it_sees_an_app_in_a_frame_of_windows();

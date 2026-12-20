@@ -1,18 +1,18 @@
-// The controls of one window, through UI Automation. One client for the app, which never moves the focus, and no call of it waits
-// longer than `CALL`. The value of a field is never asked for here, so no password can come along. The cached reading of a window
-// is ported from win/ax.rs of the Windows client of Freefall 0.3.0, MIT, Copyright (c) 2026 Freefall contributors; the licence
+// The controls of one window and what is done with them, through UI Automation. One client for the app, which never moves the
+// focus, and no call of it waits longer than `CALL`. What a field holds is asked of that field alone, and never of a secret one. The
+// cached reading of a window is ported from win/ax.rs, and the acts from win/uia.rs, of the Windows client of Freefall 0.3.0, MIT, Copyright (c) 2026 Freefall contributors; the licence
 // text is in THIRD-PARTY-NOTICES.
 
 use std::collections::VecDeque;
 use std::sync::OnceLock;
 
-use windows::core::{Result, BSTR};
+use windows::core::{Interface, Result, BSTR};
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Ole::SafeArrayDestroy;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::STATE_SYSTEM_DEFAULT;
 
-use super::rules::{Can, Node, Raw, Tree};
+use super::rules::{answer, Ask, Can, Node, Raw, Said, Tree};
 use super::windows::{frame, hwnd, CALL};
 use super::Clock;
 use crate::desk::driver::Fail;
@@ -31,13 +31,15 @@ struct Uia {
 unsafe impl Send for Uia {}
 unsafe impl Sync for Uia {}
 
-const ASKED: [UIA_PROPERTY_ID; 25] = [
+const ASKED: [UIA_PROPERTY_ID; 32] = [
     UIA_RuntimeIdPropertyId, UIA_ControlTypePropertyId, UIA_NamePropertyId, UIA_HelpTextPropertyId, UIA_AutomationIdPropertyId, UIA_ClassNamePropertyId,
     UIA_FrameworkIdPropertyId, UIA_ProcessIdPropertyId, UIA_NativeWindowHandlePropertyId, UIA_IsPasswordPropertyId, UIA_IsEnabledPropertyId,
     UIA_IsOffscreenPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_BoundingRectanglePropertyId, UIA_WindowIsModalPropertyId, UIA_IsDialogPropertyId,
     UIA_IsInvokePatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId, UIA_IsSelectionItemPatternAvailablePropertyId,
     UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_IsScrollPatternAvailablePropertyId, UIA_IsValuePatternAvailablePropertyId, UIA_ValueIsReadOnlyPropertyId,
     UIA_IsLegacyIAccessiblePatternAvailablePropertyId, UIA_LegacyIAccessibleDefaultActionPropertyId,
+    UIA_IsScrollItemPatternAvailablePropertyId, UIA_ScrollHorizontallyScrollablePropertyId, UIA_ScrollVerticallyScrollablePropertyId,
+    UIA_ToggleToggleStatePropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_ScrollVerticalScrollPercentPropertyId,
 ];
 
 impl Uia {
@@ -79,6 +81,11 @@ impl Uia {
             let say = |t: Result<BSTR>| t.map(|t| t.to_string()).unwrap_or_default();
             let is = |p| el.GetCachedPropertyValue(p).ok().and_then(|v| bool::try_from(&v).ok());
             let r = el.CachedBoundingRectangle().unwrap_or_default();
+            let get = |p| el.GetCachedPropertyValue(p).ok();
+            // Windows gives a number also for what a control does not have
+            let number = |has, p| get(has).and_then(|v| bool::try_from(&v).ok()).filter(|h| *h).and_then(|_| i32::try_from(&get(p)?).ok());
+            let chosen = (is(UIA_IsSelectionItemPatternAvailablePropertyId) == Some(true)).then(|| is(UIA_SelectionItemIsSelectedPropertyId).map(i32::from)).flatten();
+            let down = (is(UIA_IsScrollPatternAvailablePropertyId) == Some(true)).then(|| get(UIA_ScrollVerticalScrollPercentPropertyId).and_then(|v| f64::try_from(&v).ok())).flatten();
             let default = is(UIA_IsLegacyIAccessiblePatternAvailablePropertyId) == Some(true)
                 && el.GetCachedPropertyValue(UIA_LegacyIAccessibleDefaultActionPropertyId).ok().and_then(|v| BSTR::try_from(&v).ok()).is_some_and(|a| !a.is_empty());
             Raw {
@@ -100,9 +107,13 @@ impl Uia {
                     select: is(UIA_IsSelectionItemPatternAvailablePropertyId) == Some(true),
                     expand: is(UIA_IsExpandCollapsePatternAvailablePropertyId) == Some(true),
                     scroll: is(UIA_IsScrollPatternAvailablePropertyId) == Some(true),
+                    pages: [UIA_ScrollHorizontallyScrollablePropertyId, UIA_ScrollVerticallyScrollablePropertyId].map(|p| is(p) == Some(true)),
+                    show: is(UIA_IsScrollItemPatternAvailablePropertyId) == Some(true),
                     write: is(UIA_IsValuePatternAvailablePropertyId) == Some(true) && is(UIA_ValueIsReadOnlyPropertyId) == Some(false),
                     default,
                 },
+                state: [number(UIA_IsTogglePatternAvailablePropertyId, UIA_ToggleToggleStatePropertyId), chosen,
+                        number(UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId), down.map(|d| (d * 100.0) as i32)],
                 frame: frame(r),
             }
         }
@@ -178,4 +189,78 @@ pub fn is_default(el: &El, clock: &Clock) -> std::result::Result<bool, Fail> {
     clock.check()?;
     let state = unsafe { el.GetCurrentPropertyValue(UIA_LegacyIAccessibleStatePropertyId) }.and_then(|v| i32::try_from(&v));
     Ok(state.map_err(|e| failed(&e, clock))? as u32 & STATE_SYSTEM_DEFAULT != 0)
+}
+
+/// What a field holds. None: it is secret, or did not say.
+pub fn value(el: &El) -> Option<String> {
+    unsafe {
+        if el.CurrentIsPassword().map_or(true, |p| p.as_bool()) {
+            return None;
+        }
+        el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?.CurrentValue().ok().map(|v| v.to_string())
+    }
+}
+
+/// The text of each field that is not secret, for as long as there is time.
+pub fn values(t: &mut Tree, els: &[El], clock: &Clock) {
+    for (n, el) in t.nodes.iter_mut().zip(els).filter(|(n, _)| n.has_value()) {
+        n.value = if clock.check().is_ok() { value(el) } else { None };
+    }
+}
+
+/// The element as it is now.
+pub fn again(el: &El, clock: &Clock) -> std::result::Result<Raw, Fail> {
+    clock.check()?;
+    let u = uia()?;
+    unsafe { el.BuildUpdatedCache(&u.one) }.map(|el| u.raw(&el)).map_err(|e| failed(&e, clock))
+}
+
+/// An element for another thread, see `Uia`.
+pub struct Moved(El);
+
+unsafe impl Send for Moved {}
+
+impl Moved {
+    pub fn new(el: &El) -> Moved {
+        Moved(el.clone())
+    }
+    /// Asks the control to do something. `go_on`: looked at before each page.
+    pub fn ask(self, what: &Ask, go_on: impl Fn() -> bool) -> Said {
+        fn with<P: Interface>(el: &El, id: UIA_PATTERN_ID, f: impl FnOnce(P) -> Result<()>) -> Said {
+            // the error of a control without it is no error of the act
+            let Ok(p) = (unsafe { el.GetCurrentPatternAs::<P>(id) }) else { return answer(None) };
+            answer(Some(f(p).map_or_else(|e| e.code().0 as u32, |()| 0)))
+        }
+        let el = &self.0;
+        unsafe {
+            match what {
+                Ask::Invoke => with(el, UIA_InvokePatternId, |p: IUIAutomationInvokePattern| p.Invoke()),
+                Ask::Toggle => with(el, UIA_TogglePatternId, |p: IUIAutomationTogglePattern| p.Toggle()),
+                Ask::Select => with(el, UIA_SelectionItemPatternId, |p: IUIAutomationSelectionItemPattern| p.Select()),
+                Ask::Expand => with(el, UIA_ExpandCollapsePatternId, |p: IUIAutomationExpandCollapsePattern| {
+                    if p.CurrentExpandCollapseState()? == ExpandCollapseState_Expanded { p.Collapse() } else { p.Expand() }
+                }),
+                Ask::Default => with(el, UIA_LegacyIAccessiblePatternId, |p: IUIAutomationLegacyIAccessiblePattern| p.DoDefaultAction()),
+                Ask::Set(t) => with(el, UIA_ValuePatternId, |p: IUIAutomationValuePattern| p.SetValue(&BSTR::from(t))),
+                Ask::Show => with(el, UIA_ScrollItemPatternId, |p: IUIAutomationScrollItemPattern| p.ScrollIntoView()),
+                Ask::Pages { across, back, n } => with(el, UIA_ScrollPatternId, |p: IUIAutomationScrollPattern| {
+                    let step = if *back { ScrollAmount_LargeDecrement } else { ScrollAmount_LargeIncrement };
+                    let (x, y) = if *across { (step, ScrollAmount_NoAmount) } else { (ScrollAmount_NoAmount, step) };
+                    (0..*n).take_while(|_| go_on()).try_for_each(|_| p.Scroll(x, y))
+                }),
+            }
+        }
+    }
+}
+
+/// How far an area is scrolled, to the side and down.
+pub fn scrolled(el: &El) -> Option<[f64; 2]> {
+    unsafe {
+        let p: IUIAutomationScrollPattern = el.GetCurrentPatternAs(UIA_ScrollPatternId).ok()?;
+        Some([p.CurrentHorizontalScrollPercent().ok()?, p.CurrentVerticalScrollPercent().ok()?])
+    }
+}
+
+pub fn is_chosen(el: &El) -> Option<bool> {
+    unsafe { el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).ok()?.CurrentIsSelected().ok().map(|s| s.as_bool()) }
 }

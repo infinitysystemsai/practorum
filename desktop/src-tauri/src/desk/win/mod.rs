@@ -1,23 +1,28 @@
-// The Windows driver: looks at one app through UI Automation and window pictures, so the user keeps the mouse, the keyboard and the
-// app in front. It cannot act yet, so `driver` gives none and computer use stays off here. Each slow call runs on a thread of its
-// own and is left behind when an app does not answer, so a hanging app delays nobody else; the lock guards only this driver's notes
-// and is never held across a call to an app.
+// The Windows driver: looks at and acts in one app through UI Automation, window pictures and messages to its windows, so the user
+// keeps the mouse, the keyboard and the app in front. It has no mouse yet, so `driver` gives none and computer use stays off here.
+// Each slow call runs on a thread of its own and is left behind when an app does not answer, so a hanging app delays nobody else;
+// the lock guards only this driver's notes and is never held across a call to an app.
 #![cfg_attr(not(test), allow(dead_code))]   // until `driver` gives it
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use super::driver::{About, Act, AppId, Driver, Fail, Outcome, Seen, Target};
+use super::evidence::Lines;
 use super::look::covered;
 use super::risk::returns;
 use super::session::PICTURE_MAX;
-use rules::{above, again, is_named, locked, pick, same_rights, windows_of, Looked, Tree, View, Win};
-use windows::{answers, app_of, apart, bounds, draws_for, folders_of, has_stranger, owner_of, rights, screens, started};
+use super::system::System;
+use rules::{above, again, is_named, locked, pick, same_rights, windows_of, Go, Looked, Tree, View, Win};
+use windows::{answers, app_of, bounds, draws_for, folders_of, has_stranger, owner_of, rights, screens, started, thread_and_pid};
 
+mod act;
+mod input;
 mod picture;
 mod rules;
 #[cfg(test)]
@@ -29,6 +34,10 @@ mod windows;
 const READ: Duration = Duration::from_secs(5);
 const WAKE: Duration = Duration::from_secs(3);
 const WHOLE: Duration = Duration::from_secs(12);
+/// An act with what it reads before and after, and more for each character that is typed.
+const ACT: Duration = Duration::from_secs(18);
+const CHARACTER: Duration = Duration::from_millis(20);
+const ACT_MAX: Duration = Duration::from_secs(120);
 const MAX_NODES: usize = 4000;
 const MAX_CONTROLS: usize = 500;
 
@@ -75,6 +84,10 @@ struct Notes {
     win: Option<(isize, View)>,
     /// Its web engine was seen to make its controls.
     woke: bool,
+    /// The window the last act gave the keys to, and which one the app said had them then.
+    keys: Option<(isize, isize)>,
+    /// What every element said at the last look and the last `target` since the last act.
+    lines: Vec<Lines<Vec<i32>>>,
     ended: Arc<AtomicBool>,
 }
 
@@ -112,8 +125,9 @@ impl Inner {
         self.notes().get_mut(&key_of(app)).filter(|n| Arc::ptr_eq(&n.ended, ended)).map(f).ok_or_else(stopped)
     }
 
-    /// The app, when we may read it and it is still the same process. Gives the Stop of its session, which this may start.
-    fn enter(&self, app: &AppId) -> Result<Arc<AtomicBool>, Fail> {
+    /// The app, when we may read it and it is still the same process. Gives the Stop of its session. `new`: this may start one; an act
+    /// does not, it belongs to the session its target came from.
+    fn enter(&self, app: &AppId, new: bool) -> Result<Arc<AtomicBool>, Fail> {
         if app.pid <= 0 {
             return Err(Fail::Other(format!("{} is not running", app.name)));
         }
@@ -123,7 +137,10 @@ impl Inner {
         same_rights(rights(std::process::id() as i32), rights(app.pid), &app.name)?;
         let mut all = self.notes();
         all.retain(|(pid, began), _| started(*pid) == Some(*began));
-        Ok(all.entry(key_of(app)).or_default().ended.clone())
+        if new {
+            all.entry(key_of(app)).or_default();
+        }
+        all.get(&key_of(app)).map(|n| n.ended.clone()).ok_or_else(stopped)
     }
 
     fn read(&self, app: &AppId, ended: &Arc<AtomicBool>) -> Result<Read, Fail> {
@@ -136,7 +153,7 @@ impl Inner {
         if !answers(win.root) {
             return Err(no_answer(app));
         }
-        let web = windows::web(&[&win]) == Some(true);
+        let window = windows::web(&[&win]) == Some(true);
         let clock = Clock { app, ended, until: Instant::now() + READ };
         // nobody else's controls count
         let known = RefCell::new(HashMap::from([(app.pid, true)]));
@@ -150,6 +167,8 @@ impl Inner {
         if r.0.unread {
             r = again(r, clock.left(), read);
         }
+        // a page may be drawn into a window of the app itself
+        let web = window || r.0.is_web();
         if web && !self.note(app, ended, |n| n.woke)? {
             let until = Instant::now() + WAKE;
             while r.0.wakes() && Instant::now() < until && clock.left() > r.2 {
@@ -168,18 +187,19 @@ impl Inner {
         // a page that shows nothing of itself was not read
         tree.partial |= web && !tree.has_page();
         (tree.view.frame, tree.disabled) = (win.frame, !win.enabled);
-        tree.focus = tree.focus_in(windows::focus(win.root));
+        uia::values(&mut tree, &els, &clock);
+        let focus = windows::focus(win.root);
+        // as long as the app did not give them to something else
+        tree.keys = self.note(app, ended, |n| n.keys)?.filter(|k| k.1 == focus && windows::is_in(win.root, k.0)).map_or(focus, |k| k.0);
+        tree.focus = tree.focus_in(tree.keys);
         Ok(Read { win, web, tree, els, all })
     }
 
-    fn look(&self, app: &AppId) -> Result<Seen, Fail> {
-        let ended = self.enter(app)?;
-        let Read { all, win, web, tree, .. } = self.read(app, &ended)?;
+    fn look(&self, app: &AppId, ended: &Arc<AtomicBool>) -> Result<Seen, Fail> {
+        let Read { all, win, web, tree, .. } = self.read(app, ended)?;
         // as base64 it is a third larger
         let shot = picture::shot(win.hwnd, win.frame).and_then(|s| picture::jpeg(&s, PICTURE_MAX / 4 * 3).map_err(|_| "Windows made no JPEG of it"));
-        // the frame around a Store app has another process
-        let host = windows::thread_and_pid(win.hwnd).1;
-        let shot = shot.and_then(|s| if has_stranger(win.hwnd, |pid| pid == app.pid || pid == host || draws_for(app, pid)) { Err("another app shows something in this window") } else { Ok(s) });
+        let shot = shot.and_then(|s| if stranger(app, win.hwnd) { Err("another app shows something in this window") } else { Ok(s) });
         // else the places of the controls are not those of the picture, or it is another app
         if bounds(win.hwnd) != win.frame || started(app.pid) != Some(app.started) {
             return Err(Fail::LookAgain);
@@ -194,28 +214,46 @@ impl Inner {
         let covered = covered(win.frame, &screens(), &above(&all, win.hwnd));
         let seen = Seen { jpeg, controls: looked.iter().map(|l| l.control.clone()).collect(), covered, left_out: tree.partial || found.next().is_some(),
                           no_page: web && covered && !tree.has_page(), no_picture };
-        self.note(app, &ended, |n| (n.looked, n.win) = (looked, Some((win.hwnd, view))))?;
+        let lines = if tree.partial { vec![] } else { vec![tree.lines()] };
+        self.note(app, ended, |n| (n.looked, n.win, n.lines) = (looked, Some((win.hwnd, view)), lines))?;
         Ok(seen)
     }
 
-    fn aim(&self, app: &AppId, act: &Act) -> Result<Target, Fail> {
-        let ended = self.enter(app)?;
+    fn aim(&self, app: &AppId, act: &Act, ended: &Arc<AtomicBool>) -> Result<Target, Fail> {
         if *act == Act::Open {
             return Ok(Target::default());
         }
-        let mut r = self.read(app, &ended)?;
+        let mut r = self.read(app, ended)?;
+        let target = self.find(app, ended, act, &mut r)?.1;
+        self.note(app, ended, |n| {
+            n.lines.truncate(1);
+            if !r.tree.partial {
+                n.lines.push(r.tree.lines());
+            }
+        })?;
+        Ok(target)
+    }
+
+    /// What an act would hit in this reading: the place of its control, and all that is judged.
+    fn find(&self, app: &AppId, ended: &Arc<AtomicBool>, act: &Act, r: &mut Read) -> Result<(Option<usize>, Target), Fail> {
         if returns(act) {
-            let clock = Clock { app, ended: &ended, until: Instant::now() + READ };
+            let clock = Clock { app, ended, until: Instant::now() + READ };
             r.tree.mark_defaults(|i| uia::is_default(&r.els[i], &clock))?;
         }
-        let (looked, then) = self.note(app, &ended, |n| (n.looked.clone(), n.win))?;
+        let (looked, then) = self.note(app, ended, |n| (n.looked.clone(), n.win))?;
         let then = then.filter(|(hwnd, v)| *hwnd == r.win.hwnd && v.frame[2..] == r.win.frame[2..]);
         if matches!(act, Act::Click(..)) && then.is_none() {
             return Err(Fail::LookAgain);
         }
         r.tree.view.scale = then.map_or(1.0, |t| t.1.scale);
-        Ok(r.tree.find(act, &looked)?.1)
+        r.tree.find(act, &looked)
     }
+}
+
+/// Whether another app has put something into this window. The frame around a Store app has another process.
+fn stranger(app: &AppId, h: isize) -> bool {
+    let host = thread_and_pid(h).1;
+    has_stranger(h, |pid| pid == app.pid || pid == host || draws_for(app, pid))
 }
 
 impl WinDriver {
@@ -223,10 +261,22 @@ impl WinDriver {
         Self::default()
     }
 
-    /// On a thread of its own, which is left behind when the app does not answer.
-    fn run<T: Send + 'static>(&self, app: &AppId, f: impl FnOnce(&Inner, &AppId) -> Result<T, Fail> + Send + 'static) -> Result<T, Fail> {
-        let (me, a) = (self.0.clone(), app.clone());
-        apart(WHOLE, move || f(&me, &a)).unwrap_or_else(|| Err(no_answer(app)))
+    /// On a thread of its own, which is left behind when the app does not answer or the session ends. `new`: see `enter`.
+    fn run<T: Send + 'static>(&self, app: &AppId, new: bool, limit: Duration, f: impl FnOnce(&WinDriver, &AppId, &Arc<AtomicBool>, &Arc<Go>) -> Result<T, Fail> + Send + 'static) -> Result<T, Fail> {
+        let ended = self.0.enter(app, new)?;
+        let go = Arc::new(Go::default());
+        let (me, a, e, g) = (WinDriver(self.0.clone()), app.clone(), ended.clone(), go.clone());
+        let until = Instant::now() + limit;
+        let answer = windows::start(move || f(&me, &a, &e, &g)).ok_or_else(|| no_answer(app))?;
+        loop {
+            let why = match answer.recv_timeout(Duration::from_millis(20)) {
+                Ok(r) => return r,
+                Err(RecvTimeoutError::Timeout) if ended.load(Relaxed) => stopped(),
+                Err(RecvTimeoutError::Timeout) if Instant::now() < until => continue,
+                Err(_) => no_answer(app),
+            };
+            return Err(go.give_up(why));
+        }
     }
 }
 
@@ -267,16 +317,24 @@ impl Driver for WinDriver {
     }
 
     fn see(&self, app: &AppId) -> Result<Seen, Fail> {
-        self.run(app, |me, app| me.look(app))
+        self.run(app, true, WHOLE, |me, app, ended, _| me.0.look(app, ended))
     }
 
     fn target(&self, app: &AppId, act: &Act) -> Result<Target, Fail> {
         let act = act.clone();
-        self.run(app, move |me, app| me.aim(app, &act))
+        self.run(app, true, WHOLE, move |me, app, ended, _| me.0.aim(app, &act, ended))
     }
 
-    fn act(&self, _: &AppId, _: &Act, _: &Target, _: bool) -> Result<Outcome, Fail> {
-        Err(Fail::Other("Practorum cannot act in apps on Windows yet".into()))
+    fn act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail> {
+        if front_mode {
+            return Err(Fail::Other("Practorum cannot use the mouse on Windows yet".into()));
+        }
+        if *act == Act::Open {
+            return Err(Fail::Other("Practorum cannot open an app on Windows yet".into()));
+        }
+        let limit = ACT + if let Act::Type(t) = act { (CHARACTER * t.chars().count().min(100_000) as u32).min(ACT_MAX) } else { Duration::ZERO };
+        let (act, target, since) = (act.clone(), target.clone(), Instant::now());
+        self.run(app, false, limit, move |user, app, ended, go| act::Acting { user, app, ended, go, since }.act(&act, &target))
     }
 
     fn release(&self, app: &AppId) {
@@ -313,11 +371,12 @@ impl Driver for WinDriver {
     }
 
     fn about(&self) -> About {
-        About { look: true, act: false, mouse: false, missing: vec![] }
+        About { look: true, act: true, mouse: false, missing: vec![] }
     }
 
     fn is_web(&self, app: &AppId) -> bool {
         let all = windows::list();
-        windows::web(&windows_of(&all, app.pid, None)).unwrap_or(true)
+        // Explorer may have one for a part of itself, and its files are none
+        windows::web(&windows_of(&all, app.pid, None)).unwrap_or(true) || (!System::Windows.files(&app.id) && windows::has_webview(app.pid))
     }
 }
