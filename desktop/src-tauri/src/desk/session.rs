@@ -1131,7 +1131,17 @@ impl Desk {
     fn end(&self, owner: Option<&Owner>) -> Vec<AppId> {
         let mut st = self.lock();
         st.line.retain(|l| owner.is_some_and(|x| *x != l.0));
-        st.sessions.extract_if(|c, _| owner.is_none_or(|x| x == c)).flat_map(|(_, mut s)| s.end_turn()).collect()
+        let (mut apps, mut waited) = (vec![], vec![]);
+        for (o, mut s) in st.sessions.extract_if(|c, _| owner.is_none_or(|x| x == c)) {
+            if s.question.as_ref().is_some_and(|q| q.answers == WAIT_ANSWERS) {
+                waited.push(o);
+            }
+            apps.extend(s.end_turn());
+        }
+        drop(st);
+        // a question that waited ends with it: the job's clocks run again, as in `tidy`
+        waited.iter().for_each(|o| self.world.waiting(o, None));
+        apps
     }
 
     fn held(&self, app: &AppId) -> bool {
