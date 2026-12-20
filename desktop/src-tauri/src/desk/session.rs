@@ -994,7 +994,7 @@ impl Desk {
             let mut st = self.lock();
             let s = st.mine(job)?;
             // the driver reads the controls for about a second: a drawing, a map or a slow page changes without them
-            if s.seen.iter().any(|l| same(&l.app, app) && l.shows != shows) {
+            if !s.seen.iter().any(|l| same(&l.app, app) && l.shows == shows) {
                 s.vain.retain(|v| !same(&v.app, app));
             }
             s.seen.retain(|l| !same(&l.app, app));

@@ -775,6 +775,19 @@ fn a_window_that_looks_different_ends_the_count() {
 }
 
 #[test]
+fn the_first_look_of_a_turn_ends_the_count() {
+    let r = rig();
+    r.look("a", "Notes");
+    *r.w.turns.lock().unwrap() = vec![("a".into(), 5)];
+    r.desk.turn_ended(1);
+    let down = || json!({"app": "Notes", "direction": "down"});
+    in_vain(&r, "scroll", |_| down());
+    assert!(r.done("a", "scroll", down()).text.contains("3 times"));
+    r.look("a", "Notes");
+    assert!(r.done("a", "scroll", down()).ok, "nothing says that the window looked the same before");
+}
+
+#[test]
 fn an_act_that_may_have_worked_ends_the_count() {
     for may in [Ok(Outcome::NotKnown), Ok(Outcome::NotKnownBecause("x")), Err(Fail::Partly("x".into(), None))] {
         let r = rig();

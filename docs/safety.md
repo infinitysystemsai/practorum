@@ -270,7 +270,7 @@ each request, asks you, acts and answers. macOS only for now.
   a no. Codex can give up sooner, after about five. The judgement goes by words and can be wrong.
 - **A stuck agent is stopped.** When the same act on the same control changed nothing three times, the app does not do it again. It
   tells the agent to look or to try another way, and the chat shows it. The count starts anew when an act worked or may have
-  worked, when a new look shows anything else than the last one, and with each turn. So an agent that repeats itself in a
+  worked, with the first look, when a new look shows anything else than the last one, and with each turn. So an agent that repeats itself in a
   window where something always moves, such as a clock, is not noticed.
 - **Your own use of an app comes first.** While you work in the same app, the agent waits. If an act brings an app to the
   front, your app is put back. One chat at a time works in an app. An act that runs stops too, also in the middle of a text: when
