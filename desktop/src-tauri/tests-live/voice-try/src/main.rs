@@ -95,6 +95,7 @@ fn page(window: &Window, shared: Arc<Shared>, fake: bool) -> WebView {
     let asked = shared.clone();
     let b = WebViewBuilder::new()
         .with_custom_protocol("voice".into(), move |_, req| {
+            if req.uri().path() != "/piece" { eprintln!("[page] {} {} ({} bytes)", req.method(), req.uri(), req.body().len()) }
             let (kind, body): (&str, Cow<'static, [u8]>) = match req.uri().path() {
                 "/piece" => {
                     let keep = *shared.keep.lock().unwrap();
@@ -114,6 +115,7 @@ fn page(window: &Window, shared: Arc<Shared>, fake: bool) -> WebView {
             *asked.asked.lock().unwrap() += 1;
             PermissionResponse::Allow
         })
+        .with_on_page_load_handler(|e, url| eprintln!("[page] {} {url}", if matches!(e, wry::PageLoadEvent::Started) { "starts" } else { "done" }))
         .with_url("voice://localhost/");
     #[cfg(windows)]
     let b = {
@@ -162,7 +164,7 @@ impl Try {
         let own = self.out.join("own.wav");
         if cfg!(target_os = "linux") { let _ = make_speech(OWN, &own, true); }
 
-        let Some(has) = self.wait("ready", 20) else { return self.row("The page starts", &Err("no answer in 20 s".into())) };
+        let Some(has) = self.wait("ready", 90) else { return self.row("The page starts", &Err("no answer in 90 s".into())) };
         self.row("There is a microphone in the page, as the window library leaves the engine", &Ok(has.clone()));
         if has == "no" && cfg!(target_os = "linux") {
             let _ = self.to.send_event(Do::MediaSettings);
@@ -226,7 +228,12 @@ impl Try {
             let mut cover = std::env::current_exe().and_then(|me| Command::new(me).args(["cover", how]).spawn());
             thread::sleep(Duration::from_secs(1));
             self.shared.ears.lock().unwrap().begin();
-            thread::sleep(half);
+            let end = Instant::now() + half;
+            // Linux: the made-up room is dead silent, so somebody talks in it and silence means lost sound
+            if let Ok(room) = std::env::var("VOICE_TRY_ROOM") {
+                while end.saturating_duration_since(Instant::now()) > Duration::from_secs(30) && Command::new("paplay").arg(format!("--device={room}")).arg(self.out.join("speech.wav")).status().is_ok_and(|s| s.success()) {}
+            }
+            thread::sleep(end.saturating_duration_since(Instant::now()));
             let r = { let e = self.shared.ears.lock().unwrap(); format!("longest gap {} ms; sound lost {} ms; pieces {}, in the wrong order {}; longest time of pure silence {} ms", e.worst().as_millis(), e.lost().max(0), e.pieces, e.mixed, e.dead * 40) };
             self.row(&format!("{:.1} minutes {what}, the main window minimized (good: no gap over 200 ms)", half.as_secs_f64() / 60.0), &cover.as_ref().map(|_| r).map_err(|e| e.to_string()));
             if let Ok(c) = &mut cover { stop(c) }

@@ -62,9 +62,10 @@ jobs:
           # a speaker, a room that hears it 60 ms later, and a microphone in that room
           pactl load-module module-null-sink sink_name=speaker
           pactl load-module module-null-sink sink_name=room
-          pactl load-module module-loopback source=speaker.monitor sink=room latency_msec=60
           pactl load-module module-remap-source master=room.monitor source_name=mic source_properties=device.description=RoomMic
-          pactl set-default-sink speaker; pactl set-default-source mic; sleep 1
+          pactl set-default-sink speaker; pactl set-default-source mic
+          # last: a new default moves the streams of the old one, and the room would hear itself
+          pactl load-module module-loopback source=speaker.monitor sink=room latency_msec=60; sleep 1
           pactl info; pactl list short sinks; pactl list short sources
           $TRY/target/debug/voice-try "$OUT" 10
           SH

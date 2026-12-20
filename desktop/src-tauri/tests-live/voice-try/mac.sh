@@ -21,7 +21,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 codesign --force --sign - "$APP"
 [ "$1" = build ] && exit 0
-OUT="$HOME/Desktop/voice-try-$(date +%H%M)"
+OUT="$HOME/voice-try-$(date +%H%M)"   # not on the Desktop: the system would ask for that too
 open -W "$APP" --args "$OUT" "${1:-10}"
 cat "$OUT/results.md"
 echo "The recordings are in $OUT"
