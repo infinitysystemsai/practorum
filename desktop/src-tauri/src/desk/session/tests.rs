@@ -1106,6 +1106,18 @@ fn a_click_is_refused_while_the_newest_look_has_no_picture() {
     r.d.set_seen(&notes(), seen(controls()));
     r.look("a", "Notes");
     assert!(r.done("a", "click", click()).ok, "a picture again");
+    // a picture too large to send is none for the agent
+    r.d.set_seen(&notes(), Seen { jpeg: vec![0; 2_000_000], ..seen(controls()) });
+    assert!(!r.look("a", "Notes").text.contains("A point of the picture"));
+    assert!(!r.done("a", "click", click()).ok);
+    // nor does a picture of the last turn count in the next
+    r.d.set_seen(&notes(), seen(controls()));
+    r.look("a", "Notes");
+    r.desk.turn_ended(1);
+    r.w.turns.lock().unwrap()[0].1 = 3;
+    let t = r.done("a", "click", click());
+    assert!(!t.ok && t.text.contains("from this turn"), "{}", t.text);
+    assert_eq!(r.d.acts().len(), 3);
 }
 
 #[test]
