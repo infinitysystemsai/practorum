@@ -1,13 +1,14 @@
 #!/usr/bin/python3
-"""The GTK app the live tests of desk/linux look at and act in: desk-app-gtk.py 3|4 [front]. It prints one line for each thing
-that happens to it. With "front" it is the app the user works in: one text area."""
+"""The GTK app the live tests of desk/linux look at and act in: desk-app-gtk.py 3|4 [front|menus]. It prints one line for each
+thing that happens to it. With "front" it is the app the user works in: one text area. With "menus" it has what opens over a
+window, and a tab that is not open."""
 import sys
 
 import gi
 
 V = sys.argv[1]
 gi.require_version("Gtk", V + ".0")
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 FRONT = "front" in sys.argv[2:]
 TITLE = f"Desk {'front' if FRONT else 'test'} gtk{V}"
@@ -47,12 +48,46 @@ def text_of(buffer) -> str:
     return buffer.get_text(*buffer.get_bounds(), False).replace("\n", "|")
 
 
+def menus(box) -> None:
+    count = put(box, Gtk.Button(label="Count"), "Count")
+    count.connect("clicked", lambda _b: say("pressed Count"))
+    colour = Gtk.ComboBoxText()
+    for c in ("Red", "Green", "Blue"):
+        colour.append_text(c)
+    colour.set_active(0)
+    put(box, colour, "Colour")
+    model, file = Gio.Menu(), Gio.Menu()
+    file.append("Open", "app.open")
+    file.append("Close", "app.close")
+    model.append_submenu("File", file)
+    if V == "4":
+        put(box, Gtk.DropDown.new_from_strings(["One", "Two"]), "Number")
+        box.append(Gtk.PopoverMenuBar.new_from_model(model))
+    else:
+        box.pack_start(Gtk.MenuBar.new_from_model(model), False, False, 0)
+        pop = Gtk.MenuButton(label="List", use_popover=False)
+        pop.set_menu_model(file)
+        put(box, pop, "List")
+    more = Gtk.MenuButton(label="More")
+    more.set_menu_model(file)
+    put(box, more, "More")
+    tabs = Gtk.Notebook()
+    for tab, b in (("First", "In this tab"), ("Second", "In the other tab")):
+        button = Gtk.Button(label=b)
+        button.show()
+        tabs.append_page(button, Gtk.Label(label=tab))
+    box.append(tabs) if V == "4" else box.pack_start(tabs, False, False, 0)
+
+
 def build(win) -> None:
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
     win.set_child(box) if V == "4" else win.add(box)
     win.set_title(TITLE)
     win.set_default_size(560, 560)
     win.connect("notify::is-active", lambda w, _p: say(f"active {w.is_active()}"))
+    if "menus" in sys.argv[2:]:
+        menus(box)
+        return
     area = Gtk.TextView()
     area.get_buffer().connect("changed", lambda b: say(f"text {'Typing' if FRONT else 'Notes'}={text_of(b)}"))
     if FRONT:

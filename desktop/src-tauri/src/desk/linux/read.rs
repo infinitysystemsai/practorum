@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use super::rules::{is_dialog, place, press, readable, role, secret, shown, state, Entry, Kit, Rect};
+use super::rules::{cut, is_dialog, place, press, readable, role, secret, shown, state, Entry, Kit, Rect};
 use crate::desk::driver::{Control, Fail, NO_DIALOG_TEXT};
 use crate::desk::evidence::{Lines, VALUE};
 use crate::desk::risk::is_text;
@@ -16,6 +16,12 @@ use crate::desk::system::System;
 pub const MAX_NODES: usize = 3000;
 /// So many elements are asked at once: an app that is not hung answers for them well within one call's time.
 const AT_ONCE: usize = 64;
+/// An app may say it has any number of things. So many windows of it, and parts of it on the bus, are read; so many apps may be
+/// there at all; and so many characters of a name are read.
+const MAX_TOPS: usize = 64;
+const MAX_ROOTS: usize = 16;
+pub const MAX_APPS: usize = 1000;
+pub const MAX_NAME: usize = 1000;
 
 /// One element: the address of its app on the bus and its path there. An address is never given twice.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -46,6 +52,13 @@ impl<'a> Clock<'a> {
     pub fn left(&self) -> Duration {
         self.until.saturating_duration_since(Instant::now())
     }
+}
+
+/// Whether an element an app names is its own. It may name any address on the bus, also a window of another app that nobody gave
+/// the agent: every reference an app gave goes through here. `roots`: what the process itself has on the bus.
+pub fn own(roots: &[Obj], o: &Obj) -> bool {
+    // only an address that begins so stays with one process
+    o.bus.starts_with(':') && roots.iter().any(|r| r.bus == o.bus)
 }
 
 /// What an element says about itself. The text of a password field is not asked for where the field says that it is one.
@@ -93,7 +106,8 @@ pub trait Bus: Send + Sync {
     fn there(&self) -> bool;
     /// Whether apps are told to show their controls. None: not known.
     fn switched(&self) -> Option<bool>;
-    fn switch(&self, on: bool);
+    /// False: it did not work.
+    fn switch(&self, on: bool) -> bool;
     /// Every app on the bus, and its process.
     fn apps(&self, clock: &Clock) -> Result<Vec<(Obj, i32)>, Miss>;
     fn kit(&self, root: &Obj, clock: &Clock) -> Result<Kit, Miss>;
@@ -101,8 +115,11 @@ pub trait Bus: Send + Sync {
     fn ask(&self, of: &[Obj], kit: Kit, clock: &Clock) -> Result<Vec<Option<Said>>, Miss>;
     /// The untranslated names of their actions.
     fn actions(&self, of: &[Obj], clock: &Clock) -> Result<Vec<Vec<String>>, Miss>;
-    /// What else names them: their label, or what an empty field shows.
-    fn labels(&self, of: &[Obj], clock: &Clock) -> Result<Vec<String>, Miss>;
+    /// What else names them: the element that is their label, and what an empty field shows.
+    fn labels(&self, of: &[Obj], clock: &Clock) -> Result<Vec<(Option<Obj>, String)>, Miss>;
+    /// What a click at these points of a window would hit. None: nothing.
+    fn hits(&self, win: &Obj, points: &[[i32; 2]], clock: &Clock) -> Result<Vec<Option<Obj>>, Miss>;
+    fn parents(&self, of: &[Obj], clock: &Clock) -> Result<Vec<Option<Obj>>, Miss>;
     fn press(&self, el: &Obj, action: usize, clock: &Clock) -> Result<bool, Miss>;
     fn set_text(&self, el: &Obj, text: &str, clock: &Clock) -> Result<bool, Miss>;
     fn select(&self, list: &Obj, item: &Obj, clock: &Clock) -> Result<bool, Miss>;
@@ -128,6 +145,8 @@ pub struct Node {
     end: usize,
     pub role: &'static str,
     pub name: String,
+    /// What it says as its name, which is not always what names it.
+    said: String,
     pub value: String,
     pub secure: bool,
     pub press: bool,
@@ -144,6 +163,10 @@ pub struct Node {
     in_field: bool,
     /// It did not say its description.
     unsaid: bool,
+    /// Its name is longer than what was read.
+    long: bool,
+    /// Something else is where it should be: it is in a tab that is not open, or scrolled away.
+    hidden: bool,
 }
 
 impl Node {
@@ -154,8 +177,17 @@ impl Node {
     pub fn is_text(&self) -> bool {
         is_text(&self.control(String::new()))
     }
+    /// Whether the element still is what it was when it was read.
+    pub fn still(&self, now: &Said) -> bool {
+        // a page is called what its title says, which changes all the time
+        role(&now.role, now.states) == self.role && (self.role == "AXWebArea" || cut(&now.name, MAX_NAME) == self.said)
+            && secret(&now.role, now.number, now.text.as_deref().unwrap_or("")) == self.secure
+    }
     /// What an agent can use or may want to know the state of.
     pub fn is_control(&self) -> bool {
+        !self.hidden && self.may_be_control()
+    }
+    fn may_be_control(&self) -> bool {
         self.press || self.is_text() || matches!(self.role, "AXRow" | "AXCell" | "AXCheckBox" | "AXRadioButton" | "AXScrollArea" | "AXWebArea")
     }
     /// One line that changes when what the element shows changes.
@@ -202,19 +234,40 @@ fn asks(top: &Said) -> bool {
     is_dialog(&top.role) || top.states & state::MODAL != 0
 }
 
-/// The windows of an app that are on the screen.
-pub enum Tops {
-    There(Vec<(Obj, Said)>),
-    Minimized,
-    None,
+/// The windows of an app.
+pub struct Tops {
+    /// Those on the screen.
+    pub there: Vec<(Obj, Said)>,
+    /// It has some, but none of them is on the screen.
+    pub minimized: bool,
+    /// It named windows that are not its own; it has more than are read.
+    pub foreign: bool,
+    pub more: bool,
+}
+
+fn ask(bus: &dyn Bus, of: &[Obj], kit: Kit, clock: &Clock) -> Result<Vec<Option<Said>>, Miss> {
+    let mut out = vec![];
+    for some in of.chunks(AT_ONCE) {
+        if let Some(m) = is_over(clock) {
+            return Err(m);
+        }
+        out.extend(bus.ask(some, kit, clock)?);
+    }
+    Ok(out)
 }
 
 pub fn tops(bus: &dyn Bus, roots: &[Obj], kit: Kit, clock: &Clock) -> Result<Tops, Miss> {
-    let kids: Vec<Obj> = bus.ask(roots, kit, clock)?.into_iter().flatten().flat_map(|r| r.kids).collect();
-    let all: Vec<(Obj, Said)> = bus.ask(&kids, kit, clock)?.into_iter().zip(kids).filter_map(|(s, o)| Some((o, s?))).collect();
+    let some = &roots[..roots.len().min(MAX_ROOTS)];
+    let mut kids: Vec<Obj> = ask(bus, some, kit, clock)?.into_iter().flatten().flat_map(|r| r.kids).collect();
+    let all = kids.len();
+    kids.retain(|k| own(roots, k));
+    let foreign = kids.len() < all;
+    let more = kids.len() > MAX_TOPS || roots.len() > MAX_ROOTS;
+    kids.truncate(MAX_TOPS);
+    let all: Vec<(Obj, Said)> = ask(bus, &kids, kit, clock)?.into_iter().zip(kids).filter_map(|(s, o)| Some((o, s?))).collect();
     let some = !all.is_empty();
     let there: Vec<_> = all.into_iter().filter(|t| t.1.states & state::SHOWING != 0 && t.1.states & state::ICONIFIED == 0).collect();
-    Ok(if !there.is_empty() { Tops::There(there) } else if some { Tops::Minimized } else { Tops::None })
+    Ok(Tops { minimized: some && there.is_empty(), there, foreign, more })
 }
 
 /// `roots`: what the process has on the bus. `noted`: the window of the last look. `wait`: ask Firefox again for the presses it
@@ -222,11 +275,10 @@ pub fn tops(bus: &dyn Bus, roots: &[Obj], kit: Kit, clock: &Clock) -> Result<Top
 pub fn snap(bus: &dyn Bus, name: &str, roots: &[Obj], sys: System, noted: Option<&Obj>, wait: bool, max: usize, clock: &Clock) -> Result<Snap, Fail> {
     let miss = |m: Miss| missed(m, name);
     let kit = bus.kit(roots.first().ok_or(Fail::LookAgain)?, clock).map_err(miss)?;
-    let tops = match tops(bus, roots, kit, clock).map_err(miss)? {
-        Tops::There(t) => t,
-        Tops::Minimized => return Err(Fail::Minimized),
-        Tops::None => return Err(Fail::Other(format!("{name} has no window on this screen"))),
-    };
+    let Tops { there: tops, minimized, foreign, more } = tops(bus, roots, kit, clock).map_err(miss)?;
+    if tops.is_empty() {
+        return Err(if minimized { Fail::Minimized } else { Fail::Other(format!("{name} has no window on this screen")) });
+    }
     let main = choose(&tops, noted).ok_or(Fail::LookAgain)?;
     let win = tops[main].clone();
     let mut lines: Lines<Obj> = tops.iter().map(|(o, s)| (o.clone(), Some(s.name.clone()))).collect();
@@ -235,17 +287,24 @@ pub fn snap(bus: &dyn Bus, name: &str, roots: &[Obj], sys: System, noted: Option
     let mut order: Vec<&(Obj, Said)> = tops.iter().enumerate().filter(|(i, t)| *i != main && asks(&t.1)).map(|t| t.1).collect();
     order.push(&tops[main]);
     let (mut raw, mut queue, mut seen): (Vec<Raw>, VecDeque<(Obj, usize, bool, bool, bool)>, HashSet<Obj>) = (vec![], VecDeque::new(), HashSet::new());
-    let (mut partial, mut cut) = (false, false);
+    let (mut partial, mut cut) = (foreign || more, false);
+    // what is not in sight is asked too, but is no node
+    let mut room = 4 * max;
     let mut add = |raw: &mut Vec<Raw>, queue: &mut VecDeque<_>, obj: Obj, up: Option<usize>, said: Said, (web, page, in_field): (bool, bool, bool)| {
         let kind = role(&said.role, said.states);
         let secure = secret(&said.role, said.number, said.text.as_deref().unwrap_or(""));
         let (web, page) = (web || kind == "AXWebArea", page || (kind == "AXWebArea" && said.states & state::SHOWING != 0));
         let inside = in_field || matches!(kind, "AXTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox");
         if !secure {
-            for k in &said.kids {
-                if k.bus != obj.bus {
+            partial |= said.kids.len() > MAX_NODES;
+            for k in said.kids.iter().take(MAX_NODES) {
+                if !own(roots, k) {
                     partial = true;   // another process draws it, which nobody gave the agent
+                } else if room == 0 {
+                    partial = true;
+                    break;
                 } else if seen.insert(k.clone()) {
+                    room -= 1;
                     queue.push_back((k.clone(), raw.len(), web, page, inside));
                 }
             }
@@ -271,7 +330,7 @@ pub fn snap(bus: &dyn Bus, name: &str, roots: &[Obj], sys: System, noted: Option
             }
         }
     }
-    let partial = partial || cut;
+    partial |= cut;
 
     if wait && kit == Kit::Firefox {
         let late: Vec<usize> = (0..raw.len()).filter(|i| {
@@ -294,19 +353,78 @@ pub fn snap(bus: &dyn Bus, name: &str, roots: &[Obj], sys: System, noted: Option
     let mut nodes = nodes(raw, |s| place(kit, sys, s.place, win.1.place, corner));
     let bare: Vec<usize> = (0..nodes.len()).filter(|i| nodes[*i].name.is_empty() && (nodes[*i].press || nodes[*i].is_text())).collect();
     let objs: Vec<Obj> = bare.iter().map(|i| nodes[*i].obj.clone()).collect();
-    for some in objs.chunks(AT_ONCE).zip(bare.chunks(AT_ONCE)) {
-        for (label, i) in bus.labels(some.0, clock).map_err(miss)?.into_iter().zip(some.1) {
-            nodes[*i].name = label.trim().into();
-        }
+    let mut labels = vec![];
+    for some in objs.chunks(AT_ONCE) {
+        labels.extend(bus.labels(some, clock).map_err(miss)?);
+    }
+    let all = labels.len();
+    let by: Vec<Obj> = labels.iter().filter_map(|l| l.0.clone()).filter(|l| own(roots, l)).collect();
+    partial |= by.len() < labels.iter().filter(|l| l.0.is_some()).count() || all < bare.len();
+    let by: HashMap<Obj, Said> = ask(bus, &by, kit, clock).map_err(miss)?.into_iter().zip(by).filter_map(|(s, o)| Some((o, s?))).collect();
+    for ((label, hint), i) in labels.into_iter().zip(&bare) {
+        // the label of a field may be a field: what is in that is no name
+        let name = label.and_then(|l| by.get(&l)).map(|s| s.name.trim()).filter(|n| !n.is_empty()).unwrap_or(hint.trim());
+        (nodes[*i].name, nodes[*i].long) = (super::rules::cut(name, MAX_NAME).into(), name.chars().count() > MAX_NAME);
     }
     for i in bare {
         if nodes[i].name.is_empty() && !nodes[i].is_text() {
-            nodes[i].name = within(&nodes, i).map(|n| n.name.as_str()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(" ");
+            let (mut name, mut long) = (String::new(), false);
+            for n in within(&nodes, i).filter(|n| !n.name.is_empty()) {
+                long = name.len() > MAX_NAME;
+                if long {
+                    break;
+                }
+                name = if name.is_empty() { n.name.clone() } else { name + " " + &n.name };
+            }
+            (nodes[i].name, nodes[i].long) = (name, long);
+        }
+    }
+    if kit == Kit::Gtk4 {
+        for top in (0..nodes.len()).filter(|i| nodes[*i].up.is_none()).collect::<Vec<_>>() {
+            hide(bus, top, roots, &mut nodes, clock).map_err(miss)?;
         }
     }
     let first = nodes.iter().position(|n| n.obj == win.0).ok_or(Fail::LookAgain)?;
     lines.extend(nodes.iter().filter(|n| n.up.is_some()).map(|n| (n.obj.clone(), n.line())));
     Ok(Snap { kit, win: win.0, nodes, first, lines, partial, cut })
+}
+
+/// GTK 4 says of everything that it is in sight, also of what is in a tab that is not open or scrolled away. So it is asked what is
+/// at the middle of each element: the element itself, or something in it.
+fn hide(bus: &dyn Bus, top: usize, roots: &[Obj], nodes: &mut [Node], clock: &Clock) -> Result<(), Miss> {
+    let (win, ours) = (nodes[top].obj.clone(), top + 1..nodes[top].end);
+    let places: Vec<(usize, [i32; 2])> = ours.clone().filter_map(|i| nodes[i].place.map(|p| (i, [(p[0] + p[2] / 2.0) as i32, (p[1] + p[3] / 2.0) as i32]))).collect();
+    let mut open: Vec<(usize, Obj)> = vec![];
+    for some in places.chunks(AT_ONCE) {
+        let hits = bus.hits(&win, &some.iter().map(|p| p.1).collect::<Vec<_>>(), clock)?;
+        open.extend(some.iter().zip(hits).filter_map(|(p, h)| Some((p.0, h?))));
+    }
+    let at: HashMap<Obj, usize> = nodes.iter().enumerate().map(|(i, n)| (n.obj.clone(), i)).collect();
+    let mut seen = HashSet::new();
+    // what is hit may be a part that is not in the tree, like the text of a field
+    for _ in 0..8 {
+        open.retain(|(i, o)| match at.get(o) {
+            Some(n) => {
+                if (*i..nodes[*i].end).contains(n) { seen.insert(*i); }
+                false
+            }
+            None => own(roots, o),
+        });
+        if open.is_empty() {
+            break;
+        }
+        let mut up = vec![];
+        for some in open.chunks(AT_ONCE) {
+            up.extend(bus.parents(&some.iter().map(|o| o.1.clone()).collect::<Vec<_>>(), clock)?);
+        }
+        open = open.into_iter().zip(up).filter_map(|((i, _), o)| Some((i, o?))).collect();
+    }
+    for i in ours {
+        if !seen.contains(&i) {
+            (nodes[i].hidden, nodes[i].press, nodes[i].writes) = (true, false, false);
+        }
+    }
+    Ok(())
 }
 
 /// Firefox finds the actions of an element only after the first question, this much later.
@@ -362,21 +480,24 @@ fn node(r: Raw, up: Option<usize>, before: &[Node], place: impl Fn(&Said) -> Opt
         Some(n) => n.to_string(),
         None => plain.clone(),
     };
-    let said = [s.name.trim(), s.description.as_deref().unwrap_or("").trim(), if text || secure { "" } else { plain.as_str() }];
+    let own = cut(&s.name, MAX_NAME).to_string();
+    let says = [s.name.trim(), s.description.as_deref().unwrap_or("").trim(), if text || secure { "" } else { plain.as_str() }];
+    let long = says.iter().any(|t| t.chars().nth(MAX_NAME).is_some());
+    let said = says.map(|t| cut(t, MAX_NAME));
     // a sign is not a name while something else has letters
     let name = said.iter().find(|n| n.chars().any(char::is_alphanumeric)).or_else(|| said.iter().find(|n| !n.is_empty())).copied().unwrap_or("").to_string();
     // a group holds what is written in it: that is content
-    let name = if kind == "AXGroup" { s.name.trim().to_string() } else { name };
+    let name = if kind == "AXGroup" { said[0].to_string() } else { name };
     let item = matches!(kind, "AXRow" | "AXCell") && up.is_some_and(|u| before[u].lists);
     // what is switched off cannot be pressed
     let on = s.states & (state::ENABLED | state::SENSITIVE) != 0;
     Node {
-        obj: r.obj, up, end: 0, role: kind, name, value, secure, place, states: s.states,
+        obj: r.obj, up, end: 0, role: kind, name, said: own, value, secure, place, states: s.states,
         press: up.is_some() && on && (item || press(kind, r.web, &s.actions).is_some()),
         writes: has("EditableText") && s.states & state::EDITABLE != 0,
         lists: has("Selection"),
         dialog: is_dialog(&s.role) || (up.is_none() && s.states & state::MODAL != 0),
-        web: r.web, in_field: r.in_field, unsaid: s.description.is_none(),
+        web: r.web, in_field: r.in_field, unsaid: s.description.is_none(), long, hidden: false,
     }
 }
 
@@ -390,9 +511,9 @@ impl Snap {
     pub fn has_page(&self) -> bool {
         self.nodes.iter().any(|n| n.web && n.role != "AXWebArea")
     }
-    /// The window holds nothing at all.
+    /// The window holds nothing at all. Not known when it was not read to its end: no.
     pub fn is_bare(&self) -> bool {
-        self.nodes[self.first].end == self.first + 1
+        !self.cut && self.nodes[self.first].end == self.first + 1
     }
     pub fn comparable(&self, now: &Snap) -> bool {
         !self.cut && !now.cut
@@ -409,7 +530,7 @@ impl Snap {
         if self.nodes[i].secure || self.nodes[i].is_text() {
             return vec![];
         }
-        within(&self.nodes, i).filter(|n| n.role == "AXImage" || n.unsaid || !n.name.is_empty()).collect()
+        within(&self.nodes, i).filter(|n| n.role == "AXImage" || n.unsaid || n.long || !n.name.is_empty()).collect()
     }
     /// It can be scrolled into sight. Firefox says that what is below the edge of its window is in sight.
     pub fn out_of_sight(&self, i: usize) -> bool {
@@ -419,14 +540,25 @@ impl Snap {
         });
         below || self.nodes[i].states & state::SHOWING == 0
     }
+    /// The size of the window. None: not known.
+    pub fn size(&self) -> Option<[f64; 2]> {
+        self.nodes[self.first].place.map(|p| [p[2], p[3]])
+    }
+    /// A press on it opens a menu or a list over the window. On X11 that takes all keys of the user until it is closed.
+    pub fn opens_menu(&self, i: usize) -> bool {
+        // what a web page opens is in the page, but for the list of a drop-down
+        let menu = |n: &Node| n.role == "AXPopUpButton" || (!n.web && (n.role == "AXMenuBarItem" || n.states & state::HAS_POPUP != 0));
+        // the part of a drop-down that is pressed may be a button in it
+        menu(&self.nodes[i]) || self.nodes[i].up.is_some_and(|u| matches!(self.nodes[u].role, "AXPopUpButton" | "AXComboBox"))
+    }
     pub fn is_unsaid(&self, i: usize) -> bool {
-        self.nodes[i].unsaid
+        self.nodes[i].unsaid || self.nodes[i].long
     }
     /// The control a point of the window is on, and what lies between, from the inside out. Where two are over each other the
     /// later one is on top.
     pub fn at(&self, x: f64, y: f64) -> (Option<usize>, Vec<usize>) {
         let on = |p: [f64; 4]| x >= p[0] && y >= p[1] && x < p[0] + p[2] && y < p[1] + p[3];
-        let mut at = (self.first + 1..self.nodes[self.first].end).rev().find(|i| self.nodes[*i].place.is_some_and(on));
+        let mut at = (self.first + 1..self.nodes[self.first].end).rev().find(|i| !self.nodes[*i].hidden && self.nodes[*i].place.is_some_and(on));
         let mut way = vec![];
         while let Some(i) = at.filter(|i| *i != self.first) {
             if self.nodes[i].press || self.nodes[i].is_text() {

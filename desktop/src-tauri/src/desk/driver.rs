@@ -175,6 +175,8 @@ pub trait Driver: Send + Sync {
     fn asks(&self) {}
     /// The session ended: an act still typing stops, and what was switched on in the app to read it is put back.
     fn release(&self, app: &AppId);
+    /// The app quits: what was switched on outside it is put back.
+    fn quit(&self) {}
     fn activate(&self, app: &AppId) -> Result<(), Fail>;
     /// None: the app is not in front; else the time since the user's last input. In front, input time unknown: Some(ZERO).
     fn idle_in(&self, app: &AppId) -> Option<Duration>;

@@ -1,8 +1,8 @@
 // What /proc and the desktop entries say about the apps of this user. What each answer means is in rules.rs.
 
 use std::fs;
-use std::io::{ErrorKind, Read};
-use std::os::unix::fs::MetadataExt;
+use std::io::{self, ErrorKind, Read};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -10,12 +10,25 @@ use std::time::{Duration, Instant};
 use super::read::{Installed, Proc};
 use super::rules::{self, Kit};
 
+/// A file that a program may have put there itself: only a real one that is not too long, and nobody waits for it.
+fn short_file(path: &Path) -> io::Result<String> {
+    const MOST: u64 = 64 * 1024;
+    let f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    let of = f.metadata()?;
+    if !of.is_file() || of.len() > MOST {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let mut out = String::new();
+    f.take(MOST).read_to_string(&mut out)?;
+    Ok(out)
+}
+
 pub fn process(pid: i32) -> Option<Proc> {
     let dir = PathBuf::from(format!("/proc/{pid}"));
     let (parent, started) = rules::stat(&String::from_utf8_lossy(&fs::read(dir.join("stat")).ok()?))?;
     let exe = fs::read_link(dir.join("exe")).map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
     let label = fs::read_to_string(dir.join("attr/current")).unwrap_or_default();
-    let id = match fs::read_to_string(dir.join("root/.flatpak-info")) {
+    let id = match short_file(&dir.join("root/.flatpak-info")) {
         // the app itself is inside its box; on the bus is the one process that speaks for it
         Ok(_) if !exe.ends_with("/xdg-dbus-proxy") => String::new(),
         Ok(info) => rules::id(&exe, Some(&info), ""),
@@ -73,4 +86,30 @@ fn one(text: &str, lang: &str) -> Option<Installed> {
     // these start the app of somebody else
     let other = program.file_name().is_some_and(|f| f == "snap" || f == "flatpak");
     Some(Installed { entry, program: program.to_string_lossy().into_owned(), binary: elf && !other })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_of_an_app_is_read_only_when_it_is_a_short_real_one() {
+        let dir = std::env::temp_dir().join(format!("desk-proc-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let at = |n: &str| dir.join(n);
+        fs::write(at("good"), "[Application]").unwrap();
+        fs::write(at("big"), vec![b'a'; 64 * 1024 + 1]).unwrap();
+        std::os::unix::fs::symlink(at("good"), at("link")).unwrap();
+        let pipe = std::ffi::CString::new(at("pipe").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        assert_eq!(short_file(&at("good")).unwrap(), "[Application]");
+        // not "there is none", which would mean that it is no Flatpak
+        for bad in ["big", "link", "pipe", "."] {
+            let t = Instant::now();
+            assert_ne!(short_file(&at(bad)).unwrap_err().kind(), ErrorKind::NotFound, "{bad}");
+            assert!(t.elapsed() < Duration::from_secs(1));
+        }
+        assert_eq!(short_file(&at("none")).unwrap_err().kind(), ErrorKind::NotFound);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

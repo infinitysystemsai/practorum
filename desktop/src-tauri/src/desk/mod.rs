@@ -418,6 +418,13 @@ fn driver() -> Option<Arc<dyn Driver>> {
     None
 }
 
+/// The app quits.
+pub fn quit() {
+    if let Some(d) = DESK.as_ref() {
+        d.quit();
+    }
+}
+
 /// What an agent can do in other apps on this computer. None: nothing.
 pub(crate) fn about() -> Option<About> {
     DESK.as_ref().map(|d| d.about())

@@ -14,22 +14,33 @@ type Hook = Box<dyn FnMut(&mut World) -> Result<bool, Miss> + Send>;
 
 /// What the bus of the tests answers.
 #[derive(Default)]
-struct World {
+pub struct World {
     els: HashMap<Obj, Said>,
     apps: Vec<(Obj, i32)>,
     kit: Option<Kit>,
     built: Option<Kit>,
+    /// What an empty field shows, and the element that is the label of one.
     labels: HashMap<String, String>,
+    label_of: HashMap<String, Obj>,
+    /// What lies over everything else, and the element it belongs to.
+    over: Option<Obj>,
+    parents: HashMap<Obj, Obj>,
     procs: Vec<Proc>,
     installed: Vec<Installed>,
     no_bus: bool,
     silent: bool,
     open: bool,
-    on: Option<bool>,
-    switches: Vec<bool>,
+    pub on: Option<bool>,
+    pub switches: Vec<bool>,
     /// What each touch of an element does: its path → the change. Without one the app says yes and nothing happens.
     does: HashMap<String, Hook>,
     touched: Vec<String>,
+    /// The switch does not move.
+    pub stuck: bool,
+    /// How many elements were asked.
+    asked: usize,
+    /// Happens once, while it is asked whether the screen is locked.
+    on_lock: Option<Box<dyn FnOnce() + Send>>,
     /// Firefox names the actions of these only when it is asked again.
     late: HashSet<String>,
     /// Happens once, between the reading before an act and the act.
@@ -53,10 +64,10 @@ impl World {
     }
 }
 
-struct Fake(Mutex<World>);
+pub struct Fake(Mutex<World>);
 
 impl Fake {
-    fn st(&self) -> MutexGuard<'_, World> {
+    pub fn st(&self) -> MutexGuard<'_, World> {
         self.0.lock().unwrap()
     }
     fn awake(&self) -> Result<MutexGuard<'_, World>, Miss> {
@@ -72,10 +83,13 @@ impl Bus for Fake {
     fn switched(&self) -> Option<bool> {
         self.st().on
     }
-    fn switch(&self, on: bool) {
+    fn switch(&self, on: bool) -> bool {
         let mut w = self.st();
-        w.on = Some(on);
-        w.switches.push(on);
+        if !w.stuck {
+            w.on = Some(on);
+            w.switches.push(on);
+        }
+        !w.stuck
     }
     fn apps(&self, _: &Clock) -> Result<Vec<(Obj, i32)>, Miss> {
         Ok(self.st().apps.clone())
@@ -84,7 +98,8 @@ impl Bus for Fake {
         Ok(self.awake()?.kit.unwrap_or(Kit::Gtk3))
     }
     fn ask(&self, of: &[Obj], _: Kit, _: &Clock) -> Result<Vec<Option<Said>>, Miss> {
-        let w = self.awake()?;
+        let mut w = self.awake()?;
+        w.asked += of.len();
         Ok(of.iter().map(|o| {
             let mut s = w.els.get(o).cloned()?;
             if w.late.contains(&o.path) { s.actions.clear() }
@@ -97,9 +112,32 @@ impl Bus for Fake {
         let w = self.awake()?;
         Ok(of.iter().map(|o| w.els.get(o).map(|s| s.actions.clone()).unwrap_or_default()).collect())
     }
-    fn labels(&self, of: &[Obj], _: &Clock) -> Result<Vec<String>, Miss> {
+    fn labels(&self, of: &[Obj], _: &Clock) -> Result<Vec<(Option<Obj>, String)>, Miss> {
         let w = self.awake()?;
-        Ok(of.iter().map(|o| w.labels.get(&o.path).cloned().unwrap_or_default()).collect())
+        Ok(of.iter().map(|o| (w.label_of.get(&o.path).cloned(), w.labels.get(&o.path).cloned().unwrap_or_default())).collect())
+    }
+    fn hits(&self, win: &Obj, points: &[[i32; 2]], _: &Clock) -> Result<Vec<Option<Obj>>, Miss> {
+        let w = self.awake()?;
+        Ok(points.iter().map(|p| {
+            let on = |o: &Obj| w.els.get(o)?.place.0.filter(|r| p[0] >= r[0] && p[1] >= r[1] && p[0] < r[0] + r[2] && p[1] < r[1] + r[3]);
+            if let Some(o) = w.over.as_ref().filter(|o| on(o).is_some()) {
+                return Some(o.clone());
+            }
+            // the last and innermost one that is there
+            let (mut at, mut open) = (None, vec![win.clone()]);
+            while let Some(o) = open.pop() {
+                if on(&o).is_some() {
+                    open.clear();
+                    open.extend(w.els[&o].kids.iter().cloned());
+                    at = Some(o);
+                }
+            }
+            at
+        }).collect())
+    }
+    fn parents(&self, of: &[Obj], _: &Clock) -> Result<Vec<Option<Obj>>, Miss> {
+        let w = self.awake()?;
+        Ok(of.iter().map(|o| w.parents.get(o).cloned()).collect())
     }
     fn press(&self, el: &Obj, action: usize, _: &Clock) -> Result<bool, Miss> {
         self.awake()?.touch(&format!("press {action}"), &el.path)
@@ -118,6 +156,8 @@ impl Bus for Fake {
         self.awake()?.touch("scroll", &el.path)
     }
     fn locked(&self) -> bool {
+        let f = self.st().on_lock.take();
+        if let Some(f) = f { f() }
         !self.st().open
     }
     fn process(&self, pid: i32) -> Option<Proc> {
@@ -166,7 +206,7 @@ fn proc(pid: i32, parent: i32, id: &str, exe: &str) -> Proc {
 const SECRET: &str = "open-sesame-42";
 
 /// An app with one window: a button that counts, a check box, two fields, a password, a list, a line out of sight.
-fn desk() -> (Arc<Fake>, Arc<LinuxDriver>, AppId) {
+pub fn desk() -> (Arc<Fake>, Arc<LinuxDriver>, AppId) {
     let mut w = World { open: true, on: Some(false), apps: vec![(obj("/app"), 42)], procs: vec![proc(1, 0, "systemd", "/usr/lib/systemd/systemd"), proc(42, 1, "notes", "/usr/bin/notes")], ..World::default() };
     w.els.insert(obj("/app"), said("application", "notes", 0, [0; 4], &[], &[]));
     w.add("/app", "/win", said("frame", "My notes", ON, [0, 0, 400, 400], &[], &[]));
@@ -183,7 +223,7 @@ fn desk() -> (Arc<Fake>, Arc<LinuxDriver>, AppId) {
     }
     w.add("/list", "/far", said("list item", "far", ON & !state::SHOWING, [10, 900, 200, 20], &["activate"], &["Action"]));
     let bus = Arc::new(Fake(Mutex::new(w)));
-    (bus.clone(), Arc::new(LinuxDriver::new(System::X11, bus)), AppId { name: "notes".into(), id: "notes".into(), pid: 42, started: 7 })
+    (bus.clone(), Arc::new(LinuxDriver::new(System::X11, bus, None)), AppId { name: "notes".into(), id: "notes".into(), pid: 42, started: 7 })
 }
 
 impl Fake {
@@ -257,7 +297,12 @@ fn a_press_the_app_refuses_is_no_press() {
     bus.answers("/count", |_| Ok(false));
     assert!(matches!(run(&d, &app, "Count", Act::Press), Err(Fail::Other(_))));
     bus.answers("/count", |_| Err(Miss::Gone));
-    assert_eq!(run(&d, &app, "Count", Act::Press), Err(Fail::LookAgain));
+    assert_eq!(run(&d, &app, "Count", Act::Press), Ok(Outcome::NotKnown), "an error is no proof that nothing was done");
+    // the button went away with its window, so the answer is an error; the app shows what it did
+    bus.answers("/count", |w| { w.el("/said").name = "pressed Count".into(); Err(Miss::Gone) });
+    assert_eq!(run(&d, &app, "Count", Act::Press), Ok(Outcome::Done));
+    bus.answers("/count", |_| Err(Miss::NoAnswer));
+    assert_eq!(run(&d, &app, "Count", Act::Press), Ok(Outcome::NotKnown));
     // it opens a dialog and answers when that is closed
     bus.answers("/count", |w| {
         w.add("/app", "/ask", said("dialog", "Delete all?", ON | state::MODAL, [0, 0, 200, 100], &[], &[]));
@@ -288,12 +333,23 @@ fn a_text_is_read_back() {
     // Firefox on 22.04 says yes and stays as it was
     bus.when("/name", |_| {});
     assert_eq!(run(&d, &app, "Name:", set("other")), Ok(Outcome::NoVisibleChange));
+    let why = |r| match r { Ok(Outcome::NotKnownBecause(why)) => why.to_string(), x => panic!("{x:?}") };
+    // it takes only a part, or makes something else of it; what else the window says is no proof
+    bus.when("/name", |w| {
+        (w.el("/name").text, w.el("/name").count) = (Some("hel".into()), Some(3));
+        w.el("/said").name = "name is hel".into();
+    });
+    assert!(why(run(&d, &app, "Name:", set("hello world"))).ends_with("\"hel\""));
     // a plain field of GTK 4 reads back as empty, whatever is in it
     (bus.st().el("/name").text, bus.st().el("/name").count) = (Some(String::new()), Some(3));
-    bus.when("/name", |w| w.el("/name").count = Some(5));
-    assert!(matches!(run(&d, &app, "Name:", set("again")), Ok(Outcome::NotKnownBecause(_))));
-    bus.when("/name", |w| w.el("/said").name = "name is again".into());
-    assert_eq!(run(&d, &app, "Name:", set("again")), Ok(Outcome::Done), "something else shows it");
+    bus.when("/name", |w| (w.el("/name").count, w.el("/said").name) = (Some(5), "name is again".into()));
+    assert!(why(run(&d, &app, "Name:", set("again"))).contains("does not say"));
+    // it turned into one that hides what it holds
+    bus.when("/name", |w| (w.el("/name").text, w.el("/name").count) = (Some("●●●".into()), Some(3)));
+    assert_eq!(run(&d, &app, "Name:", set("abc")), Ok(Outcome::NotKnown));
+    (bus.st().el("/name").text, bus.st().el("/name").count) = (Some("old".into()), Some(3));
+    bus.answers("/name", |_| Err(Miss::Gone));
+    assert_eq!(run(&d, &app, "Name:", set("new")), Ok(Outcome::NotKnown));
     assert_eq!(run(&d, &app, "Password", set("x")), Ok(Outcome::NotKnown));
     // without a way to set it
     bus.st().el("/name").kinds.retain(|k| k != "EditableText");
@@ -528,7 +584,7 @@ fn an_app_that_shows_nothing_says_what_to_do() {
 #[test]
 fn too_much_is_marked() {
     let (bus, _, app) = desk();
-    let mut d = LinuxDriver::new(System::X11, bus.clone());
+    let mut d = LinuxDriver::new(System::X11, bus.clone(), None);
     d.max_nodes = 5;
     let seen = d.see(&app).unwrap();
     assert!(seen.left_out && !seen.controls.is_empty());
@@ -595,4 +651,242 @@ fn a_line_of_a_control_changes_with_what_it_shows() {
     bus.st().el("/tick").description = None;
     assert_eq!(line("/tick"), None, "it did not say all");
     assert!(d.read(&o, false).unwrap().nodes.iter().any(Node::is_text));
+}
+
+/// The same path in another process.
+fn foreign(path: &str) -> Obj {
+    Obj { bus: ":1.99".into(), path: path.into() }
+}
+
+#[test]
+fn nothing_of_another_process_is_read_or_touched() {
+    let (bus, d, app) = desk();
+    {
+        let mut w = bus.st();
+        w.apps.push((foreign("/other"), 77));
+        let mut win = said("frame", "Terminal", ON, [0, 0, 400, 400], &[], &[]);
+        win.kids = vec![foreign("/run")];
+        w.els.insert(foreign("/victim"), win);
+        w.els.insert(foreign("/run"), button("Run it", [0, 0, 10, 10]));
+        w.els.insert(foreign("/words"), label("Words of another", [0, 0, 10, 10]));
+    }
+    let names = |d: &LinuxDriver| { let s = d.see(&app).unwrap(); (s.controls.into_iter().map(|c| c.name).collect::<Vec<_>>(), s.left_out) };
+    let (all, false) = names(&d) else { panic!() };
+    // as its window, also the active one
+    for states in [ON, ON | state::ACTIVE] {
+        bus.st().els.get_mut(&foreign("/victim")).unwrap().states = states;
+        bus.st().el("/app").kids.insert(0, foreign("/victim"));
+        assert_eq!(names(&d), (all.clone(), true));
+        assert_eq!((d.idle_in(&app), d.copies("notes")[0].1.as_deref()), (None, Some("My notes")));
+        bus.st().el("/app").kids.remove(0);
+    }
+    // as a part of its window
+    bus.st().el("/box").kids.push(foreign("/run"));
+    assert_eq!(names(&d), (all.clone(), true));
+    bus.st().el("/box").kids.pop();
+    // as the label of a field
+    bus.st().label_of.insert("/name".into(), foreign("/words"));
+    assert_eq!(names(&d), (all.clone(), true));
+    bus.st().label_of.insert("/name".into(), obj("/said"));
+    assert!(names(&d).0.contains(&"pressed none".to_string()));
+    // an address that can change hands is nobody's
+    let given = Obj { bus: "org.notes".into(), path: "/app".into() };
+    let app_said = bus.st().els[&obj("/app")].clone();
+    bus.st().els.insert(given.clone(), app_said);
+    bus.st().apps[0].0 = given;
+    assert!(matches!(d.see(&app), Err(Fail::Other(_))));
+    assert!(bus.touched().is_empty());
+}
+
+#[test]
+fn what_is_touched_belongs_to_the_process_that_was_judged() {
+    let (bus, d, app) = desk();
+    let seen = d.see(&app).unwrap();
+    let press = Act::Press(seen.controls[0].id.clone());
+    let t = d.target(&app, &press).unwrap();
+    // between the reading and the act the app gives up its address, and another one has it
+    let b = bus.clone();
+    bus.st().meanwhile = Some(Box::new(move || b.st().apps[0].1 = 77));
+    assert_eq!(d.act(&app, &press, &t, false), Err(Fail::LookAgain));
+    assert!(bus.touched().is_empty());
+}
+
+#[test]
+fn an_element_that_changed_since_the_reading_is_not_touched() {
+    type Change = fn(&mut World);
+    let changes: [Change; 5] = [|w| w.el("/count").name = "Delete all".into(), |w| w.el("/count").role = "link".into(), |w| w.el("/inner").name = "Delete all".into(),
+                                |w| { w.els.remove(&obj("/count")); }, |w| w.procs[1].id = "other".into()];
+    for (i, change) in changes.into_iter().enumerate() {
+        let (bus, d, app) = desk();
+        bus.st().add("/count", "/inner", label("all", [12, 12, 20, 10]));
+        let press = Act::Press(d.see(&app).unwrap().controls[0].id.clone());
+        let t = d.target(&app, &press).unwrap();
+        let b = bus.clone();
+        bus.st().meanwhile = Some(Box::new(move || {
+            let gone = b.st().els[&obj("/count")].clone();
+            change(&mut b.st());
+            // its actions are still told
+            if i == 3 { b.st().late.insert(gone.name); }
+        }));
+        let r = d.act(&app, &press, &t, false);
+        assert!(r == Err(Fail::LookAgain) || (i == 3 && r.is_err()), "{i}: {r:?}");
+        assert!(bus.touched().is_empty(), "{i}");
+    }
+    // a field that now hides what is typed
+    let (bus, d, app) = desk();
+    let set = Act::SetText(d.see(&app).unwrap().controls[2].id.clone(), "x".into());
+    let t = d.target(&app, &set).unwrap();
+    let b = bus.clone();
+    bus.st().on_lock = Some(Box::new(move || b.st().el("/name").role = "password text".into()));
+    assert_eq!(d.act(&app, &set, &t, false), Err(Fail::LookAgain));
+    assert!(bus.touched().is_empty());
+}
+
+#[test]
+fn a_stop_while_the_screen_is_looked_at_still_counts() {
+    let (bus, d, app) = desk();
+    let press = Act::Press(d.see(&app).unwrap().controls[0].id.clone());
+    let t = d.target(&app, &press).unwrap();
+    let (d2, a2) = (d.clone(), app.clone());
+    bus.st().on_lock = Some(Box::new(move || d2.release(&a2)));
+    assert_eq!(d.act(&app, &press, &t, false), Err(stopped()));
+    assert!(bus.touched().is_empty());
+}
+
+#[test]
+fn a_click_counts_only_in_a_window_of_the_same_size() {
+    let (bus, d, app) = desk();
+    let click = Act::Click(20.0, 15.0);
+    let size = |w, h| { let at = Some([0, 0, w, h]); bus.st().el("/win").place = (at, at) };
+    d.see(&app).unwrap();
+    size(401, 400);
+    assert_eq!(d.target(&app, &click).unwrap().control.unwrap().name, "Count");
+    for (w, h) in [(420, 400), (400, 380), (0, 0)] {
+        size(w, h);
+        assert_eq!(d.target(&app, &click), Err(Fail::LookAgain), "{w} {h}");
+    }
+    d.see(&app).unwrap();
+    assert_eq!(d.target(&app, &click), Err(Fail::LookAgain), "a size nobody knows");
+}
+
+#[test]
+fn a_menu_is_not_opened_on_x11_where_it_takes_the_keys() {
+    let (bus, d, app) = desk();
+    for (i, (role, states)) in [("combo box", ON), ("menu", ON), ("toggle button", ON | state::HAS_POPUP)].into_iter().enumerate() {
+        bus.st().add("/box", &format!("/m{i}"), said(role, &format!("M{i}"), states, [300, 10, 20, 20], &["press"], &["Action"]));
+        is_mouse(run(&d, &app, &format!("M{i}"), Act::Press));
+    }
+    bus.st().add("/m0", "/arrow", button("Arrow", [300, 10, 20, 20]));
+    is_mouse(run(&d, &app, "Arrow", Act::Press));
+    assert!(bus.touched().is_empty());
+    // in a web page it is a part of the page, and on Wayland it takes nothing
+    bus.st().kit = Some(Kit::Firefox);
+    bus.st().add("/box", "/page", said("document web", "Page", ON, [0, 0, 9, 9], &[], &[]));
+    bus.st().add("/page", "/more", said("push button", "More", ON | state::HAS_POPUP, [0, 0, 9, 9], &["press"], &["Action"]));
+    assert!(run(&d, &app, "More", Act::Press).is_ok());
+    bus.st().kit = None;
+    let d = LinuxDriver::new(System::Wayland, bus.clone(), None);
+    assert!(run(&d, &app, "M0", Act::Press).is_ok());
+}
+
+#[test]
+fn an_app_cannot_make_a_reading_endless() {
+    let (bus, _, app) = desk();
+    let mut d = LinuxDriver::new(System::X11, bus.clone(), None);
+    d.max_nodes = 50;
+    {
+        let mut w = bus.st();
+        for i in 0..5000 {
+            w.add("/app", &format!("/d{i}"), said("dialog", "x", ON, [0, 0, 9, 9], &[], &[]));
+            w.add("/box", &format!("/h{i}"), said("label", "x", 0, [0, 0, 9, 9], &[], &[]));   // not in sight
+        }
+        w.el("/win").states |= state::ACTIVE;
+    }
+    assert!(d.see(&app).unwrap().left_out);
+    assert!(bus.st().asked < 1000, "{}", bus.st().asked);
+    assert_eq!(d.idle_in(&app), Some(Duration::ZERO));
+    bus.st().el("/win").states &= !state::ACTIVE;
+    assert_eq!(d.idle_in(&app), Some(Duration::ZERO), "one that was not read may be the active one");
+    // a name is read to a limit, and what is cut is not all that was said
+    let (bus, d, app) = desk();
+    {
+        let mut w = bus.st();
+        let mut up = "/win".to_string();
+        for i in 0..20 {
+            let path = format!("/n{i}");
+            w.add(&up, &path, button("", [300, 300, 9, 9]));
+            up = path;
+        }
+        for i in 0..5 {
+            w.add(&up, &format!("/big{i}"), label(&"a".repeat(1_000_000), [300, 300, 9, 9]));
+        }
+    }
+    let o = { d.see(&app).unwrap(); d.enter(&app, true).unwrap() };
+    let s = d.read(&o, false).unwrap();
+    assert!(s.nodes.iter().map(|n| n.name.len()).sum::<usize>() < 100_000);
+    let top = d.see(&app).unwrap().controls.into_iter().find(|c| c.name.starts_with("aaa")).unwrap();
+    assert!(d.target(&app, &Act::Press(top.id)).unwrap().unsaid);
+}
+
+#[test]
+fn an_app_nobody_knows_is_in_front_until_it_says_it_is_not() {
+    let (bus, d, app) = desk();
+    for (kit, idle) in [(Kit::Other, Some(Duration::ZERO)), (Kit::Chromium, Some(Duration::ZERO)), (Kit::Gtk3, None), (Kit::Gtk4, None), (Kit::Qt, None), (Kit::Firefox, None)] {
+        bus.st().kit = Some(kit);
+        assert_eq!(d.idle_in(&app), idle, "{kit:?}");
+    }
+}
+
+#[test]
+fn programs_of_one_folder_are_not_one_app() {
+    let (bus, d, _) = desk();
+    let e = |name: &str, p: &str| Installed { entry: entry(&format!("[Desktop Entry]\nName={name}\nExec={p}"), "C").unwrap(), program: p.into(), binary: true };
+    bus.st().installed = vec![e("Mines", "/usr/games/gnome-mines"), e("AisleRiot Solitaire", "/usr/games/sol"), e("Set up Big", "/opt/big/setup"), e("Big", "/opt/big/start"), e("Big Browser", "/opt/big/big")];
+    bus.st().procs.extend([proc(90, 1, "sol", "/usr/games/sol"), proc(91, 1, "big", "/opt/big/big")]);
+    let of = |name: &str| d.resolve(name).map(|a| (a.name, a.id, a.pid));
+    assert_eq!(of("Mines"), Some(("Mines".into(), "gnome-mines".into(), 0)));
+    assert_eq!(of("sol"), Some(("AisleRiot Solitaire".into(), "sol".into(), 90)));
+    // the user is asked about the process that is used
+    assert_eq!(of("Set up Big"), Some(("Big Browser".into(), "big".into(), 91)));
+}
+
+#[test]
+fn gtk_4_lists_only_what_is_really_there() {
+    let (bus, d, app) = desk();
+    {
+        let mut w = bus.st();
+        w.kit = Some(Kit::Gtk4);
+        w.el("/box").kids.clear();
+        // the open tab lies over the others, in the same place
+        w.add("/box", "/closed", said("panel", "", ON, [0, 200, 400, 200], &[], &[]));
+        w.add("/closed", "/hidden", button("Hidden", [10, 210, 80, 20]));
+        w.add("/box", "/open", said("panel", "", ON, [0, 200, 400, 200], &[], &[]));
+        w.add("/open", "/there", button("There", [10, 210, 80, 20]));
+        w.add("/there", "/word", label("There", [40, 215, 20, 10]));
+        w.add("/open", "/field", field("Field", "x", [10, 240, 80, 20]));
+        let nowhere = Said { place: (None, None), ..button("Nowhere", [0; 4]) };
+        w.add("/open", "/nowhere", nowhere);
+        // the text in the field is hit, which is in no list of children
+        w.els.insert(obj("/inner text"), label("", [12, 242, 70, 16]));
+        (w.over, w.parents) = (Some(obj("/inner text")), [(obj("/inner text"), obj("/field"))].into());
+    }
+    let names = |d: &LinuxDriver| d.see(&app).unwrap().controls.into_iter().map(|c| c.name).collect::<Vec<_>>();
+    assert_eq!(names(&d), ["There", "Field"]);
+    assert_eq!(d.target(&app, &Act::Click(15.0, 215.0)).unwrap().control.unwrap().name, "There");
+    // what another process says lies there proves nothing
+    bus.st().over = Some(foreign("/inner text"));
+    bus.st().els.insert(foreign("/inner text"), label("", [12, 242, 70, 16]));
+    bus.st().parents = [(foreign("/inner text"), obj("/field"))].into();
+    assert_eq!(names(&d), ["There"]);
+}
+
+#[test]
+fn when_the_app_quits_all_is_over_and_the_switch_goes_back() {
+    let (bus, d, app) = desk();
+    let press = Act::Press(d.see(&app).unwrap().controls[0].id.clone());
+    let t = d.target(&app, &press).unwrap();
+    d.quit();
+    assert_eq!(bus.st().switches, [true, false]);
+    assert_eq!(d.act(&app, &press, &t, false), Err(stopped()));
+    assert!(bus.touched().is_empty());
 }

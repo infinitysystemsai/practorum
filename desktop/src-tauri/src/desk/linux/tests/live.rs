@@ -4,7 +4,7 @@
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 
-use crate::desk::linux::atspi::Atspi;
+use crate::desk::linux::atspi::{Atspi, Wire};
 use crate::desk::linux::*;
 use crate::desk::system::never;
 
@@ -56,6 +56,54 @@ impl Drop for App {
     }
 }
 
+/// The user types in the app in front the whole time. Every letter must arrive there.
+struct Typist<'a> {
+    front: &'a App,
+    before: String,
+    stop: Arc<AtomicBool>,
+    types: std::thread::JoinHandle<String>,
+}
+
+impl<'a> Typist<'a> {
+    fn start(front: &'a App) -> Typist<'a> {
+        const LETTERS: &str = "abcdefghij";
+        let stop = Arc::<AtomicBool>::default();
+        let over = stop.clone();
+        let types = std::thread::spawn(move || {
+            let mut sent = String::new();
+            while !over.load(Relaxed) {
+                Command::new("xdotool").args(["type", "--delay", "40", LETTERS]).status().unwrap();
+                sent += LETTERS;
+            }
+            sent
+        });
+        Typist { front, before: Self::text(front), stop, types }
+    }
+    fn text(front: &App) -> String {
+        lock(&front.said).iter().rev().find_map(|l| l.strip_prefix("text Typing=").map(str::to_string)).unwrap_or_default()
+    }
+    /// How many were sent, and how many of them did not arrive.
+    fn end(self) -> (usize, usize) {
+        self.stop.store(true, Relaxed);
+        let all = self.before + &self.types.join().unwrap();
+        let at = Instant::now();
+        while Self::text(self.front) != all && at.elapsed() < Duration::from_secs(3) {
+            sleep(Duration::from_millis(50));
+        }
+        (all.len(), all.len() - Self::text(self.front).len().min(all.len()))
+    }
+    fn all_arrived(self) {
+        let (sent, lost) = self.end();
+        println!("  typed all the time: {sent} letters, {lost} lost");
+        assert!(sent > 0 && lost == 0);
+    }
+}
+
+/// What the app in front said that is not from the typing.
+fn front_noticed(front: &App, before: usize) -> Vec<String> {
+    lock(&front.said)[before..].iter().filter(|l| !l.starts_with("text Typing=") && !l.starts_with("key ")).cloned().collect()
+}
+
 fn wait<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
     let at = Instant::now();
     loop {
@@ -74,7 +122,7 @@ fn system() -> System {
 fn driver() -> LinuxDriver {
     let mut bus = Atspi::default();
     bus.open = true;
-    LinuxDriver::new(system(), Arc::new(bus))
+    LinuxDriver::new(system(), Arc::new(bus), None)
 }
 
 fn of(d: &LinuxDriver, pid: i32) -> AppId {
@@ -132,6 +180,7 @@ fn works_in(kit: &str, cmd: &[&str]) {
         });
     }
     let (before, mine) = (lock(&front.said).len(), lock(&test.said).len());
+    let typist = Typist::start(&front);
 
     let seen = d.see(&app).unwrap();
     println!("  id {:?}, {} controls, left out: {}", app.id, seen.controls.len(), seen.left_out);
@@ -172,8 +221,8 @@ fn works_in(kit: &str, cmd: &[&str]) {
 
     // the user noticed nothing
     assert_eq!((d.idle_in(&app), d.idle_in(&fid)), (None, Some(Duration::ZERO)));
-    assert_eq!(lock(&front.said)[before..], [] as [String; 0]);
-    assert!(!lock(&test.said)[mine..].iter().any(|l| l.starts_with("focus") || l == "active True"), "{:?}", lock(&test.said));
+    assert_eq!(front_noticed(&front, before), [] as [String; 0]);
+    assert!(!lock(&test.said)[mine..].iter().any(|l| l.starts_with("focus") || l.starts_with("key") || l == "active True"), "{:?}", lock(&test.said));
 
     // it hangs
     let press = Act::Press(d.see(&app).unwrap().controls[0].id.clone());
@@ -186,6 +235,7 @@ fn works_in(kit: &str, cmd: &[&str]) {
         assert!(matches!(r, Err(Fail::Other(_))) && at.elapsed() < Duration::from_secs(2));
     }
     test.signal(libc::SIGCONT);
+    typist.all_arrived();
 
     d.release(&app);
     assert_eq!(d.bus.switched(), Some(true));
@@ -216,6 +266,99 @@ fn it_works_in_qt() {
     }
 }
 
+/// What opens over a window may take the keys of the user. Each thing that takes a press is pressed without the rules, while letters
+/// are typed elsewhere: what makes one of them go away must be one the driver leaves alone.
+fn opens_menus(kit: &str, cmd: &[&str]) {
+    println!("{kit}, menus");
+    let d = driver();
+    let front = App::start(&["python3", &file("desk-app-gtk.py"), "3", "front"]);
+    front.says("focus Typing");
+    let fid = of(&d, front.pid());
+    d.see(&fid).unwrap();
+    let test = App::start(cmd);
+    let app = of(&d, test.pid());
+    wait("its window", || d.copies(&app.id).into_iter().find(|c| c.0.pid == app.pid).and_then(|c| c.1));
+    let to_front = || wait("the other app in front", || {
+        Command::new("wmctrl").args(["-a", "Desk front gtk3"]).status().unwrap();
+        sleep(Duration::from_millis(300));
+        (d.idle_in(&app).is_none() && d.idle_in(&fid) == Some(Duration::ZERO)).then_some(())
+    });
+    to_front();
+    let has = |d: &LinuxDriver, name: &str| d.see(&app).unwrap().controls.iter().any(|c| c.name == name);
+    assert!(has(&d, "Count") && has(&d, "In this tab") && !has(&d, "In the other tab"));
+
+    let typist = Typist::start(&front);
+    assert!(matches!(run(&d, &app, "Colour", Act::Press), Err(Fail::NeedsMouse(_))));
+    assert!(run(&d, &app, "Count", Act::Press).is_ok());
+    typist.all_arrived();
+
+    let read = || d.read(&d.enter(&app, true).unwrap(), true).unwrap();
+    let all: Vec<Obj> = read().nodes.iter().filter(|n| n.press).map(|n| n.obj.clone()).collect();
+    assert!(!all.is_empty());
+    let mut bad = vec![];
+    for el in all {
+        to_front();
+        let s = read();
+        let Some((i, n)) = s.nodes.iter().enumerate().find(|(_, n)| n.obj == el && n.press) else { continue };
+        let clock = Clock::new(READ, &NEVER);
+        let names = d.bus.actions(std::slice::from_ref(&el), &clock).unwrap().remove(0);
+        let Some(press) = rules::press(n.role, n.web, &names) else { continue };
+        let typist = Typist::start(&front);
+        let said = d.bus.press(&el, press, &clock);
+        sleep(Duration::from_millis(900));
+        let (_, lost) = typist.end();
+        println!("  {} {:?} popup {}: pressed {said:?}, {lost} letters lost, left alone: {}", n.role, n.name, n.states & state::HAS_POPUP != 0, s.opens_menu(i));
+        if lost > 0 && !s.opens_menu(i) {
+            bad.push(n.name.clone());
+        }
+        for _ in 0..2 {
+            Command::new("xdotool").args(["key", "Escape"]).status().unwrap();
+            sleep(Duration::from_millis(200));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+    d.release(&app);
+    d.release(&fid);
+}
+
+#[test]
+fn what_takes_the_keys_of_the_user_is_left_alone() {
+    let Some(_one) = live() else { return };
+    if system() != System::X11 {
+        return;
+    }
+    opens_menus("gtk3", &["python3", &file("desk-app-gtk.py"), "3", "menus"]);
+    opens_menus("gtk4", &["python3", &file("desk-app-gtk.py"), "4", "menus"]);
+    opens_menus("qt5", &["python3", &file("desk-app-qt.py"), "5", "menus"]);
+}
+
+/// A bus that hangs takes nothing in: sending would wait for ever.
+#[test]
+fn a_bus_that_hangs_holds_nobody() {
+    let Some(_one) = live() else { return };
+    let bus = App::start(&["dbus-daemon", "--session", "--nofork", "--print-address"]);
+    let at = wait("its address", || lock(&bus.said).first().cloned());
+    let wire = Wire::new(zbus::blocking::connection::Builder::address(at.as_str()).unwrap().build().unwrap());
+    let ask = |n: usize| {
+        let one = || zbus::Message::method_call("/x", "Ping").unwrap().destination("org.freedesktop.DBus").unwrap().build(&"a".repeat(8000)).unwrap();
+        (0..n).map(|_| Some(one())).collect::<Vec<_>>()
+    };
+    let ended = AtomicBool::new(false);
+    assert_eq!(wire.all(ask(1), &Clock::new(READ, &ended)).unwrap().len(), 1);
+    bus.signal(libc::SIGSTOP);
+    let (many, few) = (ask(1500), ask(1));
+    let t = Instant::now();
+    assert_eq!(wire.all(many, &Clock::new(READ, &ended)).unwrap_err(), Miss::NoAnswer);
+    println!("a bus that hangs: {} ms", t.elapsed().as_millis());
+    assert!(t.elapsed() < Duration::from_secs(2));
+    let t = Instant::now();
+    std::thread::scope(|s| {
+        s.spawn(|| { sleep(Duration::from_millis(200)); ended.store(true, Relaxed) });
+        assert_eq!(wire.all(few, &Clock::new(READ, &ended)).unwrap_err(), Miss::Stopped);
+    });
+    assert!(t.elapsed() < Duration::from_millis(500));
+}
+
 #[test]
 fn it_works_in_firefox() {
     let Some(_one) = live() else { return };
@@ -230,6 +373,7 @@ fn it_works_in_firefox() {
     front.says("focus Typing");
     wait("the other app in front", || d.idle_in(&app).is_none().then_some(()));
     let before = lock(&front.said).len();
+    let typist = Typist::start(&front);
     let seen = d.see(&app).unwrap();
     assert!(!format!("{seen:?}").contains(SECRET) && seen.controls.iter().any(|c| c.secure));
     let title = || d.copies(&app.id)[0].1.clone().unwrap_or_default();
@@ -241,7 +385,8 @@ fn it_works_in_firefox() {
     let below = run(&d, &app, "Load again", |id| Act::Scroll(Some(id), crate::desk::driver::Dir::Down, 1));
     assert_eq!(below, Ok(Outcome::Done));
     wait("the title", || title().starts_with("scrolled to").then_some(()));
-    assert_eq!(lock(&front.said)[before..], [] as [String; 0]);
+    typist.all_arrived();
+    assert_eq!(front_noticed(&front, before), [] as [String; 0]);
     d.release(&app);
 }
 
@@ -273,6 +418,7 @@ fn chrome_says_what_it_needs_and_works_with_it() {
     front.says("focus Typing");
     sleep(Duration::from_secs(1));
     let before = lock(&front.said).len();
+    let typist = Typist::start(&front);
     let seen = d.see(&app);
     if seen.is_err() {
         dump(&d, app.pid, 5);
@@ -284,7 +430,8 @@ fn chrome_says_what_it_needs_and_works_with_it() {
     let press = Act::Press(seen.controls.iter().find(|c| c.name == "Count").unwrap().id.clone());
     let t = d.target(&app, &press).unwrap();
     assert!(matches!(d.act(&app, &press, &t, false), Err(Fail::Other(_))), "the user may be in it");
-    assert_eq!(lock(&front.said)[before..], [] as [String; 0]);
+    typist.all_arrived();
+    assert_eq!(front_noticed(&front, before), [] as [String; 0]);
     d.release(&app);
 }
 
@@ -321,4 +468,8 @@ fn a_machine_without_a_login_session_counts_as_locked() {
     let at = Instant::now();
     assert!(Atspi::default().locked());
     println!("locked in {} ms", at.elapsed().as_millis());
+    let d = driver();
+    assert!(d.about().look);
+    let at = Instant::now();
+    assert!(d.about().look && at.elapsed() < Duration::from_millis(20), "each request asks it");
 }

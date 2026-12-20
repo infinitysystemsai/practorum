@@ -886,6 +886,10 @@ impl Desk {
         self.reset(chat);
     }
 
+    pub fn quit(&self) {
+        self.driver.quit();
+    }
+
     fn release(&self, job: &Job) -> Reply {
         let gone: Vec<AppId> = match self.lock().sessions.get_mut(&job.chat) {
             Some(s) => s.let_go(|_| true),
