@@ -29,6 +29,8 @@ const LATE: Duration = Duration::from_millis(300);
 /// Before an act with the mouse after an answer: the user just used it.
 const SETTLED: Duration = Duration::from_secs(3);
 const ASKS_MAX: u8 = 3;
+/// So often the same act may change nothing; then it is not done again.
+const VAIN_MAX: u8 = 3;
 const TEXT_MAX: usize = 8 * 1024;
 const PICTURE_MAX: usize = 1_500_000;
 const CONTROLS_MAX: usize = 500;
@@ -394,6 +396,30 @@ pub struct Picture {
     pub app: String,
 }
 
+/// An act that changed nothing visible, and how often.
+struct Vain {
+    app: AppId,
+    act: Act,
+    target: Target,
+    front_mode: bool,
+    times: u8,
+}
+
+impl Vain {
+    /// The same act on the same thing. Not by its id: each look gives new ones.
+    fn is(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> bool {
+        let thing = |t: &Target| t.control.as_ref().map(|c| (c.role.clone(), c.name.clone(), c.frame));
+        let act = match (&self.act, act) {
+            (Act::Press(_), Act::Press(_)) => true,
+            (Act::SetText(_, a), Act::SetText(_, b)) => a == b,
+            (Act::Scroll(_, a, _), Act::Scroll(_, b, _)) => a == b,
+            (Act::Click(x, y), Act::Click(u, v)) => (x - u).hypot(y - v) < 8.0,
+            (a, b) => a == b,
+        };
+        act && same(&self.app, app) && self.front_mode == front_mode && self.target.dialog == target.dialog && thing(&self.target) == thing(target)
+    }
+}
+
 /// A look at an app.
 struct Look {
     app: AppId,
@@ -423,6 +449,8 @@ struct Session {
     arrow: Option<(AppId, [f64; 2])>,
     question: Option<Question>,
     waits: Option<AppId>,
+    /// What changed nothing since something last did.
+    vain: Vec<Vain>,
     /// Front mode: where the user left the mouse to us. None after each answer, which they gave with it.
     pointer: Option<(f64, f64)>,
 }
@@ -1040,6 +1068,13 @@ impl Desk {
         if front_mode {
             self.mouse_is_ours(job)?;
         }
+        // before anybody is asked about it
+        if self.lock().mine(job)?.vain.iter().any(|v| v.times >= VAIN_MAX && v.is(&app, act, &target, front_mode)) {
+            let what = describe(self.sys, act, &target, effect, &app, true);
+            self.world.note(&job.chat, &format!("Tried to {what}: not done again, nothing visible changed {VAIN_MAX} times"));
+            let next = if !front_mode && self.driver.about().mouse { "ask the user for the mouse with ask_for_mouse, " } else { "" };
+            return Err(no(format!("You did this {VAIN_MAX} times and nothing visible changed, so it was not done again. Try another way, {next}or tell the user what does not work.")));
+        }
         let arrow = match (act, &target.control) {
             (Act::Click(x, y), _) => Some([*x, *y]),
             (_, Some(c)) => Some([c.frame[0] + c.frame[2] / 2.0, c.frame[1] + c.frame[3] / 2.0]),
@@ -1130,6 +1165,16 @@ impl Desk {
             Err(Fail::Partly(..)) => format!("Tried to {what}: it did not work, or only in part"),
             Err(_) => format!("Tried to {what}: not done"),
         };
+        if let Ok(s) = self.lock().mine(job) {
+            match &result {
+                Ok(Outcome::Done) => s.vain.clear(),
+                Ok(Outcome::NoVisibleChange) => match s.vain.iter_mut().find(|v| v.is(&app, act, target, front_mode)) {
+                    Some(v) => v.times += 1,
+                    None => s.vain.push(Vain { app: app.clone(), act: act.clone(), target: target.clone(), front_mode, times: 1 }),
+                },
+                _ => {}
+            }
+        }
         let came_to = came_to(&result);
         let mut reply = match result {
             Ok(Outcome::Done) => yes("Done."),
