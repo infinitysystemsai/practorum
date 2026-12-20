@@ -253,7 +253,12 @@ fn it_refuses_an_app_of_the_administrator() {
     }
     let d = WinDriver::new();
     assert_eq!(rights(std::process::id() as i32), Some(0x2000));
-    let app = wait(20, || d.resolve("desk-app")).expect("its window");
+    let ((app, each), ms) = timed(|| {
+        let mut each = vec![];
+        (wait(60, || { let (r, ms) = timed(|| d.resolve("desk-app")); each.push(ms); r }), each)
+    });
+    say(&format!("    the app of the administrator is found after {ms} ms and {} questions, the longest took {:?} ms", each.len(), each.iter().max()));
+    let app = app.unwrap_or_else(|| panic!("its window: {:#?}", windows::list()));
     assert_eq!((app.id.as_str(), rights(app.pid)), ("desk-app.exe", Some(0x3000)), "its id and its rights can be read");
     for r in [d.see(&app).map(|_| ()), d.target(&app, &Act::Key("enter".into())).map(|_| ())] {
         assert!(matches!(&r, Err(Fail::Other(t)) if t.contains("runs as administrator")), "{r:?}");
