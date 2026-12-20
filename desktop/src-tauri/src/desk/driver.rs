@@ -2,6 +2,8 @@
 
 use std::time::{Duration, Instant};
 
+use super::system::System;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppId {
     pub name: String,
@@ -99,9 +101,11 @@ impl Target {
 /// Whether a click surely went to this app, which came to the front in the place of `before`. `there`: the processes whose
 /// windows can take a click at that place now, the top one first. Is `before` one of them, the click was for it, and the app
 /// came over it later.
-pub fn went_to(there: &[i32], app: &AppId, before: Option<&AppId>) -> bool {
-    // the desktop is Finder's and is in no list of windows, so `there` does not name Finder for it
-    let sure = before.is_some_and(|b| !there.contains(&b.pid) && !b.id.eq_ignore_ascii_case("com.apple.finder"));
+pub fn went_to(sys: System, there: &[i32], app: &AppId, before: Option<&AppId>) -> bool {
+    // the desktop belongs to the app for files and may be in no list of windows, so `there` does not name that app for it;
+    // on Linux also a script without an id may draw it
+    let desktop = |b: &AppId| sys.files(&b.id) || (sys != System::Mac && b.id.is_empty());
+    let sure = before.is_some_and(|b| !there.contains(&b.pid) && !desktop(b));
     sure && there.first() == Some(&app.pid)
 }
 
@@ -126,6 +130,17 @@ pub fn undisturbed(d: &dyn Driver, app: &AppId, front_mode: bool, left: Option<(
         return Ok(());
     };
     Err(Fail::Other(why.into()))
+}
+
+/// What a driver can do on this computer, as it is now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct About {
+    pub look: bool,
+    pub act: bool,
+    /// Whether an agent can get the mouse at all.
+    pub mouse: bool,
+    /// What the user must do first, in plain words for the agent.
+    pub missing: Vec<String>,
 }
 
 pub trait Driver: Send + Sync {
@@ -155,6 +170,12 @@ pub trait Driver: Send + Sync {
     /// Where the user's pointer is on the screen. None: not known.
     fn pointer(&self) -> Option<(f64, f64)>;
     fn locked(&self) -> bool;
+    fn about(&self) -> About;
+    /// The app shows web pages in a window that takes no keys in the background: a browser, or an app built like one. Only
+    /// asked on Windows, and not for the browsers `System` knows.
+    fn is_web(&self, _app: &AppId) -> bool {
+        false
+    }
 }
 
 /// A driver for tests: records the acts, answers from what the test scripted. Touches no real app.
@@ -182,6 +203,8 @@ pub mod fake {
         clicked: Option<(Duration, Vec<i32>)>,
         pointer: Option<Option<(f64, f64)>>,
         hooks: Vec<Hook>,
+        about: Option<About>,
+        web: bool,
     }
 
     type Hook = (&'static str, Box<dyn FnOnce(&FakeDriver) + Send>);
@@ -239,6 +262,13 @@ pub mod fake {
         }
         pub fn set_idle(&self, idle: Option<Duration>) {
             self.st().idle = idle;
+        }
+        /// Not set: it can do all, and nothing is missing.
+        pub fn set_about(&self, about: About) {
+            self.st().about = Some(about);
+        }
+        pub fn set_web(&self, web: bool) {
+            self.st().web = web;
         }
         pub fn set_locked(&self, locked: bool) {
             self.st().locked = locked;
@@ -338,13 +368,19 @@ pub mod fake {
             self.st().idle.unwrap_or(Duration::MAX)
         }
         fn clicked(&self, app: &AppId, before: Option<&AppId>) -> Option<Duration> {
-            self.st().clicked.as_ref().filter(|c| went_to(&c.1, app, before)).map(|c| c.0)
+            self.st().clicked.as_ref().filter(|c| went_to(System::Mac, &c.1, app, before)).map(|c| c.0)
         }
         fn pointer(&self) -> Option<(f64, f64)> {
             self.st().pointer.unwrap_or(Some((0.0, 0.0)))
         }
         fn locked(&self) -> bool {
             self.st().locked
+        }
+        fn about(&self) -> About {
+            self.st().about.clone().unwrap_or(About { look: true, act: true, mouse: true, missing: vec![] })
+        }
+        fn is_web(&self, _: &AppId) -> bool {
+            self.st().web
         }
     }
 }
@@ -399,6 +435,7 @@ pub enum Effect {
 /// A key combination, parsed once; the gate and the driver get this value and nothing else parses a combo.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Combo {
+    /// The main key: Command on a Mac, Control elsewhere, where `ctrl` is never set.
     pub cmd: bool,
     pub ctrl: bool,
     pub alt: bool,
@@ -415,8 +452,10 @@ const MODS: [&str; 4] = ["ctrl", "alt", "shift", "cmd"];
 const KEYS: &[&str] = &["enter", "tab", "space", "delete", "escape", "left", "right", "down", "up", "home", "end", "pageup",
     "pagedown", "forwarddelete", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"];
 
-/// `cmd+Shift+T`, `enter+shift`: modifiers in any place, exactly one key that is a known name or one character.
-pub fn parse_combo(combo: &str) -> Option<Combo> {
+/// `cmd+Shift+T`, `enter+shift`: modifiers in any place, exactly one key that is a known name or one character. "delete" is
+/// the key left of the cursor on a Mac, and the one right of it elsewhere, where the other one is "backspace".
+pub fn parse_combo(sys: System, combo: &str) -> Option<Combo> {
+    let mac = sys == System::Mac;
     // only a plain space is dropped; any other white space stays in the part and makes it unknown
     let low = combo.to_lowercase().replace(' ', "");
     let mut mods = [false; 4];
@@ -429,6 +468,7 @@ pub fn parse_combo(combo: &str) -> Option<Combo> {
             "⇧" => "shift",
             "return" => "enter",
             "esc" => "escape",
+            "delete" if !mac => "forwarddelete",
             "backspace" => "delete",
             "pgup" => "pageup",
             "pgdn" => "pagedown",
@@ -445,7 +485,21 @@ pub fn parse_combo(combo: &str) -> Option<Combo> {
         matches!((it.next(), it.next()), (Some(c), None) if !c.is_control() && !c.is_whitespace() && !private_use(c))
     };
     let key = key.filter(|k| one(k) || KEYS.contains(&k.as_str()))?;
-    Some(Combo { ctrl: mods[0], alt: mods[1], shift: mods[2], cmd: mods[3], key })
+    Some(Combo { ctrl: mac && mods[0], alt: mods[1], shift: mods[2], cmd: mods[3] || (!mac && mods[0]), key })
+}
+
+impl Combo {
+    /// As `parse_combo` reads it on `sys`, with the names its keyboard has.
+    pub fn written(&self, sys: System) -> String {
+        let mac = sys == System::Mac;
+        let key = match self.key.as_str() {
+            "delete" if !mac => "backspace",
+            "forwarddelete" if !mac => "delete",
+            k => k,
+        };
+        let mods = [(self.cmd, if mac { "cmd" } else { "ctrl" }), (self.ctrl, "ctrl"), (self.alt, "alt"), (self.shift, "shift")];
+        mods.iter().filter(|m| m.0).map(|m| m.1).chain([key]).collect::<Vec<_>>().join("+")
+    }
 }
 
 #[cfg(test)]
@@ -541,7 +595,7 @@ mod tests {
     }
 
     fn combo(c: &str) -> Combo {
-        parse_combo(c).unwrap_or_else(|| panic!("{c}"))
+        parse_combo(System::Mac, c).unwrap_or_else(|| panic!("{c}"))
     }
 
     #[test]
@@ -564,18 +618,57 @@ mod tests {
     fn a_control_white_space_or_private_use_character_is_not_a_key() {
         for c in ["\n", "\r", "\t", "\u{3}", "\u{f700}", "\u{f8ff}", "\u{a0}", "\u{2028}", "cmd+\n", "\u{85}", "\u{7f}",
                   "enter\n", "\u{e000}", "\u{f0000}"] {
-            assert_eq!(parse_combo(c), None, "{c:?}");
+            assert_eq!(parse_combo(System::Mac, c), None, "{c:?}");
         }
         // only a plain space around "+" is dropped
         assert_eq!(combo(" cmd + a ").key, "a");
-        assert_eq!(parse_combo("cmd+\u{a0}"), None);
-        assert_eq!(parse_combo("cmd\t+a"), None);
+        assert_eq!(parse_combo(System::Mac, "cmd+\u{a0}"), None);
+        assert_eq!(parse_combo(System::Mac, "cmd\t+a"), None);
     }
 
     #[test]
     fn combos_that_are_not_one_known_key_do_not_parse() {
         for c in ["", "+", "cmd", "cmd+shift", "a+b", "enter+tab", "banana", "cmd+banana", "ab", "f13"] {
-            assert_eq!(parse_combo(c), None, "{c:?}");
+            assert_eq!(parse_combo(System::Mac, c), None, "{c:?}");
         }
+    }
+
+    #[test]
+    fn elsewhere_control_is_the_main_key_and_delete_is_the_one_right_of_the_cursor() {
+        for sys in [System::Windows, System::X11, System::Wayland] {
+            let combo = |c: &str| parse_combo(sys, c);
+            let s = Combo { cmd: true, ctrl: false, alt: false, shift: false, key: "s".into() };
+            for c in ["ctrl+s", "cmd+s", "Control+S", "ctrl+cmd+s"] {
+                assert_eq!(combo(c), Some(s.clone()), "{c}");
+            }
+            let key = |c: &str| combo(c).map(|c| c.key);
+            assert_eq!((key("delete"), key("forwarddelete")), (Some("forwarddelete".into()), Some("forwarddelete".into())));
+            assert_eq!((key("backspace"), key("shift+delete")), (Some("delete".into()), Some("forwarddelete".into())));
+            for c in ["win+r", "super+l", "meta+d"] {
+                assert_eq!(combo(c), None, "{c}");
+            }
+            for (c, shown) in [("cmd+s", "ctrl+s"), ("delete", "delete"), ("backspace", "backspace"), ("shift+cmd+Z", "ctrl+shift+z"), ("Return", "enter")] {
+                let w = combo(c).unwrap().written(sys);
+                assert_eq!((w.as_str(), combo(&w)), (shown, combo(c)), "{c}");
+            }
+        }
+        for c in ["ctrl+cmd+a", "delete", "forwarddelete", "alt+left"] {
+            let one = parse_combo(System::Mac, c);
+            assert_eq!(parse_combo(System::Mac, &one.clone().unwrap().written(System::Mac)), one, "{c}");
+        }
+    }
+
+    #[test]
+    fn a_click_that_may_have_gone_to_the_desktop_is_not_sure() {
+        let a = |id: &str, pid: i32| AppId { name: "x".into(), id: id.into(), pid, started: 1 };
+        for (sys, id, sure) in [
+            (System::Mac, "com.apple.Finder", false), (System::Mac, "com.apple.mail", true), (System::Mac, "", true),
+            (System::Windows, "explorer.exe", false), (System::Windows, "notepad.exe", true), (System::Windows, "com.apple.finder", true),
+            (System::X11, "nautilus", false), (System::X11, "", false), (System::X11, "gedit", true),
+        ] {
+            assert_eq!(went_to(sys, &[1], &a("app", 1), Some(&a(id, 2))), sure, "{sys:?} {id}");
+            assert!(!went_to(sys, &[1, 2], &a("app", 1), Some(&a(id, 2))), "{sys:?} {id}: it has a window there");
+        }
+        assert!(!went_to(System::Mac, &[1], &a("app", 1), None));
     }
 }

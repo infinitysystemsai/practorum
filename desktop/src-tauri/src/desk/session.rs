@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::driver::{parse_combo, private_use, stayed, Act, AppId, Combo, Control, Dir, Driver, Effect, Fail, Outcome, Target};
-use super::gate::{access, decide, never, Now, Session as Gate, Verdict};
+use super::driver::{parse_combo, private_use, stayed, About, Act, AppId, Combo, Control, Dir, Driver, Effect, Fail, Outcome, Target};
+use super::gate::{access, decide, Now, Session as Gate, Verdict};
 use super::risk::{invisible, is_secret, line_break, returns, risk, Risk};
+use super::system::{never, System};
 
 #[cfg(test)]
 mod tests;
@@ -67,8 +68,6 @@ pub trait World: Send + Sync {
     /// The chats in which this app runs a turn now, each with a number no other turn has.
     fn turns(&self) -> Vec<(String, u64)>;
     fn known(&self, chat: &str) -> Known;
-    /// Screen Recording, Accessibility; read without asking.
-    fn granted(&self) -> (bool, bool);
     /// A line in the chat for the record. Nothing reads it back.
     fn note(&self, chat: &str, text: &str);
     /// What `status` says changed.
@@ -119,7 +118,7 @@ impl Job {
 // ---------- requests ----------
 
 /// The call a request asks for. It comes from the agent: one known tool with exactly its arguments, or nothing.
-pub fn parse(tool: &str, args: &Value) -> Result<Call, String> {
+pub fn parse(sys: System, tool: &str, args: &Value) -> Result<Call, String> {
     let takes: &[&str] = match tool {
         "see" | "app_state" => &["app"],
         "setup" | "release" => &[],
@@ -172,11 +171,11 @@ pub fn parse(tool: &str, args: &Value) -> Result<Call, String> {
         "type" => Act::Type(text("text", 1, TYPE_MAX)?),
         "key" => {
             let k = text("combo", 1, 40)?;
-            if !parse_combo(&k).is_some_and(|c| key_allowed(&c)) {
-                return Err("this key is not one an agent may press: plain keys (no F keys), shift+key, cmd+c/v/x/z/shift+z/a/s/f/w/t/n/l/r, and \
-                            arrows with cmd, alt or shift".into());
-            }
-            Act::Key(k)
+            let Some(c) = parse_combo(sys, &k).filter(|c| key_allowed(sys, c)) else {
+                return Err(format!("this key is not one an agent may press: {}", sys.keys()));
+            };
+            // elsewhere an agent may write cmd for ctrl: the user reads the key their keyboard has
+            Act::Key(if sys == System::Mac { k } else { c.written(sys) })
         }
         "scroll" => {
             let dir = match args.get("direction").and_then(Value::as_str) {
@@ -200,13 +199,16 @@ pub fn parse(tool: &str, args: &Value) -> Result<Call, String> {
 }
 
 /// The only keys an agent may press.
-fn key_allowed(c: &Combo) -> bool {
+fn key_allowed(sys: System, c: &Combo) -> bool {
     let k = c.key.as_str();
     if k.len() > 1 && k.starts_with('f') && k[1..].bytes().all(|b| b.is_ascii_digit()) {
         return false;   // function keys reach Mission Control and the like
     }
     if !c.cmd && !c.ctrl && !c.alt {
         return true;
+    }
+    if c.alt && sys != System::Mac {
+        return false;   // menus, other windows, and the characters of AltGr
     }
     if matches!(k, "left" | "right" | "up" | "down") {
         return !c.ctrl;
@@ -275,11 +277,11 @@ fn named(c: Option<&Control>) -> String {
 
 /// What an act does, for the user. A secret is not shown. `kept`: for the chat's file, where a text for an unknown place does
 /// not go either, since it may be a password.
-fn describe(act: &Act, t: &Target, effect: Effect, app: &AppId, kept: bool) -> String {
+fn describe(sys: System, act: &Act, t: &Target, effect: Effect, app: &AppId, kept: bool) -> String {
     let (c, app) = (t.control.as_ref(), quoted(&app.name));
     let secret = effect == Effect::Secret || c.map_or(kept, is_secret);
     let text = |s: &str| if secret { "a secret text".into() } else { format!("“{}”", whole(s)) };
-    let letter = |k: &str| parse_combo(k).is_some_and(|c| !c.cmd && c.key.chars().count() == 1);
+    let letter = |k: &str| parse_combo(sys, k).is_some_and(|c| !c.cmd && c.key.chars().count() == 1);
     let focus = || if c.is_some() { format!("in {} in {app}", named(c)) } else { format!("in {app}, it is not known in which control") };
     match act {
         Act::Press(_) => format!("press {} in {app}", named(c)),
@@ -348,19 +350,6 @@ fn cap(t: &mut String) {
     t.truncate(end);
 }
 
-fn failed(app: &AppId, f: Fail) -> Reply {
-    let name = quoted(&app.name);
-    no(match f {
-        Fail::LookAgain => LOOK_AGAIN.into(),
-        Fail::NeedsMouse(why) => needs_mouse(app, &clean(&why, 200)),
-        Fail::Minimized => format!("The window of {name} is minimized. Ask the user to open it."),
-        Fail::Permission(p) => format!("macOS does not allow Practorum this. Ask the user to allow {p} in System Settings."),
-        Fail::Other(t) => format!("It did not work: {}. Look at the app before you try again.", clean(&t, 300)),
-        Fail::Partly(t, Some((n, of))) => format!("It did not work: {} after {n} of {of} characters. Look at the app before you try again.", clean(&t, 300)),
-        Fail::Partly(t, None) => format!("It did not work, or only in part: {}. Look at the app before you try again.", clean(&t, 300)),
-    })
-}
-
 /// What an act came to when the turn ended meanwhile.
 fn came_to(result: &Result<Outcome, Fail>) -> String {
     match result {
@@ -371,10 +360,6 @@ fn came_to(result: &Result<Outcome, Fail>) -> String {
         Err(Fail::Partly(_, Some((n, of)))) => format!("The last act typed {n} of {of} characters."),
         Err(_) => "The last act was not done.".into(),
     }
-}
-
-fn needs_mouse(app: &AppId, why: &str) -> String {
-    format!("This does not work in {} in the background: {why}. You can ask the user for the mouse with ask_for_mouse.", quoted(&app.name))
 }
 
 // ---------- sessions ----------
@@ -489,19 +474,24 @@ impl State {
 }
 
 pub struct Desk {
+    sys: System,
     driver: Arc<dyn Driver>,
     world: Arc<dyn World>,
     state: Mutex<State>,
 }
 
 impl Desk {
-    pub fn new(driver: Arc<dyn Driver>, world: Arc<dyn World>) -> Desk {
-        Desk { driver, world, state: Mutex::default() }
+    pub fn new(sys: System, driver: Arc<dyn Driver>, world: Arc<dyn World>) -> Desk {
+        Desk { sys, driver, world, state: Mutex::default() }
     }
 
-    /// The bundle id of an app by its name; "" when it is not on this Mac.
+    /// The id of an app by its name; "" when it is not on this computer.
     pub fn id_of(&self, name: &str) -> String {
         self.driver.resolve(name).map(|a| a.id).unwrap_or_default()
+    }
+
+    pub fn about(&self) -> About {
+        self.driver.about()
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -584,6 +574,7 @@ impl Desk {
             Call::Setup => return Ok(Step::Answer(self.setup(&known))),
             Call::Release => return Ok(Step::Answer(self.release(job))),
             _ if !known.on => return Err(no(off(&known))),
+            Call::AskForMouse(_) if !self.driver.about().mouse => return Err(no(self.sys.no_mouse())),
             Call::See(name) => {
                 let app = self.find(&job.chat, &known, &name)?;
                 match self.enter(job, &app, false)? {
@@ -692,7 +683,7 @@ impl Desk {
                 s.gate.opened(&was, None);
                 s.holds.retain(|h| !same(&h.0, &was));
             }
-            (access(&s.gate, app, &now), gone)
+            (access(self.sys, &s.gate, app, &now), gone)
         };
         gone.iter().for_each(|a| self.driver.release(a));
         if let Some(Verdict::Refuse(why)) = verdict {
@@ -910,15 +901,10 @@ impl Desk {
         if known.on && known.apps.is_empty() {
             out.push("The app list of this chat is empty. Ask the user to add the apps you need.".into());
         }
-        out.extend(known.apps.iter().filter(|a| a.1.is_empty()).map(|a| format!("{} was not found on this Mac.", quoted(&a.0))));
+        out.extend(known.apps.iter().filter(|a| a.1.is_empty()).map(|a| format!("{} was not found on this {}.", quoted(&a.0), self.sys.computer())));
         out.extend(known.claims.iter().take(20).map(|c| format!("{} is not confirmed: the user must add it in Practorum.", quoted(c))));
-        let (screen, accessibility) = self.world.granted();
-        for (has, what) in [(screen, "Screen Recording"), (accessibility, "Accessibility")] {
-            if !has {
-                out.push(format!("macOS does not allow Practorum {what}. Ask the user to allow it in System Settings."));
-            }
-        }
-        let (never, may): (Vec<_>, Vec<_>) = known.apps.iter().filter(|a| !a.1.is_empty()).map(|a| (quoted(&a.0), never(&a.0, &a.1))).partition(|a| a.1);
+        out.extend(self.driver.about().missing);
+        let (never, may): (Vec<_>, Vec<_>) = known.apps.iter().filter(|a| !a.1.is_empty()).map(|a| (quoted(&a.0), never(self.sys, &a.0, &a.1))).partition(|a| a.1);
         out.extend(never.iter().map(|a| format!("{} is never used by an agent.", a.0)));
         if out.is_empty() {
             out.push("Nothing is missing.".into());
@@ -943,7 +929,7 @@ impl Desk {
     fn see(&self, job: &Job, app: &AppId) -> Result<Step, Reply> {
         let seen = self.driver.see(app);
         self.after(job, app)?;
-        let seen = seen.map_err(|f| failed(app, f))?;
+        let seen = seen.map_err(|f| self.failed(app, f))?;
         static N: AtomicU64 = AtomicU64::new(1);
         let (jpeg, n) = (Arc::new(seen.jpeg), N.fetch_add(1, Ordering::Relaxed));
         {
@@ -978,6 +964,24 @@ impl Desk {
 
     // ---------- acting ----------
 
+    fn failed(&self, app: &AppId, f: Fail) -> Reply {
+        let name = quoted(&app.name);
+        no(match f {
+            Fail::LookAgain => LOOK_AGAIN.into(),
+            Fail::NeedsMouse(why) => self.needs_mouse(app, &clean(&why, 200)),
+            Fail::Minimized => format!("The window of {name} is minimized. Ask the user to open it."),
+            Fail::Permission(p) => self.sys.not_allowed(p),
+            Fail::Other(t) => format!("It did not work: {}. Look at the app before you try again.", clean(&t, 300)),
+            Fail::Partly(t, Some((n, of))) => format!("It did not work: {} after {n} of {of} characters. Look at the app before you try again.", clean(&t, 300)),
+            Fail::Partly(t, None) => format!("It did not work, or only in part: {}. Look at the app before you try again.", clean(&t, 300)),
+        })
+    }
+
+    fn needs_mouse(&self, app: &AppId, why: &str) -> String {
+        let next = if self.driver.about().mouse { "You can ask the user for the mouse with ask_for_mouse." } else { self.sys.no_mouse() };
+        format!("This does not work in {} in the background: {why}. {next}", quoted(&app.name))
+    }
+
     fn act(&self, job: &mut Job, app: AppId, act: &Act, effect: Effect) -> Result<Step, Reply> {
         if let Some(s) = self.enter(job, &app, *act == Act::Open)? {
             return Ok(s);
@@ -985,7 +989,7 @@ impl Desk {
         // while the user is there, the app is left alone
         if let Some((_, target)) = job.waits.clone() {
             let (_, now) = self.now(job, &app, true);
-            if decide(&self.lock().mine(job)?.gate, &app, act, Risk::Plain, &now) == Verdict::Wait {
+            if decide(self.sys, &self.lock().mine(job)?.gate, &app, act, Risk::Plain, &now) == Verdict::Wait {
                 return self.wait(job, &app, target);
             }
         }
@@ -995,11 +999,15 @@ impl Desk {
             (s.gate.in_front_mode(&app), s.forward.iter().find(|f| same(&f.0, &app)).map_or(0, |f| f.1))
         };
         if !front_mode && forward >= 2 {
-            return Err(no(needs_mouse(&app, "it comes to the front")));
+            return Err(no(self.needs_mouse(&app, "it comes to the front")));
+        }
+        // before anybody is asked about a Return that goes nowhere
+        if !front_mode && self.sys == System::Windows && returns(act) && (self.sys.browser(&app.id) || self.driver.is_web(&app)) {
+            return Err(no(self.needs_mouse(&app, "its window takes no Return there, so an address cannot be opened this way")));
         }
         let target = self.driver.target(&app, act);
         self.after(job, &app)?;
-        let target = target.map_err(|f| failed(&app, f))?;
+        let target = target.map_err(|f| self.failed(&app, f))?;
         if job.waits.as_ref().is_some_and(|(_, then)| !then.holds(&target)) {
             return Err(no(LOOK_AGAIN));
         }
@@ -1015,11 +1023,11 @@ impl Desk {
         if std::mem::replace(&mut self.lock().mine(job)?.arrow, arrow.clone()) != arrow {
             self.world.changed();
         }
-        let risk = risk(act, &target, effect, &app.id);
+        let risk = risk(self.sys, act, &target, effect, &app.id);
         let approved = job.approved.as_ref().is_some_and(|(a, t)| same(a, &app) && t.holds(&target));
         // read again: the target took time, and the user may have come, stopped or switched off since
         let (known, now) = self.now(job, &app, approved);
-        let verdict = decide(&self.lock().mine(job)?.gate, &app, act, risk, &now);
+        let verdict = decide(self.sys, &self.lock().mine(job)?.gate, &app, act, risk, &now);
         match verdict {
             Verdict::Refuse(why) => Err(self.refused(job, &known, &app, &why)),
             Verdict::AskApp => Err(no(CHANGED)),
@@ -1029,7 +1037,7 @@ impl Desk {
             }
             Verdict::AskAct(why) => {
                 (job.asks, job.waits, job.approved) = (job.asks + 1, None, None);
-                let text = |kept| format!("Let the agent {}?{}", describe(act, &target, effect, &app, kept), besides(act, &target));
+                let text = |kept| format!("Let the agent {}?{}", describe(self.sys, act, &target, effect, &app, kept), besides(act, &target));
                 let (text, kept) = (text(false), text(true));
                 let answers = if matches!(risk, Risk::Unsure(_)) { UNSURE } else { ONCE };
                 self.ask(job, app, Some(target), text, kept, format!("It asks because {why}."), answers)
@@ -1086,7 +1094,7 @@ impl Desk {
         let result = self.driver.act(&app, act, target, front_mode);
         let app = if app.pid == 0 { self.opened(job, app) } else { app };
         let pushed = if front_mode { None } else { self.put_back(job, &app, old, began) };
-        let what = describe(act, target, effect, &app, true);
+        let what = describe(self.sys, act, target, effect, &app, true);
         let line = match &result {
             Ok(Outcome::Done) => format!("{}: done", did(&what)),
             Ok(Outcome::NoVisibleChange) => format!("{}: nothing visible changed", did(&what)),
@@ -1102,7 +1110,7 @@ impl Desk {
             Ok(Outcome::NoVisibleChange) => yes("Nothing visible changed. Look with see before you try again."),
             Ok(Outcome::AlreadyOpen) => yes("It is open already. Look at it with see."),
             Ok(Outcome::NotKnown) => yes("It is not known if this worked. Look with see before you send or press again."),
-            Err(f) => failed(&app, f),
+            Err(f) => self.failed(&app, f),
         };
         self.world.note(&job.chat, &line);
         let pushed = pushed.unwrap_or_default();
@@ -1163,7 +1171,7 @@ impl Desk {
             f.1
         };
         let done = if back { "the app of the user was put back" } else { "the app of the user could not be put back" };
-        let next = if times < 2 { String::new() } else { format!(" {}", needs_mouse(app, "it comes to the front")) };
+        let next = if times < 2 { String::new() } else { format!(" {}", self.needs_mouse(app, "it comes to the front")) };
         Some(format!(" {} came to the front, and {done}.{next}", quoted(&app.name)))
     }
 }

@@ -55,7 +55,7 @@ fn host(name: String) {
                     format!("{:?}", d.target(&app, &act).and_then(|t| d.act(&app, &act, &t, true)))
                 }
                 "key" => {
-                    let s = stroke_now(&parse_combo(arg).unwrap());
+                    let s = stroke_now(&parse_combo(System::Mac, arg).unwrap());
                     s.map(|s| post(To::Pid(app.pid), &s)).map_or_else(|e| format!("{e:?}"), |()| format!("{}", ax::layout(PROGRAM).is_some()))
                 }
                 "ask" => { d.asks(); "asked".into() }

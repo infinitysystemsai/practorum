@@ -17,15 +17,15 @@ use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorks
 use objc2_foundation::{NSBundle, NSString, NSURL};
 
 use super::arrow;
-use super::driver::{parse_combo, undisturbed, went_to, Act, AppId, Combo, Control, Dir, Driver, Fail, Outcome, Seen, Target};
+use super::driver::{parse_combo, undisturbed, went_to, About, Act, AppId, Combo, Control, Dir, Driver, Fail, Outcome, Seen, Target};
+use super::evidence::{at_rest, bare, differ, evidence, one_break, outcome, renamed, set_changed, shows, typed_changed, Lines};
 use super::risk::{is_text, line_break, presses, returns};
+use super::system::System;
 use crate::computer::granted;
 use ax::{Ax, Frame, Layout, To};
-use evidence::{at_rest, bare, differ, evidence, one_break, outcome, renamed, set_changed, shows, typed_changed, Lines};
 use read::{default_button, dialog, facts, hit, inside, is_holder, out_of_secure, snap, stopped, sure_facts, ups, window, Clock, Facts, Open, Snap, Win};
 
 pub(super) mod ax;
-mod evidence;
 mod read;
 #[cfg(test)]
 mod tests;
@@ -119,6 +119,13 @@ fn run(program: &str, args: &[&str], limit: Duration, ended: &AtomicBool) -> Res
             }
         }
     }
+}
+
+/// With the two permissions of macOS. Without them the mouse can still be asked for: the act then says what is missing.
+fn about(screen: bool, accessibility: bool) -> About {
+    let missing = [(screen, "Screen Recording"), (accessibility, "Accessibility")].into_iter().filter(|p| !p.0)
+        .map(|p| format!("macOS does not allow Practorum {}. Ask the user to allow it in System Settings.", p.1)).collect();
+    About { look: screen && accessibility, act: accessibility, mouse: true, missing }
 }
 
 // ---------- keys ----------
@@ -458,7 +465,7 @@ fn way(act: &Act, el: Option<&Ax>, c: Option<&Control>, w: &Win, to: To, clock: 
             Way::SetText(el.clone())
         }
         Act::Type(_) => Way::Type,
-        Act::Key(k) => Way::Key(parse_combo(k).ok_or_else(|| Fail::Other(format!("{k:?} is not a key")))?),
+        Act::Key(k) => Way::Key(parse_combo(System::Mac, k).ok_or_else(|| Fail::Other(format!("{k:?} is not a key")))?),
         Act::Scroll(..) if to == To::System => Way::Wheel,
         Act::Scroll(_, dir, _) => {
             let (by_page, key) = match dir {
@@ -797,7 +804,7 @@ impl MacDriver {
 
     fn do_act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail> {
         if let (Act::Key(k), false) = (act, front_mode) {
-            if parse_combo(k).is_some_and(|c| c.cmd || c.ctrl) {
+            if parse_combo(System::Mac, k).is_some_and(|c| c.cmd || c.ctrl) {
                 return Err(needs_mouse("shortcuts with cmd or ctrl do not arrive in the background"));
             }
         }
@@ -1138,7 +1145,7 @@ impl Driver for MacDriver {
     fn clicked(&self, app: &AppId, before: Option<&AppId>) -> Option<Duration> {
         autoreleasepool(|_| {
             let (x, y) = ax::pointer()?;
-            ax::clicked().filter(|_| went_to(&pids_at(x, y), app, before))
+            ax::clicked().filter(|_| went_to(System::Mac, &pids_at(x, y), app, before))
         })
     }
 
@@ -1148,5 +1155,10 @@ impl Driver for MacDriver {
 
     fn locked(&self) -> bool {
         ax::locked()
+    }
+
+    fn about(&self) -> About {
+        let (screen, accessibility) = granted();
+        about(screen, accessibility)
     }
 }

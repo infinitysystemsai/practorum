@@ -121,13 +121,13 @@ fn place(keys: &str, types: impl Fn(u16, bool, bool) -> String) -> Option<Place>
 }
 
 /// The keys in the system; a fake in the tests.
-trait System {
+trait Keys {
     fn add(&mut self, keys: &str) -> Now;
     fn remove(&mut self, keys: &str);
 }
 
 /// Makes what is registered (`has`) what is wanted.
-fn settle(system: &mut impl System, has: &mut Option<String>, want: Option<String>) -> Now {
+fn settle(system: &mut impl Keys, has: &mut Option<String>, want: Option<String>) -> Now {
     if *has != want && let Some(old) = has.take() {
         system.remove(&old);
     }
@@ -141,7 +141,7 @@ fn settle(system: &mut impl System, has: &mut Option<String>, want: Option<Strin
 }
 
 /// One look at what is wanted now. `place`: the choice on this keyboard.
-fn look(system: &mut impl System, has: &mut Option<String>, c: &Choice, place: Option<&Place>, used: bool, paused: bool) -> Now {
+fn look(system: &mut impl Keys, has: &mut Option<String>, c: &Choice, place: Option<&Place>, used: bool, paused: bool) -> Now {
     let now = settle(system, has, place.filter(|_| c.on && used && !paused).map(|p| p.keys.clone()));
     if c.on && place.is_none() { Now::Failed } else { now }
 }
@@ -301,7 +301,7 @@ mod system {
         }
     }
 
-    impl System for Mac {
+    impl Keys for Mac {
         fn add(&mut self, keys: &str) -> Now {
             let Some((code, name)) = keys.rsplit_once('+').and_then(|k| code(k.1)).zip(accelerator(keys)) else { return Now::Failed };
             let mods = bits(keys);
@@ -379,7 +379,7 @@ mod tests {
         log: Vec<String>,
     }
 
-    impl System for Fake {
+    impl Keys for Fake {
         fn add(&mut self, keys: &str) -> Now {
             self.log.push(format!("+{keys}"));
             self.says.pop().unwrap_or(Now::Works)

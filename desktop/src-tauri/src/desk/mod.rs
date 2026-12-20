@@ -17,13 +17,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter as _};
 
-use driver::Driver;
+use driver::{About, Driver};
 use files::Folder;
 use session::{label, no, parse, Desk, Job, Known, Reply, Step, World, DEADLINE, POLL};
+use system::System;
 
 #[cfg(target_os = "macos")]
 mod arrow;
 pub mod driver;
+mod evidence;
 pub(crate) mod files;
 pub mod gate;
 pub mod hotkey;
@@ -31,6 +33,22 @@ pub mod hotkey;
 pub mod mac;
 pub mod risk;
 pub mod session;
+pub mod system;
+// the drivers of the other systems; their pure rules are tested on every system
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(all(test, not(target_os = "linux")))]
+#[allow(dead_code)]
+mod linux {
+    mod rules;
+}
+#[cfg(windows)]
+mod win;
+#[cfg(all(test, not(windows)))]
+#[allow(dead_code)]
+mod win {
+    mod rules;
+}
 
 const REQUEST_MAX: u64 = 64 * 1024;
 const META_MAX: u64 = 4 << 20;
@@ -51,6 +69,7 @@ struct Turn {
 
 /// What the app knows, and the files.
 struct App {
+    sys: System,
     root: PathBuf,
     state: PathBuf,
     start: Instant,
@@ -122,8 +141,8 @@ fn is_track(meta: &Value) -> bool {
 }
 
 impl App {
-    fn new(root: PathBuf, state: PathBuf) -> App {
-        App { root, state, start: Instant::now(), turns: Mutex::default(), confirmed: Mutex::default(), offs: AtomicU64::new(0), open: Mutex::default(), window: OnceLock::new() }
+    fn new(sys: System, root: PathBuf, state: PathBuf) -> App {
+        App { sys, root, state, start: Instant::now(), turns: Mutex::default(), confirmed: Mutex::default(), offs: AtomicU64::new(0), open: Mutex::default(), window: OnceLock::new() }
     }
 
     fn turn_starts(&self, chat: &str, read_only: bool, meta: &Value) -> u64 {
@@ -169,7 +188,7 @@ impl App {
         self.with_confirmed(|_, all| all.clone())
     }
 
-    /// The user saved the switch and these apps for a chat: the name as typed, and the bundle id. `offs`: the count when the
+    /// The user saved the switch and these apps for a chat: the name as typed, and the id. `offs`: the count when the
     /// user did that; a Stop since then wins over on.
     fn allow(&self, chat: &str, on: bool, apps: &[(String, String)], offs: u64) -> Result<(), String> {
         self.with_confirmed(|file, all| {
@@ -226,16 +245,22 @@ impl App {
                 if dir.rename(&name, &taken).is_err() {
                     continue;
                 }
+                let filed = dir.modified(&taken);
                 let r = dir.read(&taken, REQUEST_MAX);
                 dir.remove(&taken);   // a link goes, never what it points to; a password in it must not wait for the answer
                 let Some(r) = r else { continue };
                 let r: Value = serde_json::from_slice(&r).unwrap_or_default();
+                // on Windows the agent runs in WSL, whose clock can be behind after sleep: the time Windows gave the file counts
+                let at = match self.sys {
+                    System::Windows => filed.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()),
+                    _ => r["at"].as_f64(),
+                };
                 let open = lock(&self.open).iter().filter(|o| o.0 == chat).count();
                 let turn = lock(&self.turns).get(&chat).cloned();
-                match check(&r, turn.as_ref(), open, self.now()) {
+                match check(self.sys, &r, at, turn.as_ref(), open, self.now()) {
                     Ok(job) => {
                         lock(&self.open).insert(key);
-                        found.push((r["at"].as_f64().unwrap_or(0.0), Request { id, job: job(&chat) }));
+                        found.push((at.unwrap_or(0.0), Request { id, job: job(&chat) }));
                     }
                     Err(why) => self.respond(&chat, &id, &no(why)),
                 }
@@ -275,19 +300,19 @@ impl App {
     }
 }
 
-/// Whether a request is one to run: filed in the turn that runs now, not long ago, with a call that exists. `clock`: now, as
-/// the app counts it.
-fn check(r: &Value, turn: Option<&Turn>, open: usize, clock: Duration) -> Result<impl FnOnce(&str) -> Job, String> {
+/// Whether a request is one to run: filed in the turn that runs now, not long ago, with a call that exists. `at`: when it was
+/// filed. `clock`: now, as the app counts it.
+fn check(sys: System, r: &Value, at: Option<f64>, turn: Option<&Turn>, open: usize, clock: Duration) -> Result<impl FnOnce(&str) -> Job, String> {
     let turn = turn.ok_or("Practorum runs no turn of this chat, so its agent may not use other apps.")?.clone();
     let now = seconds();
-    let Some(at) = r["at"].as_f64().filter(|at| *at >= turn.since && (now - at).abs() <= OLD) else {
+    let Some(at) = at.filter(|at| *at >= turn.since && (now - at).abs() <= OLD) else {
         return Err("This request is too old. Ask again.".into());
     };
     let until = clock + DEADLINE - Duration::from_secs_f64((now - at).max(0.0));
     if open >= OPEN_MAX {
         return Err("Too many requests wait already. Wait for their answers.".into());
     }
-    let call = parse(r["tool"].as_str().unwrap_or(""), &r["args"]).map_err(|why| format!("Practorum refused the request: {why}."))?;
+    let call = parse(sys, r["tool"].as_str().unwrap_or(""), &r["args"]).map_err(|why| format!("Practorum refused the request: {why}."))?;
     Ok(move |chat: &str| Job::new(chat, turn.n, call, until))
 }
 
@@ -312,12 +337,6 @@ impl World for App {
             trusted: turn.as_ref().is_some_and(trusted) && meta["untrusted"] != true,
             ..compare(confirmed.as_ref(), &meta)
         }
-    }
-    fn granted(&self) -> (bool, bool) {
-        #[cfg(target_os = "macos")]
-        return crate::computer::granted();
-        #[cfg(not(target_os = "macos"))]
-        (false, false)
     }
     fn note(&self, chat: &str, text: &str) {
         let Ok(dir) = crate::chat_dir(&self.root, chat) else { return };
@@ -384,16 +403,25 @@ fn work(desk: &Arc<Desk>, app: &App, open: &mut Vec<Request>) {
     });
 }
 
-static APP: LazyLock<Arc<App>> = LazyLock::new(|| Arc::new(App::new(crate::chats_root(), crate::state_dir())));
+static APP: LazyLock<Arc<App>> = LazyLock::new(|| Arc::new(App::new(System::here(), crate::chats_root(), crate::state_dir())));
 
 /// None: this system has no driver, and nothing is watched.
-static DESK: LazyLock<Option<Arc<Desk>>> = LazyLock::new(|| driver().map(|d| Arc::new(Desk::new(d, APP.clone()))));
+static DESK: LazyLock<Option<Arc<Desk>>> = LazyLock::new(|| driver().map(|d| Arc::new(Desk::new(APP.sys, d, APP.clone()))));
 
 fn driver() -> Option<Arc<dyn Driver>> {
     #[cfg(target_os = "macos")]
     return Some(Arc::new(mac::MacDriver::new()));
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    return win::driver();
+    #[cfg(target_os = "linux")]
+    return linux::driver();
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     None
+}
+
+/// What an agent can do in other apps on this computer. None: nothing.
+pub(crate) fn about() -> Option<About> {
+    DESK.as_ref().map(|d| d.about())
 }
 
 /// Called once, before the app starts any turn.

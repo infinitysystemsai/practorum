@@ -10,7 +10,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use super::ax::{self, Ax, Frame};
-use super::evidence::VALUE;
+use crate::desk::evidence::VALUE;
 use super::REFRESH;
 use crate::desk::driver::{AppId, Control, Driver, Fail, NO_DIALOG_TEXT};
 use crate::desk::risk::is_text;

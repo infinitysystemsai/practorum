@@ -8,6 +8,7 @@ use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
 use regex::Regex;
 
 use super::driver::{parse_combo, private_use, Act, Combo, Control, Effect, Target, NO_DIALOG_TEXT};
+use super::system::System;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Risk {
@@ -181,32 +182,41 @@ fn risky_text(text: &str) -> bool {
         })
 }
 
-// Bundle identifiers of browsers, mail apps and messengers, where Return may send what was typed.
-const BROWSERS: &[&str] = &[
-    "com.apple.safari", "com.google.chrome", "org.mozilla.firefox", "company.thebrowser.", "com.microsoft.edgemac",
-    "com.brave.browser", "com.operasoftware.", "com.vivaldi.",
-];
-const MESSAGING: &[&str] = &[
-    "com.apple.mail", "com.microsoft.outlook", "com.readdle.smartemail", "com.apple.mobilesms", "com.tinyspeck.slackmacgap",
-    "ru.keepcoder.telegram", "net.whatsapp.",
-];
-
-fn sends(app_id: &str) -> bool {
-    listed(BROWSERS, app_id) || listed(MESSAGING, app_id)
+/// Where an act happens.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    sys: System,
+    app: &'a str,
+    dialog: &'a str,
 }
 
-// Local editors where Return in a text field only adds a line or moves on. Code editors are not here on purpose: Return
-// in their terminal runs a command.
-const LOCAL_EDITORS: &[&str] =
-    &["com.apple.textedit", "com.apple.notes", "com.apple.iwork.", "com.microsoft.word", "com.microsoft.excel"];
-
-// An entry ending in "." is a vendor prefix; the bundle id is compared in lower case.
-fn listed(list: &[&str], app_id: &str) -> bool {
-    let a = app_id.to_lowercase();
-    list.iter().any(|s| a == *s || (s.ends_with('.') && a.starts_with(s)))
+impl Place<'_> {
+    fn sends(&self) -> bool {
+        self.sys.browser(self.app) || self.sys.messenger(self.app)
+    }
+    /// The app for files where Return and "Open" also start a program. In the Finder Return renames.
+    fn opens(&self) -> bool {
+        self.sys != System::Mac && self.sys.files(self.app)
+    }
+    /// Its address bar starts programs too. The name of that field is in the language of the user.
+    fn explorer(&self) -> bool {
+        self.sys == System::Windows && self.opens()
+    }
 }
 
-// Only a text field takes typed letters; one function, since Windows and Linux roles come later.
+// What opens a file or starts a program: in a menu of a file, or beside a download. Whole names, tested after `normalize`.
+static STARTS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(run\b.*|open( file| with.*)?|keep( anyway)?|",
+        r"ausführen|trotzdem ausführen|öffnen|datei öffnen|behalten|beibehalten|trotzdem beibehalten|",
+        r"exécuter|ouvrir|ouvrir un fichier|conserver|ejecutar|abrir|abrir archivo|conservar|mantener|",
+        r"esegui|apri|apri file|conserva|mantieni|executar|abrir arquivo|abrir ficheiro|manter|",
+        r"запустить|выполнить|открыть|открыть файл|оставить|运行|打开|打开文件|保留|実行|開く|ファイルを開く|실행|열기|파일 열기|유지)\W*$"
+    ))
+    .unwrap()
+});
+
+// Only a text field takes typed letters. The drivers of all systems use the names macOS has for roles.
 pub(super) fn is_text(c: &Control) -> bool {
     matches!(c.role.as_str(), "AXTextField" | "AXTextArea" | "AXComboBox" | "AXSearchField")
 }
@@ -247,10 +257,15 @@ fn dialog_risky(dialog_text: &str) -> Risk {
 
 // A press, a click that hit this control, or Space on it. A name with no letter or digit is no name. In a risky dialog a
 // button that backs out ("Don't delete") is plain.
-fn control(c: &Control, dialog_text: &str) -> Risk {
+fn control(c: &Control, p: Place) -> Risk {
     let name = normalize(c.name.trim());
     let name = name.trim();
-    let dialog = dialog_risky(dialog_text);
+    let dialog = dialog_risky(p.dialog);
+    // before "Keep" counts as backing out: beside a download it is what lets the program in
+    let download = p.sys == System::Windows && p.sys.browser(p.app);
+    if (p.opens() && c.role == "AXMenuItem") || ((p.opens() || download) && STARTS.is_match(name)) {
+        return Risk::Risky("this may open a file or start a program");
+    }
     if !name.chars().any(char::is_alphanumeric) {
         return top(dialog, Risk::Unsure("this control has no name"));
     }
@@ -264,18 +279,21 @@ const PASSWORD: Risk = Risk::Risky("this writes into a field for a password or a
 
 // Return: sends in a messenger or mail app, presses the default button of a dialog, signs in from a password field,
 // runs a command in a code editor. Only a local editor's text field is known to be harmless.
-fn enter(target: Option<&Control>, dialog_text: &str, app_id: &str) -> Risk {
-    let mut r = dialog_risky(dialog_text);
-    if sends(app_id) {
+fn enter(target: Option<&Control>, p: Place) -> Risk {
+    let mut r = dialog_risky(p.dialog);
+    if p.sends() {
         r = top(r, Risk::Risky("this may send something"));
+    }
+    if p.opens() {
+        r = top(r, Risk::Risky("Return may open a file or start a program here"));
     }
     match target {
         None => top(r, Risk::Unsure("the focus is not known")),
         Some(c) if c.secure => top(r, Risk::Risky("this may sign in")),
         Some(c) if is_text(c) => {
-            if sends(app_id) || listed(LOCAL_EDITORS, app_id) { r } else { top(r, Risk::Unsure("Return may send or run something here")) }
+            if p.sends() || p.sys.editor(p.app) { r } else { top(r, Risk::Unsure("Return may send or run something here")) }
         }
-        Some(c) => top(r, control(c, dialog_text)),
+        Some(c) => top(r, control(c, p)),
     }
 }
 
@@ -286,12 +304,16 @@ pub(super) fn line_break(c: char) -> bool {
 
 // it may be a password field
 const UNKNOWN_FIELD: Risk = Risk::Risky("it is not known where this text goes");
+const ADDRESS_BAR: Risk = Risk::Risky("this may go into the address bar, which can start a program");
+
+// Return and Space have the same names on every system.
+const ANY: System = System::Mac;
 
 /// Whether this act presses Return.
 pub(super) fn returns(act: &Act) -> bool {
     match act {
         Act::Type(t) => t.chars().any(line_break),
-        Act::Key(k) => parse_combo(k).is_some_and(|c| c.key == "enter"),
+        Act::Key(k) => parse_combo(ANY, k).is_some_and(|c| c.key == "enter"),
         _ => false,
     }
 }
@@ -299,12 +321,12 @@ pub(super) fn returns(act: &Act) -> bool {
 pub(super) fn presses(act: &Act) -> bool {
     returns(act) || match act {
         Act::Type(t) => t.contains(' '),
-        Act::Key(k) => parse_combo(k).is_some_and(|c| c.key == "space"),
+        Act::Key(k) => parse_combo(ANY, k).is_some_and(|c| c.key == "space"),
         _ => false,
     }
 }
 
-fn typed(text: &str, target: Option<&Control>, dialog_text: &str, app_id: &str) -> Risk {
+fn typed(text: &str, target: Option<&Control>, p: Place) -> Risk {
     if target.is_some_and(is_secret) {
         return PASSWORD;
     }
@@ -319,15 +341,15 @@ fn typed(text: &str, target: Option<&Control>, dialog_text: &str, app_id: &str) 
         None => UNKNOWN_FIELD,
     };
     if text.chars().any(line_break) {
-        r = top(r, enter(target, dialog_text, app_id));
+        r = top(r, enter(target, p));
     }
     match target {
-        Some(c) if text.contains(' ') && !is_text(c) => top(r, control(c, dialog_text)),
+        Some(c) if text.contains(' ') && !is_text(c) => top(r, control(c, p)),
         _ => r,
     }
 }
 
-fn key(c: &Combo, target: Option<&Control>, dialog_text: &str, app_id: &str) -> Risk {
+fn key(c: &Combo, target: Option<&Control>, p: Place) -> Risk {
     let k = c.key.as_str();
     let arrow = matches!(k, "left" | "right" | "up" | "down");
     if target.is_some_and(is_secret) {
@@ -340,20 +362,21 @@ fn key(c: &Combo, target: Option<&Control>, dialog_text: &str, app_id: &str) -> 
     let only_cmd = c.cmd && !c.ctrl && !c.alt && !c.shift;
     let no_mods = !c.cmd && !c.ctrl && !c.alt;
     match k {
-        "enter" => enter(target, dialog_text, app_id),
+        "enter" => enter(target, p),
         "space" if no_mods => match target {
-            Some(t) if !text => control(t, dialog_text),
+            Some(t) if !text => control(t, p),
             Some(_) => Risk::Plain,
             None => Risk::Unsure("the focus is not known"),
         },
         "delete" | "forwarddelete" if text && !c.cmd && !c.ctrl => Risk::Plain,
         "delete" | "forwarddelete" => Risk::Risky("this may delete something"),
-        "up" | "down" if c.cmd && !text && listed(&["com.apple.finder"], app_id) => Risk::Risky("in Finder this may open a file or start a program"),
+        "up" | "down" if c.cmd && !text && p.sys == System::Mac && p.sys.files(p.app) => Risk::Risky("in Finder this may open a file or start a program"),
         _ if arrow && !c.ctrl => Risk::Plain,
         "tab" | "escape" | "home" | "end" | "pageup" | "pagedown" if no_mods => Risk::Plain,
+        "l" if only_cmd && p.explorer() => ADDRESS_BAR,
         "c" | "a" | "f" | "l" | "t" | "n" | "s" if only_cmd => Risk::Plain,
         // Reload in a browser, but Reply in mail and Run in a code editor
-        "r" if only_cmd && listed(BROWSERS, app_id) => Risk::Plain,
+        "r" if only_cmd && p.sys.browser(p.app) => Risk::Plain,
         "v" | "x" | "z" if only_cmd => plain_in_text,
         "z" if c.cmd && c.shift && !c.ctrl && !c.alt => plain_in_text,
         // alt too: it types another character
@@ -363,31 +386,34 @@ fn key(c: &Combo, target: Option<&Control>, dialog_text: &str, app_id: &str) -> 
     }
 }
 
-pub fn risk(act: &Act, t: &Target, effect: Effect, app_id: &str) -> Risk {
+pub fn risk(sys: System, act: &Act, t: &Target, effect: Effect, app_id: &str) -> Risk {
     let (target, dialog_text) = (t.control.as_ref(), t.dialog.as_str());
+    let p = Place { sys, app: app_id, dialog: dialog_text };
     let by_act = match act {
         Act::Press(_) | Act::Click(..) => match target {
-            Some(c) => control(c, dialog_text),
+            Some(c) => control(c, p),
             None => Risk::Unsure("no known control is there"),
         },
         Act::SetText(..) => match target {
             None => Risk::Unsure("no known control is there"),
             Some(c) if is_secret(c) => PASSWORD,
             Some(c) if is_text(c) => Risk::Plain,
-            Some(c) => top(Risk::Unsure("this is not a text field"), control(c, dialog_text)),
+            Some(c) => top(Risk::Unsure("this is not a text field"), control(c, p)),
         },
-        Act::Type(t) => typed(t, target, dialog_text, app_id),
-        Act::Key(combo) => match parse_combo(combo) {
-            Some(c) => key(&c, target, dialog_text, app_id),
+        Act::Type(t) => typed(t, target, p),
+        Act::Key(combo) => match parse_combo(sys, combo) {
+            Some(c) => key(&c, target, p),
             None if target.is_some_and(is_secret) => PASSWORD,
             None => Risk::Unsure("this key is not known"),
         },
         _ => Risk::Plain,
     };
+    let writes = matches!(act, Act::SetText(..) | Act::Type(_)) && target.is_some_and(|c| is_text(c) && c.role != "AXSearchField");
+    let by_act = if writes && p.explorer() { top(by_act, ADDRESS_BAR) } else { by_act };
     // an element with no name says nothing about what the click does; the control itself was judged above
     let named = |c: &&Control| c.name.chars().any(char::is_alphanumeric);
-    let by_act = t.under.iter().filter(named).fold(by_act, |r, c| top(r, control(c, dialog_text)));
-    let by_act = t.default.iter().filter(|_| returns(act)).fold(by_act, |r, c| top(r, control(c, dialog_text)));
+    let by_act = t.under.iter().filter(named).fold(by_act, |r, c| top(r, control(c, p)));
+    let by_act = t.default.iter().filter(|_| returns(act)).fold(by_act, |r, c| top(r, control(c, p)));
     let by_effect = match effect {
         Effect::None => Risk::Plain,
         Effect::Send => Risk::Risky("the agent says this sends something"),
@@ -419,7 +445,7 @@ mod tests {
     const DELETE_DIALOG: &str = "Delete Report 12? This cannot be undone.";
 
     fn risk(act: &Act, control: Option<&Control>, dialog: &str, effect: Effect, app: &str) -> Risk {
-        super::risk(act, &Target { control: control.cloned(), dialog: dialog.into(), ..Default::default() }, effect, app)
+        super::risk(System::Mac, act, &Target { control: control.cloned(), dialog: dialog.into(), ..Default::default() }, effect, app)
     }
 
     fn ctl(name: &str) -> Control {
@@ -840,7 +866,7 @@ mod tests {
     #[test]
     fn return_is_also_a_press_on_the_default_button() {
         let on = |act: Act, default: &str, dialog: &str, app: &str| {
-            super::risk(&act, &Target { control: Some(field(false)), default: Some(ctl(default)), dialog: dialog.into(), ..Default::default() }, Effect::None, app)
+            super::risk(System::Mac, &act, &Target { control: Some(field(false)), default: Some(ctl(default)), dialog: dialog.into(), ..Default::default() }, Effect::None, app)
         };
         let enter = || Act::Key("enter".into());
         for (name, app) in [("Send", "com.apple.TextEdit"), ("Delete", NOTES)] {
@@ -861,7 +887,7 @@ mod tests {
     fn everything_under_a_point_is_judged() {
         let click = |control: Option<&str>, under: &[&str], dialog: &str| {
             let t = Target { control: control.map(ctl), under: under.iter().map(|n| ctl(n)).collect(), dialog: dialog.into(), ..Default::default() };
-            super::risk(&Act::Click(1.0, 1.0), &t, Effect::None, NOTES)
+            super::risk(System::Mac, &Act::Click(1.0, 1.0), &t, Effect::None, NOTES)
         };
         assert!(is_risky(click(Some("Row 3"), &["Delete"], "")));
         assert!(is_risky(click(Some("Open"), &["", "icon", "Send it"], "")));
@@ -874,7 +900,7 @@ mod tests {
     #[test]
     fn nothing_is_plain_in_a_window_that_was_not_read_whole() {
         let on = |name: &str, dialog: &str| {
-            super::risk(&Act::Press("c1".into()), &Target { control: Some(ctl(name)), dialog: dialog.into(), partial: true, ..Default::default() }, Effect::None, NOTES)
+            super::risk(System::Mac, &Act::Press("c1".into()), &Target { control: Some(ctl(name)), dialog: dialog.into(), partial: true, ..Default::default() }, Effect::None, NOTES)
         };
         assert!(is_unsure(on("OK", "")) && is_unsure(on("Cancel", "Sure?")));
         assert!(is_risky(on("Delete", "")));
@@ -885,7 +911,7 @@ mod tests {
     fn a_press_on_something_that_did_not_say_its_whole_name_is_never_plain() {
         let on = |under: &str| {
             let t = Target { control: Some(ctl("Open")), under: vec![ctl(under)], unsaid: true, ..Default::default() };
-            super::risk(&Act::Press("c1".into()), &t, Effect::None, NOTES)
+            super::risk(System::Mac, &Act::Press("c1".into()), &t, Effect::None, NOTES)
         };
         assert!(is_unsure(on("")) && is_unsure(on("Notes")));
         assert!(is_risky(on("Delete")), "what it did say still counts");
@@ -893,7 +919,7 @@ mod tests {
 
     #[test]
     fn return_and_space_that_may_press_something_are_never_only_unsure() {
-        let part = |act: Act, c: Control| super::risk(&act, &Target { control: Some(c), partial: true, ..Default::default() }, Effect::None, NOTES);
+        let part = |act: Act, c: Control| super::risk(System::Mac, &act, &Target { control: Some(c), partial: true, ..Default::default() }, Effect::None, NOTES);
         for act in [Act::Key("enter".into()), Act::Type("a\nb".into())] {
             assert!(is_risky(part(act.clone(), field(false))) && is_risky(part(act, ctl("Next"))));
         }
@@ -911,5 +937,81 @@ mod tests {
             assert_ne!(key("a", Some(&field(false)), &d, NOTES), Risk::Plain);
         }
         assert!(is_unsure(press("OK", NO_DIALOG_TEXT, Effect::None)), "the marker itself is not a risky text");
+    }
+
+    /// On another system: an act on a control of this role and name.
+    fn on(sys: System, app: &str, act: Act, role: &str, name: &str, dialog: &str) -> Risk {
+        let c = Control { role: role.into(), ..ctl(name) };
+        super::risk(sys, &act, &Target { control: Some(c), dialog: dialog.into(), ..Default::default() }, Effect::None, app)
+    }
+    fn k(combo: &str) -> Act {
+        Act::Key(combo.into())
+    }
+    fn push() -> Act {
+        Act::Press("c1".into())
+    }
+
+    #[test]
+    fn what_can_start_a_program_in_explorer_always_asks() {
+        let on = |act, role, name| on(System::Windows, "explorer.exe", act, role, name, "");
+        for (act, role, name) in [
+            (k("enter"), "AXRow", "setup.exe"), (k("ctrl+enter"), "AXRow", "Photos"), (k("enter"), "AXTextField", "Name"), (Act::Type("a\nb".into()), "AXTextField", "Name"),
+            (k("ctrl+l"), "AXRow", "Photos"), (k("cmd+l"), "AXRow", "Photos"), (Act::SetText("c1".into(), "cmd".into()), "AXTextField", "Adresse"),
+            (Act::Type("cmd".into()), "AXComboBox", "Address"), (push(), "AXMenuItem", "Otvori"), (push(), "AXButton", "Open"), (push(), "AXButton", "Öffnen"),
+            (push(), "AXButton", "Run as administrator"), (Act::Click(1.0, 1.0), "AXMenuItem", "Edit"), (k("space"), "AXMenuItem", ""),
+            (k("delete"), "AXRow", "Photos"),
+        ] {
+            assert!(is_risky(on(act.clone(), role, name)), "{act:?} {role} {name}");
+        }
+        for (act, role, name) in [
+            (push(), "AXRow", "Photos"), (push(), "AXButton", "Back"), (k("down"), "AXRow", "Photos"), (k("ctrl+down"), "AXRow", "Photos"), (k("ctrl+c"), "AXRow", "Photos"),
+            (Act::SetText("c1".into(), "cat".into()), "AXSearchField", "Search"),
+        ] {
+            assert_eq!(on(act.clone(), role, name), Risk::Plain, "{act:?} {role} {name}");
+        }
+        // the same on Linux, where the place of a folder starts nothing
+        for sys in [System::X11, System::Wayland] {
+            let on = |act, role, name| super::tests::on(sys, "org.gnome.Nautilus", act, role, name, "");
+            assert!(is_risky(on(k("enter"), "AXRow", "run.sh")) && is_risky(on(push(), "AXMenuItem", "Open")));
+            assert_eq!(on(k("ctrl+l"), "AXRow", "Photos"), Risk::Plain);
+        }
+    }
+
+    #[test]
+    fn a_download_is_not_started_or_kept_without_a_question_on_windows() {
+        for app in ["msedge.exe", "chrome.exe", "firefox.exe"] {
+            for n in ["Run", "Run anyway", "Open file", "Keep", "Keep anyway", "Behalten", "Open file…"] {
+                for dialog in ["", DELETE_DIALOG] {
+                    assert!(is_risky(on(System::Windows, app, push(), "AXButton", n, dialog)), "{app} {n} {dialog}");
+                }
+            }
+            for n in ["Next", "Opening hours", "Keep me posted", "Running shoes"] {
+                assert_eq!(on(System::Windows, app, push(), "AXButton", n, ""), Risk::Plain, "{app} {n}");
+            }
+        }
+        assert_eq!(on(System::Windows, "notepad.exe", push(), "AXButton", "Keep", DELETE_DIALOG), Risk::Plain, "elsewhere it backs out");
+    }
+
+    #[test]
+    fn return_and_the_keys_count_by_the_system() {
+        for (sys, mail, browser, editor) in [
+            (System::Windows, "olk.exe", "msedge.exe", "notepad.exe"), (System::X11, "thunderbird", "firefox", "gedit"),
+            (System::Wayland, "com.slack.Slack", "org.mozilla.firefox", "org.gnome.TextEditor"),
+        ] {
+            let key = |app: &str, combo: &str| on(sys, app, k(combo), "AXTextField", "Body", "");
+            for combo in ["ctrl+enter", "cmd+enter", "enter", "shift+enter"] {
+                assert_eq!(key(mail, combo), Risk::Risky("this may send something"), "{sys:?} {combo}");
+                assert_eq!(key(browser, combo), Risk::Risky("this may send something"), "{sys:?} {combo}");
+            }
+            assert_eq!(key(editor, "enter"), Risk::Plain, "{sys:?}");
+            assert!(is_risky(key("code", "enter")), "{sys:?}");
+            assert_eq!((key(browser, "ctrl+r"), key(editor, "ctrl+s"), key(editor, "ctrl+v")), (Risk::Plain, Risk::Plain, Risk::Plain), "{sys:?}");
+            assert!(is_unsure(key(mail, "ctrl+r")));
+            // the key left of the cursor and the one right of it
+            for combo in ["backspace", "delete"] {
+                assert_eq!(key(editor, combo), Risk::Plain);
+                assert!(is_risky(on(sys, editor, k(combo), "AXRow", "Photos", "")), "{sys:?} {combo}");
+            }
+        }
     }
 }

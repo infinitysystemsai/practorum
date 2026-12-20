@@ -2,7 +2,6 @@ use std::time::{Duration, Instant};
 
 use super::super::driver::{Effect, NO_DIALOG_TEXT};
 use super::super::risk::{risk, Risk};
-use super::evidence::{differ, VALUE};
 use super::read::{all_names, covered, name_of, words};
 use super::*;
 
@@ -110,71 +109,8 @@ fn a_text_area_that_did_not_say_its_description_is_named_by_all_else() {
         let area = Control { id: "2".into(), role: "AXTextArea".into(), name: name.clone(), secure: false, can_press: false, frame: [0.0; 4] };
         let card = Control { id: "1".into(), role: "AXButton".into(), name: "Open".into(), can_press: true, ..area.clone() };
         let t = Target { control: Some(card), under: vec![area], unsaid: true, ..Default::default() };
-        assert!(matches!(risk(&Act::Press("1".into()), &t, Effect::None, "x"), Risk::Risky(_)), "{name}");
+        assert!(matches!(risk(System::Mac, &Act::Press("1".into()), &t, Effect::None, "x"), Risk::Risky(_)), "{name}");
     }
-}
-
-#[test]
-fn done_needs_a_change_that_was_read() {
-    assert_eq!(outcome(Some(true), false), Outcome::Done);
-    assert_eq!(outcome(Some(true), true), Outcome::Done);
-    assert_eq!(outcome(Some(false), false), Outcome::NoVisibleChange);
-    assert_eq!(outcome(Some(false), true), Outcome::NotKnown, "a covered web window reports old text");
-    assert_eq!(outcome(None, false), Outcome::NotKnown);
-    assert_eq!(outcome(None, true), Outcome::NotKnown);
-}
-
-#[test]
-fn only_a_line_that_stood_still_before_the_act_is_evidence() {
-    // "?": there, but it did not say what it shows
-    let m = |v: &[(i32, &str)]| v.iter().map(|(k, t)| (*k, (*t != "?").then(|| t.to_string()))).collect::<HashMap<i32, Option<String>>>();
-    let one = |then: &HashMap<i32, Option<String>>, before: &_, after: &_| evidence(std::slice::from_ref(then), before, after);
-    let still = m(&[(1, "label"), (2, "10:01")]);
-    assert_eq!(one(&still, &still, &still), Some(false));
-    assert_eq!(one(&still, &still, &m(&[(1, "pressed"), (2, "10:01")])), Some(true));
-    assert_eq!(one(&still, &still, &m(&[(1, "label"), (2, "10:01"), (3, "new")])), Some(true));
-    assert_eq!(one(&still, &still, &m(&[(1, "label")])), Some(true), "gone");
-    // a clock that ticks between the readings before the act says nothing after it
-    let ticked = m(&[(1, "label"), (2, "10:02")]);
-    assert_eq!(one(&still, &ticked, &m(&[(1, "label"), (2, "10:03")])), None);
-    assert_eq!(one(&still, &ticked, &ticked), Some(false));
-    assert_eq!(one(&still, &ticked, &m(&[(1, "pressed"), (2, "10:03")])), Some(true));
-    assert_eq!(one(&m(&[(1, "label")]), &still, &m(&[(1, "label")])), None, "it came and went");
-    // it stood still since the target was asked for, but not since the look
-    assert_eq!(evidence(&[still.clone(), ticked.clone()], &ticked, &m(&[(1, "label"), (2, "10:03")])), None);
-    assert_eq!(evidence(&[], &ticked, &m(&[(1, "pressed"), (2, "10:02")])), Some(true));
-    // an odd answer is no change, whenever it comes
-    let odd = m(&[(1, "label"), (2, "?")]);
-    assert_eq!(one(&still, &still, &odd), Some(false));
-    assert_eq!(one(&still, &odd, &still), Some(false));
-    assert_eq!(one(&odd, &still, &ticked), None, "it may have ticked before");
-    assert_eq!(one(&odd, &odd, &m(&[(1, "pressed"), (2, "?")])), Some(true), "the others still count");
-}
-
-#[test]
-fn numbers_that_go_on_changing_are_no_evidence() {
-    let m = |v: &[(i32, &str)]| v.iter().map(|(k, t)| (*k, Some(t.to_string()))).collect::<HashMap<_, _>>();
-    let before = m(&[(1, "Pressed 1"), (2, "10:59:59")]);
-    let clock = m(&[(1, "Pressed 1"), (2, "11:00:00")]);
-    let both = m(&[(1, "Pressed 2"), (2, "11:00:00")]);
-    let words = |after: &_| evidence(&[], &bare(&before), &bare(after));
-    assert_eq!((words(&clock), words(&both)), (Some(false), Some(false)));
-    assert_eq!(words(&m(&[(1, "Saved"), (2, "11:00:00")])), Some(true));
-    assert_eq!(words(&m(&[(1, "Pressed 1"), (2, "11:00:00"), (3, "7")])), Some(true), "something new");
-    let later = m(&[(1, "Pressed 2"), (2, "11:00:01")]);
-    assert_eq!(evidence(&[], &before, &at_rest(&both, later.clone())), Some(true), "the first one stood still again");
-    assert_ne!(evidence(&[], &before, &at_rest(&clock, m(&[(1, "Pressed 1"), (2, "11:00:01")]))), Some(true));
-}
-
-#[test]
-fn an_element_made_anew_is_the_one_it_replaces() {
-    let m = |v: &[(i32, &str)]| v.iter().map(|(k, t)| (*k, Some(t.to_string()))).collect::<HashMap<_, _>>();
-    let before = m(&[(1, "Row"), (2, "10:01"), (3, "10:02")]);
-    // a web page replaces the text of its clock, or all of a list
-    assert_eq!(renamed(&before, m(&[(1, "Row"), (2, "10:01"), (9, "10:03")])), m(&[(1, "Row"), (2, "10:01"), (3, "10:03")]));
-    assert_eq!(renamed(&before, m(&[(7, "10:02"), (8, "10:01"), (9, "Row")])), before, "the same line goes before a like one");
-    let other = m(&[(1, "Row"), (2, "10:01"), (9, "Saved")]);
-    assert_eq!(renamed(&before, other.clone()), other);
 }
 
 #[test]
@@ -205,58 +141,13 @@ fn a_press_with_the_pointer_lands_only_on_what_was_judged() {
 }
 
 #[test]
-fn set_text_is_done_only_with_the_text_that_was_asked_for() {
-    assert_eq!(set_changed("old", "new", "new"), Some(true));
-    assert_eq!(set_changed("old", "a\nb\nc", "a\r\nb\rc"), Some(true), "line ends differ between systems");
-    assert_eq!(set_changed("old", "old", "new"), Some(false));
-    assert_eq!(set_changed("new", "new", "new"), Some(false), "it was there before");
-    assert_eq!(set_changed("old", "NEW", "new"), None, "the app made something else of it");
-    assert_eq!(set_changed("old", "", "new"), None);
-}
-
-#[test]
-fn typing_is_done_only_when_all_of_it_is_where_the_caret_was() {
-    assert_eq!(typed_changed("ab", Some((1, 0)), "aXYb", "XY"), Some(true));
-    assert_eq!(typed_changed("a👍b", Some((3, 1)), "a👍X", "X"), Some(true), "the selection is replaced, counted as the system counts");
-    assert_eq!(typed_changed("ab", Some((2, 0)), "ab\nc", "\r\nc"), Some(true));
-    assert_eq!(typed_changed("ab", Some((2, 0)), "ab", "XY"), Some(false));
-    assert_eq!(typed_changed("ab", Some((2, 0)), "abY", "XY"), None, "a part was lost");
-    assert_eq!(typed_changed("ab", Some((2, 0)), "XYab", "XY"), None, "somewhere else");
-    assert_eq!(typed_changed("ab", None, "abXY", "XY"), None);
-    assert_eq!(typed_changed("ab", Some((9, 9)), "abXY", "XY"), None);
-    // a chat field is empty before and after sending: an agent told "no change" would send again
-    assert_eq!(typed_changed("", Some((0, 0)), "", "hello\n"), None);
-    assert_eq!(typed_changed("", Some((0, 0)), "", "hello\u{2028}"), None);
-}
-
-#[test]
-fn only_two_answers_that_were_read_can_differ() {
-    assert!(differ(&Some(1), &Some(2)));
-    assert!(!differ(&Some(1), &Some(1)));
-    assert!(!differ(&Some(1), &None) && !differ(&None, &Some(1)) && !differ::<i32>(&None, &None));
-}
-
-#[test]
-fn typing_in_an_unknown_field_is_done_only_when_the_text_shows_up() {
-    // (which, where and how it is called, what it holds)
-    let m = |v: &[(i32, &str, &str)]| v.iter().map(|(k, l, t)| (*k, Some(format!("{l}{VALUE}{t}")))).collect::<HashMap<_, _>>();
-    let before = m(&[(1, "area 45", "start"), (2, "clock", "10:01")]);
-    let show = |after, text| shows(std::slice::from_ref(&before), &before, after, text);
-    assert_eq!(show(m(&[(1, "area 45", "startab\r\ncd"), (2, "clock", "10:01")]), "ab\ncd"), Some(true));
-    assert_eq!(show(m(&[(1, "area 45", "startabcd"), (2, "clock", "10:02")]), "ab\ncd"), None);
-    assert_eq!(show(before.clone(), "start"), None, "it was there before");
-    assert_eq!(show(m(&[(7, "area 45", "start"), (2, "clock", "10:01")]), "start"), None, "the same one made anew");
-    // a clock, a place, a name and something new show it too
-    assert_eq!(show(m(&[(1, "area 45", "start"), (2, "clock", "10:02")]), "2"), None);
-    assert_eq!(show(m(&[(1, "area 45", "start"), (2, "clock", "12:34.5")]), "12:34.5"), None, "only digits and signs");
-    assert_eq!(show(m(&[(1, "area 45", "startabc"), (2, "clock", "10:01")]), "abc"), None, "too short");
-    assert_eq!(show(m(&[(1, "area hello", "start"), (2, "clock", "10:01")]), "hello"), None);
-    assert_eq!(show(m(&[(1, "area 45", "start"), (2, "clock", "10:01"), (3, "label", "hello")]), "hello"), None);
-    // one that moved by itself before, and one that did not say what it held
-    let other = m(&[(1, "area 45", "stop"), (2, "clock", "10:01")]);
-    let after = m(&[(1, "area 45", "starthello"), (2, "clock", "10:01")]);
-    assert_eq!(shows(&[other], &before, after.clone(), "hello"), None);
-    assert_eq!(shows(&[], &HashMap::from([(1, None)]), after, "hello"), None);
+fn each_permission_that_is_missing_is_named() {
+    assert_eq!(about(true, true), About { look: true, act: true, mouse: true, missing: vec![] });
+    let none = about(false, false);
+    assert!(!none.look && !none.act && none.missing.len() == 2, "{none:?}");
+    for (a, what) in [(about(false, true), "Screen Recording"), (about(true, false), "Accessibility")] {
+        assert_eq!(a.missing, [format!("macOS does not allow Practorum {what}. Ask the user to allow it in System Settings.")]);
+    }
 }
 
 #[test]
@@ -375,7 +266,7 @@ fn a_key_comes_out_as_the_one_that_was_named_or_not_at_all() {
     let french = layout([FRENCH, FRENCH_SHIFT, FRENCH, FRENCH_SHIFT]);
     let bulgarian = layout([BULGARIAN, BULGARIAN, US, &US.to_uppercase()]);
     let dvorak = layout(["aoeudi;qjk§x',.pfy123465]97[80=rg/cl~nh-ts\\wzbmv~~`", "", US, US]);
-    let key = |l: &Layout, k: &str| stroke(&parse_combo(k).unwrap(), Some(l), Instant::now()).map(|s| s.code);
+    let key = |l: &Layout, k: &str| stroke(&parse_combo(System::Mac, k).unwrap(), Some(l), Instant::now()).map(|s| s.code);
     for (l, k, code) in [(&us, "cmd+a", 0), (&french, "cmd+a", 12), (&french, "cmd+w", 6), (&french, "cmd+z", 13), (&french, "cmd+shift+z", 13),
                          (&bulgarian, "cmd+w", 13), (&bulgarian, "cmd+shift+z", 6), (&dvorak, "cmd+w", 13), (&dvorak, "cmd+s", 1)] {
         assert_eq!(key(l, k), Ok(code), "{k}");
@@ -389,7 +280,7 @@ fn a_key_comes_out_as_the_one_that_was_named_or_not_at_all() {
     // changed after it was read, however long ago, or just now: not sent. `read`, `changed`: seconds ago
     let now = Instant::now();
     let ago = |s: u64| now - Duration::from_secs(s);
-    let sent = |k: &str, read, changed: Option<u64>| stroke(&parse_combo(k).unwrap(), Some(&us), ago(read)).unwrap().still(changed.map(ago));
+    let sent = |k: &str, read, changed: Option<u64>| stroke(&parse_combo(System::Mac, k).unwrap(), Some(&us), ago(read)).unwrap().still(changed.map(ago));
     assert_eq!(sent("cmd+a", 3, Some(2)), Err(Fail::LookAgain), "the checks before the key took long");
     assert_eq!(sent("cmd+a", 0, Some(0)), Err(Fail::LookAgain), "the old one may have been read");
     assert_eq!((sent("cmd+a", 0, Some(2)), sent("cmd+a", 3, None)), (Ok(()), Ok(())));
@@ -397,7 +288,7 @@ fn a_key_comes_out_as_the_one_that_was_named_or_not_at_all() {
         assert_eq!((sent(k, 3, Some(2)), sent(k, 0, Some(0))), (Ok(()), Ok(())), "{k} goes by no layout");
     }
     // not known: refused, and said so; a key with a name and one that brings its text need no layout
-    let blind = |k: &str| stroke(&parse_combo(k).unwrap(), None, now);
+    let blind = |k: &str| stroke(&parse_combo(System::Mac, k).unwrap(), None, now);
     assert!(matches!(blind("cmd+a"), Err(Fail::Other(w)) if w.contains("layout could not be read") && w.contains("nothing was done")));
     assert_eq!(blind("alt+left").unwrap().code, 123);
     assert_eq!(blind("shift+x").unwrap(), Stroke { code: 0, flags: ax::SHIFT, text: Some(vec![88]), read: None });
@@ -410,7 +301,7 @@ fn a_layout_that_cannot_be_read_in_time_is_not_known() {
     let t = Instant::now();
     assert_eq!(ax::layout(Duration::from_millis(50)), None);
     assert!(t.elapsed() < Duration::from_secs(1));
-    let k = parse_combo("cmd+a").unwrap();
+    let k = parse_combo(System::Mac, "cmd+a").unwrap();
     assert!(matches!(stroke_now(&k), Err(Fail::Other(_))) && t.elapsed() < Duration::from_secs(3));
 }
 
@@ -617,7 +508,7 @@ fn live_acts_in_an_app_that_is_not_in_front() {
 
     // a text area that does not say its description, as in TextEdit; only a press of it is not known to be safe
     let plain = s.controls.iter().find(|c| c.role == "AXTextArea" && c.name.is_empty() && c.frame[0] < 400.0).unwrap();
-    let judged = |act: &Act| { let t = d.target(&app, act).unwrap(); let r = risk(act, &t, Effect::None, &app.id); println!("{act:?}: {r:?}, {t:?}"); r };
+    let judged = |act: &Act| { let t = d.target(&app, act).unwrap(); let r = risk(System::Mac, act, &t, Effect::None, &app.id); println!("{act:?}: {r:?}, {t:?}"); r };
     assert!(!plain.can_press && matches!(judged(&middle(plain)), Risk::Unsure(_)), "{plain:?}");
     done(Act::SetText(plain.id.clone(), "one".into()), "");
     done(Act::Type(" twož".into()), "");
@@ -626,7 +517,7 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     assert_eq!(text(), "one twoX");
     let typed = d.target(&app, &Act::Type("x".into())).unwrap();
     assert_eq!(typed.control.as_ref().unwrap().id, plain.id);
-    assert_eq!(risk(&Act::Type("x".into()), &typed, Effect::None, &app.id), Risk::Plain);
+    assert_eq!(risk(System::Mac, &Act::Type("x".into()), &typed, Effect::None, &app.id), Risk::Plain);
 
     // the same area inside something that is pressed
     for (name, risky) in [("Quiet", false), ("Labelled", true), ("Hinted", true), ("Numbered", true)] {
@@ -688,7 +579,7 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     let enter = d.target(&app, &Act::Key("enter".into())).unwrap();
     assert_eq!(enter.dialog, target.dialog, "the button is no part of what the dialog says");
     assert_eq!(enter.default.as_ref().unwrap().name, "Delete", "what Return would press");
-    assert!(matches!(risk(&Act::Key("enter".into()), &enter, Effect::None, "com.apple.TextEdit"), Risk::Risky(_)), "{enter:?}");
+    assert!(matches!(risk(System::Mac, &Act::Key("enter".into()), &enter, Effect::None, "com.apple.TextEdit"), Risk::Risky(_)), "{enter:?}");
     done(Act::Press(pick(&s, "Cancel").id.clone()), "Kept");
 
     // with no dialog open Return has a button too
@@ -702,7 +593,7 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     let close = d.see(&app).unwrap();
     let t1 = d.target(&app, &press_of(&close, "Close")).unwrap();
     assert_eq!(t1.dialog, NO_DIALOG_TEXT);
-    assert!(matches!(risk(&press_of(&close, "Close"), &t1, Effect::None, &app.id), Risk::Unsure(_)));
+    assert!(matches!(risk(System::Mac, &press_of(&close, "Close"), &t1, Effect::None, &app.id), Risk::Unsure(_)));
     done(press_of(&close, "Close"), "Closed");
 
     // a point on a label inside something pressable: both are judged
@@ -712,18 +603,18 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     println!("{t1:?}");
     assert_eq!(t1.control.as_ref().unwrap().name, "Open");
     assert_eq!(t1.under.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Delete everything"]);
-    assert!(matches!(risk(&card, &t1, Effect::None, &app.id), Risk::Risky(_)));
+    assert!(matches!(risk(System::Mac, &card, &t1, Effect::None, &app.id), Risk::Risky(_)));
     done(card, "Card opened");
     let by_id = d.target(&app, &press_of(&s, "Open")).unwrap();
     assert_eq!(by_id.under.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Delete everything"], "also without a point");
-    assert!(matches!(risk(&press_of(&s, "Open"), &by_id, Effect::None, &app.id), Risk::Risky(_)));
+    assert!(matches!(risk(System::Mac, &press_of(&s, "Open"), &by_id, Effect::None, &app.id), Risk::Risky(_)));
     // Space and Return press what has the focus; a letter does not
     let held = Ax::app(app.pid).unwrap().el("AXFocusedUIElement").unwrap();
     d.notes().values().flat_map(|n| &n.controls).find(|(c, _)| c.name == "Open").unwrap().1.set_flag("AXFocused", true);
     for (act, count) in [(Act::Key("space".into()), 1), (Act::Key("enter".into()), 1), (Act::Type("a b".into()), 1), (Act::Type("ab".into()), 0)] {
         let t1 = d.target(&app, &act).unwrap();
         assert_eq!((t1.control.as_ref().unwrap().name.as_str(), t1.under.len()), ("Open", count), "{act:?}");
-        assert_eq!(matches!(risk(&act, &t1, Effect::None, &app.id), Risk::Risky(_)), count > 0, "{act:?}");
+        assert_eq!(matches!(risk(System::Mac, &act, &t1, Effect::None, &app.id), Risk::Risky(_)), count > 0, "{act:?}");
     }
     held.set_flag("AXFocused", true);
     let point = d.target(&app, &middle(s.controls.iter().find(|c| c.secure).unwrap())).unwrap();
@@ -758,7 +649,7 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     assert!(part.left_out && !s.left_out);
     let press = press_of(&part, "Count");
     let t1 = short.target(&app, &press).unwrap();
-    assert!(t1.partial && matches!(risk(&press, &t1, Effect::None, &app.id), Risk::Unsure(_)));
+    assert!(t1.partial && matches!(risk(System::Mac, &press, &t1, Effect::None, &app.id), Risk::Unsure(_)));
     assert_eq!(short.act(&app, &press, &t1, false), Ok(Outcome::NotKnown));
     assert!(label(&app).starts_with("Pressed"));
     done(Act::SetText(notes, "y".into()), "Notes has 1");
@@ -937,14 +828,14 @@ fn acts_in_a_page(web: &Web, flag: &str) {
     let item = Act::Press(s.controls.iter().find(|c| c.role == "AXGroup" && c.can_press).unwrap().id.clone());
     let target = d.target(app, &item).unwrap();
     println!("the row says {:?}", target.under.iter().map(|c| &c.name).collect::<Vec<_>>());
-    assert!(matches!(risk(&item, &target, Effect::None, &app.id), Risk::Risky(_)));
+    assert!(matches!(risk(System::Mac, &item, &target, Effect::None, &app.id), Risk::Risky(_)));
     row("press a row", &item, "item");
     d.notes().values().flat_map(|n| &n.controls).find(|(c, _)| Act::Press(c.id.clone()) == item).unwrap().1.set_flag("AXFocused", true);
     sleep(Duration::from_millis(300));
     let space = Act::Key("space".into());
     let target = d.target(app, &space).unwrap();
     println!("Space on the row: {:?}, under {:?}, {:?}", target.control, target.under.iter().map(|c| &c.name).collect::<Vec<_>>(),
-             risk(&space, &target, Effect::None, &app.id));
+             risk(System::Mac, &space, &target, Effect::None, &app.id));
     // a chat field: empty again once it was sent
     let chat = Act::SetText(pick(&s, "Message").id.clone(), "".into());
     println!("the chat field gets the focus: {:?}", go(&d, app, &chat));
@@ -964,7 +855,7 @@ fn acts_in_a_page(web: &Web, flag: &str) {
     let target = d.target(app, &ok).unwrap();
     println!("the dialog: {target:?}");
     assert!(target.dialog.contains("Delete Report 12? This cannot be undone."));
-    assert!(matches!(risk(&ok, &target, Effect::None, &app.id), Risk::Risky(_)));
+    assert!(matches!(risk(System::Mac, &ok, &target, Effect::None, &app.id), Risk::Risky(_)));
     row("OK in the dialog", &ok, "deleted");
 
     // covered by a window of the test
