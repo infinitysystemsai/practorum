@@ -2921,7 +2921,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            list_runs, read_run, start_run, approve_run, reject_run, stop_run, resume_run, ack_note, wake_run, pause_run, revise_run, skip_feature, merges::answer_merge, merges::set_merge_default,
+            list_runs, read_run, start_run, approve_run, reject_run, stop_run, resume_run, ack_note, wake_run, pause_run, revise_run, skip_feature, merges::answer_merge, merges::set_merge_default, merges::merge_default,
             intake::intake_keys, intake::set_intake_key, readiness::project_readiness, git_diff, git_commits, git_merge_base, git_commit, git_pr, open_pr, brief_from_issue,
             connectors::read_connectors, connectors::save_connector, connectors::remove_connector,
             connectors::set_connector_enabled, connectors::test_connector, connectors::scan_mcp_imports,

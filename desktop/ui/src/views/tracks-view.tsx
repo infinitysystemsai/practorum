@@ -19,7 +19,7 @@ import { InsightsTab, type Insights } from "@/components/ws-insights"
 import { trustFolder } from "@/components/trust-dialog"
 import { diskWarning } from "@/components/disk-warning"
 import { base, clock } from "@/lib/format"
-import { chatDefaults, MERGE_ASK, MERGE_ASK_WHY, mergeDefault, runLimits, type Settings } from "@/lib/settings"
+import { chatDefaults, MERGE_ASK_WHY, mergeChoices, mergeDefault, mergeFlag, runLimits, type Settings } from "@/lib/settings"
 import { invoke, openUrl, pickFiles, type ChatData, type Project } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { SkeletonRows } from "@/components/ui/skeleton"
@@ -63,7 +63,6 @@ const CHAT_FLOOR_USD = 0.5   // below this much budget left, a track starts no c
 const TASK_GROUPS: [string, string][] = [["waiting", "Waiting on you"], ["in_progress", "In progress"], ["todo", "To do"], ["done", "Done"], ["canceled", "Canceled"]]
 const RANK: Record<string, number> = { off: 0, low: 1, medium: 2, high: 3, full: 4 }
 const EFFORTS: [string, string][] = [["default", "From Settings"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]]
-const MERGE_ASKS: [string, string][] = [["default", "From Settings"], ...MERGE_ASK]
 const LOGBOOK_STATE: Record<string, string> = { open: "In progress", done: "Done", dropped: "Dropped" }
 // a finding's stage and how it ended (track_mcp.py TASK_STAGES, TASK_OUTCOMES)
 const STAGE: Record<string, string> = { triage: "Triage", plan: "Plan", fix: "Fix", validate: "Validate", confirm: "Confirm" }
@@ -98,7 +97,8 @@ async function serve(r: Request, settings: Settings, projects: Project[]) {
         homeOverride: s.practorumHome || "", approve: r.approvePlan, sandbox: s.sandbox !== false,
         // the same limits as the New run dialog, as numbers (a project's saved defaults may hold strings)
         options: { ...limits, questions: true, track: r.ws, readiness: s.readiness || "block", allowNoE2e: !!s.allowNoE2e, skipUserTests: !!s.skipUserTests,
-                   readinessBlockTests: !!s.readinessTests, allowNotes: !!s.allowNotes, mergeApproval: r.mergeApproval || s.mergeApproval },
+                   readinessBlockTests: !!s.readinessTests, allowNotes: !!s.allowNotes,
+                   mergeApproval: r.mergeApproval ? mergeFlag(r.mergeApproval, mergeDefault(r.repo, projects)) : undefined },   // none picked: the engine's rule decides
       })
       result = { ok: true, kind: "run", id: space, title: r.title, approval: r.approvePlan }
     } else {
@@ -215,9 +215,8 @@ function NewTrack({ open, onOpenChange, projects, repo, engine, onCreated }: {
       if (plan && auto) {
         // the automation's name is a file name: letters, digits and dashes from the track's name
         const slug = (name.normalize("NFD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "track") + "-" + w.id.slice(-4)
-        const mergeAsk = mergeDefault(where, projects)
         await invoke("create_automation", { kind: "cron", repo: where, brief: t(plan.brief), name: slug, engine: eng, at: plan.at, days: plan.days, ask: true,   // its plans wait for the user, as an automation's do by default
-          extra: { track: w.id, description: t("Runs for the track {name}", { name: w.name }), ...(mergeAsk !== "off" ? { "merge-approval": mergeAsk } : {}) } })
+          extra: { track: w.id, description: t("Runs for the track {name}", { name: w.name }) } })
           .catch((e) => toast.error(t("The track started, but its automation was not added: {error}", { error: errorText(e) })))
       }
       onCreated(w); onOpenChange(false)
@@ -658,11 +657,12 @@ function PendingRequests({ list, settings, projects, onDone }: { list: Request[]
   )
 }
 
-function SettingsTab({ data, onChange, onDeleted }: { data: WsData; onChange: () => void; onDeleted: () => void }) {
+function SettingsTab({ data, projects, onChange, onDeleted }: { data: WsData; projects: Project[]; onChange: () => void; onDeleted: () => void }) {
   const m = data.meta
   const [par, setPar] = useState(String(m.max_parallel)), [day, setDay] = useState(String(m.max_per_day)), [askDelete, deleteDialog] = useConfirm("ws-delete-confirm")
   const [fixes, setFixes] = useState(m.autofix_daily == null ? "" : String(m.autofix_daily))
   const [budget, setBudget] = useState(String(m.budget_usd ?? 0)), [compactAt, setCompactAt] = useState(String(m.compact_at ?? 300000))
+  const asks = mergeDefault(m.repo, projects)   // until the track picks its own
   const [models, setModels] = useState(() => Object.fromEntries((["plan_model", "build_model", "review_model"] as const).map((k) => [k, m[k] || ""])))
   const [wakeDay, setWakeDay] = useState(String(m.wake_per_day ?? 12)), [quiet, setQuiet] = useState(String(m.wake_quiet_min ?? 5)), [checkin, setCheckin] = useState(String(m.checkin_hours ?? 0))
   const [name, setName] = useState(m.name), [goal, setGoal] = useState(m.goal), last = useRef({ name: m.name, goal: m.goal })
@@ -695,12 +695,12 @@ function SettingsTab({ data, onChange, onDeleted }: { data: WsData; onChange: ()
         <p id="ws-approve-warning" role="alert" className="flex gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs">
           <TriangleAlert className="size-4 shrink-0 text-destructive" />{t("Runs it starts build, check and merge without you seeing their plan first.")}</p>
       )}
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-col items-start gap-1.5">
         <div><Label htmlFor="ws-merge-ask">{t("Ask before a merge")}</Label>
-          <p id="ws-merge-ask-why" className="mt-1 text-xs text-muted-foreground">{m.merge_approval ? t(MERGE_ASK_WHY[m.merge_approval] || "") : t("Its runs ask as the project says, else as Settings › General says.")} {t("Its automations follow this, unless their own setting is stricter.")}</p></div>
-        <Select items={MERGE_ASKS.map(([value, l]) => ({ value, label: t(l) }))} value={m.merge_approval || "default"} onValueChange={(v) => save({ merge_approval: v === "default" ? "" : String(v) })}>
-          <SelectTrigger id="ws-merge-ask" size="sm" className="w-40 shrink-0" aria-describedby="ws-merge-ask-why"><SelectValue /></SelectTrigger>
-          <SelectContent>{MERGE_ASKS.map(([v, l]) => <SelectItem key={v} value={v}>{t(l)}</SelectItem>)}</SelectContent>
+          <p id="ws-merge-ask-why" className="mt-1 text-xs text-muted-foreground">{t(MERGE_ASK_WHY[m.merge_approval || asks])} {t("Its automations follow this, unless their own setting is stricter.")}</p></div>
+        <Select items={mergeChoices(asks).map(([value, label]) => ({ value, label }))} value={m.merge_approval || ""} onValueChange={(v) => save({ merge_approval: String(v ?? "") })}>
+          <SelectTrigger id="ws-merge-ask" size="sm" className="w-72" aria-describedby="ws-merge-ask-why"><SelectValue /></SelectTrigger>
+          <SelectContent>{mergeChoices(asks).map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
         </Select>
       </div>
       <div className="flex items-start justify-between gap-4">
@@ -965,7 +965,7 @@ export function TracksView({ visible, open: request, onOpened, projects, setting
                 )}
               </TabsContent>
               <TabsContent value="settings" className="min-h-0 flex-1 overflow-auto p-4">
-                <SettingsTab key={d.meta.id} data={d} onChange={() => { read(); load() }} onDeleted={() => { setSel(""); setData(null); load() }} />
+                <SettingsTab key={d.meta.id} data={d} projects={projects} onChange={() => { read(); load() }} onDeleted={() => { setSel(""); setData(null); load() }} />
               </TabsContent>
             </Tabs>
           </>

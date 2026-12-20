@@ -4,8 +4,9 @@
 
 - **Ask me before a merge** (Settings → General → Safety, off at first): when a run waits for your yes before it merges a
   feature. **Off**: never. **Risky changes**: only when the [risk](safety.md#ask-before-merge) is high. **Always**: each
-  time. It is the default for New run, for tracks and for automations, which can each have their own; a
-  project's own default comes before it. An agent
+  time. It is the default for New run, for tracks, for automations and for runs you start in
+  a terminal, which can each have their own. The order: what was picked for it, the project's default, Settings, off. An
+  automation or a track that picked nothing shows **As the project says** and follows a later change. An agent
   cannot change it or propose to.
 - **Plugins** (Settings → Plugins) drives the `claude` CLI (checked with 2.1.345): `claude plugin marketplace list --json`
   and `claude plugin list --json --available` fill the page; add, update and remove a marketplace

@@ -1,4 +1,6 @@
 // Saved preferences, same localStorage key as before so nothing is lost on upgrade.
+import { t } from "@/lib/i18n"
+
 export type Theme = "dark" | "light" | "system"
 /** How the sidebar list sorts and narrows its rows, and which row fields it hides (a saved view keeps the same; organize.rs checks it). */
 export type ListLook = { sort?: "activity" | "created" | "name"; since?: "day" | "week" | "month"; pr?: "with" | "without"; hide?: string[]
@@ -49,9 +51,21 @@ export type Settings = {
 }
 /** When a run waits for the user's yes before a merge, as the pickers show it. */
 export const MERGE_ASK: [string, string][] = [["off", "Off"], ["high", "Risky changes"], ["always", "Always"]]
-/** What a run in `repo` asks when nobody picked: the project's own default, then Settings (as practorum/risk.py says). */
-export const mergeDefault = (repo: string, projects: { repo: string; defaults?: Record<string, unknown> }[]) =>
-  String(projects.find((p) => p.repo === repo)?.defaults?.mergeApproval || loadSettings().mergeApproval || "off")
+/** A saved choice: undefined when nothing was chosen; one that is not in MERGE_ASK asks always, as in the engine. */
+export const mergeChoice = (v: unknown) => v == null || v === "" ? undefined : MERGE_ASK.find(([x]) => x === v)?.[0] ?? "always"
+/** What a run in `repo` asks when nobody picked, the engine's rule (`default_approval` in practorum/risk.py): the nearest
+ *  project it is or lies in, then Settings, then off. */
+export const mergeDefault = (repo: string, projects: { repo: string; defaults?: Record<string, unknown> }[]) => {
+  const holds = (p: { repo: string }) => repo === p.repo || repo.startsWith(p.repo + "/") || repo.startsWith(p.repo + "\\")
+  const near = projects.filter(holds).sort((a, b) => b.repo.length - a.repo.length)[0]
+  return mergeChoice(near?.defaults?.mergeApproval) ?? mergeChoice(loadSettings().mergeApproval) ?? "off"
+}
+/** What start_run gets for the choice on screen: an Off the engine takes by itself is not said, so an engine folder from
+ *  before the setting starts too. High and Always always are: such an engine then refuses instead of merging unasked. */
+export const mergeFlag = (value: string, dflt: string) => value === "off" && dflt === "off" ? undefined : value
+/** The choices with "nothing picked" first, as "", which names what it gives now. */
+export const mergeChoices = (dflt: string): [string, string][] =>
+  [["", t("As the project says ({value})", { value: t(MERGE_ASK.find(([v]) => v === dflt)![1]) })], ...MERGE_ASK.map(([v, l]): [string, string] => [v, t(l)])]
 /** What each choice does, in one sentence. */
 export const MERGE_ASK_WHY: Record<string, string> = {
   off: "What passed its checks is merged at once.",

@@ -14,7 +14,7 @@ import { BriefCheck } from "@/components/brief-check"
 import { EffortSelect, EngineSelect, ModelSelect } from "@/components/engine-select"
 import { TrustDialog, trustFolder } from "@/components/trust-dialog"
 import { base } from "@/lib/format"
-import { limitOf, MERGE_ASK, MERGE_ASK_WHY, runLimits, type Settings } from "@/lib/settings"
+import { limitOf, MERGE_ASK, MERGE_ASK_WHY, mergeFlag, runLimits, type Settings } from "@/lib/settings"
 import { didAct } from "@/lib/academy"
 import { useDiskCheck } from "@/components/disk-warning"
 import { invoke, type Project } from "@/lib/tauri"
@@ -36,8 +36,9 @@ const limitDefaults = (s: Settings): Limits => Object.fromEntries(LIMITS.map(([k
   const v = limitOf(s[k]); return [k, v === undefined || (k === "budgetUsd" && v === 0) ? "" : String(v)]
 })) as Limits
 
-export function NewRunDialog({ open, onOpenChange, repo, settings, onStarted, initialBrief = "", projectName, onSaveDefaults }: {
+export function NewRunDialog({ open, onOpenChange, repo, settings, onStarted, initialBrief = "", projectName, onSaveDefaults, mergeDflt }: {
   open: boolean; onOpenChange: (o: boolean) => void; repo: string; settings: Settings; onStarted: (space: string) => void
+  mergeDflt: string   // what a run here asks before a merge when nobody picks
   initialBrief?: string; projectName?: string; onSaveDefaults?: (d: NonNullable<Project["defaults"]>) => Promise<void>
 }) {
   const [issue, setIssue] = useState(""), [brief, setBrief] = useState(""), [err, setErr] = useState("")
@@ -52,10 +53,11 @@ export function NewRunDialog({ open, onOpenChange, repo, settings, onStarted, in
   const [profiles, setProfiles] = useState<{ names: string[]; default: string }>({ names: [], default: "" }), [profile, setProfile] = useState("")
 
   const saved = useRef(settings); saved.current = settings
+  const dflt = useRef(mergeDflt); dflt.current = mergeDflt
   useEffect(() => {  // each open starts from the saved defaults; a settings change while it is open (Save as defaults, zoom) keeps the fields
     if (!open) return
     const settings = saved.current
-    setEngine(settings.engine || "claude-code"); setValidator(settings.validator ?? ""); setRoles(roleDefaults(settings)); setLimits(limitDefaults(settings)); setApprove(settings.approvePlan !== false); setMergeAsk(settings.mergeApproval || "off")
+    setEngine(settings.engine || "claude-code"); setValidator(settings.validator ?? ""); setRoles(roleDefaults(settings)); setLimits(limitDefaults(settings)); setApprove(settings.approvePlan !== false); setMergeAsk(dflt.current)
     setAllowNoE2e(!!settings.allowNoE2e); setSkipUserTests(!!settings.skipUserTests)
     setIssue(""); setErr(""); setProfile("")
     if (initialBrief) setBrief(initialBrief)
@@ -89,7 +91,7 @@ export function NewRunDialog({ open, onOpenChange, repo, settings, onStarted, in
         options: {  // the app watches this run, so the planner may ask its questions here
           ...runLimits(limits), questions: true, readiness: settings.readiness || "block", allowNoE2e, skipUserTests,
           ...(profile ? { worktreeProfile: profile } : {}),
-          readinessBlockTests: !!settings.readinessTests, allowNotes: !!settings.allowNotes, mergeApproval: mergeAsk,
+          readinessBlockTests: !!settings.readinessTests, allowNotes: !!settings.allowNotes, mergeApproval: mergeFlag(mergeAsk, mergeDflt),
         },
       })
       onOpenChange(false); setBrief(""); onStarted(space); didAct("run-started")

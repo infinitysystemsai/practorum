@@ -475,7 +475,8 @@ export function ListPanel({ mode, repo, onPickRepo, runs, chats, currentRun, cur
         .map((c) => ({ key: "chat:" + c.id, label: c.title || t("chat"), status: "", meta: "", done: 0, total: 0, sel: isChat && c.id === currentChat, hint: hits?.[c.id] || undefined,
                        items: itemsOf((i) => i.chat === c.id), project: projectName(c.cwd || ""), branch: c.branch, modified: c.mtime,
                        pick: (e: React.MouseEvent) => (isChat ? onSelectChat(c.id, MAC ? e.metaKey : e.ctrlKey) : onOpen?.({ chat: c.id })) }))
-  const runRows: Row[] = !kinds.includes("run") ? [] : runs.filter((r) => (filter === "archived" ? archived.has(r.space) : !archived.has(r.space) && (filter === "all" || r.status === filter)) && (base(r.space) + " " + (r.title || "")).toLowerCase().includes(ql))
+  const runRows: Row[] = !kinds.includes("run") ? [] : runs.filter((r) => (filter === "archived" ? archived.has(r.space) : !archived.has(r.space) && (filter === "all" || r.status === filter
+        || (filter === "running" && r.status === "merge_waiting"))) && (base(r.space) + " " + (r.title || "")).toLowerCase().includes(ql))
         .map((r) => ({ key: "run:" + r.space, space: r.space, label: runName(r), status: r.status, meta: r.modified ? age(r.modified) : `${r.features}f`, done: r.done || 0, total: r.features, sel: !isChat && r.space === currentRun,
                      pick: () => (isChat ? onOpen?.({ space: r.space }) : onSelectRun(r.space)),
                      items: itemsOf((i) => i.space === r.space), project: projectName(repo), branch: r.branch, pr: Number(r.pr?.match(/\/pull\/(\d+)/)?.[1]) || undefined,

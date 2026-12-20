@@ -30,7 +30,7 @@ import { argsOf, argsText, logoFor, presetServer, prettyName, secretKeys, server
 import { ENGINES } from "@/lib/engines"
 import { accentSwatches, CODE_FONTS, PRESETS, readableAccent, UI_FONTS } from "@/lib/appearance"
 import { KINDS, kindInfo, SOURCE_PRESETS, setProviders, useProviders, type Provider, type ProviderKind, type ProviderTest } from "@/lib/providers"
-import { chatDefaults, isDark, limitOf, MERGE_ASK, MERGE_ASK_WHY, normalizeTheme, type ChatDefaults, type InboxKind, type NotifyKind, type Settings, type Theme } from "@/lib/settings"
+import { chatDefaults, isDark, limitOf, MERGE_ASK, MERGE_ASK_WHY, mergeChoice, normalizeTheme, type ChatDefaults, type InboxKind, type NotifyKind, type Settings, type Theme } from "@/lib/settings"
 import { invoke, notify, pickSound, type ConnectorTest, type ConnectorsConfig, type ImportSource, type McpServer, type Project, type Runtime } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { base } from "@/lib/format"
@@ -182,8 +182,8 @@ function General({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void 
           <Row label="Show me the plan before anything is built" hint="A run stops after planning until you approve it." htmlFor="set-approve">
             <Source k="approvePlan"><Switch id="set-approve" checked={s.approvePlan !== false} onCheckedChange={(v) => set({ approvePlan: v })} /></Source>
           </Row>
-          <Row label="Ask me before a merge" hint={MERGE_ASK_WHY[s.mergeApproval || "off"]}>
-            <Source k="mergeApproval"><Seg id="set-merge-approval" label="Ask me before a merge" value={s.mergeApproval || "off"} options={MERGE_ASK} onChange={(v) => set({ mergeApproval: v })} /></Source>
+          <Row label="Ask me before a merge" hint={MERGE_ASK_WHY[mergeChoice(s.mergeApproval) ?? "off"]}>
+            <Source k="mergeApproval"><Seg id="set-merge-approval" label="Ask me before a merge" value={mergeChoice(s.mergeApproval) ?? "off"} options={MERGE_ASK} onChange={(v) => set({ mergeApproval: v })} /></Source>
           </Row>
           <Row label="Sandbox the build agent and the checks" hint="They may write only in the feature's worktree, temp folders and tool caches. Applies to new runs." htmlFor="set-sandbox">
             <Switch id="set-sandbox" checked={s.sandbox !== false} onCheckedChange={(v) => set({ sandbox: v })} />

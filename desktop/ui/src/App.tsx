@@ -30,7 +30,7 @@ import { applyAppearance } from "@/lib/appearance"
 import { base, inDir, isLive, repoOf, runName } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { asTableKey } from "@/lib/shortcuts"
-import { inboxKinds, isDark, loadSettings, migrateChatDefault, normalizeTheme, readCache, saveSettings, writeCache, type NotifyKind, type Settings, type Theme } from "@/lib/settings"
+import { inboxKinds, isDark, loadSettings, mergeChoice, mergeDefault, migrateChatDefault, normalizeTheme, readCache, saveSettings, writeCache, type NotifyKind, type Settings, type Theme } from "@/lib/settings"
 import { invoke, notify, onEvent, watch, type Automation, type AutomationEvent, type ChatSummary, type InboxItem, type LogRecord, type Project, type RunData, type RunSummary,
   type Target } from "@/lib/tauri"
 import { AutomationsView, type AutomationRequest } from "@/views/automations-view"
@@ -550,7 +550,13 @@ export default function App() {
     addEventListener("practorum:open-track", h); return () => removeEventListener("practorum:open-track", h)
   }, [setMode, loadTracks])
   const unread = inbox.filter((i) => !i.seen && !i.done).length
-  useEffect(() => { invoke("set_merge_default", { value: settings.mergeApproval || "off" }).catch((e) => toastError(e, t("Could not save it"))) }, [settings.mergeApproval])   // for automations a schedule starts
+  // the core keeps the choice where the engine reads it. With none here (a new install, or these settings were damaged)
+  // the kept one is taken over, never written over
+  useEffect(() => {
+    const value = mergeChoice(settings.mergeApproval)
+    if (value) invoke("set_merge_default", { value }).catch((e) => toastError(e, t("Could not save it")))
+    else invoke<string | null>("merge_default").then((kept) => { if (kept && !settingsRef.current.mergeApproval) update({ mergeApproval: kept }) }, () => {})
+  }, [settings.mergeApproval, update])
   useEffect(() => { invoke("set_badge", { count: unread }).catch(() => {}) }, [unread])   // the Dock icon; none at 0
   // a click on a notification opens what it was about
   useEffect(() => onEvent<Target>("notification-open", (t) => openItem(t)), [openItem])
@@ -945,7 +951,7 @@ export default function App() {
           </PanelArea>
         </main>
       </div>
-      <NewRunDialog open={newRunOpen} onOpenChange={(o) => { setNewRunOpen(o); if (!o) setFollowUp("") }} initialBrief={followUp} repo={repo} settings={runSettings}
+      <NewRunDialog open={newRunOpen} onOpenChange={(o) => { setNewRunOpen(o); if (!o) setFollowUp("") }} initialBrief={followUp} repo={repo} settings={runSettings} mergeDflt={mergeDefault(repo, projects)}
         projectName={project?.name} onSaveDefaults={project ? saveDefaults : undefined} onStarted={(sp) => { setMode("runs"); selectRun(sp) }} />
       <CommandMenu open={paletteOpen} onOpenChange={setPaletteOpen} runs={runs} chats={chats} settingsTabs={SETTINGS_TABS} projects={projects} repo={repo} chat={chat} space={space} actions={{
         newRun, newChat, connectors: openConnectors, go: setMode, toggleSidebar, settings: (t) => { setMode("settings"); setSettingsTab(t) },

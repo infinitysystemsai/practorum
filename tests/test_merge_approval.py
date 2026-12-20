@@ -715,6 +715,10 @@ class SettingTest(MergeCase):
             self.assertEqual(_cli(*run, *flag)[0], 0)
             self.assertEqual(kept(), want)
             shutil.rmtree(self.space)
+        (self.state / "projects.json").unlink()
+        (self.state / "merge-approval.json").write_text('{"default": "high"}')
+        self.assertEqual(_cli(*run)[0], 0)
+        self.assertEqual(kept(), "high", "no project: as Settings say")
 
     def test_a_run_from_before_the_setting_asks_as_its_project_says_when_it_goes_on(self):
         self.own_state()
@@ -725,6 +729,14 @@ class SettingTest(MergeCase):
         remember_run(self.space, {"repo": str(self.repo), "sandbox": True, "automation": None})
         self.project(mergeApproval="always")
         self.asks("approve", "--space", str(self.space))
+
+    def test_a_resume_without_the_run_settings_asks_as_settings_say(self):
+        self.own_state()
+        self.start()
+        (self.space / "space.json").unlink()
+        remember_run(self.space, {"repo": str(self.repo), "sandbox": True, "automation": None})
+        (self.state / "merge-approval.json").write_text('{"default": "always"}')
+        self.asks("resume", "--repo", str(self.repo), "--space", str(self.space), "--engine", "fake")
 
     def test_an_old_run_folder_resumes_without_asking(self):
         Practorum(self.repo, Eng(break_always={"f1"}), space_root=self.space, max_attempts=1,

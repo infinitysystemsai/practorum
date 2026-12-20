@@ -221,7 +221,11 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
                   {it.kind === "question" && it.question && !it.done && (
                     <Answer item={it} onAnswer={(text) => call("answer_question", { space: it.space ?? null, chat: it.chat ?? null, id: it.question!.id, text }, t("Answer sent"))} />
                   )}
-                  {it.merge && !it.done && <div className="mt-2"><MergeCard space={it.space!} m={it.merge} guard={answers} onAnswered={async () => { setAnswers((n) => n + 1); await onChanged() }} /></div>}
+                  {it.merge && !it.done && <div className="mt-2"><MergeCard space={it.space!} m={it.merge} guard={answers} onAnswered={async (said) => {
+                    setAnswers((n) => n + 1)
+                    if (said) { toast.success(said); if (!all) setSelId(shown[i + 1]?.id ?? shown[i - 1]?.id ?? null) }   // the item goes: its keys and the focus move on
+                    await onChanged()
+                  }} /></div>}
                 </div>
                 <div className="-my-0.5 flex shrink-0 items-center gap-1.5">
                   {it.done ? <Button size="xs" variant="outline" className="inbox-restore" title={t("Restore (E)")} onClick={() => restore(it)}><Undo2 />{t("Restore")}</Button> : <>

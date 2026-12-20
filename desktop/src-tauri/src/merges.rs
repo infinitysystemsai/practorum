@@ -112,6 +112,21 @@ pub fn set_merge_default(value: String) -> Result<(), String> {
     set_default_in(&state_dir(), &value)
 }
 
+/// The choice kept for the engine; none when it was never set, "always" when it cannot be read, as the engine takes it.
+#[tauri::command(async)]
+pub fn merge_default() -> Option<String> {
+    default_in(&state_dir())
+}
+
+fn default_in(state: &Path) -> Option<String> {
+    let file = state.join("merge-approval.json");
+    if fs::metadata(&file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return None;
+    }
+    let kept = read_json(&file).and_then(|v| v["default"].as_str().map(String::from));
+    Some(kept.filter(|v| matches!(v.as_str(), "off" | "high" | "always")).unwrap_or_else(|| "always".into()))
+}
+
 /// Merge (`ok`) or Send back, with the note the builder gets.
 #[tauri::command(async)]
 pub fn answer_merge(space: String, feature: String, commit: String, ok: bool, note: Option<String>) -> Result<(), String> {
@@ -179,11 +194,15 @@ mod tests {
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
         permissions::write_json(&state.join("projects.json"), &json!({ "projects": [{ "name": "p", "repo": repo, "defaults": {} }] })).unwrap();
-        assert_eq!(of_project(), "off", "nothing was chosen");
+        assert_eq!((of_project().as_str(), default_in(&state)), ("off", None), "nothing was chosen");
         set_default_in(&state, "high").unwrap();
         assert_eq!(of_project(), "high");
         assert!(set_default_in(&state, "sometimes").is_err());
-        assert_eq!(of_project(), "high", "a refused one changes nothing");
+        assert_eq!((of_project().as_str(), default_in(&state).as_deref()), ("high", Some("high")), "a refused one changes nothing");
+        for damaged in ["{", "[]", r#"{"default": "sometimes"}"#] {
+            fs::write(state.join("merge-approval.json"), damaged).unwrap();
+            assert_eq!((of_project().as_str(), default_in(&state).as_deref()), ("always", Some("always")), "{damaged}");
+        }
         set_default_in(&state, "off").unwrap();
         assert_eq!(of_project(), "off");
     }

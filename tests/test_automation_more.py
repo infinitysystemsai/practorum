@@ -425,7 +425,9 @@ class OptionsTest(Case):
             (Path(self.home) / "projects.json").write_text(json.dumps({"projects": [
                 {"name": "other", "repo": "/elsewhere", "defaults": {"mergeApproval": "always"}},
                 {"name": "p", "repo": self.repo, "defaults": {"mergeApproval": project} if project else {}}]}))
-            (Path(self.home) / "merge-approval.json").write_text(json.dumps({"default": everywhere}))
+            (Path(self.home) / "merge-approval.json").unlink(missing_ok=True)
+            if everywhere:
+                (Path(self.home) / "merge-approval.json").write_text(json.dumps({"default": everywhere}))
             au._save_registry(self.home, {})
             self.install("cron", "n", ask=False, options={"track": "18f0da5"} | ({"merge_approval": own} if own else {}))
             with mock.patch.object(au.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:   # as launchd starts it: no app
@@ -437,8 +439,32 @@ class OptionsTest(Case):
         self.assertEqual([given("", "off", "always"), given("", None, "high", "always"), given("", "off", None, "always"), given("off", None, "always")],
                          ["always", "high", "always", "always"])
         self.assertEqual(given("off", "off", "always", "always"), "off", "both said no")
-        (track / "meta.json").write_text("{")
-        self.assertEqual(au._merge_approval(au._load_registry(self.home)["n"], self.home), "always", "a damaged track file does not turn it off")
+        entry = au._load_registry(self.home)["n"]
+        for damaged in ("{", "[]", '{"merge_approval": "sometimes"}', '{"merge_approval": ["off"]}', "[" * 100_000):
+            (track / "meta.json").write_text(damaged)
+            self.assertEqual(au._merge_approval(entry, self.home), "always", damaged[:40])
+        (track / "meta.json").unlink()
+        self.assertEqual(au._merge_approval(entry, self.home), "off", "the track is gone")
+        self.assertEqual(au._merge_approval(entry | {"merge_approval": "sometimes"}, self.home), "always")
+
+    def test_an_automation_that_picked_nothing_follows_the_project(self):
+        Path(self.home).mkdir(exist_ok=True)
+        def project(v):
+            (Path(self.home) / "projects.json").write_text(json.dumps({"projects": [{"name": "p", "repo": self.repo, "defaults": {"mergeApproval": v}}]}))
+        asks = lambda: au._merge_approval(au._load_registry(self.home)["n"], self.home)
+        project("off")
+        self.install("cron", "n", ask=False)
+        self.install("cron", "n", ask=False, options={"description": "only the words"})
+        self.assertEqual(asks(), "off")
+        project("always")
+        self.assertEqual(asks(), "always")
+        self.install("cron", "n", ask=False, options={"merge_approval": "off"})
+        self.assertEqual(asks(), "off", "picked")
+        from practorum import cli
+        with mock.patch.object(au, "install_automation", return_value="") as install, mock.patch("builtins.print"):
+            self.assertEqual(cli.main(["automation", "install", "--kind", "cron", "--repo", self.repo, "--brief", os.devnull, "--name", "n", "--merge-approval="]), 0)
+        self.install("cron", "n", ask=False, options=install.call_args.kwargs["options"])
+        self.assertEqual(asks(), "always", "back to what the project says")
 
     def test_the_run_gets_model_effort_and_the_folder_in_its_brief(self):
         (Path(self.repo) / "web").mkdir()

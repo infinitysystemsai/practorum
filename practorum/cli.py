@@ -162,7 +162,7 @@ def _cmd_compare(a: argparse.Namespace) -> int:
             out = repo / ".practorum" / f"run-{cohort}-{side}"
             argv = [sys.executable, "-B", "-m", "practorum.cli", "run", "--repo", str(wt), "--brief", str(home / "brief.md"),
                     "--engine", engine, "--out", str(out), "--cohort", cohort, "--side", side,
-                    "--merge-approval", a.merge_approval or risk.default_approval(repo, state_dir()),   # a side's worktree is no project
+                    "--merge-approval", a.merge_approval or risk.default_approval(repo, state_dir()),   # one answer for both sides
                     "--budget-usd", str(a.budget_usd), "--idle-minutes", str(a.idle_minutes),
                     *(["--model", model] if model else []), *(["--validator-engine", a.validator_engine] if a.validator_engine else []),
                     *(["--approve-plan"] if a.approve_plan else []), *(["--no-sandbox"] if a.no_sandbox else []),
@@ -270,8 +270,9 @@ def _saved(space: Path) -> tuple[dict, dict | None]:
     if note is not None:
         cfg.update({k: note[k] for k in _NOTED if k in note})
         cfg["sandbox"] = note.get("sandbox", True) is not False
-    # a run from before the setting goes on as its project says now
-    cfg["merge_approval"] = (cfg if note is None else note).get("merge_approval") or risk.default_approval(cfg.get("repo") or "", state_dir())
+    # a run from before the setting goes on as its project says now; its folder lies in the project
+    cfg["merge_approval"] = (risk.approval((cfg if note is None else note).get("merge_approval"))
+                             or risk.default_approval(cfg.get("repo") or space, state_dir()))
     return cfg, note
 
 
@@ -432,7 +433,7 @@ def _cmd_resume(a: argparse.Namespace) -> int:
     budget = Budget(max_steps=a.budget_steps, max_seconds=a.budget_seconds, max_usd=a.budget_usd)
     practorum = Practorum(a.repo, engine, space_root=a.space, validator_engine=validator, planner_engine=planner,
                       budget=budget, max_attempts=a.max_attempts, max_parallel=a.max_parallel,
-                      sandbox=not a.no_sandbox, readiness=a.readiness, merge_approval=kept.get("merge_approval") or risk.default_approval(a.repo, state_dir()))
+                      sandbox=not a.no_sandbox, readiness=a.readiness, merge_approval=risk.approval(kept.get("merge_approval")) or risk.default_approval(a.repo, state_dir()))
     report = practorum.resume(a.space)
     print(runsecrets.mask(json.dumps(asdict(report), indent=2)))
     return 0 if report.status == "done" else 1
@@ -704,7 +705,7 @@ def _sandbox_flag(p: argparse.ArgumentParser) -> None:
 def _merge_flag(p: argparse.ArgumentParser) -> None:
     p.add_argument("--merge-approval", default=None, choices=risk.APPROVALS,
                    help="wait for your yes (`merge`) before a feature is merged: always, or only when its change is risky "
-                        "(default: as the project says in the app, else off)")
+                        "(default: as the project says in the app, then Settings, then off)")
 
 
 def _readiness_flag(p: argparse.ArgumentParser) -> None:
@@ -891,8 +892,9 @@ def main(argv: list[str] | None = None) -> int:
     at.add_argument("--every-minutes", default=None, help="cron: run every N minutes instead (at least 5); github: poll interval")
     at.add_argument("--ask", choices=["on", "off"], default=None,
                     help="stop at the plan and wait for approval (default: on for a new automation, kept on edit)")
-    at.add_argument("--merge-approval", choices=risk.APPROVALS, default=None,
-                    help="its runs wait for your yes before a merge: always, or only for a risky change (default: as the project says in the app; kept on edit)")
+    at.add_argument("--merge-approval", choices=["", *risk.APPROVALS], default=None,
+                    help="its runs wait for your yes before a merge: always, or only for a risky change (default, and with an "
+                         "empty value: as the project says in the app, then Settings, then off; kept on edit)")
     at.add_argument("--after", default=None, help="after: the automation to follow")
     at.add_argument("--on", choices=list(_AU_ON), default="any", help="after: which finished runs to follow")
     at.add_argument("--body", choices=["on", "off"], default="off", help="webhook: append the request body to the brief")

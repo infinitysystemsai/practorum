@@ -20,7 +20,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog"
 import { CiDialog, DashboardFrame, DescribeDialog, HealthDialog, ImproveDialog, type AgentDraft } from "@/components/automation-dialogs"
 import { EffortSelect, ModelSelect } from "@/components/engine-select"
 import { age, base, duration, repoOf } from "@/lib/format"
-import { MERGE_ASK, MERGE_ASK_WHY, mergeDefault } from "@/lib/settings"
+import { MERGE_ASK_WHY, mergeChoice, mergeChoices, mergeDefault } from "@/lib/settings"
 import { ENGINES, engineName } from "@/lib/engines"
 import { didAct } from "@/lib/academy"
 import { invoke, type Automation, type AutomationEvent, type Project } from "@/lib/tauri"
@@ -221,8 +221,7 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
   const [every, setEvery] = useState(String(s.every ? (hours ? s.every / 60 : s.every) : 30)), [unit, setUnit] = useState(hours ? "h" : "min")
   // an automation saved before the switch existed has no `ask`: it keeps building at once
   const [ask, setAsk] = useState(editing ? !!draft.ask : draft.ask !== false)
-  // until one is picked: as the project says, then Settings (the engine does the same for one saved without it)
-  const [mergePick, setMergePick] = useState<string | undefined>(draft.merge_approval), mergeAsk = mergePick ?? mergeDefault(repo, projects)
+  const [mergePick, setMergePick] = useState(mergeChoice(draft.merge_approval) ?? ""), mergeDflt = mergeDefault(repo, projects)   // "": none picked, as the project says
   const [after, setAfter] = useState(draft.after ?? ""), [on, setOn] = useState<string>(draft.on ?? "any"), [body, setBody] = useState(!!draft.body)
   const [event, setEvent] = useState<string>(draft.event ?? "issue"), [label, setLabel] = useState(draft.label ?? "")
   const [poll, setPoll] = useState(String((draft.kind === "github" || draft.kind === "slack") && s.every ? s.every : 10))
@@ -252,7 +251,7 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
     const trigger = kind === "after" ? { after, on } : kind === "webhook" ? { body } : kind === "github" ? { event, label: LABELED.includes(event) ? label.trim() : "" } : {}
     // run options go every time (empty removes one); the rest only for their kind
     const extra: Record<string, string> = { model, effort, cwd: cwd.trim(), description: desc.trim(), visualization: vis.trim(), memory: memory.trim(), evolve: evolve.trim() || "0",
-      ...(mergeAsk !== "off" || mergePick ? { "merge-approval": mergeAsk } : {}),
+      ...(mergePick || draft.merge_approval ? { "merge-approval": mergePick } : {}),   // none picked: none stored; empty takes a saved one back
       ...(custom ? { schedule: text.trim() } : {}),
       ...(kind === "webhook" ? { "filter-path": fpath.trim(), "filter-op": fop, "filter-value": fval, "per-hour": perHour.trim() } : {}),
       ...(kind === "github" && BRANCHED.includes(event) ? { branch: branch.trim() } : {}),
@@ -450,11 +449,11 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="auto-merge-ask">{t("Ask before a merge")}</Label>
-          <Select items={MERGE_ASK.map(([value, l]) => ({ value, label: t(l) }))} value={mergeAsk} onValueChange={(v) => setMergePick(String(v ?? "off"))}>
-            <SelectTrigger id="auto-merge-ask" size="sm" className="w-40" aria-describedby="auto-merge-ask-why"><SelectValue /></SelectTrigger>
-            <SelectContent>{MERGE_ASK.map(([v, l]) => <SelectItem key={v} value={v}>{t(l)}</SelectItem>)}</SelectContent>
+          <Select items={mergeChoices(mergeDflt).map(([value, label]) => ({ value, label }))} value={mergePick} onValueChange={(v) => setMergePick(String(v ?? ""))}>
+            <SelectTrigger id="auto-merge-ask" size="sm" className="w-72" aria-describedby="auto-merge-ask-why"><SelectValue /></SelectTrigger>
+            <SelectContent>{mergeChoices(mergeDflt).map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
           </Select>
-          <p id="auto-merge-ask-why" className="text-xs text-muted-foreground">{t(MERGE_ASK_WHY[mergeAsk] || "")}{ws ? " " + t("When its track is stricter, its track decides.") : ""}</p>
+          <p id="auto-merge-ask-why" className="text-xs text-muted-foreground">{t(MERGE_ASK_WHY[mergePick || mergeDflt])}{ws ? " " + t("When its track is stricter, its track decides.") : ""}</p>
         </div>
         {err && <p id="auto-err" className="text-sm text-destructive">{err}</p>}
       </div>
@@ -528,7 +527,7 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
   }, [load, busy])
   useEffect(() => { if (!adding) setDraft({}) }, [adding])   // closed: the next open starts blank
   const shown = detail && list.find((a) => a.name === detail.name)
-  const asks = shown ? shown.merge_approval || mergeDefault(shown.repo || repo, projects) : "off"
+  const asks = shown ? mergeChoice(shown.merge_approval) ?? mergeDefault(shown.repo || repo, projects) : "off"
   /** "Set up in a chat": a chat in the repo that asks what it needs and ends with a proposal card, which the user saves. */
   async function setupInChat(w: { name: string; description: string; brief: string; engine: string }) {
     if (!repo) { onNeedRepo(); return }

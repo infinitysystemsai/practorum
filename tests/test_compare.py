@@ -40,7 +40,10 @@ class CompareTest(unittest.TestCase):
         (self.dir / "state").mkdir()
         (self.dir / "state" / "projects.json").write_text(json.dumps({"projects": [
             {"name": "p", "repo": str(self.repo), "defaults": {"mergeApproval": "always"}}]}))
-        for flag, want in (([], "always"), (["--merge-approval", "off"], "off")):
+        for flag, want in (([], "always"), (["--merge-approval", "off"], "off"), ([], "high")):
+            if want == "high":
+                (self.dir / "state" / "projects.json").unlink()
+                (self.dir / "state" / "merge-approval.json").write_text('{"default": "high"}')
             with mock.patch("subprocess.Popen", side_effect=OSError("stop here")) as start, contextlib.redirect_stderr(io.StringIO()), \
                     mock.patch("practorum.gitutil.worktree_add"), mock.patch("practorum.gitutil.discard_work"), \
                     mock.patch("practorum.gitutil.head", return_value="c1"):

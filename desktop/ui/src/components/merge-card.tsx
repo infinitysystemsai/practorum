@@ -49,7 +49,7 @@ export function mergeForKey(): HTMLButtonElement | null {
 export function MergeCard({ space, m, paused, guard, onAnswered }: { space: string; m: MergeWait; paused?: boolean
   guard?: number   // how many were answered: when it grows, the buttons wait a moment, so the second click of a double
                    // click is not an answer to the next merge
-  onAnswered: () => Promise<unknown> }) {
+  onAnswered: (said: string) => Promise<unknown> }) {   // what was answered, "" when it was refused
   const id = useId()
   const [note, setNote] = useState<string | null>(null), [busy, setBusy] = useState(false), [reading, setReading] = useState(false), [said, setSaid] = useState("")
   const now = `${guard || 0}:${m.commit}`   // also when the card turns to another commit under the pointer
@@ -57,31 +57,30 @@ export function MergeCard({ space, m, paused, guard, onAnswered }: { space: stri
   if (seen.current !== now) { seen.current = now; setArmed(false) }
   useEffect(() => { if (armed) return; const t = setTimeout(() => setArmed(true), 500); return () => clearTimeout(t) }, [armed])
   const open = m.answered == null, high = m.risk === "high"
-  // announced once it is drawn: a live region speaks changes
-  useEffect(() => { const t1 = setTimeout(() => setSaid(open ? t("{feature} waits for your yes to merge", { feature: m.feature }) : ""), 50); return () => clearTimeout(t1) }, [m.feature, m.commit, open])
-  const off = busy || !armed, answering = useRef(false)   // a second ⌘↵ comes before the button is drawn as disabled
+  const did = (ok: boolean) => ok ? t("You said yes to {feature}", { feature: m.feature }) : t("You sent {feature} back", { feature: m.feature })
+  // announced once it is drawn: a live region speaks changes, so it stays while the card turns into the line
+  const says = open ? t("{feature} waits for your yes to merge", { feature: m.feature }) : did(!!m.answered)
+  useEffect(() => { const t1 = setTimeout(() => setSaid(says), 50); return () => clearTimeout(t1) }, [m.commit, says])
+  const off = busy || !armed, answering = useRef(false), line = useRef<HTMLDivElement>(null)   // a second ⌘↵ comes before the button is drawn as disabled
   async function answer(ok: boolean) {
     if (off || answering.current) return
     answering.current = true; setBusy(true)
     // the commit this card shows: the core refuses the answer when another one waits by now
-    try { await invoke("answer_merge", { space, feature: m.feature, commit: m.commit, ok, note: ok ? "" : note || "" }); setNote(null) }
+    let sent = false
+    try { await invoke("answer_merge", { space, feature: m.feature, commit: m.commit, ok, note: ok ? "" : note || "" }); sent = true; setNote(null) }
     catch (e) { toastError(e, t("Could not answer")) }
-    await onAnswered()   // busy until the answer shows
+    await onAnswered(sent ? did(ok) : "")   // busy until the answer shows
     answering.current = false; setBusy(false)
+    // the pressed button is gone: the focus goes to the line that confirms it, else to the next question of the run
+    if (sent) requestAnimationFrame(() => {
+      if (document.activeElement === document.body) (line.current ?? document.querySelector<HTMLElement>("#run:not([hidden]) .merge-card"))?.focus()
+    })
   }
-  if (!open) return (
-    <div className="merge-answered flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs" data-feature={m.feature} role="status">
-      {m.answered ? <CircleCheck className="size-3.5 shrink-0 text-brand" aria-hidden /> : <Undo2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
-      <span className="min-w-0 flex-1 truncate">{m.answered ? t("You said yes to {feature}", { feature: m.feature }) : t("You sent {feature} back", { feature: m.feature })}</span>
-      <span className="shrink-0 text-muted-foreground">{paused ? t("It counts once the run goes on") : t("It counts once the builds in progress have ended")}</span>
-    </div>
-  )
-  return (
-    <div role="group" aria-labelledby={id} data-feature={m.feature} data-risk={m.risk}
-      className={cn("merge-card flex gap-3 rounded-lg border p-4", high ? "border-warning/30 bg-warning/5" : "bg-card")}>
+  const card = () => (
+    <div role="group" aria-labelledby={id} tabIndex={-1} data-feature={m.feature} data-risk={m.risk}
+      className={cn("merge-card flex gap-3 rounded-lg border p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring", high ? "border-warning/30 bg-warning/5" : "bg-card")}>
       <GitMerge className={cn("mt-0.5 size-4 shrink-0", high ? "text-warning" : "text-muted-foreground")} aria-hidden />
       <div className="flex min-w-0 flex-1 flex-col gap-3 text-sm">
-        <span role="status" className="sr-only">{said}</span>
         <div>
           <p className="font-medium"><span id={id}>{t("Merge {feature}?", { feature: m.feature })}</span>
             <Badge variant="outline" className={cn("merge-risk ml-2 align-middle", high && "border-warning/40 text-warning")}>{high ? t("High risk") : t("Low risk")}</Badge></p>
@@ -128,4 +127,14 @@ export function MergeCard({ space, m, paused, guard, onAnswered }: { space: stri
       </Sheet>
     </div>
   )
+  return <div>
+    <span role="status" className="sr-only">{said}</span>
+    {open ? card() : (
+      <div ref={line} tabIndex={-1} className="merge-answered flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring" data-feature={m.feature}>
+        {m.answered ? <CircleCheck className="size-3.5 shrink-0 text-brand" aria-hidden /> : <Undo2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
+        <span className="min-w-0 flex-1 truncate">{did(!!m.answered)}</span>
+        <span className="shrink-0 text-muted-foreground">{paused ? t("It counts once the run goes on") : t("It counts once the builds in progress have ended")}</span>
+      </div>
+    )}
+  </div>
 }

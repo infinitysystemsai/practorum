@@ -399,7 +399,8 @@ TEXT_MAX = 2000
 def _options(repo: str, given: dict | None, old: dict) -> dict:
     """The checked run options an entry keeps: model, effort, working folder (inside the repo), description,
     visualization (what a run's dashboard shows), memory (what runs keep in their notes), evolve (every N runs an
-    agent proposes changes; 0 is off), merge_approval (its runs wait for the user's yes before a merge: high, always or off).
+    agent proposes changes; 0 is off), merge_approval (its runs wait for the user's yes before a merge: high, always or off;
+    without it as the project says).
     A key not given keeps its old value; an empty one removes it."""
     out = {k: old[k] for k in OPTION_KEYS if old.get(k)}
     for k, v in (given or {}).items():
@@ -1945,14 +1946,11 @@ def _qa_in(entry: dict, log: Path, space: str, number: int, repo: Path, wt: Path
 def _merge_approval(entry: dict, home) -> str:
     """When this automation's run asks before a merge: the stricter of its own setting and its track's. One that was not
     set is as the project says."""
-    unset, said = risk.default_approval(entry["repo"], _home(home)), [entry.get("merge_approval")]
-    track = _home(home) / "tracks" / str(entry.get("track") or "-") / "meta.json"
-    if track.is_file():
-        try:
-            said.append(json.loads(track.read_text()).get("merge_approval"))
-        except (OSError, ValueError, AttributeError):
-            said.append("always")   # what it says cannot be read: ask
-    return max((s or unset for s in said), key=risk.APPROVALS.index)
+    unset = risk.default_approval(entry["repo"], _home(home))
+    own = risk.approval(entry.get("merge_approval")) or unset
+    track = entry.get("track") and risk.kept_approval(_home(home) / "tracks" / str(entry["track"]) / "meta.json",
+                                                      lambda kept: risk.approval(kept.get("merge_approval")) or unset)
+    return max(own, track or "off", key=risk.APPROVALS.index)   # in no track, or its track is gone: its own
 
 
 def _run_brief(entry: dict, log: Path, space: str, home) -> str:
