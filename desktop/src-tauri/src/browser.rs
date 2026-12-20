@@ -11,15 +11,12 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, Once};
-use std::time::Duration;
 
-use crate::desk::files::Folder;
+use crate::desk::{files::Folder, seconds, OLD};
 
 const TOOLS: &[&str] = &["navigate", "snapshot", "click", "type", "console", "requests", "list_tabs", "reopen"];
 const MAX_ANSWER: usize = 16 * 1024;
 const REQUEST_MAX: u64 = 64 * 1024;
-/// The agent's tool waits 30 seconds for an answer (practorum/browser_mcp.py).
-const OLD: Duration = Duration::from_secs(60);
 
 /// The requests taken and not answered yet: the chat's folder and the id. Not kept on disk, where the agent could write one.
 fn open() -> MutexGuard<'static, HashSet<(PathBuf, String)>> {
@@ -99,7 +96,9 @@ fn take(root: &Path, chat: &str) -> Vec<Value> {
         req.remove(&taken);  // a link goes, never what it points to; a password that was typed must not wait for the answer
         let Some(r) = r else { continue };
         let r: Value = serde_json::from_slice(&r).unwrap_or_default();
-        match check(&r) {
+        // nobody waits for one so old: the tool gives up 30 seconds after it filed it (practorum/browser_mcp.py)
+        let fresh = r["at"].as_f64().is_some_and(|at| (seconds() - at).abs() <= OLD);
+        match if fresh { check(&r) } else { Err("it is too old, ask again".into()) } {
             Ok((tool, args)) => {
                 open().insert(key);
                 found.push((r["at"].as_f64().unwrap_or(0.0),
@@ -127,15 +126,17 @@ fn answer(root: &Path, chat: &str, id: &str, ok: bool, text: &str, stop: bool) -
     respond(&d.sub("browser").ok_or("a bad browser folder")?, id, &json!({"ok": ok, "text": text, "stop": stop}))
 }
 
-/// Requests that a quit or a crash left in any chat: they may hold a password. One that was not taken may be of an agent
-/// that still runs, so it goes only when nobody can wait for it any more.
+/// What a quit or a crash left in any chat: requests, which may hold a password, and answers that came too late, with the
+/// text of a page. An agent that still runs may wait for a new one, so only a taken request goes at any age.
 fn clear_left(root: &Path) {
     for chat in fs::read_dir(root).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()) {
-        let Some(req) = folder(root, &chat).ok().and_then(|d| d.sub("browser")?.sub("requests")) else { continue };
-        for name in req.names() {
-            let old = || req.modified(&name).and_then(|t| t.elapsed().ok()).is_none_or(|t| t > OLD);
-            if name.split_once('.').is_some_and(|(rid, end)| valid_rid(rid) && (end == "taken" || matches!(end, "json" | "tmp") && old())) {
-                req.remove(&name);
+        let Some(browser) = folder(root, &chat).ok().and_then(|d| d.sub("browser")) else { continue };
+        for dir in ["requests", "responses"].iter().filter_map(|n| browser.sub(n)) {
+            for name in dir.names() {
+                let old = || dir.modified(&name).and_then(|t| t.elapsed().ok()).is_none_or(|t| t.as_secs_f64() > OLD);
+                if name.split_once('.').is_some_and(|(rid, end)| valid_rid(rid) && (end == "taken" || matches!(end, "json" | "tmp" | "json.tmp") && old())) {
+                    dir.remove(&name);
+                }
             }
         }
     }
@@ -177,7 +178,9 @@ mod tests {
         (root, d)
     }
 
-    fn file(d: &Path, rid: &str, body: Value) {
+    /// `at` in the body: seconds from now.
+    fn file(d: &Path, rid: &str, mut body: Value) {
+        body["at"] = json!(seconds() + body["at"].as_f64().unwrap_or(0.0));
         fs::write(d.join("browser").join("requests").join(format!("{rid}.json")), body.to_string()).unwrap();
     }
 
@@ -185,8 +188,8 @@ mod tests {
         serde_json::from_str(&fs::read_to_string(d.join("browser").join("responses").join(format!("{rid}.json"))).unwrap()).unwrap()
     }
 
-    fn requests(d: &Path) -> Vec<String> {
-        let mut n: Vec<_> = fs::read_dir(d.join("browser/requests")).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+    fn names(d: &Path, sub: &str) -> Vec<String> {
+        let mut n: Vec<_> = fs::read_dir(d.join("browser").join(sub)).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
         n.sort();
         n
     }
@@ -221,12 +224,12 @@ mod tests {
         file(&d, "b-000000000006", json!({"tool": "reopen", "args": {"index": 99}, "at": 6.0}));
         file(&d, "bad", json!({"tool": "snapshot"}));
         let got = take(&root, "abc123");
-        assert!(requests(&d).is_empty(), "read once, the files go: one may hold a password that was typed");
+        assert!(names(&d, "requests").is_empty(), "read once, the files go: one may hold a password that was typed");
         assert_eq!(got.iter().map(|r| r["tool"].as_str().unwrap()).collect::<Vec<_>>(), ["navigate", "snapshot"], "oldest first");
         assert_eq!(got[0]["turn"], 0.5, "which turn of the agent filed it");
         assert!(take(&root, "abc123").is_empty(), "each runs once");
         file(&d, "b-000000000001", json!({"tool": "console", "args": {}}));
-        assert!(take(&root, "abc123").is_empty() && requests(&d).is_empty(), "the same id again while it is open");
+        assert!(take(&root, "abc123").is_empty() && names(&d, "requests").is_empty(), "the same id again while it is open");
         for rid in ["b-000000000003", "b-000000000004", "b-000000000005", "b-000000000006"] {
             let r = response(&d, rid);
             assert!(r["ok"] == false && r["text"].as_str().unwrap().contains("refused"), "{rid}: {r}");
@@ -259,14 +262,38 @@ mod tests {
         let (root, d) = setup();
         let typed = json!({"tool": "type", "args": {"ref": "e1", "text": "hunter2"}}).to_string();
         let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::create_dir_all(d.join("browser/responses")).unwrap();
         for (name, old) in [("b-000000000001.taken", false), ("b-000000000002.json", true), ("b-000000000003.tmp", true),
                             ("b-000000000004.json", false), ("notes.taken", true)] {
             let p = d.join("browser/requests").join(name);
             fs::write(&p, &typed).unwrap();
             if old { fs::File::options().write(true).open(p).unwrap().set_modified(hour_ago).unwrap() }
         }
+        for (name, old) in [("b-000000000005.json", true), ("b-000000000006.json.tmp", true), ("b-000000000007.json", false), ("notes.json", true)] {
+            let p = d.join("browser/responses").join(name);
+            fs::write(&p, "{}").unwrap();
+            if old { fs::File::options().write(true).open(p).unwrap().set_modified(hour_ago).unwrap() }
+        }
         clear_left(&root);
-        assert_eq!(requests(&d), ["b-000000000004.json", "notes.taken"], "a new request still waits, and what is none is not touched");
+        assert_eq!(names(&d, "requests"), ["b-000000000004.json", "notes.taken"], "a new request still waits, and what is none is not touched");
+        assert_eq!(names(&d, "responses"), ["b-000000000007.json", "notes.json"], "an agent may still read a new answer");
+    }
+
+    #[test]
+    fn a_request_nobody_waits_for_any_more_is_refused() {
+        let (root, d) = setup();
+        let typed = |at: f64| json!({"tool": "type", "args": {"ref": "e1", "text": "x"}, "at": at});
+        file(&d, "b-000000000001", typed(-61.0));
+        file(&d, "b-000000000002", typed(100.0));
+        file(&d, "b-000000000003", typed(-31.0));   // the panel was busy for all of the 30 seconds the tool waits
+        fs::write(d.join("browser/requests/b-000000000004.json"), json!({"tool": "snapshot", "at": "now"}).to_string()).unwrap();
+        let got = take(&root, "abc123");
+        assert_eq!(got.iter().map(|r| r["id"].as_str().unwrap()).collect::<Vec<_>>(), ["b-000000000003"]);
+        for rid in ["b-000000000001", "b-000000000002", "b-000000000004"] {
+            let r = response(&d, rid);
+            assert!(r["ok"] == false && r["text"].as_str().unwrap().contains("too old"), "{rid}: {r}");
+        }
+        assert!(names(&d, "requests").is_empty());
     }
 
     #[cfg(unix)]
@@ -296,7 +323,7 @@ mod tests {
         assert!(take(&root, "abc123").is_empty());
         assert!(answer(&root, "abc123", "b-000000000002", true, "x", false).is_err());
         clear_left(&root);
-        assert_eq!(requests(&d), ["b-000000000003.json", "b-000000000004.taken"]);
+        assert_eq!(names(&d, "requests"), ["b-000000000003.json", "b-000000000004.taken"]);
         // the chat's own folder
         symlink(&d, root.join("def456")).unwrap();
         assert!(panel(&root, "def456", true).is_err());

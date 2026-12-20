@@ -35,7 +35,7 @@ pub mod session;
 const REQUEST_MAX: u64 = 64 * 1024;
 const META_MAX: u64 = 4 << 20;
 /// A request older than this is not run: its agent gave up.
-const OLD: f64 = 60.0;
+pub(crate) const OLD: f64 = 60.0;
 const OPEN_MAX: usize = 8;
 
 /// A turn of a chat this app started, as it was started.
@@ -69,7 +69,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn seconds() -> f64 {
+pub(crate) fn seconds() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
