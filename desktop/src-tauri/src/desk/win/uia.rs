@@ -122,26 +122,24 @@ fn all(a: Result<IUIAutomationElementArray>) -> Result<Vec<El>> {
     }
 }
 
+/// How many elements are asked one by one, the outer ones first, before all that is in one more is asked in one question: no
+/// question is for the whole window, so the limits and a Stop are looked at between them.
+const SINGLE: usize = 24;
+
 /// The controls in a window, level by level, so a parent is always before what is in it, and their elements in the same order.
-/// All in one question; where that is too much for the app, one question for each until the time is over. `mine`: the processes
-/// whose controls count; another one may draw a part of the window.
+/// `mine`: the processes whose controls count; another one may draw a part of the window.
 pub fn read(root: isize, max: usize, clock: &Clock, mine: impl Fn(i32) -> bool) -> std::result::Result<(Tree, Vec<El>), Fail> {
     let u = uia()?;
-    let gone = |e: windows::core::Error| if e.code().0 as u32 == UIA_E_ELEMENTNOTAVAILABLE { Fail::LookAgain } else { clock.no_answer() };
-    let (first, whole) = match unsafe { u.uia.ElementFromHandleBuildCache(hwnd(root), &u.whole) } {
-        Ok(el) => (el, true),
-        Err(_) => {
-            clock.check()?;
-            (unsafe { u.uia.ElementFromHandleBuildCache(hwnd(root), &u.one) }.map_err(gone)?, false)
-        }
-    };
-    let (mut queue, mut t, mut els) = (VecDeque::from([(first, 0)]), Tree::default(), vec![]);
-    while let Some((el, up)) = queue.pop_front() {
+    let first = unsafe { u.uia.ElementFromHandleBuildCache(hwnd(root), &u.one) }.map_err(|e| failed(&e, clock))?;
+    let ask = |el: &El, what| all(unsafe { el.FindAllBuildCache(TreeScope_Children, &u.view, what) });
+    // with each element: its parent, and whether what is in it came with it
+    let (mut queue, mut t, mut els) = (VecDeque::from([(first, 0, false)]), Tree::default(), vec![]);
+    while let Some((el, up, known)) = queue.pop_front() {
         clock.stopped()?;
         if t.nodes.len() >= max || clock.left().is_zero() {
             t.partial = true;
             t.nodes[up].cut = true;
-            queue.iter().for_each(|(_, up)| t.nodes[*up].cut = true);
+            queue.iter().for_each(|(_, up, _)| t.nodes[*up].cut = true);
             break;
         }
         let mut raw = u.raw(&el);
@@ -154,8 +152,12 @@ pub fn read(root: isize, max: usize, clock: &Clock, mine: impl Fn(i32) -> bool) 
         }
         let mut n = Node::new(raw, t.nodes.get(up).map(|p| (up, p)));
         if !n.raw.password {
-            match all(unsafe { if whole { el.GetCachedChildren() } else { el.FindAllBuildCache(TreeScope_Children, &u.view, &u.one) } }) {
-                Ok(kids) => queue.extend(kids.into_iter().map(|k| (k, els.len()))),
+            let whole = known || els.len() >= SINGLE;
+            let kids = if known { all(unsafe { el.GetCachedChildren() }) } else { ask(&el, if whole { &u.whole } else { &u.one }) };
+            // too much in one question: the children alone
+            let (kids, whole) = if whole && kids.is_err() && !clock.left().is_zero() { (ask(&el, &u.one), false) } else { (kids, whole) };
+            match kids {
+                Ok(kids) => queue.extend(kids.into_iter().map(|k| (k, els.len(), whole))),
                 Err(_) => (t.partial, n.cut) = (true, true),
             }
         }
@@ -165,12 +167,13 @@ pub fn read(root: isize, max: usize, clock: &Clock, mine: impl Fn(i32) -> bool) 
     if t.nodes.is_empty() { Err(clock.no_answer()) } else { Ok((t, els)) }
 }
 
-/// Marks the buttons Return presses. Asked only when it is needed: one question for each button. A web page has its own rules.
-pub fn mark_defaults(t: &mut Tree, els: &[El], clock: &Clock) -> std::result::Result<(), Fail> {
-    for (n, el) in t.nodes.iter_mut().zip(els).filter(|(n, _)| !n.web && n.role == "AXButton" && n.raw.enabled) {
-        clock.check()?;
-        let state = unsafe { el.GetCurrentPropertyValue(UIA_LegacyIAccessibleStatePropertyId) }.ok().and_then(|v| i32::try_from(&v).ok());
-        n.default = state.is_some_and(|s| s as u32 & STATE_SYSTEM_DEFAULT != 0);
-    }
-    Ok(())
+fn failed(e: &windows::core::Error, clock: &Clock) -> Fail {
+    if e.code().0 as u32 == UIA_E_ELEMENTNOTAVAILABLE { Fail::LookAgain } else { clock.no_answer() }
+}
+
+/// Whether Return presses this button.
+pub fn is_default(el: &El, clock: &Clock) -> std::result::Result<bool, Fail> {
+    clock.check()?;
+    let state = unsafe { el.GetCurrentPropertyValue(UIA_LegacyIAccessibleStatePropertyId) }.and_then(|v| i32::try_from(&v));
+    Ok(state.map_err(|e| failed(&e, clock))? as u32 & STATE_SYSTEM_DEFAULT != 0)
 }

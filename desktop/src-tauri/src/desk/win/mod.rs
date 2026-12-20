@@ -4,6 +4,7 @@
 // and is never held across a call to an app.
 #![cfg_attr(not(test), allow(dead_code))]   // until `driver` gives it
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -11,10 +12,11 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use super::driver::{About, Act, AppId, Driver, Fail, Outcome, Seen, Target};
-use super::look::{covered, Frame};
+use super::look::covered;
 use super::risk::returns;
-use rules::{above, is_named, locked, pick, same_rights, windows_of, Looked, Tree, Win};
-use windows::{answers, app_of, apart, bounds, folders_of, program_of, rights, screens, started};
+use super::session::PICTURE_MAX;
+use rules::{above, is_named, locked, pick, same_rights, windows_of, Looked, Tree, View, Win};
+use windows::{answers, app_of, apart, bounds, draws_for, folders_of, has_stranger, owner_of, rights, screens, started};
 
 mod picture;
 mod rules;
@@ -68,10 +70,10 @@ fn no_answer(app: &AppId) -> Fail {
 /// What the driver remembers of one process between two calls.
 #[derive(Default)]
 struct Notes {
-    /// The controls of the newest look, and its window.
+    /// The controls of the newest look, and how its picture lies on its window.
     looked: Vec<Looked>,
-    win: Option<(isize, Frame)>,
-    /// Its web engine was given the time to make its controls.
+    win: Option<(isize, View)>,
+    /// Its web engine was seen to make its controls.
     woke: bool,
     ended: Arc<AtomicBool>,
 }
@@ -136,10 +138,9 @@ impl Inner {
         }
         let web = windows::web(&[&win]) == Some(true);
         let clock = Clock { app, ended, until: Instant::now() + READ };
-        // a web engine draws its part of a window in a process of its own; nobody else's controls count
-        let program = |pid: i32| started(pid).and_then(|t| program_of(pid, t));
-        let own = program(app.pid);
-        let ours = |pid: i32| pid == app.pid || program(pid).is_some_and(|p| p.file.eq_ignore_ascii_case("msedgewebview2.exe") || own.as_ref().is_some_and(|o| p.is(o)));
+        // nobody else's controls count
+        let known = RefCell::new(HashMap::from([(app.pid, true)]));
+        let ours = |pid: i32| *known.borrow_mut().entry(pid).or_insert_with(|| draws_for(app, pid));
         let (mut tree, mut els) = uia::read(win.root, MAX_NODES, &clock, ours)?;
         if web && !self.note(app, ended, |n| n.woke)? {
             let until = Instant::now() + WAKE;
@@ -148,9 +149,15 @@ impl Inner {
                 clock.stopped()?;
                 (tree, els) = uia::read(win.root, MAX_NODES, &clock, ours)?;
             }
-            self.note(app, ended, |n| n.woke = true)?;
+            self.note(app, ended, |n| n.woke = tree.has_page())?;
         }
-        (tree.frame, tree.disabled) = (win.frame, !win.enabled);
+        // Windows may have given the number of the window to another one meanwhile
+        if owner_of(win.hwnd, &windows::class(win.hwnd)) != (app.pid, win.root) || tree.nodes[0].raw.pid != app.pid {
+            return Err(Fail::LookAgain);
+        }
+        // a page that shows nothing of itself was not read
+        tree.partial |= web && !tree.has_page();
+        (tree.view.frame, tree.disabled) = (win.frame, !win.enabled);
         tree.focus = tree.focus_in(windows::focus(win.root));
         Ok(Read { win, web, tree, els, all })
     }
@@ -158,20 +165,26 @@ impl Inner {
     fn look(&self, app: &AppId) -> Result<Seen, Fail> {
         let ended = self.enter(app)?;
         let Read { all, win, web, tree, .. } = self.read(app, &ended)?;
-        let shot = picture::shot(win.hwnd, win.frame).and_then(|s| picture::jpeg(&s).map_err(|_| "Windows made no JPEG of it"));
+        // as base64 it is a third larger
+        let shot = picture::shot(win.hwnd, win.frame).and_then(|s| picture::jpeg(&s, PICTURE_MAX / 4 * 3).map_err(|_| "Windows made no JPEG of it"));
+        // the frame around a Store app has another process
+        let host = windows::thread_and_pid(win.hwnd).1;
+        let shot = shot.and_then(|s| if has_stranger(win.hwnd, |pid| pid == app.pid || pid == host || draws_for(app, pid)) { Err("another app shows something in this window") } else { Ok(s) });
         // else the places of the controls are not those of the picture, or it is another app
         if bounds(win.hwnd) != win.frame || started(app.pid) != Some(app.started) {
             return Err(Fail::LookAgain);
         }
+        let no_picture = shot.as_ref().err().map(|why| why.to_string());
+        let (jpeg, scale) = shot.unwrap_or((vec![], 1.0));
+        let view = View { frame: win.frame, scale };
         let n = self.next.fetch_add(1, Relaxed) + 1;
         let mut found = tree.nodes.iter().filter(|n| n.is_control());
         let looked: Vec<Looked> = found.by_ref().take(MAX_CONTROLS).enumerate()
-            .map(|(i, c)| Looked { control: c.control(format!("{n}-{}", i + 1), win.frame), key: c.raw.key.clone(), pid: c.raw.pid }).collect();
+            .map(|(i, c)| Looked { control: c.control(format!("{n}-{}", i + 1), &view), key: c.raw.key.clone(), pid: c.raw.pid }).collect();
         let covered = covered(win.frame, &screens(), &above(&all, win.hwnd));
-        let no_picture = shot.as_ref().err().map(|why| why.to_string());
-        let seen = Seen { jpeg: shot.unwrap_or_default(), controls: looked.iter().map(|l| l.control.clone()).collect(), covered, left_out: tree.partial || found.next().is_some(),
+        let seen = Seen { jpeg, controls: looked.iter().map(|l| l.control.clone()).collect(), covered, left_out: tree.partial || found.next().is_some(),
                           no_page: web && covered && !tree.has_page(), no_picture };
-        self.note(app, &ended, |n| (n.looked, n.win) = (looked, Some((win.hwnd, win.frame))))?;
+        self.note(app, &ended, |n| (n.looked, n.win) = (looked, Some((win.hwnd, view))))?;
         Ok(seen)
     }
 
@@ -182,18 +195,15 @@ impl Inner {
         }
         let mut r = self.read(app, &ended)?;
         if returns(act) {
-            uia::mark_defaults(&mut r.tree, &r.els, &Clock { app, ended: &ended, until: Instant::now() + READ })?;
+            let clock = Clock { app, ended: &ended, until: Instant::now() + READ };
+            r.tree.mark_defaults(|i| uia::is_default(&r.els[i], &clock))?;
         }
         let (looked, then) = self.note(app, &ended, |n| (n.looked.clone(), n.win))?;
-        if let Act::Click(x, y) = act {
-            let [_, _, w, h] = r.win.frame;
-            if then.is_none_or(|(hwnd, f)| hwnd != r.win.hwnd || (f[2], f[3]) != (w, h)) {
-                return Err(Fail::LookAgain);
-            }
-            if !((0.0..w).contains(x) && (0.0..h).contains(y)) {
-                return Err(Fail::Other("that point is outside the picture".into()));
-            }
+        let then = then.filter(|(hwnd, v)| *hwnd == r.win.hwnd && v.frame[2..] == r.win.frame[2..]);
+        if matches!(act, Act::Click(..)) && then.is_none() {
+            return Err(Fail::LookAgain);
         }
+        r.tree.view.scale = then.map_or(1.0, |t| t.1.scale);
         Ok(r.tree.find(act, &looked)?.1)
     }
 }
@@ -218,7 +228,9 @@ fn running(all: &[Win]) -> Vec<(AppId, String)> {
             pids.push(w.pid);
         }
     }
-    pids.into_iter().filter_map(|pid| app_of(pid, all)).map(|(a, p)| (a, p.file)).collect()
+    // each may have its file on a disk that sleeps; the next time they are known
+    let until = Instant::now() + READ;
+    pids.into_iter().take_while(|_| Instant::now() < until).filter_map(|pid| app_of(pid, all)).map(|(a, p)| (a, p.file)).collect()
 }
 
 impl Driver for WinDriver {

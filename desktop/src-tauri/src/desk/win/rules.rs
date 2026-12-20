@@ -3,6 +3,8 @@
 // client of Freefall 0.3.0, MIT, Copyright (c) 2026 Freefall contributors; the licence text is in THIRD-PARTY-NOTICES.
 
 use std::collections::HashSet;
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 use crate::desk::driver::{Act, Control, Fail, Target, NO_DIALOG_TEXT};
 use crate::desk::look::{is_holder, said, words, Frame};
@@ -42,6 +44,35 @@ pub mod kind {
     pub const TABLE: i32 = 50036;
 }
 
+// ---------- questions that may hang ----------
+
+/// The turn to ask one thing that may never answer. It ends with the thread that has it, also when that one panics or never began.
+pub struct Turn(&'static str, isize);
+
+static ASKING: Mutex<Vec<(&'static str, isize)>> = Mutex::new(vec![]);
+static FREE: Condvar = Condvar::new();
+
+fn asking() -> MutexGuard<'static, Vec<(&'static str, isize)>> {
+    ASKING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// None: `what` was asked of the same one before, and there is no answer to that within `limit`.
+pub fn turn(what: &'static str, of: isize, limit: Duration) -> Option<Turn> {
+    let (mut all, late) = FREE.wait_timeout_while(asking(), limit, |a| a.contains(&(what, of))).unwrap_or_else(|e| e.into_inner());
+    if late.timed_out() {
+        return None;
+    }
+    all.push((what, of));
+    Some(Turn(what, of))
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        asking().retain(|a| *a != (self.0, self.1));
+        FREE.notify_all();
+    }
+}
+
 // ---------- apps ----------
 
 /// What Windows says about the package a process belongs to.
@@ -75,6 +106,40 @@ pub fn id_of(name: &str, path: Option<&str>, package: &Package, console: bool) -
             if inside && !never(System::Windows, name, &file) { family.clone() } else { String::new() }
         }
     }
+}
+
+/// Text of two bytes a letter in a block, from `at` on: `n` letters, or fewer where one is 0 or the block ends. The length that a
+/// file gives for its own text may be wrong.
+pub fn text_in(block: &[u8], at: usize, n: usize) -> String {
+    let letters = block.get(at..).unwrap_or_default().chunks_exact(2).take(n).map(|b| u16::from_le_bytes([b[0], b[1]])).take_while(|c| *c != 0);
+    String::from_utf16_lossy(&letters.collect::<Vec<_>>())
+}
+
+/// Whether what was read of a program may be kept as long as it runs: a disk that sleeps answers the next time. `named`: a Store
+/// app said its name.
+pub fn is_sure(path: Option<&str>, package: &Package, named: bool) -> bool {
+    path.is_some() && match package { Package::None => true, Package::Unknown => false, Package::In { .. } => named }
+}
+
+/// Whether that is the WebView of Windows, by its whole path: any program can have the name. `system`: the folder of Windows for
+/// its own programs, in small letters.
+pub fn is_webview(path: &str, system: &str) -> bool {
+    let (path, drive) = (path.to_lowercase(), system.splitn(4, '\\').take(3).collect::<Vec<_>>().join("\\"));
+    !drive.is_empty() && path.ends_with(r"\msedgewebview2.exe")
+        && (path.starts_with(&format!(r"{drive}\program files (x86)\microsoft\edgewebview\application\")) || path.starts_with(&format!(r"{system}\microsoft-edge-webview\")))
+}
+
+/// Whether a process draws a web page for this app: one of WebView that the app started, or that such a one started.
+pub fn is_part(pid: i32, app: i32, webview: impl Fn(i32) -> bool, parent: impl Fn(i32) -> Option<i32>) -> bool {
+    let mut at = pid;
+    for _ in 0..4 {
+        match parent(at).filter(|_| webview(at)) {
+            Some(up) if up == app => return true,
+            Some(up) => at = up,
+            None => return false,
+        }
+    }
+    false
 }
 
 /// Whether a user means this app with `wanted`. Exact, in any case.
@@ -133,10 +198,12 @@ impl Win {
 
 /// The process a window belongs to, and the window its controls are in. `host`: the process of the window is the one that draws
 /// the frames of all Store apps; any program can have a window of that class. `inner`: class, process and number of the windows
-/// in it. A frame whose app sleeps stays with its host, which no agent uses.
-pub fn owner(class: &str, host: bool, own: (i32, isize), inner: &[(String, i32, isize)]) -> (i32, isize) {
-    let app = inner.iter().find(|(c, pid, _)| c == CORE_WINDOW && *pid != own.0);
-    app.filter(|_| host && class == FRAME_HOST).map_or(own, |(_, pid, hwnd)| (*pid, *hwnd))
+/// in it, where any program can put one. `store`: whether a process is an app from the Store. A frame whose app sleeps, or with
+/// two of them, stays with its host, which no agent uses.
+pub fn owner(class: &str, host: bool, own: (i32, isize), inner: &[(String, i32, isize)], store: impl Fn(i32) -> bool) -> (i32, isize) {
+    let mut apps = inner.iter().filter(|(c, pid, _)| c == CORE_WINDOW && *pid != own.0);
+    let app = apps.next().filter(|a| host && class == FRAME_HOST && apps.all(|b| b.1 == a.1) && store(a.1));
+    app.map_or(own, |(_, pid, hwnd)| (*pid, *hwnd))
 }
 
 /// The windows of an app that an agent may see, the top one first. `folders`: for the program that also draws the desktop, the
@@ -177,6 +244,41 @@ pub fn is_web(class: &str) -> bool {
 /// Nothing was drawn: every part of it is black. A dark app is not.
 pub fn is_black(px: &[[u8; 4]]) -> bool {
     px.iter().filter(|p| p[..3].iter().all(|c| *c < 4)).count() * 100 >= px.len() * 99
+}
+
+/// Whether only the first `w` columns and `h` rows of a picture `wide` pixels wide have something in them. So Windows draws an
+/// app that does not know about scaling: in its own size, though its window is larger on the screen. One of two pixels may be mixed.
+pub fn only_corner(px: &[[u8; 4]], wide: usize, w: usize, h: usize) -> bool {
+    px.iter().enumerate().all(|(i, p)| (i % wide < w + 2 && i / wide < h + 2) || p[..3] == [0; 3])
+}
+
+/// How much smaller a picture of `bytes` must be so that it has `max`. Half of the pixels are somewhat more than half of the bytes.
+pub fn smaller(bytes: usize, max: usize) -> f64 {
+    ((max as f64 / bytes as f64).sqrt() * 0.9).min(0.9)
+}
+
+/// How a picture lies on the screen: the place of the window, and how many pixels of the picture one of the screen is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub frame: Frame,
+    pub scale: f64,
+}
+
+impl Default for View {
+    fn default() -> View {
+        View { frame: Frame::default(), scale: 1.0 }
+    }
+}
+
+impl View {
+    pub fn to_picture(&self, [x, y, w, h]: Frame) -> Frame {
+        [x - self.frame[0], y - self.frame[1], w, h].map(|n| n * self.scale)
+    }
+    /// None: the point is outside of the picture.
+    pub fn to_screen(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let (x, y) = (x / self.scale, y / self.scale);
+        ((0.0..self.frame[2]).contains(&x) && (0.0..self.frame[3]).contains(&y)).then(|| (self.frame[0] + x, self.frame[1] + y))
+    }
 }
 
 // ---------- controls ----------
@@ -318,9 +420,8 @@ impl Node {
         let open = !self.raw.offscreen || (self.raw.frame[2] >= 1.0 && self.raw.frame[3] >= 1.0);
         open && !self.raw.password && (self.raw.dialog || self.raw.modal || (self.raw.kind == kind::WINDOW && self.raw.class == "#32770"))
     }
-    pub fn control(&self, id: String, origin: Frame) -> Control {
-        let [x, y, w, h] = self.raw.frame;
-        Control { id, role: self.role.into(), name: self.name.clone(), secure: self.raw.password, can_press: self.press(), frame: [x - origin[0], y - origin[1], w, h] }
+    pub fn control(&self, id: String, view: &View) -> Control {
+        Control { id, role: self.role.into(), name: self.name.clone(), secure: self.raw.password, can_press: self.press(), frame: view.to_picture(self.raw.frame) }
     }
 }
 
@@ -342,17 +443,25 @@ pub struct Tree {
     pub disabled: bool,
     /// The control that takes the keys of this window.
     pub focus: Option<usize>,
-    pub frame: Frame,
+    pub view: View,
 }
 
 impl Tree {
-    /// Something of a web page was read, and not only the frame it stands in.
+    /// Something of a web page was read, and not only the frames it stands in: those are there before it.
     pub fn has_page(&self) -> bool {
-        self.nodes.iter().any(|n| n.web)
+        self.nodes.iter().any(|n| n.web && n.role != "AXWebArea" && (n.press() || n.is_text() || !n.name.is_empty()))
     }
     /// A web engine makes its controls only after it was asked for them.
     pub fn wakes(&self) -> bool {
         self.nodes.iter().filter(|n| n.web && (n.press() || n.is_text())).count() < 3
+    }
+
+    /// Marks the buttons Return presses. Asked only when it is needed: one question for each button. A web page has its own rules.
+    pub fn mark_defaults(&mut self, mut ask: impl FnMut(usize) -> Result<bool, Fail>) -> Result<(), Fail> {
+        for (i, n) in self.nodes.iter_mut().enumerate().filter(|(_, n)| !n.web && n.role == "AXButton" && n.raw.enabled) {
+            n.default = ask(i)?;
+        }
+        Ok(())
     }
 
     /// The control in the window `hwnd` that has its focus.
@@ -466,7 +575,7 @@ impl Tree {
     }
 
     /// What an act would hit: its control's place in the list, and all that the risk goes by. An id counts only while its
-    /// control is what it was when it was seen. A point is one of the picture, inside it.
+    /// control is what it was when it was seen. A point is one of the picture.
     pub fn find(&self, act: &Act, looked: &[Looked]) -> Result<(Option<usize>, Target), Fail> {
         let n = |i: usize| &self.nodes[i];
         let (control, mut under) = match act {
@@ -475,12 +584,15 @@ impl Tree {
                 let i = self.nodes.iter().position(|n| n.raw.key == then.key).ok_or(Fail::LookAgain)?;
                 // a page's name is its title and changes all the time; scrolling it is the same act whatever it is called
                 let scroll = matches!(act, Act::Scroll(..)) && n(i).role == "AXWebArea";
-                if n(i).raw.pid != then.pid || (!scroll && !then.control.same(&n(i).control(id.clone(), self.frame))) {
+                if n(i).raw.pid != then.pid || (!scroll && !then.control.same(&n(i).control(id.clone(), &self.view))) {
                     return Err(Fail::LookAgain);
                 }
                 (Some(i), vec![])
             }
-            Act::Click(x, y) => self.at(self.frame[0] + x, self.frame[1] + y).map_or((None, vec![]), |i| self.hit(i)),
+            Act::Click(x, y) => {
+                let (x, y) = self.view.to_screen(*x, *y).ok_or_else(|| Fail::Other("that point is outside the picture".into()))?;
+                self.at(x, y).map_or((None, vec![]), |i| self.hit(i))
+            }
             Act::Type(_) | Act::Key(_) => match self.focus {
                 Some(i) if !is_holder(n(i).role) => (Some(i), vec![]),
                 Some(i) if presses(act) && n(i).press() => (None, vec![i]),   // a row: no known control, but Space presses it
@@ -510,7 +622,7 @@ impl Tree {
         let known = |i: usize| {
             let id = looked.iter().find(|l| l.key == n(i).raw.key).map(|l| l.control.id.clone());
             let key = || n(i).raw.key.iter().map(i32::to_string).collect::<Vec<_>>().join(".");
-            n(i).control(id.unwrap_or_else(|| format!("at-{}", key())), self.frame)
+            n(i).control(id.unwrap_or_else(|| format!("at-{}", key())), &self.view)
         };
         let target = Target { control: control.map(known), under: under.into_iter().map(known).collect(), default: default.map(known),
                               dialog: self.dialog(), partial: self.partial, unsaid };
@@ -578,6 +690,94 @@ mod tests {
     }
 
     #[test]
+    fn a_question_that_hangs_is_not_asked_again_until_it_ends() {
+        let wait = Duration::from_millis(30);
+        let first = turn("test", 1, wait).unwrap();
+        assert!(turn("test", 1, wait).is_none());
+        assert!(turn("test", 2, wait).is_some() && turn("other", 1, wait).is_some());
+        let next = std::thread::spawn(move || turn("test", 1, Duration::from_secs(20)).is_some());
+        std::thread::sleep(wait);
+        drop(first);
+        assert!(next.join().unwrap(), "it waits for its turn");
+        let held = turn("test", 1, wait).unwrap();
+        assert!(std::thread::spawn(move || { let _held = held; panic!("on purpose") }).join().is_err());
+        assert!(turn("test", 1, wait).is_some(), "a panic ends it");
+    }
+
+    #[test]
+    fn a_text_of_a_file_ends_where_the_block_does() {
+        let block: Vec<u8> = "xNotepad\0more".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(text_in(&block, 2, 8), "Notepad");
+        assert_eq!(text_in(&block, 2, 4), "Note");
+        assert_eq!(text_in(&block, 18, 4000), "more", "the length may be a lie");
+        assert_eq!(text_in(&block, 19, 4000).chars().count(), 3, "half a letter is none");
+        assert_eq!((text_in(&block, 4000, 4), text_in(&[], 0, 4)), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn what_could_not_be_read_is_asked_again() {
+        let store = Package::In { family: "a_b".into(), folder: "c".into() };
+        assert!(is_sure(Some("a"), &Package::None, false) && is_sure(Some("a"), &store, true));
+        assert!(!is_sure(None, &Package::None, true) && !is_sure(Some("a"), &Package::Unknown, true) && !is_sure(Some("a"), &store, false));
+    }
+
+    #[test]
+    fn only_the_webview_that_the_app_started_is_a_part_of_it() {
+        let system = r"\device\harddiskvolume3\windows\system32";
+        let real = r"\Device\HarddiskVolume3\Program Files (x86)\Microsoft\EdgeWebView\Application\150.0.1.2\msedgewebview2.exe";
+        assert!(is_webview(real, system) && is_webview(r"\Device\HarddiskVolume3\Windows\System32\Microsoft-Edge-WebView\msedgewebview2.exe", system));
+        for path in [r"\Device\HarddiskVolume3\Temp\msedgewebview2.exe", &real.replace("Volume3", "Volume4"), &real.replace("msedgewebview2.exe", "x.exe"),
+                     r"\Device\HarddiskVolume3\Temp\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe", ""] {
+            assert!(!is_webview(path, system), "{path}");
+        }
+        assert!(!is_webview(real, ""));
+        // 7 the app, 8 its web view, 9 what draws for that, 5 another app with 6
+        let parent = |pid| [(8, 7), (9, 8), (6, 5), (7, 1), (3, 3)].iter().find(|p| p.0 == pid).map(|p| p.1);
+        let part = |pid| is_part(pid, 7, |p| [8, 9, 6, 3].contains(&p), parent);
+        assert!(part(8) && part(9));
+        assert!(!part(6) && !part(5) && !part(3) && !part(4));
+        assert!(!is_part(9, 7, |p| p == 9, parent), "a program between them");
+    }
+
+    #[test]
+    fn a_point_of_a_smaller_picture_is_the_same_place_on_the_screen() {
+        for scale in [1.0, 0.5, 1.0 / 1.5, 0.37] {
+            let view = View { frame: [-100.0, 40.0, 3840.0, 2160.0], scale };
+            let there = [1500.0, 900.0, 120.0, 30.0];
+            let [x, y, w, h] = view.to_picture(there);
+            assert!((w - 120.0 * scale).abs() < 1e-9 && (x - 1600.0 * scale).abs() < 1e-9, "{scale}");
+            let (sx, sy) = view.to_screen(x + w / 2.0, y + h / 2.0).unwrap();
+            assert!((sx - 1560.0).abs() < 1e-6 && (sy - 915.0).abs() < 1e-6, "{scale}");
+            assert_eq!(view.to_screen(3840.0 * scale + 1.0, 5.0), None);
+            assert_eq!(view.to_screen(-1.0, 5.0), None);
+        }
+        let mut t = buttons();
+        t.view.scale = 0.5;
+        let hit = t.find(&Act::Click(15.0, 10.0), &look(&t)).unwrap().1.control.unwrap();
+        assert_eq!((hit.name.as_str(), hit.frame), ("Delete", [5.0, 5.0, 40.0, 10.0]));
+        assert!(matches!(t.find(&Act::Click(260.0, 5.0), &[]), Err(Fail::Other(_))));
+        for bytes in [1_200_000, 5_000_000, 90_000_000] {
+            assert!((0.01..=0.9).contains(&smaller(bytes, 1_000_000)), "{bytes}");
+        }
+    }
+
+    #[test]
+    fn an_app_that_is_drawn_in_its_own_size_leaves_the_rest_empty() {
+        let draw = |w: usize, h: usize| (0..900).map(|i| if i % 30 < w && i / 30 < h { [9, 9, 9, 0] } else { [0, 0, 0, 255] }).collect::<Vec<_>>();
+        assert!(only_corner(&draw(20, 20), 30, 20, 20) && only_corner(&draw(21, 20), 30, 20, 20));
+        assert!(!only_corner(&draw(30, 30), 30, 20, 20) && !only_corner(&draw(20, 30), 30, 20, 20) && !only_corner(&draw(30, 20), 30, 20, 20));
+    }
+
+    #[test]
+    fn a_button_that_does_not_say_whether_return_presses_it_is_an_error() {
+        let mut t = buttons();
+        let mut asked = vec![];
+        t.mark_defaults(|i| { asked.push(i); Ok(true) }).unwrap();
+        assert_eq!((asked, t.nodes[1].default, t.nodes[4].default), (vec![1], true, false));
+        assert_eq!(t.mark_defaults(|_| Err(Fail::LookAgain)), Err(Fail::LookAgain));
+    }
+
+    #[test]
     fn not_known_is_locked() {
         assert!(!locked(Some(1), Some("Default")));
         for (s, d) in [(Some(0), Some("Default")), (Some(-1), Some("Default")), (None, Some("Default")), (Some(1), Some("Winlogon")), (Some(1), None)] {
@@ -592,10 +792,17 @@ mod tests {
     #[test]
     fn a_store_app_owns_its_frame_and_nobody_else_does() {
         let inner = [("ApplicationFrameTitleBarWindow".to_string(), 500, 11), (CORE_WINDOW.to_string(), 42, 12)];
-        assert_eq!(owner(FRAME_HOST, true, (500, 1), &inner), (42, 12));
-        assert_eq!(owner(FRAME_HOST, false, (500, 1), &inner), (500, 1), "any program can have such a window");
-        assert_eq!(owner(FRAME_HOST, true, (500, 1), &inner[..1]), (500, 1), "its app sleeps");
-        assert_eq!(owner("X", true, (500, 1), &inner), (500, 1));
+        let of = |class: &str, host, inner: &[(String, i32, isize)]| owner(class, host, (500, 1), inner, |pid| pid != 66);
+        assert_eq!(of(FRAME_HOST, true, &inner), (42, 12));
+        assert_eq!(of(FRAME_HOST, false, &inner), (500, 1), "any program can have such a window");
+        assert_eq!(of(FRAME_HOST, true, &inner[..1]), (500, 1), "its app sleeps");
+        assert_eq!(of("X", true, &inner), (500, 1));
+        let core = |pid, hwnd| (CORE_WINDOW.to_string(), pid, hwnd);
+        assert_eq!(of(FRAME_HOST, true, &[core(42, 12), core(42, 13)]), (42, 12), "two of one app");
+        for two in [[core(42, 12), core(43, 13)], [core(66, 13), core(42, 12)], [core(42, 12), core(66, 13)]] {
+            assert_eq!(of(FRAME_HOST, true, &two), (500, 1), "another program put one in");
+        }
+        assert_eq!(of(FRAME_HOST, true, &[core(66, 13)]), (500, 1), "no app from the Store");
     }
 
     #[test]
@@ -678,7 +885,7 @@ mod tests {
             let n = Node::new(r, nodes.get(up).map(|p| (up, p)));
             nodes.push(n);
         }
-        Tree { nodes, frame: [0.0, 0.0, 500.0, 500.0], ..Default::default() }
+        Tree { nodes, view: View { frame: [0.0, 0.0, 500.0, 500.0], scale: 1.0 }, ..Default::default() }
     }
     fn at(r: Raw, frame: Frame, can: Can) -> Raw {
         Raw { frame, can, ..r }
@@ -733,7 +940,7 @@ mod tests {
     }
 
     fn look(t: &Tree) -> Vec<Looked> {
-        t.nodes.iter().enumerate().map(|(i, n)| Looked { control: n.control(format!("1-{i}"), t.frame), key: n.raw.key.clone(), pid: n.raw.pid }).collect()
+        t.nodes.iter().enumerate().map(|(i, n)| Looked { control: n.control(format!("1-{i}"), &t.view), key: n.raw.key.clone(), pid: n.raw.pid }).collect()
     }
 
     fn buttons() -> Tree {
@@ -860,6 +1067,8 @@ mod tests {
         let page = Raw { framework: "Chrome".into(), id: "RootWebArea".into(), ..raw(DOCUMENT, "ready") };
         let mut all = vec![(0, window()), (0, page)];
         assert!(!tree(all.clone()).has_page() && tree(all.clone()).wakes());
+        let boxes = [&all[..], &[(1, raw(50026, "")), (2, Raw { framework: "Chrome".into(), ..raw(DOCUMENT, "a frame in it") })]].concat();
+        assert!(tree(boxes.clone()).nodes[3].web && !tree(boxes).has_page(), "empty boxes, as long as the engine sleeps");
         all.extend((0..3).map(|_| (1, Raw { can: INVOKE, ..raw(BUTTON, "b") })));
         let t = tree(all);
         assert!(t.has_page() && !t.wakes() && t.nodes[2].web && !t.nodes[1].web);

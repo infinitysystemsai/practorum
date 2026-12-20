@@ -7,25 +7,27 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::mpsc::channel;
 use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use windows::core::{BOOL, HSTRING, Interface as _, PWSTR, w};
+use windows::core::{BOOL, HSTRING, Interface as _, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::Storage::Packaging::Appx::{GetApplicationUserModelId, GetPackageFamilyName, GetPackageFullName, GetPackagePathByFullName};
 use windows::Win32::System::Com::{CoCreateInstance, CoIncrementMTAUsage, CoTaskMemFree, CLSCTX_ALL};
+use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
 use windows::Win32::System::RemoteDesktop::{WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW, WTS_CURRENT_SESSION};
 use windows::Win32::System::StationsAndDesktops::{CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, UOI_NAME};
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{IShellItem, IShellWindows, IWebBrowser2, SHCreateItemFromParsingName, ShellWindows, SIGDN_NORMALDISPLAY};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::rules::{id_of, is_web, owner, Package, Win, CONSOLE, FRAME_HOST};
+use super::rules::{id_of, is_part, is_sure, is_web, is_webview, owner, text_in, turn, Package, Win, CONSOLE, FRAME_HOST};
 use crate::desk::driver::AppId;
 use crate::desk::look::Frame;
 use crate::desk::system::System;
@@ -45,6 +47,16 @@ pub fn apart<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> T + Send + 
         let _ = done.send(f());
     }).ok().filter(|_| com)?;
     answer.recv_timeout(limit).ok()
+}
+
+/// The same for a question that may never be answered: while a thread left behind by it is there, no second one is made.
+pub fn apart_once<T: Send + 'static>(what: &'static str, of: isize, limit: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let until = Instant::now() + limit;
+    let turn = turn(what, of, limit)?;
+    apart(until.saturating_duration_since(Instant::now()), move || {
+        let _turn = turn;
+        f()
+    })
 }
 
 pub fn hwnd(h: isize) -> HWND {
@@ -112,11 +124,38 @@ fn true_path(path: &str, dos: bool) -> Option<String> {
     }
 }
 
-/// The program of a process, by the path of its device.
-fn program(p: &Held) -> Option<String> {
+/// The path a process was started by, with its device. No file is opened for it.
+fn image(p: &Held) -> Option<String> {
     let (mut b, mut n) = (vec![0u16; 32768], 32768);
     unsafe { QueryFullProcessImageNameW(p.0, PROCESS_NAME_NATIVE, PWSTR(b.as_mut_ptr()), &mut n) }.ok()?;
-    let path = utf16(b.get(..n as usize)?);
+    b.get(..n as usize).map(utf16)
+}
+
+/// The folder of Windows for its own programs, by its device and in small letters. No file is opened for it.
+fn system() -> Option<String> {
+    let (mut b, mut disk) = ([0u16; 260], [0u16; 260]);
+    let n = unsafe { GetSystemDirectoryW(Some(&mut b)) } as usize;
+    let path = utf16(b.get(..n)?);
+    let (drive, rest) = path.split_at_checked(2)?;
+    (unsafe { QueryDosDeviceW(&HSTRING::from(drive), Some(&mut disk)) } != 0).then(|| format!("{}{rest}", utf16(&disk)).to_lowercase())
+}
+
+/// The process that started this one. A number may be used again: then it began later, and is another one.
+fn parent(pid: i32) -> Option<i32> {
+    let all = Held(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?);
+    let mut p = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut more = unsafe { Process32FirstW(all.0, &mut p) };
+    while more.is_ok() && p.th32ProcessID as i32 != pid {
+        more = unsafe { Process32NextW(all.0, &mut p) };
+    }
+    more.ok()?;
+    let up = p.th32ParentProcessID as i32;
+    (started(up)? <= started(pid)?).then_some(up)
+}
+
+/// The program of a process, by the path of its device.
+fn program(p: &Held) -> Option<String> {
+    let path = image(p)?;
     // a file on a network is not opened: that may hang
     super::rules::file_name(&path)?;
     true_path(&format!(r"\\?\GLOBALROOT{path}"), false)
@@ -150,14 +189,13 @@ fn store_name(p: &Held) -> Option<String> {
         return None;
     }
     let place = HSTRING::from(format!(r"shell:AppsFolder\{}", utf16(&b)));
-    let ask = move || unsafe {
-        let item: IShellItem = SHCreateItemFromParsingName(&place, None)?;
-        let name = item.GetDisplayName(SIGDN_NORMALDISPLAY)?;
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&place, None).ok()?;
+        let name = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?;
         let text = name.to_string().unwrap_or_default();
         CoTaskMemFree(Some(name.0.cast()));
-        windows::core::Result::Ok(text)
-    };
-    apart(CALL, ask)?.ok().filter(|t| !t.trim().is_empty())
+        Some(text).filter(|t| !t.trim().is_empty())
+    }
 }
 
 /// The name a program has for itself, as the task manager shows it.
@@ -167,14 +205,16 @@ fn description(path: &str) -> Option<String> {
         let size = GetFileVersionInfoSizeW(&path, None);
         let mut b = vec![0u8; size as usize];
         GetFileVersionInfoW(&path, None, size, b.as_mut_ptr().cast()).ok()?;
-        let (mut at, mut n) = (std::ptr::null_mut(), 0);
-        let found = VerQueryValueW(b.as_ptr().cast(), w!("\\VarFileInfo\\Translation"), &mut at, &mut n).as_bool() && n >= 4;
-        let [lang, page] = if found { *at.cast::<[u16; 2]>() } else { [0x409, 0x4b0] };
-        let key = HSTRING::from(format!("\\StringFileInfo\\{lang:04x}{page:04x}\\FileDescription"));
-        if !VerQueryValueW(b.as_ptr().cast(), &key, &mut at, &mut n).as_bool() || n == 0 {
-            return None;
-        }
-        Some(utf16(std::slice::from_raw_parts(at.cast::<u16>(), n as usize)).trim().to_string()).filter(|t| !t.is_empty())
+        // where it begins in the block, and the length the file says it has
+        let ask = |key: &HSTRING| {
+            let (mut at, mut n) = (std::ptr::null_mut(), 0);
+            let found = VerQueryValueW(b.as_ptr().cast(), key, &mut at, &mut n).as_bool() && n > 0;
+            found.then(|| ((at as usize).wrapping_sub(b.as_ptr() as usize), n as usize))
+        };
+        let pair = ask(&HSTRING::from(r"\VarFileInfo\Translation")).filter(|t| t.1 >= 4).and_then(|t| b.get(t.0..)?.get(..4));
+        let [lang, page] = pair.map_or([0x409, 0x4b0], |p| [u16::from_le_bytes([p[0], p[1]]), u16::from_le_bytes([p[2], p[3]])]);
+        let (at, n) = ask(&HSTRING::from(format!(r"\StringFileInfo\{lang:04x}{page:04x}\FileDescription")))?;
+        Some(text_in(&b, at, n).trim().to_string()).filter(|t| !t.is_empty())
     }
 }
 
@@ -188,37 +228,49 @@ pub struct Program {
     package: Package,
 }
 
-impl Program {
-    /// From the same file.
-    pub fn is(&self, other: &Program) -> bool {
-        self.path.is_some() && self.path == other.path
-    }
-}
-
 pub fn program_of(pid: i32, started: u64) -> Option<Program> {
     static KNOWN: Mutex<Option<HashMap<(i32, u64), Program>>> = Mutex::new(None);
     let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(p) = known().as_ref().and_then(|k| k.get(&(pid, started))) {
         return Some(p.clone());
     }
+    // its files may be on a disk that sleeps
+    let (found, sure) = apart_once("program", pid as isize, CALL, move || read_program(pid))??;
+    if sure {
+        let mut k = known();
+        let k = k.get_or_insert_default();
+        if k.len() >= 500 {
+            k.clear();
+        }
+        k.insert((pid, started), found.clone());
+    }
+    Some(found)
+}
+
+/// Waits for files. With it: whether all of it could be read.
+fn read_program(pid: i32) -> Option<(Program, bool)> {
     let p = open(pid)?;
     let path = program(&p);
     let file = path.as_deref().and_then(|p| p.rsplit('\\').next()).unwrap_or("").to_string();
     let stem = file.rsplit_once('.').map_or(file.as_str(), |f| f.0).to_string();
     let package = package(&p);
+    let store = matches!(package, Package::In { .. }).then(|| store_name(&p)).flatten();
+    let sure = is_sure(path.as_deref(), &package, store.is_some());
     let name = match path.as_deref().and_then(|p| true_path(&format!(r"\\?\GLOBALROOT{p}"), true)) {
         _ if file.eq_ignore_ascii_case("explorer.exe") => "File Explorer".into(),   // its file says "Windows Explorer"
-        Some(at) => Some(&package).filter(|i| matches!(i, Package::In { .. })).and_then(|_| store_name(&p)).or_else(|| description(&at)).unwrap_or(stem),
+        Some(at) => store.or_else(|| description(&at)).unwrap_or(stem),
         None => stem,
     };
-    let found = Program { name, file, path, package };
-    let mut k = known();
-    let k = k.get_or_insert_default();
-    if k.len() >= 500 {
-        k.clear();
-    }
-    k.insert((pid, started), found.clone());
-    Some(found)
+    Some((Program { name, file, path, package }, sure))
+}
+
+/// Whether that process draws a part of a window of the app: it runs the same file, as the graphics process of a browser does, or
+/// it is the WebView the app started.
+pub fn draws_for(app: &AppId, pid: i32) -> bool {
+    let program = |pid: i32| started(pid).and_then(|t| program_of(pid, t)).and_then(|p| p.path);
+    let Some(path) = program(pid) else { return false };
+    program(app.pid).is_some_and(|own| own == path)
+        || system().is_some_and(|s| is_webview(&path, &s) && is_part(pid, app.pid, |p| program(p).is_some_and(|p| is_webview(&p, &s)), parent))
 }
 
 /// The app of a process, and its program. `all`: the windows there are now.
@@ -266,14 +318,33 @@ pub fn bounds(h: isize) -> Frame {
 }
 
 /// The process of the app a window belongs to, and the window its controls are in.
-fn owner_of(h: isize, class: &str) -> (i32, isize) {
+pub fn owner_of(h: isize, class: &str) -> (i32, isize) {
     let own = (thread_and_pid(h).1, h);
     if class != FRAME_HOST {
         return own;
     }
-    let host = started(own.0).and_then(|t| program_of(own.0, t)).is_some_and(|p| p.file.eq_ignore_ascii_case("ApplicationFrameHost.exe"));
+    let host = open(own.0).and_then(|p| image(&p)).zip(system()).is_some_and(|(path, s)| path.to_lowercase() == format!(r"{s}\applicationframehost.exe"));
+    let store = |pid| open(pid).is_some_and(|p| unsafe { GetPackageFamilyName(p.0, &mut 0, None) } == ERROR_INSUFFICIENT_BUFFER);
     let inner: Vec<_> = inner(h).into_iter().map(|c| (self::class(c), thread_and_pid(c).1, c)).collect();
-    owner(class, host, own, &inner)
+    owner(class, host, own, &inner, store)
+}
+
+/// Whether a window of a process that is not `ours` can be seen in this one: any program can put one into it.
+pub fn has_stranger(h: isize, ours: impl Fn(i32) -> bool) -> bool {
+    let seen = |c: &isize| unsafe { IsWindowVisible(hwnd(*c)) }.as_bool() && { let f = bounds(*c); f[2] >= 1.0 && f[3] >= 1.0 };
+    inner(h).into_iter().filter(seen).any(|c| !ours(thread_and_pid(c).1))
+}
+
+/// How much smaller the app draws its window than it is on the screen: 1 when it knows the scaling of the screen.
+pub fn drawn_scale(h: isize) -> f64 {
+    let (mut x, mut y) = (0, 0);
+    unsafe {
+        let app = GetDpiForWindow(hwnd(h));
+        match GetDpiForMonitor(MonitorFromWindow(hwnd(h), MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &mut x, &mut y) {
+            Ok(()) if app != 0 && x != 0 => f64::from(app) / f64::from(x),
+            _ => 0.0,   // not known
+        }
+    }
 }
 
 fn win(h: isize) -> Win {
@@ -329,7 +400,7 @@ pub fn folders() -> HashSet<isize> {
         }
         windows::core::Result::Ok(found.into_iter().filter(|f| f.1).map(|f| f.0).collect())
     };
-    apart(CALL, ask).and_then(Result::ok).unwrap_or_default()
+    apart_once("folders", 0, CALL, ask).and_then(Result::ok).unwrap_or_default()
 }
 
 /// The folders, when the app is the one that also draws the desktop.

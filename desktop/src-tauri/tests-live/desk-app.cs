@@ -1,6 +1,7 @@
 // The app the live tests of desk/win build (with the csc.exe of Windows, so C# 5), look at and act in. It prints one line
 // for each thing that happens to it and never puts itself in front. Started with "front x y width height" it is the app the
-// user works in: one text area, in front, over that place. Started with "hang" it answers nobody from the fifth second on.
+// user works in: one text area, in front, over that place. Started with "hang" it answers nobody from the fifth second on, with
+// "unaware" it does not know that a screen can be scaled.
 using System;
 using System.Drawing;
 using System.Windows.Forms;
@@ -78,7 +79,7 @@ class DeskApp : Form
     [STAThread]
     static void Main(string[] a)
     {
-        SetProcessDPIAware();
+        if (Array.IndexOf(a, "unaware") < 0) SetProcessDPIAware();
         Application.EnableVisualStyles();
         Application.Run(new DeskApp(a));
     }

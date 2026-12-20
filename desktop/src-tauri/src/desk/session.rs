@@ -30,7 +30,7 @@ const LATE: Duration = Duration::from_millis(300);
 const SETTLED: Duration = Duration::from_secs(3);
 const ASKS_MAX: u8 = 3;
 const TEXT_MAX: usize = 8 * 1024;
-const PICTURE_MAX: usize = 1_500_000;
+pub const PICTURE_MAX: usize = 1_500_000;
 const CONTROLS_MAX: usize = 500;
 const TYPE_MAX: usize = 2000;
 

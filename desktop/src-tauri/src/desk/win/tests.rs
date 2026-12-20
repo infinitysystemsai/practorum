@@ -8,14 +8,16 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
 use ::windows::core::{HSTRING, PWSTR};
-use ::windows::Win32::Foundation::{CloseHandle, HANDLE, LPARAM, WAIT_OBJECT_0, WPARAM};
+use ::windows::Win32::Foundation::{CloseHandle, HANDLE, LPARAM, POINT, WAIT_OBJECT_0, WPARAM};
+use ::windows::Win32::Graphics::Gdi::{ChangeDisplaySettingsW, MonitorFromPoint, CDS_TYPE, DEVMODEW, DM_PELSHEIGHT, DM_PELSWIDTH, MONITOR_DEFAULTTOPRIMARY};
 use ::windows::Win32::Security::*;
 use ::windows::Win32::Storage::FileSystem::GetShortPathNameW;
 use ::windows::Win32::System::Threading::*;
+use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, mouse_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_ESCAPE};
 use ::windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::windows::{hwnd, thread_and_pid};
+use super::windows::{drawn_scale, hwnd, program_of, thread_and_pid};
 use super::*;
 use crate::desk::driver::{Control, Effect};
 use crate::desk::risk::{risk, Risk};
@@ -93,9 +95,34 @@ fn live() {
     drop(high);
     go("it_sees_a_covered_app_and_moves_nothing", 120);
     go("it_gives_up_on_an_app_that_hangs", 60);
+    go("it_leaves_out_what_another_app_puts_into_a_window", 60);
+    go("it_stops_between_two_questions", 60);
     go("it_knows_the_real_apps", 400);
+    set_scale(2);
+    go("it_fits_the_picture_to_an_app_that_windows_stretches", 60);
+    set_scale(0);
     it_sees_an_app_in_a_frame_of_windows();
     assert!(bad.is_empty(), "failed: {bad:?}, see {}", out().join("look.md").display());
+}
+
+/// The scaling of the first screen, so many steps over the one Windows would choose. Such a screen must be large enough.
+fn set_scale(steps: u32) {
+    unsafe {
+        let size = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, dmPelsWidth: 1920, dmPelsHeight: 1080, dmFields: DM_PELSWIDTH | DM_PELSHEIGHT, ..Default::default() };
+        let large = ChangeDisplaySettingsW(Some(&size), CDS_TYPE(0));
+        const SCALE: SYSTEM_PARAMETERS_INFO_ACTION = SYSTEM_PARAMETERS_INFO_ACTION(0x9f);   // has no name in the headers
+        let set = SystemParametersInfoW(SCALE, steps, None, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(1));
+        sleep(Duration::from_secs(2));
+        say(&format!("    the screen: 1920 x 1080 {large:?}, scaling {steps} {set:?}, now {} dots per inch", dots()));
+    }
+}
+
+fn dots() -> u32 {
+    apart(WHOLE, || unsafe {
+        let (mut x, mut y) = (0, 0);
+        GetDpiForMonitor(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), MDT_EFFECTIVE_DPI, &mut x, &mut y).unwrap();
+        x
+    }).unwrap()
 }
 
 /// For a test that runs as a normal app: false where it does not.
@@ -338,6 +365,101 @@ fn it_gives_up_on_an_app_that_hangs() {
     }
 }
 
+/// Puts the window of another app into this one, as any program can. Gives the other app.
+fn put_into(h: isize) -> TestApp {
+    let guest = TestApp::start("guest", &["front", "0", "0", "300", "200"].map(String::from));
+    let g = window_of(&guest.app());
+    unsafe { SetParent(hwnd(g), Some(hwnd(h))) }.unwrap();
+    unsafe { let _ = SetWindowPos(hwnd(g), None, 10, 10, 200, 150, SWP_NOACTIVATE); }
+    sleep(Duration::from_millis(500));
+    guest
+}
+
+#[test]
+fn it_leaves_out_what_another_app_puts_into_a_window() {
+    if !normal() {
+        return;
+    }
+    let d = WinDriver::new();
+    let test = TestApp::start("host", &[]);
+    let app = test.app();
+    assert!(d.see(&app).unwrap().no_picture.is_none());
+    let guest = put_into(window_of(&app));
+    let seen = d.see(&app).unwrap();
+    say(&format!("    with a window of another app in it: {} controls, left out {}, no picture: {:?}", seen.controls.len(), seen.left_out, seen.no_picture));
+    assert!(tree(window_of(&app)).nodes.iter().any(|n| n.name == "Typing"), "it is there");
+    assert!(seen.controls.iter().all(|c| c.name != "Typing") && seen.left_out && seen.jpeg.is_empty());
+    assert!(seen.no_picture.is_some_and(|w| w.contains("another app")));
+    drop(guest);
+    sleep(Duration::from_millis(500));
+    assert!(d.see(&app).unwrap().no_picture.is_none(), "it went");
+}
+
+#[test]
+fn it_stops_between_two_questions() {
+    if !normal() {
+        return;
+    }
+    let test = TestApp::start("stop", &[]);
+    let app = test.app();
+    let w = window_of(&app);
+    let (r, n) = apart(WHOLE, move || {
+        let (off, n) = (AtomicBool::new(false), AtomicU64::new(0));
+        let r = uia::read(w, MAX_NODES, &Clock { app: &app, ended: &off, until: Instant::now() + READ }, |_| { off.store(n.fetch_add(1, Relaxed) == 5, Relaxed); true });
+        (r.map(|_| ()), n.load(Relaxed))
+    }).unwrap();
+    assert_eq!((r, n), (Err(stopped()), 6));
+}
+
+#[test]
+fn it_fits_the_picture_to_an_app_that_windows_stretches() {
+    if !normal() {
+        return;
+    }
+    let dots = dots();
+    if dots == 96 {
+        return say("    **the scaling of this screen cannot be set**");
+    }
+    let d = WinDriver::new();
+    for (name, args) in [("unaware", &["unaware".to_string()][..]), ("aware", &[])] {
+        let test = TestApp::start(name, args);
+        let app = test.app();
+        let w = window_of(&app);
+        // the other one knows the scaling there was when the user signed in, which may be another one
+        let scale = apart(WHOLE, move || drawn_scale(w)).unwrap();
+        assert!(name == "aware" || (scale - 96.0 / f64::from(dots)).abs() < 1e-9, "{scale}");
+        let seen = d.see(&app).unwrap();
+        let (shot, frame) = apart(WHOLE, move || (picture::shot(w, bounds(w)).map(|s| (s.w, s.h, s.px, s.scale)), bounds(w))).unwrap();
+        std::fs::write(out().join(format!("live-{name}.jpg")), &seen.jpeg).unwrap();
+        let count = control(&seen, "Count").frame;
+        let shot = shot.map(|(sw, sh, px, s)| (sw, sh, s, px));
+        say(&format!("    {name} at {dots} dots per inch: window {frame:?}, drawn {scale}, picture {:?}, no picture {:?}, Count {count:?}", shot.as_ref().map(|s| (s.0, s.1, s.2)).ok(), seen.no_picture));
+        let (sw, sh, s, px) = shot.unwrap();
+        assert!((s - scale).abs() < 1e-9 && (sw as f64 - frame[2] * s).abs() <= 1.0 && (sh as f64 - frame[3] * s).abs() <= 1.0);
+        let [x, y, cw, ch] = count;
+        assert!((cw - 120.0).abs() <= 2.0 && (ch - 30.0).abs() <= 2.0, "its own size");
+        let pink = |x: f64, y: f64| { let p = px[y as usize * sw + x as usize]; p[0] > 250 && p[1] < 5 && p[2] > 250 };
+        // its coloured part begins 310 under the button, at the same left edge, and is 520 wide
+        assert!(pink(x + 5.0, y + 315.0) && pink(x + 510.0, y + 405.0) && !pink(x + 5.0, y + 305.0) && !pink(x - 5.0, y + 315.0) && !pink(x + 526.0, y + 405.0));
+        let hit = d.target(&app, &Act::Click(x + cw - 4.0, y + ch - 4.0)).unwrap().control;
+        assert_eq!(hit.as_ref().map(|c| c.name.as_str()), Some("Count"), "{name}: the same place on the way back");
+    }
+}
+
+#[test]
+fn a_large_picture_is_made_smaller_until_it_can_be_sent() {
+    let mut x = 1u32;
+    let mut noise = || { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x.to_le_bytes() };
+    let s = picture::Shot { w: 3840, h: 2160, px: (0..3840 * 2160).map(|_| noise()).collect(), scale: 1.0 };
+    let max = PICTURE_MAX / 4 * 3;
+    let ((whole, one), (j, scale)) = apart(Duration::from_secs(120), move || (picture::jpeg(&s, usize::MAX).unwrap(), picture::jpeg(&s, max).unwrap())).unwrap();
+    assert!(one == 1.0 && whole.len() > max, "{}", whole.len());
+    assert!(j.len() <= max && j.len().div_ceil(3) * 4 <= PICTURE_MAX && scale < 1.0);
+    let size = |j: &[u8]| { let at = j.windows(2).position(|w| w == [0xff, 0xc0]).unwrap(); (u16::from_be_bytes([j[at + 7], j[at + 8]]) as f64, u16::from_be_bytes([j[at + 5], j[at + 6]]) as f64) };
+    assert_eq!(size(&whole), (3840.0, 2160.0));
+    assert!((size(&j).0 - 3840.0 * scale).abs() <= 1.0 && (size(&j).1 - 2160.0 * scale).abs() <= 1.0, "{:?} {scale}", size(&j));
+}
+
 /// The app of the first new window that fits.
 fn new_app(old: &[Win], seconds: u64, fits: impl Fn(&Win) -> bool) -> Option<(Win, AppId)> {
     wait(seconds, || {
@@ -362,6 +484,12 @@ fn it_sees_an_app_in_a_frame_of_windows() {
     assert_eq!((app.name.as_str(), app.id.as_str(), never(System::Windows, &app.name, &app.id)), ("Calculator", "Microsoft.WindowsCalculator_8wekyb3d8bbwe", false));
     assert_eq!(d.resolve("calculator").as_ref(), Some(&app));
     assert!(seen.no_picture.is_none() && control(&seen, "Seven").can_press);
+    let guest = put_into(w.hwnd);
+    let seen = d.see(&app).unwrap();
+    say(&format!("    with a window of another app in its frame: {} controls, no picture: {:?}", seen.controls.len(), seen.no_picture));
+    assert!(seen.no_picture.is_some() && seen.controls.iter().all(|c| c.name != "Typing"));
+    assert_eq!(owner_of(w.hwnd, &w.class), (app.pid, w.root));
+    drop(guest);
     unsafe { let _ = PostMessageW(Some(hwnd(w.hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)); }
 }
 
@@ -457,9 +585,13 @@ fn it_knows_the_real_apps() {
     let dirs = [format!("--user-data-dir={}", home.display()), format!("--extensions-dir={}", home.join("ext").display())];
     children.extend(start(&std::env::var("DESK_CODE").unwrap(), &[&dirs[0], &dirs[1], "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", "--disable-gpu-sandbox"]).ok());
     let (w, app) = new_app(&old, 60, |w| w.class == "Chrome_WidgetWin_1" && w.title.contains("Visual Studio Code")).expect("VS Code");
+    let first = d.see(&app).unwrap();
+    assert!(first.left_out || first.controls.len() > 10, "a page that is not there yet is something left out");
+    let (ready, ms) = timed(|| wait(60, || d.see(&app).ok().filter(|s| s.controls.len() > 10)));
+    say(&format!("    code: {} controls at first, left out {}; its page is there {}, {ms} ms later", first.controls.len(), first.left_out, ready.is_some()));
     let (seen, no) = tell("code", &app, &w);
     assert!(!no && d.is_web(&app) && !System::Windows.browser(&app.id) && !System::Windows.editor(&app.id));
-    assert!(!seen.unwrap().no_page);
+    assert!(seen.is_ok_and(|s| !s.no_page && !s.left_out && s.controls.len() > 10));
     assert_eq!(d.resolve("Visual Studio Code").map(|a| a.id), Some(app.id.clone()));
     close(&w);
 
