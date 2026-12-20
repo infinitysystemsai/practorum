@@ -12,7 +12,7 @@ use ::windows::Win32::Foundation::{CloseHandle, HANDLE, LPARAM, WAIT_OBJECT_0, W
 use ::windows::Win32::Security::*;
 use ::windows::Win32::Storage::FileSystem::GetShortPathNameW;
 use ::windows::Win32::System::Threading::*;
-use ::windows::Win32::UI::Input::KeyboardAndMouse::{mouse_event, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP};
+use ::windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, mouse_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_ESCAPE};
 use ::windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::windows::{hwnd, thread_and_pid};
@@ -164,11 +164,15 @@ fn place(h: isize, [x, y, w, h_]: [i32; 4]) {
     sleep(Duration::from_millis(400));
 }
 
-/// For the tests only, as a user does it: a click on its title, which is over everything for that moment.
+/// For the tests only, as a user does it: Escape closes what Windows 11 has over all windows, then a click on the title, which is
+/// over everything else for that moment.
 fn force_front(h: isize) {
     for _ in 0..5 {
         let [x, y, ..] = bounds(h).map(|n| n as i32);
         unsafe {
+            keybd_event(VK_ESCAPE.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
+            keybd_event(VK_ESCAPE.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+            sleep(Duration::from_millis(400));
             let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             let _ = SetCursorPos(x + 200, y + 12);
             mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
