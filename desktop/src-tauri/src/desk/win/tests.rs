@@ -12,7 +12,7 @@ use ::windows::Win32::Foundation::{CloseHandle, HANDLE, LPARAM, WAIT_OBJECT_0, W
 use ::windows::Win32::Security::*;
 use ::windows::Win32::Storage::FileSystem::GetShortPathNameW;
 use ::windows::Win32::System::Threading::*;
-use ::windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_MENU};
+use ::windows::Win32::UI::Input::KeyboardAndMouse::{mouse_event, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP};
 use ::windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::windows::{hwnd, thread_and_pid};
@@ -75,7 +75,7 @@ fn live() {
     say(&format!("### The driver for Windows looks\n\nThis process has the rights {:#x?}.\n", rights(std::process::id() as i32)));
     let high = TestApp::start("high", &[]);
     let mut bad = vec![];
-    let mut go = |test: &str, seconds| match { lend_front(); as_normal_app(test, seconds) } {
+    let mut go = |test: &str, seconds| match as_normal_app(test, seconds) {
         0 => say(&format!("- `{test}`: ok")),
         code => {
             say(&format!("- `{test}`: **failed** ({code})"));
@@ -151,31 +151,33 @@ fn window_of(app: &AppId) -> isize {
     pick(&windows_of(&all, app.pid, None), &app.name).unwrap().hwnd
 }
 
+/// Everything in a window, also what is no control and what another process draws.
+fn tree(h: isize) -> Tree {
+    apart(WHOLE, move || {
+        let (a, off) = (AppId { name: String::new(), id: String::new(), pid: 0, started: 0 }, AtomicBool::new(false));
+        uia::read(h, MAX_NODES, &Clock { app: &a, ended: &off, until: Instant::now() + READ }, |_| true).unwrap().0
+    }).unwrap()
+}
+
 fn place(h: isize, [x, y, w, h_]: [i32; 4]) {
     unsafe { let _ = SetWindowPos(hwnd(h), None, x, y, w, h_, SWP_NOACTIVATE | SWP_NOZORDER); }
     sleep(Duration::from_millis(400));
 }
 
-/// What is in front here may be an app of the administrator, which takes no key of a normal app: then that cannot help itself.
-fn lend_front() {
-    unsafe {
-        keybd_event(VK_MENU.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
-        keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
-        let _ = AllowSetForegroundWindow(ASFW_ANY);
-    }
-}
-
-/// For the tests only: an Alt key lets a process in the background bring a window forward.
+/// For the tests only, as a user does it: a click on its title, which is over everything for that moment.
 fn force_front(h: isize) {
-    for _ in 0..10 {
+    for _ in 0..5 {
+        let [x, y, ..] = bounds(h).map(|n| n as i32);
         unsafe {
-            keybd_event(VK_MENU.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
-            keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
-            let _ = SetForegroundWindow(hwnd(h));
-        }
-        sleep(Duration::from_millis(200));
-        if unsafe { GetForegroundWindow() } == hwnd(h) {
-            return;
+            let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            let _ = SetCursorPos(x + 200, y + 12);
+            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+            sleep(Duration::from_millis(600));   // two fast ones would make it large
+            let _ = SetWindowPos(hwnd(h), Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if GetForegroundWindow() == hwnd(h) {
+                return;
+            }
         }
     }
     let f = unsafe { GetForegroundWindow() }.0 as isize;
@@ -270,11 +272,7 @@ fn it_sees_a_covered_app_and_moves_nothing() {
     assert_eq!(test.log(), log, "the app heard something");
 
     // a dialog is a window of its own over it
-    let button = apart(WHOLE, move || {
-        let (a, off) = (AppId { name: String::new(), id: String::new(), pid: 0, started: 0 }, AtomicBool::new(false));
-        let t = uia::read(w, MAX_NODES, &Clock { app: &a, ended: &off, until: Instant::now() + READ }, |_| true).unwrap().0;
-        t.nodes.iter().find(|n| n.name == "Message").unwrap().raw.hwnd
-    }).unwrap();
+    let button = tree(w).nodes.iter().find(|n| n.name == "Message").unwrap().raw.hwnd;
     unsafe { PostMessageW(Some(hwnd(button)), BM_CLICK, WPARAM(0), LPARAM(0)) }.unwrap();
     let ok = wait(5, || d.see(&app).ok().and_then(|s| s.controls.into_iter().find(|c| c.name == "OK"))).expect("the message box");
     let (press, enter) = (Act::Press(ok.id.clone()), Act::Key("enter".into()));
@@ -370,6 +368,9 @@ fn it_knows_the_real_apps() {
         if let Ok(s) = &seen {
             std::fs::write(out().join(format!("live-{what}.jpg")), &s.jpeg).unwrap();
             std::fs::write(out().join(format!("live-{what}.txt")), s.controls.iter().map(|c| format!("{} {:?} {} {:?}\n", c.role, c.name, c.can_press, c.frame)).collect::<String>()).unwrap();
+            let all = tree(w.root).nodes.into_iter().map(|n| format!("{} in {}: {} {} {:?} id={:?} class={:?} {} pid={} hwnd={:#x} {:?} {:?}\n", n.raw.key.iter().map(|k| k.to_string()).collect::<Vec<_>>().join("."),
+                n.up, n.raw.kind, n.role, n.name, n.raw.id, n.raw.class, n.raw.framework, n.raw.pid, n.raw.hwnd, n.raw.can, n.raw.frame));
+            std::fs::write(out().join(format!("live-{what}.tree")), all.collect::<String>()).unwrap();
         }
         say(&format!("    {what}: name {:?}, id {:?}, class {}, title {:?}, web {}, never {no}; look: {} in {ms} ms\n        {p:?}", app.name, app.id, w.class, w.title, d.is_web(app),
             match &seen { Ok(s) => format!("{} controls, covered {}, left out {}, no page {}, picture {:?}", s.controls.len(), s.covered, s.left_out, s.no_page, s.no_picture.as_deref().unwrap_or("yes")), Err(f) => format!("{f:?}") }));
@@ -381,6 +382,7 @@ fn it_knows_the_real_apps() {
     let old = windows::list();
     children.extend(start("notepad.exe", &[&files.join("beta.txt").display().to_string()]).ok());
     let (w, app) = new_app(&old, 20, |w| w.class == "Notepad").expect("Notepad");
+    sleep(Duration::from_secs(2));
     let (seen, no) = tell("notepad", &app, &w);
     assert!(!no && System::Windows.editor(&app.id) && !d.is_web(&app));
     assert!(seen.unwrap().controls.iter().any(|c| c.role == "AXTextArea"));
