@@ -810,7 +810,9 @@ fn no_key_goes_into_an_open_menu() {
         let act = |act: Act| {
             d.see(app).unwrap();
             let r = d.target(app, &act).and_then(|t| d.act(app, &act, &t, true));
-            println!("  {act:?}: {r:?}");
+            let now = d.read(&d.enter(app, true).unwrap(), true).unwrap();
+            let focused: Vec<String> = now.nodes.iter().filter(|n| n.states & state::FOCUSED != 0).map(|n| format!("{} {:?}", n.role, n.name)).collect();
+            println!("  {act:?}: {r:?}; the focus after it: {focused:?}");
             r
         };
         let [l, t, r, b] = in_picture(&d.see(app).unwrap(), "Report name");
