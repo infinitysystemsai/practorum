@@ -1565,6 +1565,12 @@ pub(crate) fn git_ok() -> Result<(), String> {
     Ok(())
 }
 
+/// Windows gives a folder inside WSL with a `\` at its end, so that one does not count.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let name = |p: &Path| p.to_string_lossy().trim_end_matches(std::path::is_separator).to_string();
+    name(a).eq_ignore_ascii_case(&name(b))
+}
+
 /// Everything in a project's `.practorum` folder was made by the app or the engine, so no link is followed there: a command that
 /// worked in such a checkout could have left one in its place. Above it a link is the user's own (gitutil.py `real`).
 fn still_there(dir: &Path) -> Result<(), String> {
@@ -1572,7 +1578,7 @@ fn still_there(dir: &Path) -> Result<(), String> {
     let Some(base) = dir.ancestors().filter(|d| d.file_name().is_some_and(|n| n == ".practorum") && *d != state).last() else { return Ok(()) };
     let (Ok(now), Ok(top), Ok(rest)) = (dir.canonicalize(), base.canonicalize(), dir.strip_prefix(base)) else { return Ok(()) };
     let made = if rest.as_os_str().is_empty() { top } else { top.join(rest) };
-    if now.to_string_lossy().eq_ignore_ascii_case(&made.to_string_lossy()) {
+    if same_folder(&now, &made) {
         return Ok(());
     }
     Err(format!("{} is not the folder that was made here: it was moved or replaced by a link, so nothing is done in it", dir.display()))
@@ -4630,6 +4636,15 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         let plan = read_json(&dir.join("documents").join("features.json")).unwrap();
         assert_eq!(plan["features"][0]["id"], "only");
         assert!(!repo.join("only.txt").exists(), "a new plan builds nothing");
+    }
+
+    #[test]
+    fn a_separator_at_the_end_makes_no_other_folder() {
+        let end = |s: &str| format!("{s}{}", std::path::MAIN_SEPARATOR);
+        assert!(same_folder(Path::new(&end("/p/.practorum/chat-1")), Path::new("/p/.practorum/chat-1")));
+        assert!(!same_folder(Path::new(&end("/p/other")), Path::new("/p/.practorum/chat-1")));
+        #[cfg(windows)]
+        assert!(same_folder(Path::new(r"\\?\UNC\wsl.localhost\U\p\chat-1\"), Path::new(r"\\?\UNC\wsl.localhost\U\p\chat-1")));
     }
 
     #[cfg(unix)]
