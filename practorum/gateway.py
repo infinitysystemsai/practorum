@@ -693,11 +693,13 @@ def _certificate(hosts: list[str]) -> tuple[ssl.SSLContext, str]:
                                                  str(secrets.randbits(63)), "-extfile", at("conf"), "-extensions", "leaf", *days, key=signer))
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.set_alpn_protocols(["http/1.1"])
-            with tempfile.TemporaryFile(dir=d) as f:   # a file with no name: the only way in for ssl
-                f.write(key)
-                f.flush()
-                f.seek(0)
-                ctx.load_cert_chain(at("crt"), f"/dev/fd/{f.fileno()}")
+            out, into = os.pipe()   # ssl takes a path only: a pipe has one, also where the folder is on a Windows drive (WSL)
+            try:
+                with os.fdopen(into, "wb") as f:   # a key is far smaller than what a pipe holds
+                    f.write(key)
+                ctx.load_cert_chain(at("crt"), f"/dev/fd/{out}")
+            finally:
+                os.close(out)
         return ctx, _trusted(ours)
     except (OSError, ssl.SSLError) as e:
         raise ValueError(f"its certificate could not be made: {e}") from None

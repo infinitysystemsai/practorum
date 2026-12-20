@@ -644,8 +644,9 @@ class ToolsTest(World):
         w.mkdir()
         (self.root / "use.py").write_text(USE)
         done = {}
+        windows = tuple(f"{d}/" for d in sandbox.windows_drives())   # WSL also finds the programs of Windows, which the sandbox closes
         for tool, command in self.TOOLS.items():
-            if not shutil.which(tool) or tool == "node" and not self.node_takes_a_proxy():
+            if not (at := shutil.which(tool)) or at.startswith(windows) or tool == "node" and not self.node_takes_a_proxy():
                 continue
             self.real.asked.clear()
             p = subprocess.run(sandbox.wrap(["sh", "-c", command], [w]), cwd=w, env={**os.environ, "HOME": str(w)}, capture_output=True, text=True, timeout=60)

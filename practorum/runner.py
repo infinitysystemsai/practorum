@@ -95,6 +95,11 @@ def _notes(contract: Contract | None, space=None) -> list[dict]:
     return out
 
 
+def _write_pid(root: Path) -> None:
+    # run.pid is the Windows app's own there (its wsl.exe, wsl.py): the Linux pid goes beside it
+    (root / ("run.pid.wsl" if os.environ.get(MARK) else "run.pid")).write_text(str(os.getpid()))
+
+
 def _subfolder(repo: Path, workdir: str) -> bool:
     """Is `workdir` a folder inside the repo (relative, no `..`, not the repo itself, not through a link out)?"""
     if not workdir or os.path.isabs(workdir) or ".." in Path(workdir).parts:
@@ -313,6 +318,8 @@ class Practorum:
                 f"the run folder {self.space_root} is behind a link in the repo, where another program could write your "
                 "yes to a merge: remove the link, or turn off ask before merge"))
         try:
+            self.space_root.mkdir(parents=True, exist_ok=True)
+            _write_pid(self.space_root)   # first: until it is there the app shows the folder as a failed run
             space = ContextSpace.create(self.space_root, {"engine": self.engine.name, **self.config})
         except OSError as e:   # no folder, so nowhere to leave a record
             return Report("failed", str(self.space_root),
@@ -338,8 +345,7 @@ class Practorum:
         reason = feature = waiting = None
         acking = False
         try:
-            # run.pid is the Windows app's own there (its wsl.exe, wsl.py): the Linux pid goes beside it
-            (space.root / ("run.pid.wsl" if os.environ.get(MARK) else "run.pid")).write_text(str(os.getpid()))
+            _write_pid(space.root)
             for marker in ("run.stopped", "run.pause"):   # a resumed run is neither stopped nor paused
                 (space.root / marker).unlink(missing_ok=True)
             space.stamp_engine()   # the engine that works on it now, also for a run an older engine started
