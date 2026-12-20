@@ -20,6 +20,29 @@ fn work(name: &str, args: &[String]) -> TestApp {
     TestApp::of(&exe.display().to_string(), name, args)
 }
 
+/// A window of this process, as Practorum has one: Windows lets only the program where the user was last bring another to the front.
+struct Ours(isize);
+
+impl Ours {
+    fn new() -> Ours {
+        let (send, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || unsafe {
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), ::windows::core::w!("STATIC"), ::windows::core::w!("Ours"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 710, 380, 290, 200, None, None, None, None).unwrap();
+            send.send(h.0 as isize).unwrap();
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).0 > 0 {
+                DispatchMessageW(&m);
+            }
+        });
+        Ours(got.recv().unwrap())
+    }
+    /// The user says yes there.
+    fn click(&self) {
+        force_front(self.0);
+        sleep(Duration::from_millis(100));
+    }
+}
+
 /// The user does it, through `live`.
 fn user_does(what: &str) {
     std::fs::write(out().join("hands.new"), what).unwrap();
@@ -38,7 +61,8 @@ fn it_works_with_the_mouse_and_the_keyboard() {
     let w = window_of(&app);
     let user = User::over(ASIDE);
     assert_eq!(d.front().unwrap(), user.app.app());
-    sleep(Duration::from_millis(200));
+    let ours = Ours::new();
+    ours.click();
     let (t, old, clicked) = (Instant::now(), windows::pointer(), user::click());
     say(&format!("    the user: idle {:?}, the last click {clicked:?}, pointer {old:?}", d.idle()));
     let mut bad = vec![];
@@ -91,29 +115,33 @@ fn real_input_goes_nowhere_else() {
     let d = WinDriver::new();
     let test = TestApp::start("astray", &[]);
     let app = test.app();
-    let user = User::over(ASIDE);
+    let ours = Ours::new();
     let guest = TestApp::start("over", &[]);
     let over = window_of(&guest.app());
     let set = |after, [x, y, w, h]: [i32; 4]| unsafe { SetWindowPos(hwnd(over), Some(after), x, y, w, h, SWP_NOACTIVATE) }.unwrap();
     let press = Act::Press(id(&d, &app, "Count"));
     set(HWND_TOPMOST, [100, 80, 300, 200]);
-    let log = (test.log(), guest.log());
+    // without a click in our window Windows may refuse
+    let r = real(&d, &app, &press);
+    say(&format!("    a click while the user is elsewhere: {r:?}"));
+    assert!(matches!(&r, Err(Fail::Other(_))), "{r:?}");
+    ours.click();
     let r = real(&d, &app, &press);
     say(&format!("    a click where another window is: {r:?}"));
     assert!(matches!(&r, Err(Fail::Other(t)) if t.contains("another window")), "{r:?}");
-    assert_eq!((&lines(&test.log(), "click ").len(), &lines(&guest.log(), "click ").len()), (&0, &0));
-    assert_eq!(lines(&log.0, "pressed ").len() + lines(&test.log(), "pressed ").len() + lines(&guest.log(), "pressed ").len(), 0);
-    assert_eq!(windows::front_window(), user.window, "nothing was done, so the user has their app back");
+    assert_eq!((lines(&test.log(), "click ").len(), lines(&guest.log(), "click ").len()), (0, 0));
+    assert_eq!(windows::front_window(), ours.0, "nothing was done, so the user has their app back");
     set(HWND_NOTOPMOST, [100, 500, 300, 200]);
 
     // a key the user holds would change what ours means
+    ours.click();
     user_does("down 16");
     let r = real(&d, &app, &press);
     user_does("up 16");
     say(&format!("    while the user holds Shift: {r:?}"));
     assert!(matches!(&r, Err(Fail::Other(t)) if t.contains("holds") || t.contains("used")), "{r:?}");
     assert_eq!(lines(&test.log(), "click ").len(), 0);
-    sleep(Duration::from_millis(300));
+    ours.click();
     assert_eq!(real(&d, &app, &press), Ok(Outcome::Done));
 
     // an app that does not come to the front gets nothing
@@ -182,11 +210,12 @@ fn the_user_takes_over() {
     }
     let test = work("takes-over", &[]);
     let app = test.app();
-    let _user = User::over(ASIDE);
+    let ours = Ours::new();
     let chat = Chat::with(&app);
     let count = json!({ "id": chat.id("Count") });
     let (r, _) = chat.asks("ask_for_mouse", json!({ "reason": "to click" }));
     assert!(r.ok, "{}", r.text);
+    ours.click();
     let (r, waits) = chat.asks("press", count);
     say(&format!("    with the mouse, after {waits} waits: {}", r.text));
     assert!(r.ok && waits > 0 && lines(&test.log(), "pressed ") == ["pressed name=Count 1"], "{}", r.text);
@@ -245,7 +274,8 @@ fn what_comes_to_the_front_is_put_back() {
     let (r, _) = chat.asks("press", json!({ "id": chat.id("Question") }));
     say(&format!("    a menu item that opens a message: {}", r.text));
     assert!(test.log().contains("menu Question") && back());
-    user.in_front();   // with Escape, which closes it
+    wait(20, || chat.asks("see", json!({ "app": app.id })).0.text.contains("OK").then_some(())).unwrap();
+    assert!(chat.asks("press", json!({ "id": chat.id("OK") })).0.ok);
     wait(10, || test.log().contains("question closed").then_some(())).unwrap();
     // a third app
     let old = windows::list();

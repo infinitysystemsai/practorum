@@ -284,7 +284,7 @@ fn stranger(app: &AppId, h: isize) -> bool {
 }
 
 fn not_in_front(app: &AppId) -> Fail {
-    Fail::Other(format!("Windows did not bring {} to the front. Click it yourself.", app.name))
+    Fail::Other(format!("Windows did not bring {} to the front. Ask the user to click its window", app.name))
 }
 
 impl WinDriver {
@@ -327,7 +327,8 @@ fn open(app: &AppId, ended: &AtomicBool, go: &Go) -> Result<Outcome, Fail> {
         return Ok(Outcome::AlreadyOpen);
     }
     let all = start_menu::all();
-    let e = entry(&app.id, &all).ok_or_else(|| Fail::Other(format!("{} is not in the Start menu. Ask the user to open it", app.name)))?;
+    // the same file may be there in several versions
+    let e = all.iter().find(|e| e.id == app.id && e.name == app.name).or_else(|| entry(&app.id, &all)).ok_or_else(|| Fail::Other(format!("{} is not in the Start menu. Ask the user to open it", app.name)))?;
     go.send(None, || ())?;
     if !start_menu::open(e) {
         return Err(Fail::Other(format!("Windows did not start {}", app.name)).began(None));

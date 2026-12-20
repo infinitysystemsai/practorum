@@ -812,13 +812,13 @@ pub struct Entry {
 /// that starts something with a text of its own, or no program on a disk of this computer.
 pub fn start_id(place: &str, target: Option<(&str, &str)>) -> Option<String> {
     match target {
+        _ if place.eq_ignore_ascii_case("Microsoft.Windows.Explorer") => Some("explorer.exe".into()),
         Some((path, with)) => {
             let (drive, rest) = path.split_at_checked(2)?;
             let disk = drive.ends_with(':') && drive.starts_with(|c: char| c.is_ascii_alphabetic()) && rest.starts_with('\\');
             let file = rest.rsplit('\\').next()?.to_lowercase();
             (disk && with.trim().is_empty() && file.len() > 4 && file.ends_with(".exe")).then_some(file)
         }
-        None if place.eq_ignore_ascii_case("Microsoft.Windows.Explorer") => Some("explorer.exe".into()),
         None => place.split_once('!').map(|p| p.0.to_string()).filter(|family| family.contains('_') && !family.contains(['\\', '/', ':'])),
     }
 }
@@ -1797,7 +1797,7 @@ mod tests {
             assert_eq!(of(path, with), None, "{path} {with}");
         }
         assert_eq!(start_id("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", None), Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe".into()));
-        assert_eq!(start_id("Microsoft.Windows.Explorer", None), Some("explorer.exe".into()));
+        assert_eq!((start_id("Microsoft.Windows.Explorer", None), start_id("Microsoft.Windows.Explorer", Some(("::{x}", "")))), (Some("explorer.exe".into()), Some("explorer.exe".into())));
         assert_eq!(start_id("Microsoft.Windows.ControlPanel", None), None);
 
         let e = |name: &str, id: &str| Entry { name: name.into(), id: id.into(), place: "x".into() };
