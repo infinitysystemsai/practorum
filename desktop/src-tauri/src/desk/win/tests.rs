@@ -115,6 +115,9 @@ fn live() {
     go("front::the_user_takes_over", 120);
     go("front::what_comes_to_the_front_is_put_back", 120);
     go("front::it_opens_an_app_from_the_start_menu", 120);
+    go("front::what_comes_up_meanwhile_gets_nothing", 120);
+    go("front::a_letter_presses_no_button", 60);
+    go("front::return_in_a_browser_is_checked_or_refused_first", 120);
     go("sign::the_arrow_is_only_a_sign", 60);
     go("sign::the_keys_stop_an_agent_from_any_app", 120);
     go("it_knows_the_real_apps", 400);

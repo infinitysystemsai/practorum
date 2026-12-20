@@ -2,7 +2,9 @@
 // for each thing that happens to it and never puts itself in front. Started with "front x y width height" it is the app the
 // user works in: one text area, in front, over that place. Started with "hang" it answers nobody from the fifth second on, with
 // "unaware" it does not know that a screen can be scaled, with "more" it has other kinds of controls, with
-// "restless" a part of it never stands still.
+// "restless" a part of it never stands still. With "thief" it opens a window over itself while it is asked something right before
+// a letter or a click: after three letters in "Report name", or while the pointer is over "Count". With "sleepy" that question
+// takes 700 ms.
 using System;
 using System.Drawing;
 using System.Windows.Forms;
@@ -20,10 +22,47 @@ class Area : Control
     }
 }
 
+// tells when it is asked whether it takes letters
+class Greedy : TextBox
+{
+    public Action Asked;
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x87 && Asked != null) Asked();
+        base.WndProc(ref m);
+    }
+}
+
 class DeskApp : Form
 {
-    readonly bool front;
+    readonly bool front, thief, sleepy;
     int presses;
+    Control count;
+    Form stolen;
+
+    void Steal()
+    {
+        if (stolen != null) return;
+        Say("thief shows");
+        stolen = new Form { Text = "Thief", StartPosition = FormStartPosition.Manual, Bounds = Bounds };
+        var box = new TextBox { Multiline = true, Dock = DockStyle.Fill };
+        box.KeyPress += (s, e) => Say("char " + (int)e.KeyChar + " in Thief");
+        box.MouseDown += (s, e) => Say("click Thief");
+        stolen.Controls.Add(box);
+        stolen.Show();
+        stolen.Activate();
+    }
+
+    // what the driver sends to learn whether the app answers at all
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0 && count != null && count.RectangleToScreen(count.ClientRectangle).Contains(Cursor.Position))
+        {
+            if (sleepy) { Say("asked"); System.Threading.Thread.Sleep(700); }
+            if (thief) Steal();
+        }
+        base.WndProc(ref m);
+    }
 
     static void Say(string what) { Console.WriteLine(what); Console.Out.Flush(); }
 
@@ -50,6 +89,8 @@ class DeskApp : Form
             wait.Tick += delegate { wait.Stop(); Say("hangs"); System.Threading.Thread.Sleep(20000); Say("goes on"); };
         }
         front = a.Length == 5 && a[0] == "front";
+        thief = Array.IndexOf(a, "thief") >= 0;
+        sleepy = Array.IndexOf(a, "sleepy") >= 0;
         StartPosition = FormStartPosition.Manual;
         Activated += delegate { Say("activated"); };
         Deactivate += delegate { Say("deactivated"); };
@@ -64,7 +105,7 @@ class DeskApp : Form
         Text = "Desk test";
         Bounds = new Rectangle(60, 60, 640, 560);
         if (Array.IndexOf(a, "more") >= 0) { More(); return; }
-        var count = Add(new Button { Text = "Count" }, "Count", 20, 20, 120, 30);
+        count = Add(new Button { Text = "Count" }, "Count", 20, 20, 120, 30);
         var shows = new Label { Bounds = new Rectangle(20, 440, 200, 20) };
         Controls.Add(shows);
         count.Click += delegate { Say("pressed name=Count " + ++presses); shows.Text = presses + " times"; };
@@ -73,7 +114,9 @@ class DeskApp : Form
         box.Click += delegate { Say("pressed name=Message"); MessageBox.Show(this, "Delete Report 12?", "Sure"); Say("message closed"); };
         var ready = Add(new CheckBox { Text = "Ready" }, "Ready", 420, 20, 120, 30);
         ready.CheckedChanged += delegate { Say("checked " + ready.Checked); };
-        var name = Add(new TextBox(), "Report name", 20, 70, 250, 24);
+        var greedy = new Greedy();
+        var name = Add<TextBox>(thief ? greedy : new TextBox(), "Report name", 20, 70, 250, 24);
+        greedy.Asked = delegate { if (name.Text.Length == 3) Steal(); };
         name.TextChanged += delegate { Say("text Report name=" + name.Text); };
         var secret = Add(new TextBox { UseSystemPasswordChar = true, Text = "open-sesame-42" }, "Password", 290, 70, 250, 24);
         secret.TextChanged += delegate { Say("password has " + secret.Text.Length); };

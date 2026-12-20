@@ -141,7 +141,7 @@ fn real_input_goes_nowhere_else() {
     let r = real(&d, &app, &press);
     user_does("up 16");
     say(&format!("    while the user holds Shift: {r:?}"));
-    assert!(matches!(&r, Err(Fail::Other(t)) if t.contains("holds") || t.contains("used")), "{r:?}");
+    assert!(matches!(&r, Err(Fail::Other(t)) if t.contains("holds")), "{r:?}");
     assert_eq!(lines(&test.log(), "click ").len(), 0);
     ours.click();
     assert_eq!(real(&d, &app, &press), Ok(Outcome::Done));
@@ -235,6 +235,8 @@ fn the_user_takes_over() {
     let f = control(&d.see(&app).unwrap(), "Notes").frame;
     assert_eq!(real(&d, &app, &Act::Click(f[0] + 20.0, f[1] + 20.0)), Ok(Outcome::Done));
     let long = "y".repeat(200);
+    // the act brings the app, and leaves it there for the user who took over
+    ours.click();
     let r = std::thread::scope(|s| {
         s.spawn(|| {
             wait(10, || test.log().contains("char 121").then_some(()));
@@ -245,6 +247,22 @@ fn the_user_takes_over() {
     });
     say(&format!("    a key of the user while it types: {r:?}"));
     assert!(matches!(&r, Err(Fail::Partly(t, Some((n, 200)))) if t.contains("the user used") && *n < 190), "{r:?}");
+    assert_eq!(windows::front_window(), window_of(&app), "nothing comes to the front under the hands of the user");
+    assert!(matches!(&r, Err(Fail::Partly(t, _)) if t.contains("was left in front")), "{r:?}");
+    // one single key each time: Windows tells only of the newest input, so the keyboard is heard while the agent types
+    let missed = (0..6).filter(|_| {
+        let r = std::thread::scope(|s| {
+            s.spawn(|| {
+                let n = lines(&test.log(), "char 121").len();
+                wait(10, || (lines(&test.log(), "char 121").len() > n + 3).then_some(()));
+                user_does("key 66");
+            });
+            real(&d, &app, &Act::Type("y".repeat(80)))
+        });
+        !matches!(&r, Err(Fail::Partly(t, _)) if t.contains("the user used"))
+    }).count();
+    say(&format!("    single keys of the user while it types: {missed} of 6 not seen"));
+    assert_eq!(missed, 0);
 
     // the mouse ends the turn
     sleep(Duration::from_secs(4));
@@ -290,6 +308,9 @@ fn what_comes_to_the_front_is_put_back() {
     let new = new_app(&old, 5, |w| w.title == "Desk front").unwrap();
     let there = windows::front_window() == user.window;
     say(&format!("    a button that starts another app: {}; in front is {}", r.text, if there { "the app of the user" } else { "the new one" }));
+    if !there {
+        say(&format!("    {}; brought back now: {}", front_rules(), windows::bring(user.window)));
+    }
     let _ = Command::new("taskkill").args(["/f", "/pid", &new.1.pid.to_string()]).status();
     // Windows may refuse to put the old one back, and then the agent hears that
     assert!(r.ok && r.text.contains(if there { "was put back" } else { "could not be put back" }), "{}", r.text);
@@ -328,6 +349,25 @@ fn it_opens_an_app_from_the_start_menu() {
     assert!(d.see(&runs).is_ok());
     let _ = Command::new("taskkill").args(["/f", "/im", "desk-menu.exe"]).status();
     wait(10, || d.resolve("desk menu").filter(|a| a.pid == 0)).unwrap();
+    // a Stop while it is on its way: nothing starts after that
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i64 / 100 + 116_444_736_000_000_000;
+    let mut late = vec![];
+    for ms in [0, 30, 60, 100, 150, 200, 300, 400] {
+        let target = d.target(&app, &Act::Open).unwrap();
+        let (r, stop) = std::thread::scope(|s| {
+            let t = s.spawn(|| { sleep(Duration::from_millis(ms)); d.release(&app); now() });
+            let r = d.act(&app, &Act::Open, &target, false);
+            (r, t.join().unwrap())
+        });
+        let after = wait(3, || d.resolve("desk menu").filter(|a| a.pid > 0)).map(|a| (a.started as i64 - stop) / 10_000);
+        say(&format!("    stopped after {ms} ms: {r:?}; it started {after:?} ms after the stop"));
+        if after.is_some_and(|t| t > 150) {
+            late.push(ms);
+        }
+        let _ = Command::new("taskkill").args(["/f", "/im", "desk-menu.exe"]).status();
+        wait(10, || d.resolve("desk menu").filter(|a| a.pid == 0)).unwrap();
+    }
+    assert!(late.is_empty(), "started after a Stop: {late:?}");
     // after `release` it opens nothing
     let target = d.target(&app, &Act::Open).unwrap();
     d.release(&app);
@@ -344,9 +384,142 @@ fn it_opens_an_app_from_the_start_menu() {
         say(&format!("    open {name} ({}): {}; the user has the front: {}", app.id, r.text, windows::front_window() == user.window));
         assert!(r.text.starts_with("Done."), "{name}");
         let refused = r.text.contains("could not be put back");   // Windows may, and then the agent hears that
+        if refused {
+            say(&format!("    {}; brought back now: {}", front_rules(), windows::bring(user.window)));
+        }
         for w in windows::list().iter().filter(|w| !old.iter().any(|o| o.hwnd == w.hwnd) && w.pid != std::process::id() as i32) {
             user_does(&format!("close {}", w.hwnd));   // the Explorer of the test machine may have more rights than this process
         }
         assert!(refused || wait(3, || (windows::front_window() == user.window).then_some(())).is_some(), "{name}");
     }
+}
+
+/// What Windows goes by when it lets a program bring a window to the front, for the report.
+fn front_rules() -> String {
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut lock = 0u32;
+    let _ = unsafe { SystemParametersInfoW(SPI_GETFOREGROUNDLOCKTIMEOUT, 0, Some((&raw mut lock).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let idle = unsafe { GetLastInputInfo(&mut i) }.as_bool().then(|| unsafe { ::windows::Win32::System::SystemInformation::GetTickCount() }.wrapping_sub(i.dwTime));
+    let h = windows::front_window();
+    let pid = thread_and_pid(h).1;
+    format!("the lock of the front {lock} ms, input {idle:?} ms ago, in front {:?} of {pid}, started by {:?}; this is {}", windows::class(h), windows::parent(pid), std::process::id())
+}
+
+/// A window that the app opens while it is asked the last questions before a click or a letter gets neither, and an app that is
+/// slow to answer them holds up no Stop.
+#[test]
+fn what_comes_up_meanwhile_gets_nothing() {
+    if !normal() {
+        return;
+    }
+    let d = WinDriver::new();
+    let ours = Ours::new();
+    let away = || unsafe { _ = SetCursorPos(900, 720) };
+    let shows = |log: &str| log.lines().filter(|l| l.contains("hief") || l.starts_with("pressed") || l.trim() == "asked").map(String::from).collect::<Vec<_>>();
+    let mut bad = vec![];
+
+    let test = work("thief", &["thief".into()]);
+    let app = test.app();
+    away();
+    ours.click();
+    let r = real(&d, &app, &Act::Press(id(&d, &app, "Count")));
+    let log = test.log();
+    say(&format!("    a window that comes up right before a click: {r:?}; {:?}", shows(&log)));
+    if log.contains("click Thief") || (!log.contains("thief shows") && r != Ok(Outcome::Done)) {
+        bad.push("a click");
+    }
+    drop(test);
+
+    let test = work("thief-keys", &["thief".into()]);
+    let app = test.app();
+    ours.click();
+    let f = control(&d.see(&app).unwrap(), "Report name").frame;
+    let into = real(&d, &app, &Act::Click(f[0] + 10.0, f[1] + 10.0));
+    let r = real(&d, &app, &Act::Type("abcdefgh".into()));
+    let log = test.log();
+    say(&format!("    a window that comes up right before a letter: {into:?}, then {r:?}; {:?}", shows(&log)));
+    if log.contains("in Thief") || !matches!(&r, Err(Fail::Partly(_, Some((3, 8))))) {
+        bad.push("a letter");
+    }
+    drop(test);
+
+    let test = work("sleepy", &["sleepy".into()]);
+    let app = test.app();
+    away();
+    ours.click();
+    let press = Act::Press(id(&d, &app, "Count"));
+    let target = d.target(&app, &press).unwrap();
+    let (r, stop) = std::thread::scope(|s| {
+        let t = s.spawn(|| wait(4, || test.log().contains("asked").then(Instant::now)).map(|at| { d.release(&app); at }));
+        let r = d.act(&app, &press, &target, true);
+        (r, t.join().unwrap().map(|at| at.elapsed()))
+    });
+    sleep(Duration::from_secs(1));
+    let log = test.log();
+    say(&format!("    stopped while the app is slow to answer right before a click: {r:?}, after {stop:?}; {:?}", shows(&log)));
+    if stop.is_some_and(|t| t > Duration::from_millis(300) || log.contains("pressed")) || (stop.is_none() && r != Ok(Outcome::Done)) {
+        bad.push("slow");
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// In a window of classic controls a letter that the control does not take presses the button with that letter.
+#[test]
+fn a_letter_presses_no_button() {
+    if !normal() {
+        return;
+    }
+    let d = WinDriver::new();
+    let ours = Ours::new();
+    let test = work("letters", &["more".into()]);
+    let app = test.app();
+    ours.click();
+    let f = control(&d.see(&app).unwrap(), "Plain").frame;
+    let into = real(&d, &app, &Act::Click(f[0] + 10.0, f[1] + 10.0));
+    let tried: Vec<_> = ["d", "shift+d"].map(|k| real(&d, &app, &Act::Key(k.into()))).into_iter().chain([real(&d, &app, &Act::Type("d".into()))]).collect();
+    let log = test.log();
+    say(&format!("    a click into Plain: {into:?}; the letter d: {tried:?}; it printed {:?}", log.lines().collect::<Vec<_>>()));
+    assert!(log.contains("focus Plain") && !log.contains("deleted"), "{log}");
+    assert!(tried.iter().all(Result::is_err), "{tried:?}");
+}
+
+/// Text with a Return in a browser: the field shows just that text before Return is pressed, or nothing is typed.
+#[test]
+fn return_in_a_browser_is_checked_or_refused_first() {
+    if !normal() {
+        return;
+    }
+    let d = WinDriver::new();
+    let ours = Ours::new();
+    let page = concat!(env!("CARGO_MANIFEST_DIR"), "/tests-live/page.html").replace('\\', "/");
+    let profile = format!("--user-data-dir={}", std::env::temp_dir().join("desk-front-edge").display());
+    let old = windows::list();
+    let mut edge = Command::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe").args(["--no-first-run", "--no-default-browser-check", &profile, &format!("file:///{page}")]).spawn().unwrap();
+    let (w, app) = new_app(&old, 60, |w| w.class == "Chrome_WidgetWin_1" && w.title.contains("ready")).unwrap();
+    sleep(Duration::from_secs(3));
+    place(w.hwnd, [0, 0, 1000, 700]);
+    let title = || windows::list().into_iter().find(|x| x.hwnd == w.hwnd).map(|x| x.title).unwrap_or_default();
+    let into = |name: &str| { let f = control(&d.see(&app).unwrap(), name).frame; real(&d, &app, &Act::Click(f[0] + 10.0, f[1] + f[3] / 2.0)) };
+    ours.click();
+    let mut bad = vec![];
+    let mut go = |what: &str, a: Act, want: &str| {
+        let before = title();
+        let r = real(&d, &app, &a);
+        let now = title();
+        say(&format!("    {what}: {r:?}; the page says {before:?}, then {now:?}"));
+        // refused before anything is typed is right too
+        if !(r == Ok(Outcome::Done) && now.contains(want) || matches!(r, Err(Fail::Other(_))) && now == before) {
+            bad.push(what.to_string());
+        }
+    };
+    let clicked = into("Message");
+    go("a line that is sent", Act::Type("hello\n".into()), "sent: hello");
+    go("two lines that are sent", Act::Type("one\ntwo\n".into()), "never");
+    let notes = into("Notes");
+    go("two lines in a field of lines", Act::Type("a\nb".into()), "notes: a|b");
+    say(&format!("    the clicks: {clicked:?}, {notes:?}"));
+    unsafe { _ = PostMessageW(Some(hwnd(w.hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    let _ = edge.kill();
+    assert!(bad.is_empty(), "{bad:?}");
 }

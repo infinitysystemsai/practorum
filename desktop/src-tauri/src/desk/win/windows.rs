@@ -150,7 +150,7 @@ fn system() -> Option<String> {
 }
 
 /// The process that started this one. A number may be used again: then it began later, and is another one.
-fn parent(pid: i32) -> Option<i32> {
+pub(super) fn parent(pid: i32) -> Option<i32> {
     let all = Held(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?);
     let mut p = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
     let mut more = unsafe { Process32FirstW(all.0, &mut p) };
