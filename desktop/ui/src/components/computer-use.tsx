@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { CircleCheck, CircleX, Image, ImageOff, Monitor, MonitorOff, Plus, ShieldAlert, X } from "lucide-react"
 import { toast } from "sonner"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
@@ -9,15 +10,16 @@ import { t } from "@/lib/i18n"
 import { LivePicture, Said } from "@/components/desk-view"
 import { useArmed, useDeskFailed, useDeskKnown, useDeskPicture, useStopKeys } from "@/lib/desk"
 import { quoteNames } from "@/lib/format"
-import { MAC } from "@/lib/platform"
+import { LINUX, MAC } from "@/lib/platform"
 import { invoke, onEvent, type Computer, type ComputerHere, type DeskKnown, type DeskRow } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { toastError, errorText } from "@/lib/errors"
 
 // what an agent never operates, in words (the lists in desktop/src-tauri/src/desk/system.rs decide), and apps to name
 const NEVER = MAC ? "Terminal and other terminals, System Settings, Keychain Access, password managers, Script Editor, Automator and Practorum itself"
+  : LINUX ? "Terminal and other terminals, Settings, keyrings and password managers, software stores, app launchers, apps run by an interpreter, such as Python scripts, and Practorum itself"
   : "Terminal, Command Prompt, PowerShell and other terminals, Settings, Control Panel, Task Manager, Registry Editor, password managers, apps that run as administrator and Practorum itself"
-const EXAMPLES = MAC ? "Safari or Notes" : "Notepad or Edge"
+const EXAMPLES = MAC ? "Safari or Notes" : LINUX ? "Text Editor or Firefox" : "Notepad or Edge"
 
 /** Stop computer use in this chat, or in every chat: its agent does nothing more in other apps, and the switch is off. */
 export async function stopComputer(id?: string) {
@@ -110,7 +112,8 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
           {here.missing.map((m) => <li key={m} className="wrap-anywhere">{m}</li>)}</ul>}
         {known === null && <p id="computer-unread" role="alert" className="rounded-lg border border-warning/40 bg-warning/5 p-3 text-xs">{t("Practorum could not read which apps you confirmed, so you can only turn computer use off.")}</p>}
         <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
-          <label htmlFor="computer-on" className="flex flex-col gap-1 text-sm font-medium">{t("Let the agent use this Mac")}
+          <label htmlFor="computer-on" className="flex flex-col gap-1 text-sm font-medium">
+            <span className="flex items-center gap-2">{t("Let the agent use this Mac")}{LINUX && <Badge id="computer-limited-label" variant="outline" className="border-warning/40 text-warning">{t("Limited")}</Badge>}</span>
             <span className="text-xs font-normal text-muted-foreground">{untrusted ? t("This chat's folder is not trusted, so this stays off.") : t("For the next turns of this chat (not with Plan first or Read only).")}</span>
           </label>
           <Switch id="computer-on" checked={on} disabled={busy || (!on && (untrusted || held || here?.available === false))} onCheckedChange={turn} />

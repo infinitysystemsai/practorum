@@ -1,6 +1,6 @@
 // The Linux driver: looks at and acts in one app over the accessibility bus, the same on X11 and on Wayland, so the user keeps
 // the mouse, the keyboard and the app in front. The X server gives the picture, and after a yes the mouse; on Wayland the user shares
-// a window for the picture, and there is no mouse. It is not switched on. Every public call may take some seconds when the app is slow: never call it on the main thread. The lock guards only this driver's notes and is
+// a window for the picture, and there is no mouse. Every public call may take some seconds when the app is slow: never call it on the main thread. The lock guards only this driver's notes and is
 // never held across a call to an app, so a hanging app delays nobody else.
 
 use std::collections::HashMap;
@@ -40,15 +40,13 @@ mod tests;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
-/// None: the driver is not switched on.
+/// The driver of this computer, on X11 and on Wayland.
 #[cfg(target_os = "linux")]
 pub(super) fn driver() -> Option<Arc<dyn Driver>> {
-    None
+    Some(Arc::new(here()))
 }
 
-/// The driver of this computer. To switch it on, `driver` gives this.
 #[cfg(target_os = "linux")]
-#[allow(dead_code)]
 fn here() -> LinuxDriver {
     let sys = System::here();
     // an X server beside Wayland knows only some of the windows, and not who uses them

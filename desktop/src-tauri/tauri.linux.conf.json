@@ -15,14 +15,14 @@
     "targets": ["deb", "rpm"],
     "linux": {
       "deb": {
-        "depends": ["bubblewrap", "libsecret-tools", "desktop-file-utils", "openssl"],
+        "depends": ["bubblewrap", "libsecret-tools", "desktop-file-utils", "openssl", "at-spi2-core"],
         "recommends": ["lsof", "libnotify-bin", "gstreamer1.0-tools", "gstreamer1.0-pipewire", "gstreamer1.0-plugins-good"],
         "files": { "/etc/apparmor.d/practorum-bwrap": "linux/practorum-bwrap.apparmor" },
         "postInstallScript": "linux/postinst.sh",
         "preRemoveScript": "linux/prerm.sh"
       },
       "rpm": {
-        "depends": ["bubblewrap", "libsecret", "desktop-file-utils", "openssl"],
+        "depends": ["bubblewrap", "libsecret", "desktop-file-utils", "openssl", "at-spi2-core"],
         "recommends": ["lsof", "libnotify", "gstreamer1", "pipewire-gstreamer", "gstreamer1-plugins-good"]
       }
     }

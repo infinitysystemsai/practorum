@@ -3,8 +3,9 @@
 const name = globalThis.navigator?.platform || "Mac"
 export const MAC = /Mac|iP/.test(name)
 export const WINDOWS = /^Win/.test(name)
+export const LINUX = /^Linux/.test(name)
 /** Where agents can work in the user's other apps, and so where the keys are that stop them from any app. */
-export const COMPUTER = MAC || WINDOWS
+export const COMPUTER = MAC || WINDOWS || LINUX
 
 const WORDS: [RegExp, string][] = [
   [/⌘-(?=[a-z])/g, "Ctrl-"], [/⌘(?=[^\s,])/g, "Ctrl+"], [/⌘/g, "Ctrl"],

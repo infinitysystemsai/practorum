@@ -58,7 +58,8 @@ impl System {
         }
     }
 
-    /// What does not work here, for the user in the dialog of computer use, as the live tests measured it.
+    /// What does not work here, for the user in the dialog of computer use, as the live tests measured it (Linux: the table
+    /// "What works" of plan 2 of background mode, and its Task 1).
     pub fn limits(self) -> &'static [&'static str] {
         match self {
             Windows => &[
@@ -69,7 +70,28 @@ impl System {
                 "Windows asks no permission for this: an agent that runs without the sandbox can reach your apps past these \
                  questions.",
             ],
-            Mac | X11 | Wayland => &[],
+            X11 => &[
+                "In the background the agent can press and set the text of fields in GTK and Qt apps and in Firefox, and scroll only \
+                 in Firefox. Typing, keys and clicks at a point need your mouse.",
+                "Some controls do not answer: check boxes in GTK 4 apps, and text fields of Firefox on Ubuntu 22.04.",
+                CHROME,
+                REOPEN,
+                INTERPRETED,
+                NO_PERMISSION,
+            ],
+            Wayland => &[
+                "On Wayland the agent cannot use your mouse: it can press and set the text of fields in GTK and Qt apps, but not \
+                 type, press keys, scroll or click at a point. It cannot press check boxes in GTK 4 apps.",
+                "Pictures only of a window you choose with “Choose its window” beside the app. Without one the agent works with the \
+                 names of buttons and fields.",
+                "Firefox, Chrome and Electron apps were not tried on Wayland.",
+                CHROME,
+                REOPEN,
+                "The keys that stop it from any app need GNOME 48 or later, or KDE. Elsewhere click Stop in the chat or in the tray.",
+                INTERPRETED,
+                NO_PERMISSION,
+            ],
+            Mac => &[],
         }
     }
 
@@ -219,6 +241,15 @@ const LINUX_NEVER: &[&str] = &["console", "org.gnome.console", "kgx", "foot", "f
     "com.raggesilver.blackbox", "blackbox", "contour", "rio", "sakura", "software", "discover", "krunner", "rofi", "wofi", "dmenu", "ulauncher"];
 // Programs that run other programs: one yes would count for all of these. Some have a version in the name.
 const INTERPRETERS: &[&str] = &["python", "java", "wine", "luajit", "autoit3", "mono-"];
+
+// lines of `limits` on both kinds of Linux desktop
+const CHROME: &str = "Chrome, VS Code and other Electron apps show their controls only when they were started with \
+    --force-renderer-accessibility, and then the agent can only press. To use them, close them and start them that way.";
+const REOPEN: &str = "A Qt app that was open before you turned this on may show no controls: close it and open it again.";
+const INTERPRETED: &str = "Apps run by an interpreter, such as Python scripts, are never used: their id would count for every program \
+    of that interpreter.";
+const NO_PERMISSION: &str = "Linux asks no permission for this: an agent that runs without the sandbox can reach your apps past these \
+    questions.";
 const VERSIONED: &[&str] = &["pypy", "py", "pyw", "node", "nodejs", "bun", "deno", "electron", "gjs", "gjs-console", "perl", "wperl", "ruby", "rubyw", "php", "lua",
     "tclsh", "wish", "mono", "dotnet", "qml", "qmlscene", "sh", "bash", "dash", "zsh", "fish", "busybox", "env", "flatpak", "snap", "bwrap", "xdg-dbus-proxy"];
 
@@ -399,5 +430,21 @@ mod tests {
         }
         assert!(Windows.limits().iter().all(|l| l.ends_with('.') && l.len() < 300), "{all}");
         assert!(Mac.limits().is_empty(), "the Mac's dialog stays as it is");
+    }
+
+    #[test]
+    fn the_dialog_says_what_works_on_x11_and_on_wayland_as_measured() {
+        let (x11, wayland) = (X11.limits().join(" "), Wayland.limits().join(" "));
+        for both in ["press and set the text of fields in GTK and Qt apps", "--force-renderer-accessibility", "can only press",
+            "close it and open it again", "interpreter", "without the sandbox", "check boxes in GTK 4"] {
+            assert!(x11.contains(both) && wayland.contains(both), "{both}:\n{x11}\n{wayland}");
+        }
+        for x in ["and in Firefox", "scroll only in Firefox", "need your mouse", "Firefox on Ubuntu 22.04"] {
+            assert!(x11.contains(x) && !wayland.contains(x), "{x}");
+        }
+        for w in ["cannot use your mouse", "Choose its window", "GNOME 48 or later, or KDE", "Firefox, Chrome and Electron apps were not tried"] {
+            assert!(wayland.contains(w) && !x11.contains(w), "{w}");
+        }
+        assert!([X11, Wayland].iter().flat_map(|s| s.limits()).all(|l| l.ends_with('.') && l.len() < 300), "{x11}\n{wayland}");
     }
 }
