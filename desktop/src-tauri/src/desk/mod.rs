@@ -36,13 +36,10 @@ pub mod risk;
 pub mod session;
 pub mod system;
 // the drivers of the other systems; their pure rules are tested on every system
-#[cfg(target_os = "linux")]
+// (of the Linux driver everything but the calls to the system)
+#[cfg(any(test, target_os = "linux"))]
+#[allow(dead_code)]   // it is not switched on
 mod linux;
-#[cfg(all(test, not(target_os = "linux")))]
-#[allow(dead_code)]
-mod linux {
-    mod rules;
-}
 #[cfg(windows)]
 mod win;
 #[cfg(all(test, not(windows)))]
@@ -422,6 +419,13 @@ fn driver() -> Option<Arc<dyn Driver>> {
     None
 }
 
+/// The app quits.
+pub fn quit() {
+    if let Some(d) = DESK.as_ref() {
+        d.quit();
+    }
+}
+
 /// What an agent can do in other apps on this computer. None: nothing.
 pub(crate) fn about() -> Option<About> {
     DESK.as_ref().map(|d| d.about())
@@ -509,6 +513,33 @@ fn stop_with(desk: &Arc<Desk>, app: &App, chat: Option<&str>) -> Result<usize, S
     saved.map(|()| on)
 }
 
+/// The user's click on "Choose its window" beside an app in the list of a chat, `app` as it is shown there: opens the picker of the
+/// desktop and gives a picture of what they chose. `most`: as in `Driver::choose_window`.
+pub(crate) fn choose_window(chat: &str, app: &str, most: f64) -> Result<Vec<u8>, String> {
+    choose_with(DESK.as_ref().ok_or("Computer use does not work here.")?, &APP, chat, app, most)
+}
+
+fn choose_with(desk: &Arc<Desk>, app: &App, chat: &str, name: &str, most: f64) -> Result<Vec<u8>, String> {
+    const OFF: &str = "Turn computer use on for this chat, with this app in its list, then choose its window.";
+    let may = || {
+        let k = app.known(chat);
+        k.apps.into_iter().find(|a| k.on && label(&a.0) == name)
+    };
+    let (typed, id) = may().ok_or(OFF)?;
+    let id = if id.is_empty() { desk.id_of(&typed) } else { id };
+    if id.is_empty() {
+        return Err(format!("{name} is not on this computer."));
+    }
+    let picture = desk.choose_window(chat, &id, most)?;
+    // a Stop from before the picker was open
+    if may().is_none() {
+        desk.reset(Some(chat));
+        return Err(OFF.into());
+    }
+    desk.changed();
+    Ok(picture)
+}
+
 /// A chat's title for a place outside the windows: cleaned and cut like the names in a question.
 pub(crate) fn chat_title(chat: &str) -> String {
     let title = label(&APP.known(chat).title);
@@ -516,7 +547,7 @@ pub(crate) fn chat_title(chat: &str) -> String {
 }
 
 /// Whether Stop has something to stop: a chat with computer use on, or an agent that has an app.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 fn in_use() -> bool {
     DESK.is_some() && (APP.confirmed().values().any(is_on) || !desk_status().is_empty())
 }
@@ -535,10 +566,16 @@ pub fn desk_status() -> Vec<Value> {
     DESK.as_ref().map(|d| d.status()).unwrap_or_default()
 }
 
-/// What of a chat's switch and app list the user confirmed in the app: `{on, apps, open, more}`; `open` waits for a confirmation.
+/// What of a chat's switch and app list the user confirmed in the app: `{on, apps, open, more, shares}`; `open` waits for a
+/// confirmation. `shares`: for each of `apps`, whether the user shares a window of it for pictures; not there where they need not.
 #[tauri::command(async)]
 pub fn desk_confirmed(chat: String) -> Value {
-    APP.list(&chat)
+    let mut v = APP.list(&chat);
+    let shares = |desk: &Arc<Desk>| APP.known(&chat).apps.iter().map(|a| desk.shares(&a.1)).collect::<Option<Vec<bool>>>();
+    if let Some(s) = DESK.as_ref().and_then(shares) {
+        v["shares"] = json!(s);
+    }
+    v
 }
 
 /// The newest picture a chat's agent took, with the point it acts on. Kept in memory only.

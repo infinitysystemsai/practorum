@@ -60,9 +60,9 @@ export const tellStopKeys = (cmd: "set_stop_keys" | "pause_stop_keys", args: Rec
  *  `signsOf`: the keys of any entry; these as they are pressed on this keyboard, where "." may need ⇧. `shift`: the core added ⇧
  *  to the default, which types a character on one of the user's keyboards. */
 export function useStopKeys() {
-  const { now, keys, choice, shift } = useSyncExternalStore(subscribeStopKeys, () => stop)
-  return { now, shift: !!shift, signs: now === "works" ? MAC ? keySigns(keys).join("") : keySigns(keys).map(here).join("+") : "",
-    signsOf: (s: Shortcut, all?: Record<string, string>) => s.everywhere && choice === keyOf(s, all) ? keySigns(keys).map(here) : signsOf(s, all) }
+  const { now, keys, choice, shift, words } = useSyncExternalStore(subscribeStopKeys, () => stop)
+  return { now, shift: !!shift, signs: now !== "works" ? "" : words ? keys : MAC ? keySigns(keys).join("") : keySigns(keys).map(here).join("+"),
+    signsOf: (s: Shortcut, all?: Record<string, string>) => s.everywhere && choice === keyOf(s, all) ? (words ? [keys] : keySigns(keys).map(here)) : signsOf(s, all) }
 }
 
 /** The newest picture of a chat's agent, in memory only; null: there is none, undefined: not read yet. `row`: its picture

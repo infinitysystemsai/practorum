@@ -2908,7 +2908,7 @@ pub fn run() {
             shell::setup(app)?;
             shell::restore_frame(app);
             tray::setup(app)?;
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
             desk::hotkey::start(app.handle());   // after desk::start, which read what the user confirmed
             #[cfg(not(target_os = "macos"))]
             shell::listen_links(app);
@@ -3028,7 +3028,7 @@ pub fn run() {
             // wave 7: its own commands
             readiness::print_page, readiness::readiness_criteria, readiness::set_readiness_criteria,
             worktrees::disk_space, diagnostics::network_check,
-            computer::computer_permissions, computer::open_privacy_pane,
+            computer::computer_permissions, computer::open_privacy_pane, computer::pick_window,
             desk::desk_answer, desk::desk_status, desk::desk_picture, desk::desk_confirmed, desk::hotkey::stop_keys, desk::hotkey::set_stop_keys, desk::hotkey::pause_stop_keys,
             stats::plan_limits, diagnostics::update_cli,
             // end of wave 7

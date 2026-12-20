@@ -288,7 +288,10 @@ pub fn on_run(app: &AppHandle, e: tauri::RunEvent) {
             let prompt = exit_prompt(code, quit_work(), QUIT_OK.load(Ordering::SeqCst));
             if !ask(app, prompt) { api.prevent_exit() } else { save_frame(app) }
         }
-        tauri::RunEvent::Exit => super::pty::close_all(),
+        tauri::RunEvent::Exit => {
+            super::desk::quit();
+            super::pty::close_all();
+        }
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Opened { urls } => open_links(app, &urls),
         _ => {}

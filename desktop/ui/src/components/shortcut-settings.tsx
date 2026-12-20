@@ -14,7 +14,8 @@ const WHY: Record<string, string> = {
   types: "These keys cannot stop the agents from any app. Press another one.",
 }
 const NOTE: Record<string, string> = { taken: "Another app uses these keys. Choose others, or quit that app.",
-  types: "These keys type a character on one of your keyboards. Choose other keys.", failed: "These keys do not work on this keyboard. Choose other keys." }
+  types: "These keys type a character on one of your keyboards. Choose other keys.", failed: "These keys do not work on this keyboard. Choose other keys.",
+  refused: "Your desktop does not give these keys to Practorum. To stop the agents, click Stop in the chat or in the menu of Practorum's icon." }
 
 /** Settings → Shortcuts: every shortcut of the shared table, each with a switch where it can be turned off, and a
  *  Change button where it can get another key (a key another shortcut or the system uses is refused). */

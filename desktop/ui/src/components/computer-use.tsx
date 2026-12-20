@@ -55,6 +55,15 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
   const yes = known?.apps ?? [], open_ = known?.open ?? [], more = known?.more ?? 0
   const unconfirmed = !!known && (open_.length > 0 || more > 0 || (on && !known.on)), held = busy || !known || unconfirmed
   const { signs } = useStopKeys()
+  const [picking, setPicking] = useState(""), [shown, setShown] = useState<{ app: string; jpeg: string } | null>(null), at = useRef("")
+  useEffect(() => { at.current = open ? chat : ""; setShown(null) }, [open, chat])
+  // the picker of the desktop: the user chooses there, and sees here what they chose
+  async function pick(app: string) {
+    setPicking(app); setShown(null)
+    try { const jpeg = await invoke<string>("pick_window", { chat, app }); if (at.current === chat) setShown({ app, jpeg }) }
+    catch (e) { toastError(e, t("No picture of “{app}”", { app })) }
+    finally { setPicking("") }
+  }
   const top = useRef<HTMLDivElement>(null), box = useRef<HTMLDivElement>(null), { armed, all, now } = useArmed(JSON.stringify([on, known ?? null]), box, open && unconfirmed)
   async function save(next: { on: boolean; apps: string[] }) {
     setBusy(true)
@@ -104,10 +113,20 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
             {yes.length + open_.length ? [...yes, ...open_].map((a, i) => (
               <li key={i + a} className={cn("computer-app flex min-w-0 items-center gap-1 rounded-md border bg-muted/50 py-0.5 pr-0.5 pl-2 text-xs", i >= yes.length && "border-dashed border-warning/60")}>
                 <span className="min-w-0 wrap-anywhere">“<span className="computer-name">{a}</span>”</span>{i >= yes.length && <span className="computer-open shrink-0 text-warning">{t("not confirmed")}</span>}
+                {on && known?.on && known.shares && i < yes.length && <Button size="xs" variant="outline" className="computer-window" aria-label={`${known.shares[i] ? t("Choose another window") : t("Choose its window")}: ${a}`} disabled={held || !!picking} onClick={() => pick(a)}>
+                  {known.shares[i] ? t("Choose another window") : t("Choose its window")}</Button>}
                 <Button size="icon-xs" variant="ghost" aria-label={t("Remove {name}", { name: a })} disabled={held} onClick={() => save({ on: !!known?.on, apps: yes.filter((x) => x !== a) })}><X /></Button>
               </li>
             )) : known && <li className="text-xs text-muted-foreground">{t("None yet: add the apps the task needs, by name (for example Safari or Notes).")}</li>}
           </ul>
+          {known?.shares && <p id="computer-windows" role="status" className="text-xs text-muted-foreground">
+            {picking ? t("Choose the window of “{app}” in the list that your desktop shows.", { app: picking }) : t("For pictures of an app, choose its window. Your desktop shows you while it is shared. Without it the agent works with the names of buttons and fields.")}</p>}
+          {shown && known?.shares?.[yes.indexOf(shown.app)] && (
+            <figure id="computer-shown" className="flex flex-col gap-1.5 rounded-lg border p-3">
+              <img src={"data:image/jpeg;base64," + shown.jpeg} alt={t("The window you chose for “{app}”", { app: shown.app })} className="max-h-48 self-start rounded-sm border" />
+              <figcaption className="text-xs text-muted-foreground">{t("The agent gets pictures of this window. If it is not “{app}”, choose another one.", { app: shown.app })}</figcaption>
+            </figure>
+          )}
           <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); add() }}>
             <Input id="computer-app" value={app} onChange={(e) => setApp(e.target.value)} placeholder={t("App name")} aria-label={t("App name")} spellCheck={false} className="h-8" disabled={known === null || unconfirmed} />
             <Button type="submit" size="sm" variant="outline" disabled={held || !app.trim()}><Plus />{t("Add")}</Button>

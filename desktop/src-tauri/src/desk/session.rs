@@ -33,6 +33,7 @@ const ASKS_MAX: u8 = 3;
 /// So often the same act may change nothing; then it is not done again.
 const VAIN_MAX: u8 = 3;
 const TEXT_MAX: usize = 8 * 1024;
+/// As base64, which is what is sent.
 pub const PICTURE_MAX: usize = 1_500_000;
 const CONTROLS_MAX: usize = 500;
 const TYPE_MAX: usize = 2000;
@@ -545,6 +546,14 @@ impl Desk {
         self.driver.about()
     }
 
+    /// As in `Driver`.
+    pub fn shares(&self, id: &str) -> Option<bool> {
+        self.driver.shares(id)
+    }
+    pub fn choose_window(&self, chat: &str, id: &str, most: f64) -> Result<Vec<u8>, String> {
+        self.driver.choose_window(chat, id, most)
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -908,8 +917,13 @@ impl Desk {
         }
     }
 
+    pub fn changed(&self) {
+        self.world.changed();
+    }
+
     /// The list or the switch of a chat changed.
     pub fn reset(self: &Arc<Self>, chat: Option<&str>) {
+        self.driver.stop_sharing(chat);
         self.release_soon(self.end(chat));
         self.world.changed();
     }
@@ -929,6 +943,10 @@ impl Desk {
         let turns = self.world.turns().into_iter().filter(|t| chat.is_none_or(|c| c == t.0));
         self.lock().halted.extend(turns.map(|(c, n)| (c, (n, STOPPED))));
         self.reset(chat);
+    }
+
+    pub fn quit(&self) {
+        self.driver.quit();
     }
 
     fn release(&self, job: &Job) -> Reply {
@@ -1082,6 +1100,9 @@ impl Desk {
         let target = self.driver.target(&app, act);
         self.after(job, &app)?;
         let target = target.map_err(|f| self.failed(&app, f))?;
+        if !front_mode {
+            self.driver.background(&app).map_err(|f| self.failed(&app, f))?;
+        }
         if job.waits.as_ref().is_some_and(|(_, then)| !then.holds(&target)) {
             return Err(no(LOOK_AGAIN));
         }

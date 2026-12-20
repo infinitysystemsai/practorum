@@ -59,9 +59,10 @@ tauri-plugin-global-shortcut = "2.4"
 # background mode (desk/linux), all in the tree through tauri, same versions: the accessibility bus and the portals, X11, JPEG
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5.19"
-x11rb = { version = "0.13", features = ["composite", "screensaver", "xinput", "xtest"] }
+x11rb = { version = "0.13", features = ["composite", "damage", "res", "screensaver", "shape", "xinput", "xkb", "xtest"] }
+# which character an X key makes (the shortcuts of Tauri have the same one)
+xkeysym = "0.2"
 gdk-pixbuf = "0.22"
-tauri-plugin-global-shortcut = "2.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # the keys that stop the agents from any app (desk/hotkey.rs); no capability gives them to a page
