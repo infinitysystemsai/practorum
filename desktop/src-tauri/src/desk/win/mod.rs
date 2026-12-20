@@ -149,13 +149,19 @@ impl Inner {
         all.get(&key_of(app)).map(|n| n.ended.clone()).ok_or_else(stopped)
     }
 
-    fn read(&self, app: &AppId, ended: &Arc<AtomicBool>) -> Result<Read, Fail> {
+    /// All windows, and the one of the app an agent works in now. Asks the app nothing.
+    fn window(&self, app: &AppId) -> Result<(Vec<Win>, Win), Fail> {
         let (all, folders) = (windows::list(), folders_of(&app.id));
         let mine = windows_of(&all, app.pid, folders.as_ref());
         let win = pick(&mine, &app.name).map_err(|f| match f {
             Fail::Other(_) if folders.is_some() => Fail::Other(format!("{} shows no folder of files now, and nothing else of it can be used", app.name)),
             f => f,
         })?.clone();
+        Ok((all, win))
+    }
+
+    fn read(&self, app: &AppId, ended: &Arc<AtomicBool>) -> Result<Read, Fail> {
+        let (all, win) = self.window(app)?;
         if !answers(win.root) {
             return Err(no_answer(app));
         }

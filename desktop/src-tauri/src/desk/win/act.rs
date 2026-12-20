@@ -5,7 +5,7 @@
 use std::sync::mpsc::Receiver;
 
 use super::input;
-use super::rules::{letters, masked, needs_mouse, pages, press, stroke, takes, verdict, Ask, Go, Node, Said, Stroke, NO_KEYS, NO_PRESS, NO_SET, RETURN};
+use super::rules::{is_edit, kind, letters, masked, needs_mouse, pages, press, stroke, takes, verdict, Ask, Go, Node, Said, Stroke, NO_KEYS, NO_PRESS, NO_SET, RETURN};
 use super::*;
 use crate::desk::driver::{undisturbed, Control};
 use crate::desk::evidence::{at_rest, bare, evidence, one_break, renamed, set_changed, shows, typed_changed, Lines};
@@ -34,6 +34,8 @@ pub struct Acting<'a> {
 enum Way {
     Ask(usize, Ask),
     Replace(usize, isize, String),
+    /// A classic button.
+    Button(usize, isize),
     /// On the control, or at a point of the screen.
     Click(usize, isize, Option<(f64, f64)>),
     Type(isize, Vec<char>),
@@ -46,12 +48,12 @@ impl Way {
         match self {
             Way::Ask(i, Ask::Select | Ask::Set(_)) => r.tree.window_of(*i),
             Way::Replace(_, h, _) | Way::Click(_, h, _) | Way::Type(h, _) | Way::Key(h, _) => *h,
-            Way::Ask(..) => 0,
+            Way::Ask(..) | Way::Button(..) => 0,
         }
     }
     fn at(&self, r: &Read) -> Option<usize> {
         match self {
-            Way::Ask(i, _) | Way::Replace(i, ..) | Way::Click(i, ..) => Some(*i),
+            Way::Ask(i, _) | Way::Replace(i, ..) | Way::Button(i, _) | Way::Click(i, ..) => Some(*i),
             Way::Type(..) | Way::Key(..) => r.tree.focus,
         }
     }
@@ -107,6 +109,9 @@ impl Acting<'_> {
             Act::Press(_) | Act::Click(..) => match at.filter(|i| t.nodes[*i].press()) {
                 Some(i) => {
                     let h = t.window_of(i);
+                    if t.nodes[i].raw.kind == kind::BUTTON && t.nodes[i].raw.hwnd == h && takes(h).button {
+                        return Ok(Way::Button(i, h));
+                    }
                     Ok(match press(&t.nodes[i], &windows::class(h), self.files())? {
                         Some(a) => Way::Ask(i, a),
                         None if t.nodes[i].raw.offscreen => return Err(Fail::Other("it is out of sight: scroll to it first".into())),
@@ -130,7 +135,7 @@ impl Acting<'_> {
                 if !n.raw.can.write {
                     return Err(needs_mouse(NO_SET));
                 }
-                if takes(h).text && input::has_lines(h) { Ok(Way::Replace(i, h, text.clone())) } else { Ok(Way::Ask(i, Ask::Set(text.clone()))) }
+                if is_edit(&windows::class(h)) && input::has_lines(h) { Ok(Way::Replace(i, h, text.clone())) } else { Ok(Way::Ask(i, Ask::Set(text.clone()))) }
             }
             Act::Type(_) | Act::Key(_) => {
                 if t.keys == 0 {
@@ -208,7 +213,7 @@ impl Acting<'_> {
         let refused = || Fail::Other("Windows did not let the app have it".into());
         // the gate looked at the user before the reading, which took time
         self.may(r)?;
-        if matches!(way, Way::Ask(..) | Way::Replace(..)) && (!judged.under.is_empty() || !judged.dialog.is_empty()) {
+        if matches!(way, Way::Ask(..) | Way::Replace(..) | Way::Button(..)) && (!judged.under.is_empty() || !judged.dialog.is_empty()) {
             self.same(act, judged, r)?;   // more than the control itself was judged
         }
         if let Some(i) = way.at(r) {
@@ -227,8 +232,13 @@ impl Acting<'_> {
             Way::Click(i, h, p) => {
                 let [x, y, w, hh] = r.tree.nodes[*i].raw.frame;
                 let p = p.unwrap_or((x + w / 2.0, y + hh / 2.0));
+                self.same_spot(act, judged, r, *i, p)?;
                 self.may_post(r, *h, |t| t.click)?;
                 return if self.go.send(None, || input::click(*h, p))? { Ok((Said::Yes, None)) } else { Err(refused()) };
+            }
+            Way::Button(_, h) => {
+                self.may_post(r, *h, |t| t.button)?;
+                return if self.go.send(None, || input::button(*h))? { Ok((Said::Yes, None)) } else { Err(refused()) };
             }
             Way::Key(h, k) => {
                 if presses(act) {
@@ -258,6 +268,7 @@ impl Acting<'_> {
             }
             // what was typed so far may have opened something or switched a button on
             if c == '\n' && !input::keeps_return(h) {
+                self.same_keys(act, judged, r, h)?;
                 self.may_post(r, h, |t| t.text)?;
             }
             let sent = self.go.send(Some((i + 1, n)), || input::key(h, if c == '\n' { RETURN } else { Stroke::Char(c) }))?;
@@ -275,7 +286,7 @@ impl Acting<'_> {
         let n = &r.tree.nodes[i];
         let h = n.raw.hwnd;
         // the others count the places in another way
-        let classic = h != 0 && windows::class(h).to_lowercase().split('.').any(|c| c == "edit");
+        let classic = h != 0 && is_edit(&windows::class(h));
         (!n.raw.password).then(|| uia::value(&r.els[i])).flatten().map(|v| (v, if classic { input::caret(h) } else { None }))
     }
 
@@ -403,10 +414,12 @@ impl Acting<'_> {
         if !windows::exists(r.win.hwnd) {
             return Some(None);
         }
-        let now = self.me().read(self.app, self.ended).ok()?;
-        if now.win.hwnd != r.win.hwnd {
-            return (!r.all.iter().any(|w| w.hwnd == now.win.hwnd && w.on_screen())).then_some(None);
+        // an app that shows a dialog may answer slowly, so first without it
+        let other = self.me().window(self.app).ok()?.1.hwnd;
+        if other != r.win.hwnd {
+            return (!r.all.iter().any(|w| w.hwnd == other && w.on_screen())).then_some(None);
         }
+        let now = self.me().read(self.app, self.ended).ok().filter(|n| n.win.hwnd == other)?;
         // what is missing from a reading would look like a change
         (!r.tree.partial && !now.tree.partial && !before.is_empty()).then(|| Some(now.tree.lines()))
     }

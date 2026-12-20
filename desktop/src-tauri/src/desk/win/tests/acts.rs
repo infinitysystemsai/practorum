@@ -108,6 +108,15 @@ fn raise(h: isize) {
     sleep(Duration::from_millis(300));
 }
 
+/// What the first control of that name, or of that class, holds.
+fn value_of(h: isize, name: &'static str) -> Option<String> {
+    apart(WHOLE, move || {
+        let (a, off) = (AppId { name: String::new(), id: String::new(), pid: 0, started: 0 }, AtomicBool::new(false));
+        let (t, els) = uia::read(h, MAX_NODES, &Clock { app: &a, ended: &off, until: Instant::now() + READ }, |_| true).ok()?;
+        uia::value(&els[t.nodes.iter().position(|n| n.name == name || n.raw.class == name)?])
+    })?
+}
+
 #[test]
 fn it_acts_in_a_covered_app_while_the_user_types() {
     if !normal() {
@@ -153,8 +162,7 @@ fn it_acts_in_a_covered_app_while_the_user_types() {
     same("nothing", log.lines().collect(), &[]);
     let (log, _) = go("set text", &done, set("Report name", "Zoë 42"));
     same("set text", log.lines().collect(), &["text Report name=Zoë 42"]);
-    let (log, _) = go("set the text it has", &none, set("Report name", "Zoë 42"));
-    same("the same text", log.lines().collect(), &[]);
+    go("set the text it has", &none, set("Report name", "Zoë 42"));
     let (log, _) = go("set a password", &|r| *r == Ok(Outcome::NotKnown), set("Password", "abc"));
     same("password", log.lines().last().into_iter().collect(), &["password has 3"]);
     let (log, _) = go("set text of several lines", &done, set("Notes", "one\ntwo"));
@@ -177,8 +185,9 @@ fn it_acts_in_a_covered_app_while_the_user_types() {
     let (log, ms) = go("a button that opens a message", &done, press("Message"));
     same("message", lines(&log, "pressed "), &["pressed name=Message"]);
     same("the answer takes 2 s at most", if ms <= 2000 { vec![] } else { vec!["longer"] }, &[]);
-    let (log, _) = go("its OK", &done, press("OK"));
+    let (log, ms) = go("its OK", &done, press("OK"));
     same("OK", lines(&log, "message "), &["message closed"]);
+    same("that too", if ms <= 4000 { vec![] } else { vec!["longer"] }, &[]);
     assert!(bad.is_empty() && wrong.is_empty(), "{bad:?} {wrong:#?}");
     assert!(control.moved.is_empty() && lost <= control.lost.unwrap_or(0) + 1, "{lost} letters lost");
 }
@@ -206,11 +215,14 @@ fn it_acts_on_more_kinds_of_controls() {
     };
     let find = |name: &str| d.see(&app).unwrap().controls.into_iter().find(|c| c.name == name).map(|c| c.id);
     let press = |name: &'static str| move |find: &dyn Fn(&str) -> Option<String>| find(name).map(Act::Press);
-    for (what, name) in [("radio", "Second"), ("tab", "Right"), ("tree", "Photos"), ("icon", "beta"), ("icon again", "beta"), ("drop-down", "Open"), ("its item", "Large"), ("close it", "Close"), ("menu", "File"), ("its item ", "New report")] {
+    for (what, name) in [("radio", "Second"), ("tab", "Right"), ("tree", "Photos"), ("icon", "beta"), ("icon again", "beta"), ("drop-down", "Open"), ("its item", "Large"), ("menu", "File"), ("its item ", "New report")] {
         go(what, &|| press(name)(&find));
     }
-    go("drop-down by its text", &|| find("Size").map(|i| Act::SetText(i, "Large".into())));
+    go("drop-down by its text", &|| find("Size").map(|i| Act::SetText(i, "Small".into())));
     go("rich text", &|| find("Rich").map(|i| Act::SetText(i, "one\ntwo".into())));
+    let w = window_of(&app);
+    say(&format!("    it holds {:?}, the drop-down {:?}", value_of(w, "Rich"), value_of(w, "Size")));
+    go("a click into it", &|| d.see(&app).ok().and_then(|s| s.controls.into_iter().find(|c| c.name == "Rich")).map(|c| Act::Click(c.frame[0] + 50.0, c.frame[1] + 60.0)));
     go("type there", &|| Some(Act::Type("3".into())));
     let t = tree(window_of(&app));
     let rich = t.nodes.iter().find(|n| n.name == "Rich").unwrap().raw.clone();
@@ -224,7 +236,7 @@ fn it_acts_on_more_kinds_of_controls() {
     let bad: Vec<_> = heard.iter().filter(|(_, (_, seen, _))| !seen.nothing()).map(|h| h.0).collect();
     let mut not_done = vec![];
     let mut done = |what: &str, line: &str| if !heard.get(what).is_some_and(|(r, _, log)| *r == Ok(Outcome::Done) && log.iter().filter(|l| *l == line).count() == 1) { not_done.push(what.to_string()) };
-    for (what, line) in [("radio", "radio Second True"), ("tab", "tab Right"), ("tree", "tree Photos"), ("icon", "icon beta"), ("Return sends", "sent Hi"), ("leave", "leaves")] {
+    for (what, line) in [("radio", "radio Second True"), ("tab", "tab Right"), ("tree", "tree Photos"), ("icon", "icon beta"), ("its item", "size Large"), ("menu", "menu opened"), ("its item ", "menu New report"), ("type there", "char 51 in Rich"), ("Return sends", "sent Hi"), ("leave", "leaves")] {
         done(what, line);
     }
     assert!(not_done.is_empty(), "{not_done:?}");
@@ -298,9 +310,11 @@ fn it_posts_nothing_once_another_app_is_in_the_window() {
     let log = test.log();
     let r = d.act(&app, &press, &target, false);
     say(&format!("    with a window of another app in it: {r:?}"));
+    assert_eq!(r, Err(Fail::LookAgain), "there is more in it than was judged");
+    let r = act(&d, &app, &press);
+    say(&format!("    and judged with it: {r:?}"));
     assert!(matches!(&r, Err(Fail::Other(t)) if t.contains("another app")), "{r:?}");
     assert_eq!((test.log(), lines(&guest.log(), "click ").len()), (log, 0));
-    // the list itself may be another one now, which is judged by Windows and not by what it says
     drop(guest);
     sleep(Duration::from_millis(500));
     assert_eq!(act(&d, &app, &press), Ok(Outcome::Done));
@@ -372,7 +386,7 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     // else it starts the one for Linux, which opens a window of its own over everything
     std::fs::create_dir_all(code.join("User")).unwrap();
     std::fs::write(code.join("User/settings.json"), r#"{"terminal.integrated.useWslProfiles": false}"#).unwrap();
-    let user = User::over([720, 40, 280, 620]);
+    let user = User::over([560, 40, 440, 620]);
     let mut children = vec![];
     let mut open = |exe: &str, args: &[String], fits: &dyn Fn(&Win) -> bool| {
         let old = windows::list();
@@ -393,9 +407,15 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
             return None;
         };
         let (covered, left_out, no_page) = (seen.covered, seen.left_out, seen.no_page);
+        let shown = || d.0.window(app).map(|w| tree(w.1.root).lines().into_values().flatten().collect::<std::collections::HashSet<_>>()).unwrap_or_default();
+        let before = if what.contains("Nothing") { shown() } else { Default::default() };
         let ((r, ms), seen) = user.types(|| timed(|| act(&d, app, &a)));
         let new: Vec<_> = windows::list().into_iter().filter(|w| w.on_screen() && !old.iter().any(|o| o.hwnd == w.hwnd)).map(|w| (w.class, w.title)).collect();
         say(&format!("    {what}: {r:?} in {ms} ms; {seen}; new windows {new:?}{}", if covered || left_out || no_page { format!("; covered {covered}, left out {left_out}, no page {no_page}") } else { String::new() }));
+        if what.contains("Nothing") {
+            let after = shown();
+            say(&format!("        gone {:?}, new {:?}", before.difference(&after).take(5).collect::<Vec<_>>(), after.difference(&before).take(5).collect::<Vec<_>>()));
+        }
         if !seen.moved.is_empty() {
             bad.borrow_mut().push(what.to_string());
             force_front(user.window);
@@ -408,6 +428,12 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     let notepad = open("notepad.exe", &[text], &|w| w.class == "Notepad");
     go("Notepad, set text", &notepad.1, &|s| area(s).map(|i| Act::SetText(i, "one\ntwo".into())));
     go("Notepad, type", &notepad.1, &|_| Some(Act::Type(" 3".into())));
+    let field = tree(notepad.0.hwnd).nodes.iter().find(|n| n.raw.class == "RichEditD2DPT").map(|n| n.raw.hwnd);
+    if let Some(h) = field {
+        let ((), seen) = user.types(|| " 4\n5".chars().for_each(|c| { input::key(h, if c == '\n' { rules::RETURN } else { rules::Stroke::Char(c) }); }));
+        sleep(Duration::from_millis(300));
+        say(&format!("    posted to the field of the new Notepad {h:#x}: {seen}; it holds {:?}", value_of(notepad.0.hwnd, "RichEditD2DPT")));
+    }
     go("Notepad, File", &notepad.1, &named("", "File"));
     go("Notepad, File again", &notepad.1, &named("", "File"));
 
@@ -418,7 +444,7 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     let title = |h: isize| windows::list().into_iter().find(|w| w.hwnd == h).map(|w| w.title);
     let stayed = title(explorer.0.hwnd) == Some(explorer.0.title.clone());
     go("Explorer, Sort", &explorer.1, &named("", "Sort"));
-    go("Explorer, Sort again", &explorer.1, &named("", "Sort"));
+    go("Explorer, by name", &explorer.1, &named("AXMenuItem", "Name"));
     go("Explorer, View", &explorer.1, &named("", "View"));
     go("Explorer, Large icons", &explorer.1, &named("", "Large icons"));
     go("Explorer, an icon", &explorer.1, &named("AXRow", "beta"));

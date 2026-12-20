@@ -755,21 +755,38 @@ pub struct Takes {
     pub text: bool,
     pub keys: bool,
     pub click: bool,
+    /// It is a button that tells the window around it when it is pressed, and that message can be posted.
+    pub button: bool,
 }
 
 /// Only what was tried, see `tests.rs`. Never a window of a web engine, where a click takes the front, and never a console.
 /// `files`: the app is the one for files.
 pub fn takes(class: &str, files: bool) -> Takes {
-    let class = class.to_lowercase();
-    // Windows Forms puts its own names around those of Windows
-    let forms = class.strip_prefix("windowsforms10.").and_then(|c| c.split('.').next());
-    match forms.unwrap_or(&class) {
-        "edit" => Takes { text: true, keys: true, click: true },
-        "window" if forms.is_some() => Takes { text: true, keys: true, click: true },
-        "listbox" => Takes { text: false, keys: true, click: true },
-        "directuihwnd" if files => Takes { text: false, keys: true, click: false },
-        _ => Takes::default(),
+    let no = Takes::default();
+    let (class, forms) = plain(class);
+    match class.as_str() {
+        "edit" | "richedit20w" => Takes { text: true, keys: true, click: true, ..no },
+        "window" if forms => Takes { text: true, keys: true, click: true, ..no },
+        // the app hears nothing when one of these is chosen in another way
+        "listbox" | "combolbox" => Takes { keys: true, click: true, ..no },
+        "systabcontrol32" => Takes { click: true, ..no },
+        "button" => Takes { button: true, ..no },
+        "directuihwnd" if files => Takes { keys: true, ..no },
+        _ => no,
     }
+}
+
+/// The class in small letters, and whether Windows Forms put its own names around that of Windows.
+fn plain(class: &str) -> (String, bool) {
+    let class = class.to_lowercase();
+    let forms = class.strip_prefix("windowsforms10.").and_then(|c| c.split('.').next()).map(String::from);
+    let is = forms.is_some();
+    (forms.unwrap_or(class), is)
+}
+
+/// The oldest kind of field.
+pub fn is_edit(class: &str) -> bool {
+    plain(class).0 == "edit"
 }
 
 /// How a control is pressed without the mouse.
@@ -1350,10 +1367,13 @@ mod tests {
         for class in ["ListBox", "WindowsForms10.LISTBOX.app.0.34f5582_r6_ad1"] {
             assert_eq!(t(class), (false, true, true), "{class}");
         }
-        for class in ["Chrome_WidgetWin_1", "Chrome_RenderWidgetHostHWND", "MozillaWindowClass", "ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "Button", "WindowsForms10.BUTTON.app.0.1",
-                      "Window", "DirectUIHWND", "Windows.UI.Core.CoreWindow", "InputSiteWindowClass", "#32770", "edit.window", ""] {
+        for class in ["Chrome_WidgetWin_1", "Chrome_RenderWidgetHostHWND", "MozillaWindowClass", "ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "SysListView32", "ToolbarWindow32",
+                      "Window", "RichEditD2DPT", "DirectUIHWND", "Windows.UI.Core.CoreWindow", "InputSiteWindowClass", "#32770", "edit.window", ""] {
             assert_eq!(t(class), (false, false, false), "{class}");
         }
+        assert_eq!(t("WindowsForms10.SysTabControl32.app.0.1"), (false, false, true));
+        assert!(takes("Button", false).button && takes("WindowsForms10.BUTTON.app.0.1", false).button && !takes("Edit", false).button);
+        assert!(is_edit("Edit") && is_edit("WindowsForms10.EDIT.app.0.1") && !is_edit("WindowsForms10.RichEdit20W.app.0.1"));
         assert_eq!(takes("DirectUIHWND", true), Takes { keys: true, ..Takes::default() }, "the files of Explorer");
         assert_eq!(takes("Chrome_WidgetWin_1", true), Takes::default());
     }

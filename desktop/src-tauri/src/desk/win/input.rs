@@ -56,6 +56,13 @@ pub fn click(h: isize, (x, y): (f64, f64)) -> bool {
     down
 }
 
+/// What a button tells the window around it when it is pressed. So the app is free while it shows a dialog for it: one that is asked
+/// to press its button answers nobody else as long as that is open.
+pub fn button(h: isize) -> bool {
+    let up = unsafe { GetParent(hwnd(h)) }.map_or(0, |p| p.0 as isize);
+    up != 0 && post(up, WM_COMMAND, unsafe { GetDlgCtrlID(hwnd(h)) } as u16 as usize, h)
+}
+
 fn ask(h: isize, message: u32, w: usize, l: isize) -> Option<usize> {
     let mut r = 0;
     let LRESULT(there) = unsafe { SendMessageTimeoutW(hwnd(h), message, WPARAM(w), LPARAM(l), SMTO_ABORTIFHUNG, 1500, Some(&mut r)) };

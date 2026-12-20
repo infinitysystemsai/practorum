@@ -60,6 +60,8 @@ jobs:
           cargo test --locked --lib --no-run --manifest-path desktop/src-tauri/Cargo.toml
           # Windows 11 asks to finish its setup, over everything, and has its search under that
           Get-Process WWAHost, SearchHost -ErrorAction SilentlyContinue | Stop-Process -Force
+          # and something in it starts the one for Linux again and again, which takes the front: a program without a window in its place
+          reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe" /v Debugger /d rundll32.exe /f
           cargo test --locked --lib --manifest-path desktop/src-tauri/Cargo.toml desk::
           $code = $LASTEXITCODE
           if (Test-Path C:\desk\out\look.md) { Get-Content C:\desk\out\look.md; Get-Content C:\desk\out\look.md | Add-Content $env:GITHUB_STEP_SUMMARY }
