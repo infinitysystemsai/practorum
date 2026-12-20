@@ -1,5 +1,5 @@
 // Drives the installed app on Windows (WebView2 over its debug port) or Linux (WebKitWebDriver): no model, no account.
-// A run with the built-in fake engine, a chat in its own worktree, diffs, files, the terminal, computer use (Windows) and
+// A run with the built-in fake engine, a chat in its own worktree, diffs, files, the terminal, computer use and
 // sign-in against a stand-in server. CI runs it (.github/workflows/app.yml); it needs the app installed and git set up where
 // the engine runs.
 //
@@ -96,6 +96,11 @@ async function webdriver() {
     async key(key) {
       const k = (type, value) => ({ type, value })
       await call("POST", `${s}/actions`, { actions: [{ type: "key", id: "k", actions: [k("keyDown", "\uE009"), k("keyDown", key), k("keyUp", key), k("keyUp", "\uE009")] }] })
+    },
+    async click(x, y) {
+      const m = (type, more) => ({ type, ...more })
+      await call("POST", `${s}/actions`, { actions: [{ type: "pointer", id: "m", parameters: { pointerType: "mouse" },
+        actions: [m("pointerMove", { x: Math.round(x), y: Math.round(y), origin: "viewport" }), m("pointerDown", { button: 0 }), m("pointerUp", { button: 0 })] }] })
     },
     shot: () => call("GET", `${s}/screenshot`),
     async close() { await call("DELETE", s).catch(() => {}); driver.kill() },
@@ -220,8 +225,23 @@ for (const [i, { repo, name }] of projects.entries()) {
   await shot(`run-${name}`)
 }
 
-// computer use, from a chat to the test app (desktop/src-tauri/tests-live/desk-app.cs, which prints what was done to it): the
-// fake engine in WSL files each call (practorum/engine/fake.py `_desk`), the user answers the cards in the window
+// computer use: the fake engine files each call (practorum/engine/fake.py `_desk`), the user answers the cards in the window.
+// The next card that is not in `asked`, answered with a click as a person gives it; `pick` chooses the answer.
+async function answerCard(asked, pick, why) {
+  const q = (await until(() => invoke("desk_status"), (rows) => rows.some((r) => r.question && !asked.includes(r.question.id)), 120, why))
+    .find((r) => r.question && !asked.includes(r.question.id)).question
+  asked.push(q.id)
+  const answer = pick(q)
+  const at = await until(() => app.run(`const b = document.querySelector('[data-answer="${answer}"]'); if (!b) return null; b.scrollIntoView({ block: "center" });
+    if (b.disabled) return null; const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, text: b.textContent }`), Boolean, 30, `the card has no button ${answer}`)
+  if (answer === "allow_app") want(at.text === "Allow in this app", at)
+  await shot(`computer-card-${asked.length}`)
+  await app.click(at.x, at.y)
+  await until(() => invoke("desk_status"), (rows) => !rows.some((r) => r.question?.id === q.id), 20, "the card did not take the click")
+  return { q, answer }
+}
+
+// Windows: to the test app (desktop/src-tauri/tests-live/desk-app.cs, which prints what was done to it), with the engine in WSL
 if (WIN) await check("computer use: a press after the user allowed the app, a Delete that asks again and is denied, and the Stop key", async () => {
   const printed = [], deskApp = spawn(process.env.DESK_APP, [], { stdio: ["ignore", "pipe", "inherit"] })
   deskApp.stdout.on("data", (d) => printed.push(...d.toString().split(/\r?\n/).filter(Boolean)))
@@ -237,18 +257,10 @@ if (WIN) await check("computer use: a press after the user allowed the app, a De
     // each card as the user sees it: the app's first use is allowed for the app, the Delete is denied
     const asked = []
     for (let denied = false; !denied;) {
-      const q = (await until(() => invoke("desk_status"), (rows) => rows.some((r) => r.question && !asked.includes(r.question.id)), 120,
-        `no card (the test app printed: ${printed.join(" | ")})`)).find((r) => r.question && !asked.includes(r.question.id)).question
-      asked.push(q.id)
-      denied = /Delete/.test(q.text)
-      const answer = denied ? "deny" : q.answers.includes("allow_app") ? "allow_app" : "allow_once"
+      const { q, answer } = await answerCard(asked, (q) => /Delete/.test(q.text) ? "deny" : q.answers.includes("allow_app") ? "allow_app" : "allow_once",
+        `no card (the test app printed: ${printed.join(" | ")})`)
+      denied = answer === "deny"
       want(asked.length > 1 || answer === "allow_app", { first: q })
-      const at = await until(() => app.run(`const b = document.querySelector('[data-answer="${answer}"]'); if (!b) return null; b.scrollIntoView({ block: "center" });
-        if (b.disabled) return null; const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, text: b.textContent }`), Boolean, 30, `the card has no button ${answer}`)
-      if (answer === "allow_app") want(at.text === "Allow in this app", at)
-      await shot(`computer-card-${asked.length}`)
-      await app.click(at.x, at.y)
-      await until(() => invoke("desk_status"), (rows) => !rows.some((r) => r.question?.id === q.id), 20, "the card did not take the click")
       if (!denied) await until(async () => printed, (p) => p.includes("pressed name=Count 1"), 60, "the test app did not print the press")
     }
     await sleep(2000)
@@ -264,6 +276,51 @@ if (WIN) await check("computer use: a press after the user allowed the app, a De
     want(said?.join() === "see: ok,press: ok,press: refused,see: refused", { said, printed, engine: engineLog(dir) })
     want(printed.filter((l) => /^(pressed|deleted)/.test(l)).join() === "pressed name=Count 1", printed)
   } finally { deskApp.kill() }
+})
+
+// Linux, X11 under Xvfb: the system's Text Editor, and a Python app, whose program runs every Python app and so is no id. There
+// is no login session here, so a stand-in for the desktop's screen saver says that the screen is not locked.
+const SAVER = `from gi.repository import Gio, GLib
+X = '<node><interface name="org.freedesktop.ScreenSaver"><method name="GetActive"><arg type="b" direction="out"/></method></interface></node>'
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+bus.register_object("/org/freedesktop/ScreenSaver", Gio.DBusNodeInfo.new_for_xml(X).interfaces[0], lambda *a: a[-1].return_value(GLib.Variant("(b)", (False,))), None, None)
+Gio.bus_own_name_on_connection(bus, "org.freedesktop.ScreenSaver", Gio.BusNameOwnerFlags.NONE, None, None)
+GLib.MainLoop().run()`
+if (!WIN) await check("computer use: text set in the Text Editor after the user allowed it, a Python app refused, and the Stop key", async () => {
+  const editor = ["gnome-text-editor", "gedit"].find((p) => fs.existsSync(`/usr/bin/${p}`))
+  want(editor, "no Text Editor here")
+  const started = [spawn("python3", ["-c", SAVER], { stdio: "inherit" }), spawn(editor, [], { stdio: "ignore" }),
+    spawn("python3", [path.resolve("desktop/src-tauri/tests-live/desk-app-gtk.py"), "3"], { stdio: "ignore" })]
+  try {
+    await sleep(3000)   // their windows
+    const chat = await invoke("new_chat", { engine: "fake", cwd: projects[0].repo }), dir = path.join(STATE, "chats", chat)
+    await invoke("set_chat_computer", { id: chat, on: true, apps: ["Text Editor", "python3"] })
+    const keys = await until(() => invoke("stop_keys"), (k) => k.now === "works", 60, "the Stop key does not work")
+    want(keys.choice === "ctrl+alt+.", keys)
+    await app.run(`window.__TAURI__.event.emit("notification-open", { chat: ${JSON.stringify(chat)} })`)
+    const lines = ['desk see {"app": "Text Editor"}', 'desk set_text {"id": "@textarea", "text": "Written in the background 42"}',
+      'desk see {"app": "python3"}', "desk wait stopped", 'desk see {"app": "Text Editor"}']
+    await invoke("send_chat", { id: chat, message: lines.join("\n"), engine: "fake", spec: false, autonomy: "high" })
+    // each line the agent said: the tool, ok or refused, and the app's sentence
+    const said = async () => JSON.stringify(await invoke("read_chat", { id: chat })).match(/(see|set_text): (ok|refused): [^"\\]*/g) ?? []
+    // the first use of the Text Editor is allowed for the app; any other card is answered once, and counted
+    const asked = []
+    for (const end = Date.now() + 180_000; (await said()).length < 3;) {
+      want(Date.now() < end, { said: await said(), cards: asked.length, engine: engineLog(dir) })
+      if ((await invoke("desk_status")).some((r) => r.question && !asked.includes(r.question.id)))
+        await answerCard(asked, (q) => q.answers.includes("allow_app") ? "allow_app" : "allow_once", "the card went away")
+      else await sleep(500)
+    }
+    want(asked.length === 1, { cards: asked.length, said: await said() })
+    // the Stop key, from any app: as a person presses it
+    spawnSync("xdotool", ["key", "ctrl+alt+period"])
+    await until(() => invoke("read_chat", { id: chat }), (c) => c.meta?.computer?.on === false, 20, "the Stop key did not stop it")
+    fs.writeFileSync(path.join(dir, "stopped"), "")
+    await until(() => invoke("read_chat", { id: chat }), (c) => JSON.stringify(c).includes("turn_done"), 120, "the turn did not end")
+    const all = await said()
+    want(all.map((l) => l.split(": ").slice(0, 2).join(": ")).join() === "see: ok,set_text: ok,see: refused,see: refused" && all[1] === "set_text: ok: Done."
+      && /never used by an agent/.test(all[2]), { said: all, engine: engineLog(dir) })
+  } finally { started.forEach((p) => p.kill()) }
 })
 
 for (const [cmd, args] of [["diagnostics", {}], ["setup_status", {}], ["list_automations", {}], ["preview_schedule", { text: "every day at 9" }],

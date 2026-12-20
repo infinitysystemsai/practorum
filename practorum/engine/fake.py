@@ -142,7 +142,8 @@ class FakeEngine:
 
     def _desk(self, message: str, sink=None) -> str:
         """Computer use, for the end-to-end check of the installed app: each line `desk <tool> <JSON arguments>` is one call,
-        where an argument "@<name>" is the id of the control of that name in the newest see, and `desk wait <file>` waits up
+        where an argument "@<name>" is the id of the control of that name in the newest see, or else of the first one of that
+        kind ("@textarea": an editor's text, which has no name), and `desk wait <file>` waits up
         to 5 minutes for that file in the chat folder. Each answer is one line: the tool, ok or refused, and the app's own
         sentence; what the app showed is data and is kept nowhere."""
         from .. import desk_mcp
@@ -159,7 +160,8 @@ class FakeEngine:
                 r = desk_mcp.call_tool(desk, tool, args)
                 text = r["content"][-1]["text"]
                 if tool == "see":
-                    ids = {m.group(2): m.group(1) for m in re.finditer(r"^(\S+) \S+ \u201c(.*?)\u201d", text, re.M)}
+                    rows = re.findall(r"^(\S+) (\S+) (?:\u201c(.*?)\u201d)?", text.partition("\nControls: id, kind, name.")[2], re.M)
+                    ids = {**{kind: i for i, kind, _ in reversed(rows)}, **{name: i for i, _, name in rows if name}}
                 out.append(f"{tool}: {'refused' if r.get('isError') else 'ok'}: {text.partition(MAC_MARK)[0].strip()}")
                 if sink:
                     sink({"event": "agent_message", "text": out[-1]})

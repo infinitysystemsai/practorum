@@ -157,6 +157,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ./packages/deb/*.deb
           sudo apt-get install -y --no-install-recommends webkit2gtk-driver xvfb gnome-keyring dbus-x11 xdg-utils
+          # for computer use: a window manager, keys as a person presses them, the system's Text Editor and a Python app
+          sudo apt-get install -y --no-install-recommends openbox xdotool python3-gi gir1.2-gtk-3.0
+          sudo apt-get install -y --no-install-recommends gnome-text-editor || sudo apt-get install -y --no-install-recommends gedit
+          dpkg -s practorum | grep '^Depends:.*at-spi2-core'   # the accessibility bus, for computer use
           dpkg -L practorum | head -60; ls -l /usr/lib/practorum; xdg-mime query default x-scheme-handler/practorum
       - name: A repo, and a default browser that only asks for the page
         run: |
@@ -173,7 +177,7 @@ jobs:
           export REPOS="$HOME/demo"
           # a bus with a file, as a real desktop has: dbus-run-session on 22.04 makes one without, and the app then keeps hidden secrets back
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$RUNNER_TEMP/bus"
-          xvfb-run -a bash -c 'dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork; printf ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null; node desktop/tests/app-e2e.mjs'
+          xvfb-run -a bash -c 'dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork; openbox & printf ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null; node desktop/tests/app-e2e.mjs'
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -194,3 +198,4 @@ jobs:
         run: |
           dnf install -y packages/rpm/*.rpm
           ! ldd /usr/bin/practorum | grep "not found"
+          rpm -q --requires practorum | grep -x at-spi2-core   # the accessibility bus, for computer use

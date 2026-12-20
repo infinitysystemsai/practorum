@@ -299,12 +299,17 @@ class FakeEngineTest(DeskCase):
         eng, said = FakeEngine(), []
         eng.computer = {"dir": str(self.dir), "system": "windows"}
         out = {}
-        script = 'A note first.\ndesk see {"app": "Notes"}\ndesk press {"id": "@Send", "effect": "send"}\ndesk wait go\ndesk release {}'
+        script = ('A note first.\ndesk see {"app": "Notes"}\ndesk set_text {"id": "@textarea", "text": "Hi"}\ndesk press {"id": "@Send", "effect": "send"}'
+                  '\ndesk wait go\ndesk release {}')
         t = threading.Thread(target=lambda: out.update(r=eng.chat(script, sink=said.append)), daemon=True)
         t.start()
         rid, got = self.take()
         self.assertEqual((got["tool"], got["args"]), ("see", {"app": "Notes"}))
-        self.answer(rid, {"ok": True, "text": f"The window.\nControls: id, kind, name.\n{MAC_MARK}\n1-1 field \u201cTo\u201d\n1-2 button \u201cSend\u201d, can be pressed"})
+        self.answer(rid, {"ok": True, "text": f"The window.\nControls: id, kind, name.\n{MAC_MARK}\n1-1 field \u201cTo\u201d\n1-2 button \u201cSend\u201d, can be pressed"
+                                              "\n1-3 textarea a control with no name\n1-4 textarea \u201cNotes\u201d"})
+        rid, got = self.take()
+        self.assertEqual(got["args"], {"id": "1-3", "text": "Hi"}, "the first of that kind, for a control with no name")
+        self.answer(rid, {"ok": True, "text": "Done."})
         rid, got = self.take()
         self.assertEqual(got["args"], {"id": "1-2", "effect": "send"})
         self.answer(rid, {"ok": False, "text": f"The user said no.\n{MAC_MARK}\n{SECRET}"})
@@ -315,7 +320,7 @@ class FakeEngineTest(DeskCase):
         self.answer(rid, {"ok": True, "text": "Released."})
         t.join(10)
         lines = [e["text"] for e in said if e["event"] == "agent_message"]
-        self.assertEqual(lines, ["see: ok: The window.\nControls: id, kind, name.", "press: refused: The user said no.", "release: ok: Released."])
+        self.assertEqual(lines, ["see: ok: The window.\nControls: id, kind, name.", "set_text: ok: Done.", "press: refused: The user said no.", "release: ok: Released."])
         self.assertEqual(out["r"][0], "\n".join(lines))
         self.assertNotIn(SECRET, json.dumps(said))
         eng.computer = None
