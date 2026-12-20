@@ -562,8 +562,9 @@ impl Tree {
             let f = n.raw.frame;
             !n.raw.offscreen && x >= f[0] && y >= f[1] && x < f[0] + f[2] && y < f[1] + f[3]
         };
-        // in an open dialog nothing under it can be meant
-        let dialog = (1..self.nodes.len()).rev().find(|i| self.nodes[*i].is_dialog() && here(&self.nodes[*i])).unwrap_or(0);
+        // in an open dialog, or the list of a drop-down, nothing under it can be meant
+        let over = |n: &Node| n.is_dialog() || n.raw.class == "ComboLBox";
+        let dialog = (1..self.nodes.len()).rev().find(|i| over(&self.nodes[*i]) && here(&self.nodes[*i])).unwrap_or(0);
         let hit: Vec<usize> = self.within(dialog).into_iter().filter(|i| here(&self.nodes[*i])).collect();
         let holds: HashSet<usize> = hit.iter().filter(|i| **i != dialog).map(|i| self.nodes[*i].up).collect();
         let tips: Vec<usize> = hit.into_iter().filter(|i| !holds.contains(i)).collect();
@@ -765,7 +766,7 @@ pub fn takes(class: &str, files: bool) -> Takes {
     let no = Takes::default();
     let (class, forms) = plain(class);
     match class.as_str() {
-        "edit" | "richedit20w" => Takes { text: true, keys: true, click: true, ..no },
+        "edit" | "richedit20w" | "richeditd2dpt" => Takes { text: true, keys: true, click: true, ..no },
         "window" if forms => Takes { text: true, keys: true, click: true, ..no },
         // the app hears nothing when one of these is chosen in another way
         "listbox" | "combolbox" => Takes { keys: true, click: true, ..no },
@@ -777,7 +778,7 @@ pub fn takes(class: &str, files: bool) -> Takes {
 }
 
 /// The class in small letters, and whether Windows Forms put its own names around that of Windows.
-fn plain(class: &str) -> (String, bool) {
+pub fn plain(class: &str) -> (String, bool) {
     let class = class.to_lowercase();
     let forms = class.strip_prefix("windowsforms10.").and_then(|c| c.split('.').next()).map(String::from);
     let is = forms.is_some();
@@ -787,6 +788,12 @@ fn plain(class: &str) -> (String, bool) {
 /// The oldest kind of field.
 pub fn is_edit(class: &str) -> bool {
     plain(class).0 == "edit"
+}
+
+/// What a field holds, as it was written: one kind says the break that ends its last line too.
+pub fn held(class: &str, text: String) -> String {
+    if plain(class).0 != "richedit20w" { return text }
+    text.strip_suffix('\r').map(String::from).unwrap_or(text)
 }
 
 /// How a control is pressed without the mouse.
@@ -1361,14 +1368,14 @@ mod tests {
     #[test]
     fn only_windows_that_were_tried_get_posted_input() {
         let t = |class: &str| { let t = takes(class, false); (t.text, t.keys, t.click) };
-        for class in ["Edit", "WindowsForms10.EDIT.app.0.34f5582_r6_ad1", "WindowsForms10.Window.8.app.0.34f5582_r6_ad1"] {
+        for class in ["Edit", "RichEditD2DPT", "WindowsForms10.RichEdit20W.app.0.1", "WindowsForms10.EDIT.app.0.34f5582_r6_ad1", "WindowsForms10.Window.8.app.0.34f5582_r6_ad1"] {
             assert_eq!(t(class), (true, true, true), "{class}");
         }
         for class in ["ListBox", "WindowsForms10.LISTBOX.app.0.34f5582_r6_ad1"] {
             assert_eq!(t(class), (false, true, true), "{class}");
         }
         for class in ["Chrome_WidgetWin_1", "Chrome_RenderWidgetHostHWND", "MozillaWindowClass", "ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "SysListView32", "ToolbarWindow32",
-                      "Window", "RichEditD2DPT", "DirectUIHWND", "Windows.UI.Core.CoreWindow", "InputSiteWindowClass", "#32770", "edit.window", ""] {
+                      "Window", "DirectUIHWND", "Windows.UI.Core.CoreWindow", "InputSiteWindowClass", "#32770", "edit.window", ""] {
             assert_eq!(t(class), (false, false, false), "{class}");
         }
         assert_eq!(t("WindowsForms10.SysTabControl32.app.0.1"), (false, false, true));
@@ -1376,6 +1383,22 @@ mod tests {
         assert!(is_edit("Edit") && is_edit("WindowsForms10.EDIT.app.0.1") && !is_edit("WindowsForms10.RichEdit20W.app.0.1"));
         assert_eq!(takes("DirectUIHWND", true), Takes { keys: true, ..Takes::default() }, "the files of Explorer");
         assert_eq!(takes("Chrome_WidgetWin_1", true), Takes::default());
+    }
+
+    #[test]
+    fn a_field_holds_what_was_written() {
+        let h = |class: &str, text: &str| held(class, text.into());
+        assert_eq!(h("WindowsForms10.RichEdit20W.app.0.1", "one\rtwo\r"), "one\rtwo");
+        assert_eq!(h("WindowsForms10.RichEdit20W.app.0.1", "\r\r"), "\r");
+        assert_eq!((h("Edit", "one\r\n"), h("RichEditD2DPT", "one\r")), ("one\r\n".into(), "one\r".into()));
+    }
+
+    #[test]
+    fn the_list_of_a_drop_down_is_over_everything() {
+        let row = Raw { frame: [10.0, 30.0, 100.0, 13.0], can: SELECT, ..raw(LIST_ITEM, "Large") };
+        let all = |class: &str| tree(vec![(0, window()), (0, Raw { class: class.into(), frame: [10.0, 10.0, 100.0, 40.0], ..raw(LIST, "") }), (1, row.clone()),
+                                          (0, Raw { frame: [10.0, 35.0, 40.0, 20.0], can: INVOKE, ..raw(BUTTON, "Left") })]);
+        assert_eq!((all("ComboLBox").at(20.0, 38.0), all("ListBox").at(20.0, 38.0)), (Some(2), None));
     }
 
     #[test]

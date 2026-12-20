@@ -88,6 +88,8 @@ struct Notes {
     keys: Option<(isize, isize)>,
     /// What every element said at the last look and the last `target` since the last act.
     lines: Vec<Lines<Vec<i32>>>,
+    /// When the last act ended.
+    acted: Option<Instant>,
     ended: Arc<AtomicBool>,
 }
 

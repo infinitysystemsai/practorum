@@ -94,6 +94,14 @@ fn act(d: &WinDriver, app: &AppId, act: &Act) -> Result<Outcome, Fail> {
     d.act(app, act, &d.target(app, act)?, false)
 }
 
+/// The same, and how long the act alone took.
+fn act_timed(d: &WinDriver, app: &AppId, act: &Act) -> (Result<Outcome, Fail>, u128) {
+    match d.target(app, act) {
+        Ok(t) => timed(|| d.act(app, act, &t, false)),
+        Err(f) => (Err(f), 0),
+    }
+}
+
 fn id(d: &WinDriver, app: &AppId, name: &str) -> String {
     control(&d.see(app).unwrap(), name).id.clone()
 }
@@ -135,7 +143,7 @@ fn it_acts_in_a_covered_app_while_the_user_types() {
     // gives what the app printed
     let mut go = |what: &str, want: &dyn Fn(&Result<Outcome, Fail>) -> bool, a: Act| {
         let from = test.log().len();
-        let ((r, ms), seen) = user.types(|| timed(|| act(&d, &app, &a)));
+        let ((r, ms), seen) = user.types(|| act_timed(&d, &app, &a));
         sleep(Duration::from_millis(200));
         let log = test.log()[from..].to_string();
         say(&format!("    {what}: {r:?} in {ms} ms; {seen}; it printed {:?}", log.lines().take(8).collect::<Vec<_>>()));
@@ -207,7 +215,7 @@ fn it_acts_on_more_kinds_of_controls() {
     let go = |what: &str, a: &dyn Fn() -> Option<Act>| {
         let Some(a) = a() else { return say(&format!("    {what}: **not there**")) };
         let from = test.log().len();
-        let ((r, ms), seen) = user.types(|| timed(|| act(&d, &app, &a)));
+        let ((r, ms), seen) = user.types(|| act_timed(&d, &app, &a));
         sleep(Duration::from_millis(200));
         let log: Vec<String> = test.log()[from..].lines().map(String::from).collect();
         say(&format!("    {what}: {r:?} in {ms} ms; {seen}; it printed {:?}", log.iter().take(12).collect::<Vec<_>>()));
@@ -215,10 +223,9 @@ fn it_acts_on_more_kinds_of_controls() {
     };
     let find = |name: &str| d.see(&app).unwrap().controls.into_iter().find(|c| c.name == name).map(|c| c.id);
     let press = |name: &'static str| move |find: &dyn Fn(&str) -> Option<String>| find(name).map(Act::Press);
-    for (what, name) in [("radio", "Second"), ("tab", "Right"), ("tree", "Photos"), ("icon", "beta"), ("icon again", "beta"), ("drop-down", "Open"), ("its item", "Large"), ("menu", "File"), ("its item ", "New report")] {
+    for (what, name) in [("radio", "Second"), ("tab", "Right"), ("tree", "Photos"), ("icon", "beta"), ("icon again", "beta"), ("drop-down", "Size"), ("its item", "Large"), ("menu", "File"), ("its item ", "New report")] {
         go(what, &|| press(name)(&find));
     }
-    go("drop-down by its text", &|| find("Size").map(|i| Act::SetText(i, "Small".into())));
     go("rich text", &|| find("Rich").map(|i| Act::SetText(i, "one\ntwo".into())));
     let w = window_of(&app);
     say(&format!("    it holds {:?}, the drop-down {:?}", value_of(w, "Rich"), value_of(w, "Size")));
@@ -357,6 +364,7 @@ fn a_posted_click_lands_in_an_app_that_windows_stretches() {
     for (name, args) in [("click-unaware", &["unaware".to_string()][..]), ("click-aware", &[])] {
         let test = TestApp::start(name, args);
         let app = test.app();
+        let _user = User::over(OVER);   // else there is nobody in front, and the app comes there by itself
         let green = act(&d, &app, &Act::Press(id(&d, &app, "Green")));
         let seen = d.see(&app).unwrap();
         let [x, y, ..] = control(&seen, "Count").frame;
@@ -409,7 +417,7 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
         let (covered, left_out, no_page) = (seen.covered, seen.left_out, seen.no_page);
         let shown = || d.0.window(app).map(|w| tree(w.1.root).lines().into_values().flatten().collect::<std::collections::HashSet<_>>()).unwrap_or_default();
         let before = if what.contains("Nothing") { shown() } else { Default::default() };
-        let ((r, ms), seen) = user.types(|| timed(|| act(&d, app, &a)));
+        let ((r, ms), seen) = user.types(|| act_timed(&d, app, &a));
         let new: Vec<_> = windows::list().into_iter().filter(|w| w.on_screen() && !old.iter().any(|o| o.hwnd == w.hwnd)).map(|w| (w.class, w.title)).collect();
         say(&format!("    {what}: {r:?} in {ms} ms; {seen}; new windows {new:?}{}", if covered || left_out || no_page { format!("; covered {covered}, left out {left_out}, no page {no_page}") } else { String::new() }));
         if what.contains("Nothing") {
@@ -427,29 +435,26 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     let area = |s: &Seen| s.controls.iter().find(|c| c.role == "AXTextArea").map(|c| c.id.clone());
     let notepad = open("notepad.exe", &[text], &|w| w.class == "Notepad");
     go("Notepad, set text", &notepad.1, &|s| area(s).map(|i| Act::SetText(i, "one\ntwo".into())));
+    go("Notepad, a click into it", &notepad.1, &|s| s.controls.iter().find(|c| c.role == "AXTextArea").map(|c| Act::Click(c.frame[0] + c.frame[2] / 2.0, c.frame[1] + c.frame[3] / 2.0)));
     go("Notepad, type", &notepad.1, &|_| Some(Act::Type(" 3".into())));
-    let field = tree(notepad.0.hwnd).nodes.iter().find(|n| n.raw.class == "RichEditD2DPT").map(|n| n.raw.hwnd);
-    if let Some(h) = field {
-        let ((), seen) = user.types(|| " 4\n5".chars().for_each(|c| { input::key(h, if c == '\n' { rules::RETURN } else { rules::Stroke::Char(c) }); }));
-        sleep(Duration::from_millis(300));
-        say(&format!("    posted to the field of the new Notepad {h:#x}: {seen}; it holds {:?}", value_of(notepad.0.hwnd, "RichEditD2DPT")));
-    }
+    say(&format!("    it holds {:?}", value_of(notepad.0.hwnd, "RichEditD2DPT").or_else(|| value_of(notepad.0.hwnd, "Edit"))));
     go("Notepad, File", &notepad.1, &named("", "File"));
     go("Notepad, File again", &notepad.1, &named("", "File"));
 
     close(&notepad.0);
     let explorer = open("explorer.exe", &[files.display().to_string()], &|w| w.class == "CabinetWClass");
+    let title = |h: isize| windows::list().into_iter().find(|w| w.hwnd == h).map(|w| w.title);
+    let here = title(explorer.0.hwnd);
     go("Explorer, an item", &explorer.1, &named("AXRow", "alpha"));
     go("Explorer, the same again", &explorer.1, &named("AXRow", "alpha"));
-    let title = |h: isize| windows::list().into_iter().find(|w| w.hwnd == h).map(|w| w.title);
-    let stayed = title(explorer.0.hwnd) == Some(explorer.0.title.clone());
+    let stayed = title(explorer.0.hwnd) == here;
     go("Explorer, Sort", &explorer.1, &named("", "Sort"));
     go("Explorer, by name", &explorer.1, &named("AXMenuItem", "Name"));
     go("Explorer, View", &explorer.1, &named("", "View"));
     go("Explorer, Large icons", &explorer.1, &named("", "Large icons"));
     go("Explorer, an icon", &explorer.1, &named("AXRow", "beta"));
     go("Explorer, the same icon again", &explorer.1, &named("AXRow", "beta"));
-    let stayed = stayed && title(explorer.0.hwnd) == Some(explorer.0.title.clone());
+    let stayed = stayed && title(explorer.0.hwnd) == here;
     go("Explorer, a folder", &explorer.1, &named("AXRow", "alpha"));
     go("Explorer, Return", &explorer.1, &|_| Some(Act::Key("enter".into())));
     say(&format!("    Explorer shows {:?}", title(explorer.0.hwnd)));
@@ -465,7 +470,7 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     place(user.window, OVER);
     raise(user.window);
     go("Edge covered, Count", &browser.1, &named("AXButton", "Count"));
-    go("Edge covered, Nothing", &browser.1, &named("AXButton", "Nothing"));
+    let nothing = go("Edge covered, Nothing", &browser.1, &named("AXButton", "Nothing"));
     place(browser.0.hwnd, [0, 0, 1000, 700]);
     raise(browser.0.hwnd);
     go("Edge, Settings and more", &browser.1, &named("", "Settings and more"));
@@ -489,5 +494,6 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     }
     assert!(stayed, "two presses on an item opened it");
     assert_eq!((count, field), (Some(Ok(Outcome::Done)), Some(Ok(Outcome::Done))));
+    assert_ne!(nothing, Some(Ok(Outcome::Done)), "what the press before it did");
     assert!(bad.borrow().is_empty(), "the user noticed {:?}", bad.borrow());
 }

@@ -448,10 +448,6 @@ pub fn user_focus() -> isize {
     unsafe { GetGUIThreadInfo(0, &mut g) }.map_or(0, |()| g.hwndFocus.0 as isize)
 }
 
-pub fn exists(h: isize) -> bool {
-    unsafe { IsWindow(Some(hwnd(h))) }.as_bool()
-}
-
 /// Whether `h` is this window or one in it. The list of an open drop-down has a window of its own.
 pub fn is_in(root: isize, h: isize) -> bool {
     h == root || unsafe { IsChild(hwnd(root), hwnd(h)) }.as_bool() || (class(h) == "ComboLBox" && thread_and_pid(h) == thread_and_pid(root))

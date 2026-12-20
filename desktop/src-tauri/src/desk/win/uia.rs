@@ -12,7 +12,8 @@ use windows::Win32::System::Ole::SafeArrayDestroy;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::STATE_SYSTEM_DEFAULT;
 
-use super::rules::{answer, Ask, Can, Node, Raw, Said, Tree};
+use super::input;
+use super::rules::{answer, held, Ask, Can, Node, Raw, Said, Tree};
 use super::windows::{frame, hwnd, CALL};
 use super::Clock;
 use crate::desk::driver::Fail;
@@ -88,13 +89,14 @@ impl Uia {
             let down = (is(UIA_IsScrollPatternAvailablePropertyId) == Some(true)).then(|| get(UIA_ScrollVerticalScrollPercentPropertyId).and_then(|v| f64::try_from(&v).ok())).flatten();
             let default = is(UIA_IsLegacyIAccessiblePatternAvailablePropertyId) == Some(true)
                 && el.GetCachedPropertyValue(UIA_LegacyIAccessibleDefaultActionPropertyId).ok().and_then(|v| BSTR::try_from(&v).ok()).is_some_and(|a| !a.is_empty());
+            let window = el.CachedNativeWindowHandle().map_or(0, |h| h.0 as isize);
             Raw {
                 key: self.key(el),
                 kind: el.CachedControlType().map_or(0, |k| k.0),
                 name: el.CachedName().ok().map(|n| n.to_string()),
                 help: say(el.CachedHelpText()), id: say(el.CachedAutomationId()), class: say(el.CachedClassName()), framework: say(el.CachedFrameworkId()),
                 pid: el.CachedProcessId().unwrap_or(0),
-                hwnd: el.CachedNativeWindowHandle().map_or(0, |h| h.0 as isize),
+                hwnd: window,
                 password: el.CachedIsPassword().map_or(true, |p| p.as_bool()),   // not known: a secret
                 enabled: el.CachedIsEnabled().is_ok_and(|e| e.as_bool()),
                 offscreen: el.CachedIsOffscreen().is_ok_and(|o| o.as_bool()),
@@ -109,7 +111,7 @@ impl Uia {
                     scroll: is(UIA_IsScrollPatternAvailablePropertyId) == Some(true),
                     pages: [UIA_ScrollHorizontallyScrollablePropertyId, UIA_ScrollVerticallyScrollablePropertyId].map(|p| is(p) == Some(true)),
                     show: is(UIA_IsScrollItemPatternAvailablePropertyId) == Some(true),
-                    write: is(UIA_IsValuePatternAvailablePropertyId) == Some(true) && is(UIA_ValueIsReadOnlyPropertyId) == Some(false),
+                    write: is(UIA_IsValuePatternAvailablePropertyId) == Some(true) && is(UIA_ValueIsReadOnlyPropertyId) == Some(false) && !input::is_only_list(window),
                     default,
                 },
                 state: [number(UIA_IsTogglePatternAvailablePropertyId, UIA_ToggleToggleStatePropertyId), chosen,
@@ -197,7 +199,7 @@ pub fn value(el: &El) -> Option<String> {
         if el.CurrentIsPassword().map_or(true, |p| p.as_bool()) {
             return None;
         }
-        el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?.CurrentValue().ok().map(|v| v.to_string())
+        el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?.CurrentValue().ok().map(|v| held(&el.CachedClassName().unwrap_or_default().to_string(), v.to_string()))
     }
 }
 

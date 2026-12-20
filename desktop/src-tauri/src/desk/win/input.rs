@@ -13,8 +13,8 @@ use windows::Win32::UI::Controls::{EM_GETSEL, EM_REPLACESEL, EM_SETSEL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_VSC};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::rules::{Said, Stroke};
-use super::windows::hwnd;
+use super::rules::{plain, Said, Stroke};
+use super::windows::{class, hwnd};
 
 /// Between the two halves of a key or a click.
 const HELD: Duration = Duration::from_millis(30);
@@ -69,7 +69,8 @@ fn ask(h: isize, message: u32, w: usize, l: isize) -> Option<usize> {
     (there != 0).then_some(r)
 }
 
-/// Writes over all of a classic field. Its app hears this, as it does not when the text of a field with several lines is set.
+/// Writes over all of a classic field and leaves the caret at its end. Its app hears this also when the field has several lines, as
+/// it does not when the text is set.
 pub fn replace(h: isize, text: &str) -> Said {
     let text = HSTRING::from(text.replace("\r\n", "\n").replace(['\r', '\n'], "\r\n"));
     let done = ask(h, EM_SETSEL, 0, -1).and_then(|_| ask(h, EM_REPLACESEL, 1, text.as_ptr() as isize));
@@ -89,6 +90,11 @@ fn style(h: isize) -> i32 {
 
 pub fn has_lines(h: isize) -> bool {
     style(h) & ES_MULTILINE != 0
+}
+
+/// A drop-down whose text cannot be typed, though it says so. Its app hears nothing when that is set.
+pub fn is_only_list(h: isize) -> bool {
+    h != 0 && plain(&class(h)).0 == "combobox" && style(h) & 3 == CBS_DROPDOWNLIST
 }
 
 /// Return stays in this field, and presses no button.

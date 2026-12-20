@@ -16,6 +16,8 @@ use crate::desk::system::System;
 const SETTLE: Duration = Duration::from_millis(1200);
 const TICK: Duration = Duration::from_millis(1100);
 const CALM: Duration = Duration::from_millis(400);
+/// A web page that nobody sees says what changed up to about a second later.
+const LATE: Duration = Duration::from_secs(2);
 /// For the answer of the app before its window is read. One that opens a dialog answers when that is closed.
 const ANSWER: Duration = Duration::from_millis(300);
 /// Between two letters, so that the app can keep up.
@@ -135,7 +137,7 @@ impl Acting<'_> {
                 if !n.raw.can.write {
                     return Err(needs_mouse(NO_SET));
                 }
-                if is_edit(&windows::class(h)) && input::has_lines(h) { Ok(Way::Replace(i, h, text.clone())) } else { Ok(Way::Ask(i, Ask::Set(text.clone()))) }
+                if is_edit(&windows::class(h)) { Ok(Way::Replace(i, h, text.clone())) } else { Ok(Way::Ask(i, Ask::Set(text.clone()))) }
             }
             Act::Type(_) | Act::Key(_) => {
                 if t.keys == 0 {
@@ -167,6 +169,12 @@ impl Acting<'_> {
     pub fn act(&self, act: &Act, judged: &Target) -> Result<Outcome, Fail> {
         let key = if let Act::Key(k) = act { Some(stroke(k)?) } else { None };
         let mut r = self.me().read(self.app, self.ended)?;
+        // what the act before this one did must be in it, else this one would get the credit
+        let acted = self.me().note(self.app, self.ended, |n| n.acted)?;
+        if let Some(rest) = acted.filter(|_| self.hidden(&r)).and_then(|t| LATE.checked_sub(t.elapsed())) {
+            sleep(rest);
+            r = self.me().read(self.app, self.ended)?;
+        }
         let (at, target) = self.me().find(self.app, self.ended, act, &mut r)?;
         if !judged.holds(&target) {
             return Err(Fail::LookAgain);
@@ -174,6 +182,7 @@ impl Acting<'_> {
         let way = self.way(act, at, key, &r)?;
         let keys = way.keys(&r);
         let done = self.finish(act, &way, &target, &r);
+        let _ = self.me().note(self.app, self.ended, |n| n.acted = Some(Instant::now()));
         if keys != 0 && done.is_ok() && takes(&windows::class(keys), self.files()).keys {
             // it ends with the session, and when the app gives the keys to something else itself
             let _ = self.me().note(self.app, self.ended, |n| n.keys = Some((keys, windows::focus(r.win.root))));
@@ -411,10 +420,10 @@ impl Acting<'_> {
 
     /// What every element says now. None: not known. Some(None): the window closed, or another one of the app opened over it.
     fn others(&self, r: &Read, before: &Lines<Vec<i32>>) -> Option<Option<Lines<Vec<i32>>>> {
-        if !windows::exists(r.win.hwnd) {
+        // an app that shows a dialog may answer slowly, so first without it
+        if !windows::list().iter().any(|w| w.hwnd == r.win.hwnd && w.on_screen()) {
             return Some(None);
         }
-        // an app that shows a dialog may answer slowly, so first without it
         let other = self.me().window(self.app).ok()?.1.hwnd;
         if other != r.win.hwnd {
             return (!r.all.iter().any(|w| w.hwnd == other && w.on_screen())).then_some(None);
