@@ -21,6 +21,7 @@ use zbus::zvariant::{OwnedFd, OwnedObjectPath, OwnedValue, Value};
 use super::read::{is_over, Clock};
 use super::wayland::{Desktop, No, Shared, Shot};
 use super::x11::{jpeg, MAX_PIXELS};
+use crate::grants::NoGrants as _;
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const AT: &str = "/org/freedesktop/portal/desktop";
@@ -200,7 +201,7 @@ const MISSING: &str = "a part of GStreamer is missing: ask the user to install t
 fn shot(remote: std::os::fd::OwnedFd, node: u32, clock: &Clock) -> Result<Shot, String> {
     let path = format!("path={node}");
     let line = ["-q", "pipewiresrc", "fd=0", &path, "num-buffers=1", "!", "videoconvert", "!", "video/x-raw,format=RGBA", "!", "pngenc", "compression-level=1", "!", "fdsink", "fd=1"];
-    let mut child = Command::new(GST).args(line).env("LC_ALL", "C").stdin(remote).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_| MISSING)?;
+    let mut child = Command::new(GST).args(line).env("LC_ALL", "C").stdin(remote).stdout(Stdio::piped()).stderr(Stdio::piped()).no_grants().spawn().map_err(|_| MISSING)?;
     let max = MAX_PIXELS as u64 * 4;
     let read = |from: Box<dyn std::io::Read + Send>, max: u64| {
         let (tell, told) = channel();
