@@ -707,8 +707,8 @@ fn it_works_by_hand_after_a_yes() {
         keys(Act::Key("ctrl+a".into())).unwrap();
         assert_eq!(keys(Act::Type("new".into())), Ok(Outcome::Done));
         test.says("text Report name=new");
-        // the list itself says nothing in GTK 4
-        let page = if kit.starts_with("gtk4") { "Line 1" } else { "Long page" };
+        // the list itself says nothing in GTK 4, and Qt has the lines as rows
+        let page = if kit.starts_with("gtk3") { "Long page" } else { "Line 1" };
         let r = run_in(d, app, page, true, |id| Act::Scroll(Some(id), crate::desk::driver::Dir::Down, 1)).unwrap();
         assert_eq!(r, Outcome::Done);
         wait("the wheel", || lock(&test.said).iter().any(|l| l.starts_with("scrolled Long page to")).then_some(()));

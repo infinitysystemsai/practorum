@@ -29,6 +29,8 @@ struct Desk {
     forgotten: Vec<i32>,
     activated: Vec<u32>,
     sizes: Vec<f64>,
+    /// Happens once, after the last reading before an act by hand.
+    meanwhile: Option<Box<dyn FnOnce() + Send>>,
 }
 
 pub struct FakeScreen(Mutex<Desk>);
@@ -67,6 +69,8 @@ impl Screen for FakeScreen {
         !self.st().none
     }
     fn windows(&self, _: &Clock) -> Result<Vec<Win>, Miss> {
+        let f = self.st().meanwhile.take();
+        if let Some(f) = f { f() }
         Ok(self.up()?.wins.clone())
     }
     fn active(&self, _: &Clock) -> Result<Option<(u32, Option<i32>)>, Miss> {
@@ -145,7 +149,7 @@ fn hands() -> (Arc<Fake>, Arc<FakeScreen>, LinuxDriver, AppId) {
     let spot = Spot { active: Some(OTHER), keys: Some(12), area: Some([0, 0, 300, 300]), over: vec![over(12, 77), over(11, 42)], held: false, caps: false };
     let screen = Arc::new(FakeScreen(Mutex::new(Desk {
         wins, spot, active: Some(OTHER), pointer: Some((5.0, 6.0)), sent: vec![], on: None, inside: vec![42], zoom: 1.0, no_picture: None, stays: false, silent: false, none: false,
-        idle: Some(Duration::from_secs(60)), clicked: None, forgotten: vec![], activated: vec![], sizes: vec![],
+        idle: Some(Duration::from_secs(60)), clicked: None, forgotten: vec![], activated: vec![], sizes: vec![], meanwhile: None,
     })));
     let d = LinuxDriver::new(System::X11, bus.clone(), Some(screen.clone()), None);
     (bus, screen, d, app)
@@ -328,6 +332,72 @@ fn near_an_edge_in_gtk_4_the_control_is_not_known() {
     assert_eq!(hit(153.0), (None, vec!["Cancel".into(), "Send".into()]));
     bus.st().kit = None;
     assert_eq!(hit(153.0), (Some("Cancel".into()), vec![]));
+}
+
+/// Two buttons of GTK 4 side by side, and a point that may be on each of them.
+fn side_by_side() -> (Arc<Fake>, Arc<FakeScreen>, LinuxDriver, AppId, Act) {
+    let (bus, screen, d, app) = hands();
+    bus.st().kit = Some(Kit::Gtk4);
+    bus.st().add("/box", "/next", button("Next", [117, 305, 44, 34]));
+    bus.st().add("/box", "/more", button("More", [167, 305, 44, 34]));
+    bus.st().add("/more", "/inner", label("Delete everything", [170, 308, 20, 10]));
+    let spot = Spot { active: Some(NOTES), keys: Some(NOTES + 10), area: Some([100, 50, 400, 400]), over: vec![over(NOTES + 10, 42)], held: false, caps: false };
+    (screen.st().active, screen.st().spot) = (Some(NOTES), spot);
+    d.see(&app).unwrap();
+    (bus, screen, d, app, Act::Click(153.0, 317.0))
+}
+
+#[test]
+fn what_is_in_each_control_a_click_may_hit_is_judged() {
+    let (_, _, d, app, click) = side_by_side();
+    let t = d.target(&app, &click).unwrap();
+    assert!(t.control.is_none() && t.under.iter().any(|c| c.name == "Delete everything"), "{t:?}");
+    let risk = crate::desk::risk::risk(System::X11, &click, &t, crate::desk::driver::Effect::None, &app.id);
+    assert!(matches!(risk, crate::desk::risk::Risk::Risky(_)), "{risk:?}");
+}
+
+#[test]
+fn each_control_a_click_may_hit_is_looked_at_again() {
+    let changes: [fn(&mut World); 4] = [|w| w.el("/more").name = "Send".into(), |w| w.el("/next").name = "Send".into(),
+        |w| w.el("/inner").name = "Pay now".into(), |w| _ = w.els.remove(&obj("/more"))];
+    for (i, change) in changes.into_iter().enumerate() {
+        let (bus, screen, d, app, click) = side_by_side();
+        let t = d.target(&app, &click).unwrap();
+        screen.st().meanwhile = Some(Box::new(move || change(&mut bus.st())));
+        assert_eq!(d.act(&app, &click, &t, true), Err(Fail::LookAgain), "{i}");
+        assert!(screen.sent().is_empty(), "{i}");
+    }
+    let (_, screen, d, app, click) = side_by_side();
+    let t = d.target(&app, &click).unwrap();
+    d.act(&app, &click, &t, true).unwrap();
+    assert!(!screen.pressed().is_empty(), "nothing changed");
+}
+
+/// The middle of a control may be under another one, whose place is told too far to the right.
+#[test]
+fn a_press_is_no_click_where_another_control_may_be() {
+    let (bus, screen, d, app, _) = side_by_side();
+    bus.st().add("/box", "/over", button("Send", [150, 310, 60, 20]));
+    let press = Act::Press(id_of(&d, &app, "Next"));
+    let t = d.target(&app, &press).unwrap();
+    let _ = d.act(&app, &press, &t, true);
+    assert!(screen.sent().is_empty());
+}
+
+#[test]
+fn the_button_return_presses_is_looked_at_again() {
+    let (bus, screen, d, app) = hands();
+    types(&bus, &screen);
+    bus.st().add("/box", "/ok", Said { states: ON | state::IS_DEFAULT, ..button("Next", [10, 300, 80, 20]) });
+    let spot = Spot { active: Some(NOTES), keys: Some(NOTES + 10), area: Some([100, 50, 400, 400]), over: vec![over(NOTES + 10, 42)], held: false, caps: false };
+    (screen.st().active, screen.st().spot) = (Some(NOTES), spot);
+    d.see(&app).unwrap();
+    let key = Act::Key("enter".into());
+    let t = d.target(&app, &key).unwrap();
+    assert!(t.default.is_some());
+    screen.st().meanwhile = Some(Box::new(move || bus.st().el("/ok").name = "Send".into()));
+    assert_eq!(d.act(&app, &key, &t, true), Err(Fail::LookAgain));
+    assert!(screen.sent().is_empty());
 }
 
 #[test]

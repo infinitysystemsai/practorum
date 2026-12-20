@@ -256,6 +256,8 @@ fn way(sys: System, act: &Act, f: &Found, s: &Snap, hands: bool) -> Result<Way, 
 /// What an act would hit, found in one reading.
 struct Found {
     at: Option<usize>,
+    /// All that the act may press or change: each of them must still be what it was right before.
+    touched: Vec<usize>,
     target: Target,
     /// A click: the point as the app counts it. Keys: what has the focus, and the button Return presses.
     point: Option<(f64, f64)>,
@@ -345,7 +347,7 @@ impl LinuxDriver {
     /// What the act would hit, from a fresh reading of the app. An id counts only while its control is what it was when it was seen.
     fn find(&self, o: &Open, act: &Act, s: &Snap) -> Result<Found, Fail> {
         let (view, noted) = self.note(o, |n| (n.view, n.win.clone()))?;
-        let (mut point, mut focus) = (None, None);
+        let (mut point, mut focus, mut may) = (None, None, vec![]);
         let (at, way) = match act {
             Act::Press(id) | Act::SetText(id, _) | Act::Scroll(Some(id), ..) => {
                 let seen = self.note(o, |n| n.controls.iter().find(|(c, _)| c.id == *id).cloned())?;
@@ -367,7 +369,12 @@ impl LinuxDriver {
                 }
                 let p = view.point(*x, *y)?;
                 point = Some(p);
-                s.hit(p.0, p.1)
+                let (at, mut way, hit) = s.hit(p.0, p.1);
+                may = hit;
+                if at.is_none() {
+                    way.extend(&may);
+                }
+                (at, way)
             }
             Act::Type(_) | Act::Key(_) => {
                 focus = s.focus();
@@ -384,7 +391,8 @@ impl LinuxDriver {
         let keys = matches!(act, Act::Type(_) | Act::Key(_));
         let default = if keys { s.default()? } else { None };
         let mut pressed: Vec<usize> = match act {
-            Act::Press(_) | Act::Click(..) => at.into_iter().collect(),
+            Act::Press(_) => at.into_iter().collect(),
+            Act::Click(..) => may,
             _ if presses(act) => at.into_iter().chain(way.iter().copied()).filter(|i| !s.nodes[*i].is_text()).collect(),
             _ => vec![],
         };
@@ -415,7 +423,8 @@ impl LinuxDriver {
             n.other.drain(..old);
             t
         })?;
-        Ok(Found { at, target, point, focus, default: default.map(|i| (s.nodes[i].obj.clone(), s.nodes[i].name.clone())) })
+        pressed.extend(at.filter(|i| !pressed.contains(i)));
+        Ok(Found { at, target, point, focus, touched: pressed, default: default.map(|i| (s.nodes[i].obj.clone(), s.nodes[i].name.clone())) })
     }
 
     fn do_act(&self, app: &AppId, act: &Act, target: &Target, hands: bool) -> Result<Outcome, Fail> {

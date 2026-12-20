@@ -171,9 +171,10 @@ impl LinuxDriver {
     /// What a hand does. An error says that nothing was done, if it does not say otherwise.
     pub(super) fn by_hand(&self, o: &Open, act: &Act, way: &Way, f: &Found, s: &Snap) -> Result<(), Fail> {
         let hands = self.hands(o, s)?;
-        // the control once more: it took time to find the window
-        if let Some(i) = f.at {
-            self.still(&s.nodes[i], i, s, &o.clock(ASK)).map_err(|m| o.miss(m))?;
+        // all it may press once more: it took time to find the window
+        let clock = o.clock(ASK);
+        for i in &f.touched {
+            self.still(&s.nodes[*i], *i, s, &clock).map_err(|m| o.miss(m))?;
         }
         match way {
             Way::Click(x, y) => {
@@ -244,5 +245,5 @@ impl LinuxDriver {
 /// Whether the middle of a control can be clicked: its place is known, and the point hits it and nothing that is in front of it.
 pub(super) fn clickable(i: usize, n: &Node, s: &Snap) -> Option<(f64, f64)> {
     // the lines of an open menu are in a window of their own
-    s.middle(i).filter(|_| n.role != "AXMenuItem").filter(|(x, y)| s.at(*x, *y).0 == Some(i))
+    s.middle(i).filter(|_| n.role != "AXMenuItem").filter(|(x, y)| s.hit(*x, *y).0 == Some(i))
 }
