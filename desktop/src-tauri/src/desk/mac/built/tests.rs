@@ -561,6 +561,43 @@ fn a_script_starts_only_by_a_checked_interpreter_with_no_more_than_its_plain_opt
 }
 
 #[test]
+fn what_runs_a_script_by_an_interpreters_link_is_the_file_checked_not_the_link() {
+    let w = Work::new();
+    fs::create_dir_all(w.wt.join("venv/bin")).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/python3", w.wt.join("venv/bin/python")).unwrap();
+    fs::write(w.wt.join("app.py"), "").unwrap();
+    let plan = w.plan("venv/bin/python", &["app.py"]).unwrap();
+    let head = what_runs(&plan, &w.wt.canonicalize().unwrap(), &w.dir.join("copy"), &w.state).unwrap();
+    // the agent swaps the link between the check and the start: what starts is still the file that was checked
+    fs::remove_file(w.wt.join("venv/bin/python")).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", w.wt.join("venv/bin/python")).unwrap();
+    assert_eq!(head, [PathBuf::from("/usr/bin/python3")]);
+    // a venv's packages are found by the path it was started by: a Python that cannot be told that path is refused
+    fs::write(w.wt.join("venv/pyvenv.cfg"), "home = /usr/bin\nversion = 3.9.6\n").unwrap();
+    let e = what_runs(&w.plan("venv/bin/python", &["app.py"]).unwrap(), &w.wt.canonicalize().unwrap(), &w.dir.join("copy"), &w.state).unwrap_err();
+    assert!(e.contains("3.10"), "{e}");
+}
+
+#[test]
+fn a_venv_in_the_worktree_still_finds_its_packages() {
+    let w = Work::new();
+    let py = Command::new("python3").args(["-c", "import sys; print(sys.executable)"]).output().unwrap();
+    let py = PathBuf::from(String::from_utf8(py.stdout).unwrap().trim()).canonicalize().unwrap();
+    if interpreter_refused(&py, &writable(&w.state, &w.wt).unwrap()).is_some() {
+        return println!("skipped: {py:?} may not run a script");
+    }
+    assert!(Command::new(&py).args(["-m", "venv", "--without-pip"]).arg(w.wt.join("venv")).status().unwrap().success());
+    let site = Command::new(w.wt.join("venv/bin/python")).args(["-c", "import site; print(site.getsitepackages()[0])"]).output().unwrap();
+    fs::write(Path::new(String::from_utf8(site.stdout).unwrap().trim()).join("mine_mod.py"), "").unwrap();
+    // it ends at once, and so fails to start, unless it finds its package
+    fs::write(w.wt.join("app.py"), "import mine_mod, time\ntime.sleep(60)\n").unwrap();
+    let runs = Runs::default();
+    runs.start("0a1b", w.plan("venv/bin/python", &["app.py"]).unwrap(), &Disk, |p| start(w.job("0a1b"), p))
+        .unwrap_or_else(|e| panic!("{e}: {}", w.log()));
+    assert_eq!(runs.end("0a1b"), End::Gone);
+}
+
+#[test]
 fn an_interpreter_counts_only_from_where_no_sandboxed_command_writes_and_not_from_a_bundle() {
     let w = Work::new();
     let app = w.dir.join("I.app/Contents/MacOS");
