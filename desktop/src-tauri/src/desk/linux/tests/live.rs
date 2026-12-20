@@ -729,9 +729,11 @@ fn it_works_by_hand_after_a_yes() {
         d.see(app).unwrap();
         let act = Act::Type("a".repeat(1500));
         let t = d.target(app, &act).unwrap();
+        let told = || lock(&test.said).len();
+        let before = told();
         let (r, after) = std::thread::scope(|s| {
             let typing = s.spawn(|| d.act(app, &act, &t, true));
-            sleep(Duration::from_millis(900));
+            wait("the first letters", || (told() > before + 5).then_some(()));
             let at = Instant::now();
             d.release(app);
             (typing.join().unwrap(), at.elapsed())
@@ -739,7 +741,6 @@ fn it_works_by_hand_after_a_yes() {
         println!("  stopped: {r:?} after {} ms", after.as_millis());
         assert!(matches!(r, Err(Fail::Partly(_, Some((n, 1500)))) if n > 0) && after < Duration::from_secs(1));
         sleep(Duration::from_millis(300));
-        let told = || lock(&test.said).len();
         let then = told();
         sleep(Duration::from_millis(500));
         assert_eq!(told(), then, "nothing after Stop");
