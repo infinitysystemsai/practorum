@@ -7,6 +7,7 @@ use super::read::{all_names, covered, name_of, words};
 use super::*;
 
 mod arrow;
+use arrow::{ax_win, Host};
 
 const NEVER: AtomicBool = AtomicBool::new(false);
 const SCREEN: [Frame; 1] = [[0.0, 0.0, 1000.0, 800.0]];
@@ -317,6 +318,16 @@ fn every_event_asks_first_whether_the_screen_is_locked_and_the_user_took_over() 
 }
 
 #[test]
+fn a_window_nobody_knows_is_not_skipped_at_a_point() {
+    let win = |wid: u32, pid: i32| ax::CgWin { title: String::new(), wid, pid, layer: 0, alpha: 1.0, frame: [0.0; 4] };
+    let shown = [win(30, 5), win(10, 5), win(20, 6)];
+    assert_eq!(owners(&[20, 10, 30], &shown), [6, 5, 5], "the order of the click, not of the list");
+    assert_eq!(owners(&[99, 10], &shown), [STRANGER, 5]);
+    assert_eq!(owners(&[10, 99], &shown), [5, STRANGER]);
+    assert!(owners(&[], &shown).is_empty());
+}
+
+#[test]
 fn an_app_is_not_opened_after_a_stop() {
     let d = MacDriver::new();
     let app = AppId { name: "None".into(), id: "x.practorum.no-such-app".into(), pid: 0, started: 0 };
@@ -429,7 +440,7 @@ fn a_program_that_hangs_is_killed() {
     assert!(run("/no/such/program", &[], Duration::from_secs(5), &NEVER).is_err());
 }
 
-// ---------- live: PRACTORUM_LIVE_MAC=1, or =front for the real pointer too ----------
+// ---------- live: PRACTORUM_LIVE_MAC=1, or =mouse for the one that takes the real pointer and the front ----------
 // Builds its own app from tests-live/desk-app.swift, uses nothing but that app, and leaves nothing running or on disk.
 
 const SECRET: &str = "open-sesame-42";
@@ -1030,28 +1041,59 @@ fn press_of(s: &Seen, name: &str) -> Act {
 }
 
 #[test]
-fn live_front_mode_uses_the_real_pointer_and_puts_it_back() {
-    if !live("front") {
+fn live_a_window_that_lets_clicks_through_is_not_over_a_point() {
+    if !live("1") {
         return;
     }
     let d = MacDriver::new();
     assert!(!d.locked(), "unlock the screen first");
     let t = TestApp::build();
-    let (front, pointer) = (d.front().expect("an app in front"), ax::pointer());
     let app = t.launch(&[]);
-    let s = d.see(&app).unwrap();
-    let act = |a: Act| { let t = d.target(&app, &a).unwrap(); let r = d.act(&app, &a, &t, true); println!("{a:?} -> {r:?}, {}", label(&app)); r };
-    assert_eq!(act(Act::Click(200.0, 390.0)), Ok(Outcome::Done));
-    assert_eq!(label(&app), "Pad clicked");
-    assert_eq!(act(press_of(&s, "Count")), Ok(Outcome::Done));
-    assert_eq!(label(&app), "Pressed 1");
-    let area = pick(&s, "Notes").id.clone();
-    assert_eq!(act(Act::SetText(area.clone(), "line\n".repeat(60))), Ok(Outcome::Done));
-    assert_eq!(act(Act::Scroll(Some(area), Dir::Up, 3)), Ok(Outcome::Done));
-    assert_eq!(act(Act::Key("cmd+a".into())), Ok(Outcome::Done));
-    assert_eq!(act(Act::Type("new".into())), Ok(Outcome::Done));
-    assert_eq!(label(&app), "Notes has 3");
-    assert_eq!(ax::pointer(), pointer, "the pointer is back");
+    let mut host = Host::start(&t.name());
+    d.see(&app).unwrap();
+    let [x, y, w, h] = ax_win(&d).frame;
+    let spot = format!("{} {}", x + w / 2.0, y + h / 2.0);
+    for kind in ["glass", "solid"] {
+        let over = t.launch(&["cover", &x.to_string(), &y.to_string(), &w.to_string(), &h.to_string(), kind]);
+        let listed = host.pids(&format!("listed {spot}"));
+        let place = |app: &AppId| listed.iter().position(|p| *p == app.pid).expect("it is at that point");
+        assert!(place(&over) < place(&app), "{kind}: it lies over the test window");
+        let hit = host.pids(&format!("under {spot}"));
+        let want = if kind == "glass" { vec![app.pid] } else { vec![over.pid, app.pid] };
+        assert!(hit.starts_with(&want), "{kind}: {hit:?}, not {want:?}");
+    }
+}
+
+#[test]
+fn live_front_mode_uses_the_real_pointer_and_puts_it_back() {
+    if !live("mouse") {
+        return;
+    }
+    let d = MacDriver::new();
+    assert!(!d.locked(), "unlock the screen first");
+    let t = TestApp::build();
+    let front = d.front().expect("an app in front");
+    let app = t.launch(&[]);
+    let mut host = Host::start(&t.name());
+    d.see(&app).unwrap();
+    let pad = ax_win(&d).frame[3] - 50.0;   // its middle is 50 points over the bottom of the window
+    let mut act = |line: &str, said: &str| {
+        let before = ax::pointer().unwrap();
+        assert_eq!(host.say(&format!("front {line}")), "Ok(Done)");
+        assert_eq!(label(&app), said, "{line}");
+        let now = ax::pointer().unwrap();
+        assert!((now.0 - before.0).hypot(now.1 - before.1) < 2.0, "{line}: the pointer is back: {before:?} {now:?}");
+    };
+    // each says something else than the one before it, so one that does not land is seen
+    for _ in 0..10 {
+        act(&format!("click 200 {pad}"), "Pad clicked");
+        act("wheel Notes", "Wheel turned");
+    }
+    act("press Count", "Pressed 1");
+    act("set first", "Notes has 5");
+    act("key cmd+a", "Key a ⌘");   // the test app lets it do nothing
+    act("type new", "Notes has 8");
+    drop(host);
     drop(t);
     d.activate(&front).unwrap();
 }

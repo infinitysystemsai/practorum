@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::DowncastTarget;
-use objc2_app_kit::NSRunningApplication;
-use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSRange, NSString};
+use objc2::{msg_send, ClassType, DowncastTarget};
+use objc2_app_kit::{NSRunningApplication, NSWindow};
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSPoint, NSRange, NSString};
 
 use crate::desk::driver::{Fail, MOUSE_MOVED};
 
@@ -402,6 +402,25 @@ pub fn all_windows() -> Vec<CgWin> {
             frame: [side("X")?, side("Y")?, side("Width")?, side("Height")?],
         })
     }).collect()
+}
+
+/// The numbers of the windows that can take a click at this point of the screen, the top one first. macOS's own test, so without
+/// windows that let clicks through and without clear parts. A process without NSApplication gets none.
+pub fn windows_at(x: f64, y: f64) -> Vec<u32> {
+    const MOST: usize = 64;   // the order may change between two questions, so this may go in a circle
+    let Some(first) = displays().into_iter().find(|d| (d[0], d[1]) == (0.0, 0.0)) else { return vec![] };
+    let at = NSPoint::new(x, first[3] - y);   // AppKit counts up from the bottom of the first display
+    let mut all = vec![];
+    while all.len() < MOST {
+        let below = all.last().map_or(0, |n: &u32| *n as isize);
+        // not the declared function: it wants the main thread, which may be busy for long, and this answers on any
+        let n: isize = unsafe { msg_send![NSWindow::class(), windowNumberAtPoint: at, belowWindowWithWindowNumber: below] };
+        match u32::try_from(n) {
+            Ok(n) if n > 0 => all.push(n),
+            _ => break,
+        }
+    }
+    all
 }
 
 pub fn displays() -> Vec<Frame> {

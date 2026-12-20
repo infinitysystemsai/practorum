@@ -1,6 +1,7 @@
 // The arrow on the test app. Its window needs the main thread, which the test runner keeps for itself: so the runner starts
 // itself once more, and that process is the driver and the arrow (`host`), told what to do line by line. This one looks at
-// both from outside, where nothing leaves the arrow's window out.
+// both from outside, where nothing leaves the arrow's window out. The tests of the real mouse use that process too: only one
+// with NSApplication is told what is at a point.
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::process::{Child, ChildStdin, ChildStdout};
@@ -42,11 +43,15 @@ fn host(name: String) {
         for line in std::io::stdin().lines() {
             let line = line.unwrap();
             let (what, arg) = line.split_once(' ').unwrap_or((&line, ""));
-            let at = || { let (x, y) = arg.split_once(' ').unwrap(); (x.parse::<f64>().unwrap(), y.parse::<f64>().unwrap()) };
+            let at = || two(arg);
             println!("{}", match what {
                 "press" => {
                     let s = d.see(&app).unwrap();
                     format!("{:?}", go(&d, &app, &press_of(&s, arg)))
+                }
+                "front" => {
+                    let act = act_of(&d.see(&app).unwrap(), arg);
+                    format!("{:?}", d.target(&app, &act).and_then(|t| d.act(&app, &act, &t, true)))
                 }
                 "key" => {
                     let s = stroke_now(&parse_combo(arg).unwrap());
@@ -55,6 +60,7 @@ fn host(name: String) {
                 "ask" => { d.asks(); "asked".into() }
                 "release" => { d.release(&app); "released".into() }
                 "under" => format!("{:?}", pids_at(at().0, at().1)),
+                "listed" => format!("{:?}", listed_at(at())),
                 "hit" => hit_by_a_click(at()).to_string(),
                 "gone" => {
                     // a window that is not there any more
@@ -69,6 +75,32 @@ fn host(name: String) {
     app.run();
 }
 
+fn two(s: &str) -> (f64, f64) {
+    let (x, y) = s.split_once(' ').unwrap();
+    (x.parse().unwrap(), y.parse().unwrap())
+}
+
+fn act_of(s: &Seen, line: &str) -> Act {
+    let (what, arg) = line.split_once(' ').unwrap();
+    match what {
+        "click" => { let (x, y) = two(arg); Act::Click(x, y) }
+        "press" => press_of(s, arg),
+        "wheel" => Act::Scroll(Some(pick(s, arg).id.clone()), Dir::Down, 3),
+        "set" => Act::SetText(pick(s, "Notes").id.clone(), arg.into()),
+        "key" => Act::Key(arg.into()),
+        "type" => Act::Type(arg.into()),
+        _ => panic!("{line}"),
+    }
+}
+
+/// The processes with a window at this point in the driver's list, the top one first, also one that lets clicks through.
+fn listed_at((x, y): (f64, f64)) -> Vec<i32> {
+    ax::windows().into_iter().filter(|w| {
+        let f = w.frame;
+        w.alpha > 0.0 && x >= f[0] && y >= f[1] && x < f[0] + f[2] && y < f[1] + f[3]
+    }).map(|w| w.pid).collect()
+}
+
 /// The number of the window a click at this point of the screen would go to.
 fn hit_by_a_click((x, y): (f64, f64)) -> isize {
     let height = ax::displays().iter().find(|d| (d[0], d[1]) == (0.0, 0.0)).unwrap()[3];
@@ -81,20 +113,23 @@ fn hit_by_a_click((x, y): (f64, f64)) -> isize {
     got.recv_timeout(PROGRAM).unwrap()
 }
 
-struct Host(Child, ChildStdin, BufReader<ChildStdout>);
+pub(super) struct Host(Child, ChildStdin, BufReader<ChildStdout>);
 
 impl Host {
-    fn start(name: &str) -> Host {
+    pub(super) fn start(name: &str) -> Host {
         let mut c = Command::new(std::env::current_exe().unwrap()).env(HOST, name).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (i, o) = (c.stdin.take().unwrap(), BufReader::new(c.stdout.take().unwrap()));
         Host(c, i, o)
     }
-    fn say(&mut self, line: &str) -> String {
+    pub(super) fn say(&mut self, line: &str) -> String {
         writeln!(self.1, "{line}").unwrap();
         let mut answer = String::new();
         self.2.read_line(&mut answer).unwrap();
         println!("{line} -> {}", answer.trim());
         answer.trim().into()
+    }
+    pub(super) fn pids(&mut self, line: &str) -> Vec<i32> {
+        serde_json::from_str(&self.say(line)).unwrap()
     }
     fn pid(&self) -> i32 {
         self.0.id() as i32
@@ -140,10 +175,10 @@ fn live_the_arrow_shows_where_the_agent_acts_and_touches_nothing() {
     // a click there goes to the app under it, the driver's own readings do not see it, and the same app is in front
     let spot = format!("{} {}", tip.0 + 5.0, tip.1 + 5.0);
     assert_eq!(host.say(&format!("hit {spot}")), target.to_string());
-    let (mut here, its) = (pids_at(tip.0 + 5.0, tip.1 + 5.0), host.say(&format!("under {spot}")));
+    let (mut here, its) = (listed_at((tip.0 + 5.0, tip.1 + 5.0)), host.pids(&format!("listed {spot}")));
     assert!(here.contains(&me), "this process sees it");
     here.retain(|p| *p != me);
-    assert_eq!(its, format!("{here:?}"));
+    assert_eq!(its, here);
     assert!(arrow().is_some(), "it was there for all of this");
     assert_eq!(d.front().as_ref(), Some(&front));
     // in no picture: its green is nowhere on the button
@@ -222,7 +257,7 @@ fn watch(me: i32, limit: Duration) -> std::thread::JoinHandle<Option<(CgWin, CgW
     })
 }
 
-fn ax_win(d: &MacDriver) -> Win {
+pub(super) fn ax_win(d: &MacDriver) -> Win {
     d.notes().values().next().unwrap().win.clone().unwrap()
 }
 

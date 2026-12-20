@@ -284,12 +284,19 @@ pub struct MacDriver {
     max_nodes: usize,
 }
 
-/// The processes with a window at this point of the screen, the top one first.
+/// No process has it.
+const STRANGER: i32 = -1;
+
+/// The processes of these windows, in the same order. One that is not among the `shown` is never skipped: what lies under it
+/// would count as the top.
+fn owners(windows: &[u32], shown: &[ax::CgWin]) -> Vec<i32> {
+    windows.iter().map(|n| shown.iter().find(|w| w.wid == *n).map_or(STRANGER, |w| w.pid)).collect()
+}
+
+/// The processes whose windows can take a click at this point of the screen, the top one first.
 fn pids_at(x: f64, y: f64) -> Vec<i32> {
-    ax::windows().into_iter().filter(|w| {
-        let f = w.frame;
-        w.alpha > 0.0 && x >= f[0] && y >= f[1] && x < f[0] + f[2] && y < f[1] + f[3]
-    }).map(|w| w.pid).collect()
+    let shown = ax::windows();
+    owners(&ax::windows_at(x, y), &shown)
 }
 
 impl Open<'_> {

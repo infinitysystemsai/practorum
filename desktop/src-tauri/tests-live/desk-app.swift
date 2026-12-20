@@ -1,5 +1,6 @@
 // The app the live test of desk/mac builds, looks at and acts in. The label shows what happened last. Started with
-// "cover x y width height" it only shows an empty window there, with "sheet" the bare sheet is open.
+// "cover x y width height" it only shows an empty window there, with "glass" after that a clear one that lets clicks through;
+// with "sheet" the bare sheet is open.
 import AppKit
 
 final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextViewDelegate {
@@ -23,6 +24,9 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
             let n = a[(i + 1)...].compactMap(Double.init)
             window.styleMask = .borderless   // under a title bar a browser still counts as seen
             window.setFrame(NSRect(x: n[0], y: NSScreen.screens[0].frame.height - n[1] - n[3], width: n[2], height: n[3]), display: true)
+            if a.contains("glass") {
+                (window.isOpaque, window.backgroundColor, window.ignoresMouseEvents) = (false, .clear, true)
+            }
             window.level = .modalPanel   // also over a window that stays on top
             window.orderFrontRegardless()
             return
@@ -91,6 +95,10 @@ final class Main: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTextVi
             guard e.modifierFlags.contains(.command) else { return e }
             label.stringValue = "Key \(e.characters!.lowercased()) ⌘\(e.modifierFlags.contains(.shift) ? "⇧" : "")"
             return nil
+        }
+        NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [label] e in
+            label.stringValue = "Wheel turned"
+            return e
         }
         window.orderFrontRegardless()
         window.makeFirstResponder(area)

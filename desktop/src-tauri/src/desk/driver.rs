@@ -96,10 +96,11 @@ impl Target {
     }
 }
 
-/// Whether a click surely went to this app, which came to the front in the place of `before`. `there`: the processes with a
-/// window at that place now, the top one first. Is `before` one of them, the click was for it, and the app came over it later.
+/// Whether a click surely went to this app, which came to the front in the place of `before`. `there`: the processes whose
+/// windows can take a click at that place now, the top one first. Is `before` one of them, the click was for it, and the app
+/// came over it later.
 pub fn went_to(there: &[i32], app: &AppId, before: Option<&AppId>) -> bool {
-    // the desktop is Finder's and is no window, so a click on it is not seen in `there`
+    // the desktop is Finder's and is in no list of windows, so `there` does not name Finder for it
     let sure = before.is_some_and(|b| !there.contains(&b.pid) && !b.id.eq_ignore_ascii_case("com.apple.finder"));
     sure && there.first() == Some(&app.pid)
 }
