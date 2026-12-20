@@ -166,6 +166,9 @@ fn a_damaged_file_that_is_gone_or_was_moved_by_a_failed_save_stops_no_save() {
     fs::write(&s.file, "{").unwrap();
     assert!(s.rules().closed.is_some());
     fs::rename(&s.file, s.file.with_extension("json.bad")).unwrap();
+    // the app ended there: the next start is closed too, not as if there never was a file
+    let next = Store::new(MAC, s.file.parent().unwrap());
+    assert!(next.rules().closed.is_some() && next.with(|l| l.problem) == Some("broken"));
     asked(&s, Change::Nobody(Nobody::Wait));
     assert_eq!(fs::read_to_string(s.file.with_extension("json.bad")).unwrap(), "{", "still kept");
 }

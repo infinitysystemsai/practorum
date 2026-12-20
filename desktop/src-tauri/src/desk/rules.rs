@@ -373,7 +373,8 @@ impl Store {
             None => Loaded { rules: Rules::default(), problem },
         };
         if self.file.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
-            return start(None);
+            // a save that moved the damaged one away did not end
+            return start(self.bad().exists().then_some("broken"));
         }
         let Some(mut v) = read_plain(&self.file, META_MAX) else { return start(Some("broken")) };
         match v.as_object_mut().and_then(|o| o.remove("version")).and_then(|n| n.as_u64()) {
@@ -394,9 +395,13 @@ impl Store {
         self.with(|l| l.rules.clone())
     }
 
+    fn bad(&self) -> PathBuf {
+        self.file.with_extension("json.bad")
+    }
+
     fn write(&self, rules: &Rules, problem: bool) -> Result<(), String> {
         if problem {
-            let kept = fs::rename(&self.file, self.file.with_extension("json.bad"));
+            let kept = fs::rename(&self.file, self.bad());
             kept.or_else(|e| if e.kind() == ErrorKind::NotFound { Ok(()) } else { Err(e.to_string()) })?;   // gone, or moved by a save that failed later
         }
         let mut v = json!(rules);
