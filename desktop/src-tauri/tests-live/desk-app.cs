@@ -119,9 +119,8 @@ class DeskApp : Form
         var send = Add(new Button { Text = "Send" }, "Send", 290, 330, 80, 24);
         send.Click += delegate { Say("sent " + chat.Text); chat.Clear(); };
         AcceptButton = send;
-        // the button for Return says more as soon as that is typed
-        var to = new Label { Text = "to everyone", Dock = DockStyle.Right, Width = 30 };
-        chat.TextChanged += delegate { if (chat.Text.EndsWith("+")) send.Controls.Add(to); else send.Controls.Remove(to); };
+        // the field says something else of itself as soon as that is typed
+        chat.TextChanged += delegate { chat.AccessibleName = chat.Text.EndsWith("+") ? "Chat with everyone" : "Chat"; };
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetProcessDPIAware();

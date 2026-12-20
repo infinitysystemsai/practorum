@@ -58,7 +58,11 @@ pub fn click(h: isize, (x, y): (f64, f64)) -> bool {
 
 /// What a button tells the window around it when it is pressed. So the app is free while it shows a dialog for it: one that is asked
 /// to press its button answers nobody else as long as that is open.
+/// A drop-down opens or closes.
 pub fn button(h: isize) -> bool {
+    if is_only_list(h) {
+        return post(h, CB_SHOWDROPDOWN, usize::from(ask(h, CB_GETDROPPEDSTATE, 0, 0) == Some(0)), 0);
+    }
     let up = unsafe { GetParent(hwnd(h)) }.map_or(0, |p| p.0 as isize);
     up != 0 && post(up, WM_COMMAND, unsafe { GetDlgCtrlID(hwnd(h)) } as u16 as usize, h)
 }

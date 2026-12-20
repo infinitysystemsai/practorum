@@ -5,7 +5,7 @@
 use std::sync::mpsc::Receiver;
 
 use super::input;
-use super::rules::{is_edit, kind, letters, masked, needs_mouse, pages, press, stroke, takes, verdict, Ask, Go, Node, Said, Stroke, NO_KEYS, NO_PRESS, NO_SET, RETURN};
+use super::rules::{has_caret, is_edit, kind, letters, masked, needs_mouse, pages, press, stroke, takes, verdict, Ask, Go, Node, Said, Stroke, NO_KEYS, NO_PRESS, NO_SET, RETURN};
 use super::*;
 use crate::desk::driver::{undisturbed, Control};
 use crate::desk::evidence::{at_rest, bare, evidence, one_break, renamed, set_changed, shows, typed_changed, Lines};
@@ -16,8 +16,6 @@ use crate::desk::system::System;
 const SETTLE: Duration = Duration::from_millis(1200);
 const TICK: Duration = Duration::from_millis(1100);
 const CALM: Duration = Duration::from_millis(400);
-/// A web page that nobody sees says what changed up to about a second later.
-const LATE: Duration = Duration::from_secs(2);
 /// For the answer of the app before its window is read. One that opens a dialog answers when that is closed.
 const ANSWER: Duration = Duration::from_millis(300);
 /// Between two letters, so that the app can keep up.
@@ -36,7 +34,7 @@ pub struct Acting<'a> {
 enum Way {
     Ask(usize, Ask),
     Replace(usize, isize, String),
-    /// A classic button.
+    /// A classic button or drop-down.
     Button(usize, isize),
     /// On the control, or at a point of the screen.
     Click(usize, isize, Option<(f64, f64)>),
@@ -111,7 +109,7 @@ impl Acting<'_> {
             Act::Press(_) | Act::Click(..) => match at.filter(|i| t.nodes[*i].press()) {
                 Some(i) => {
                     let h = t.window_of(i);
-                    if t.nodes[i].raw.kind == kind::BUTTON && t.nodes[i].raw.hwnd == h && takes(h).button {
+                    if matches!(t.nodes[i].raw.kind, kind::BUTTON | kind::COMBO_BOX) && t.nodes[i].raw.hwnd == h && takes(h).button {
                         return Ok(Way::Button(i, h));
                     }
                     Ok(match press(&t.nodes[i], &windows::class(h), self.files())? {
@@ -169,12 +167,6 @@ impl Acting<'_> {
     pub fn act(&self, act: &Act, judged: &Target) -> Result<Outcome, Fail> {
         let key = if let Act::Key(k) = act { Some(stroke(k)?) } else { None };
         let mut r = self.me().read(self.app, self.ended)?;
-        // what the act before this one did must be in it, else this one would get the credit
-        let acted = self.me().note(self.app, self.ended, |n| n.acted)?;
-        if let Some(rest) = acted.filter(|_| self.hidden(&r)).and_then(|t| LATE.checked_sub(t.elapsed())) {
-            sleep(rest);
-            r = self.me().read(self.app, self.ended)?;
-        }
         let (at, target) = self.me().find(self.app, self.ended, act, &mut r)?;
         if !judged.holds(&target) {
             return Err(Fail::LookAgain);
@@ -182,7 +174,6 @@ impl Acting<'_> {
         let way = self.way(act, at, key, &r)?;
         let keys = way.keys(&r);
         let done = self.finish(act, &way, &target, &r);
-        let _ = self.me().note(self.app, self.ended, |n| n.acted = Some(Instant::now()));
         if keys != 0 && done.is_ok() && takes(&windows::class(keys), self.files()).keys {
             // it ends with the session, and when the app gives the keys to something else itself
             let _ = self.me().note(self.app, self.ended, |n| n.keys = Some((keys, windows::focus(r.win.root))));
@@ -277,6 +268,9 @@ impl Acting<'_> {
             }
             // what was typed so far may have opened something or switched a button on
             if c == '\n' && !input::keeps_return(h) {
+                if i > 0 {
+                    self.took(r)?;
+                }
                 self.same_keys(act, judged, r, h)?;
                 self.may_post(r, h, |t| t.text)?;
             }
@@ -290,12 +284,23 @@ impl Acting<'_> {
         })
     }
 
+    /// Waits until what was typed has arrived: messages that are posted wait in a line, and a question passes them.
+    fn took(&self, r: &Read) -> Result<(), Fail> {
+        let held = || { sleep(Duration::from_millis(50)); r.tree.focus.and_then(|i| self.field(i, r)) };
+        let (until, mut was) = (Instant::now() + SETTLE, held());
+        while Instant::now() < until {
+            let now = held();
+            if now == was { return Ok(()) }
+            was = now;
+        }
+        Err(Fail::Other("the app has not taken all of it yet".into()))
+    }
+
     /// What a field holds now, and where its caret is. None: it is secret or did not say, and an empty text would look like a change.
     fn field(&self, i: usize, r: &Read) -> Option<(String, Option<(usize, usize)>)> {
         let n = &r.tree.nodes[i];
         let h = n.raw.hwnd;
-        // the others count the places in another way
-        let classic = h != 0 && is_edit(&windows::class(h));
+        let classic = h != 0 && has_caret(&windows::class(h));
         (!n.raw.password).then(|| uia::value(&r.els[i])).flatten().map(|v| (v, if classic { input::caret(h) } else { None }))
     }
 

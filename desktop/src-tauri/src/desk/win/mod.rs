@@ -30,9 +30,11 @@ mod tests;
 mod uia;
 mod windows;
 
-/// All reading of controls in one call; how long a web engine gets for its first ones; a look or a target in all.
+/// All reading of controls in one call; how long a web engine gets for its first ones, and for what changed while nobody saw it; a
+/// look or a target in all.
 const READ: Duration = Duration::from_secs(5);
 const WAKE: Duration = Duration::from_secs(3);
+const SHOWN: Duration = Duration::from_millis(200);
 const WHOLE: Duration = Duration::from_secs(12);
 /// An act with what it reads before and after, and more for each character that is typed.
 const ACT: Duration = Duration::from_secs(18);
@@ -88,8 +90,6 @@ struct Notes {
     keys: Option<(isize, isize)>,
     /// What every element said at the last look and the last `target` since the last act.
     lines: Vec<Lines<Vec<i32>>>,
-    /// When the last act ended.
-    acted: Option<Instant>,
     ended: Arc<AtomicBool>,
 }
 
@@ -191,6 +191,14 @@ impl Inner {
                 r = again(r, clock.left(), read);
             }
             self.note(app, ended, |n| n.woke = r.0.has_page())?;
+        }
+        // a page that nobody sees says what changed only once it is asked for something; to show itself changes nothing in it
+        if web && covered(win.frame, &screens(), &above(&all, win.hwnd)) {
+            if let Some(i) = r.0.nodes.iter().position(|n| n.role == "AXWebArea" && n.raw.can.show) {
+                uia::Moved::new(&r.1[i]).ask(&rules::Ask::Show, || true);
+                sleep(SHOWN);
+                r = again(r, clock.left(), read);
+            }
         }
         clock.stopped()?;
         let (mut tree, els, _) = r;

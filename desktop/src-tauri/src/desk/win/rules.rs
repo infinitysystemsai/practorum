@@ -392,8 +392,9 @@ impl Node {
     pub fn press(&self) -> bool {
         use kind::*;
         let can = self.raw.can;
-        // almost everything has an old default action, also what is no control at all
-        let old = can.default && matches!(self.raw.kind, BUTTON | SPLIT_BUTTON | CHECK_BOX | RADIO_BUTTON | LINK | LIST_ITEM | TREE_ITEM | MENU_ITEM | TAB_ITEM | DATA_ITEM | HEADER_ITEM);
+        // almost everything has an old default action, also what is no control at all; a classic drop-down does not say that it opens
+        let list = self.raw.kind == COMBO_BOX && plain(&self.raw.class).0 == "combobox";
+        let old = list || can.default && matches!(self.raw.kind, BUTTON | SPLIT_BUTTON | CHECK_BOX | RADIO_BUTTON | LINK | LIST_ITEM | TREE_ITEM | MENU_ITEM | TAB_ITEM | DATA_ITEM | HEADER_ITEM);
         self.raw.enabled && !self.is_text() && (can.invoke || can.toggle || can.select || can.expand || old)
     }
     pub fn is_text(&self) -> bool {
@@ -756,7 +757,7 @@ pub struct Takes {
     pub text: bool,
     pub keys: bool,
     pub click: bool,
-    /// It is a button that tells the window around it when it is pressed, and that message can be posted.
+    /// It is a button that tells the window around it when it is pressed, or a drop-down, and that can be posted.
     pub button: bool,
 }
 
@@ -771,7 +772,7 @@ pub fn takes(class: &str, files: bool) -> Takes {
         // the app hears nothing when one of these is chosen in another way
         "listbox" | "combolbox" => Takes { keys: true, click: true, ..no },
         "systabcontrol32" => Takes { click: true, ..no },
-        "button" => Takes { button: true, ..no },
+        "button" | "combobox" => Takes { button: true, ..no },
         "directuihwnd" if files => Takes { keys: true, ..no },
         _ => no,
     }
@@ -788,6 +789,11 @@ pub fn plain(class: &str) -> (String, bool) {
 /// The oldest kind of field.
 pub fn is_edit(class: &str) -> bool {
     plain(class).0 == "edit"
+}
+
+/// A field that says where its caret is, counted as in its text.
+pub fn has_caret(class: &str) -> bool {
+    matches!(plain(class).0.as_str(), "edit" | "richedit20w" | "richeditd2dpt")
 }
 
 /// What a field holds, as it was written: one kind says the break that ends its last line too.

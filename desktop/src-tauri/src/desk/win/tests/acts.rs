@@ -344,12 +344,14 @@ fn a_point_or_a_return_that_changed_gets_nothing() {
     let test = TestApp::start("return", &["more".into()]);
     let app = test.app();
     assert_eq!(act(&d, &app, &Act::SetText(id(&d, &app, "Chat"), "Hi".into())), Ok(Outcome::Done));
+    say(&format!("    Return there is judged by {:?}", d.target(&app, &Act::Key("enter".into()))));
     let r = act(&d, &app, &Act::Type("+\n".into()));
     sleep(Duration::from_millis(300));
-    say(&format!("    the button for Return says more once the first letter is there: {r:?}, it printed {:?}", lines(&test.log(), "sent ")));
+    say(&format!("    what has the keys is another one once the first letter is there: {r:?}, it printed {:?}", lines(&test.log(), "sent ")));
     assert!(matches!(r, Err(Fail::Partly(_, Some((1, 2))))) && lines(&test.log(), "sent ").is_empty());
-    assert_eq!(act(&d, &app, &Act::Type("-\n".into())), Ok(Outcome::Done), "and not more");
-    assert_eq!(lines(&test.log(), "sent "), ["sent Hi+-"]);
+    let r = act(&d, &app, &Act::Type("-\n".into()));
+    sleep(Duration::from_millis(300));
+    assert!(r.is_ok() && lines(&test.log(), "sent ") == ["sent Hi+-"], "and not more: {r:?}");
 }
 
 #[test]
@@ -437,7 +439,8 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     go("Notepad, set text", &notepad.1, &|s| area(s).map(|i| Act::SetText(i, "one\ntwo".into())));
     go("Notepad, a click into it", &notepad.1, &|s| s.controls.iter().find(|c| c.role == "AXTextArea").map(|c| Act::Click(c.frame[0] + c.frame[2] / 2.0, c.frame[1] + c.frame[3] / 2.0)));
     go("Notepad, type", &notepad.1, &|_| Some(Act::Type(" 3".into())));
-    say(&format!("    it holds {:?}", value_of(notepad.0.hwnd, "RichEditD2DPT").or_else(|| value_of(notepad.0.hwnd, "Edit"))));
+    let keeps = tree(notepad.0.hwnd).nodes.iter().find(|n| rules::has_caret(&n.raw.class)).map(|n| (input::keeps_return(n.raw.hwnd), input::caret(n.raw.hwnd)));
+    say(&format!("    it keeps Return, its caret: {keeps:?}; it holds {:?}", value_of(notepad.0.hwnd, "RichEditD2DPT").or_else(|| value_of(notepad.0.hwnd, "Edit"))));
     go("Notepad, File", &notepad.1, &named("", "File"));
     go("Notepad, File again", &notepad.1, &named("", "File"));
 
@@ -456,6 +459,7 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     go("Explorer, the same icon again", &explorer.1, &named("AXRow", "beta"));
     let stayed = stayed && title(explorer.0.hwnd) == here;
     go("Explorer, a folder", &explorer.1, &named("AXRow", "alpha"));
+    say(&format!("    Return there is judged by {:?}", d.target(&explorer.1, &Act::Key("enter".into())).map(|t| (t.control, t.under.len()))));
     go("Explorer, Return", &explorer.1, &|_| Some(Act::Key("enter".into())));
     say(&format!("    Explorer shows {:?}", title(explorer.0.hwnd)));
 
@@ -469,7 +473,7 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     place(browser.0.hwnd, PLACE);
     place(user.window, OVER);
     raise(user.window);
-    go("Edge covered, Count", &browser.1, &named("AXButton", "Count"));
+    let covered = go("Edge covered, Count", &browser.1, &named("AXButton", "Count"));
     let nothing = go("Edge covered, Nothing", &browser.1, &named("AXButton", "Nothing"));
     place(browser.0.hwnd, [0, 0, 1000, 700]);
     raise(browser.0.hwnd);
@@ -494,6 +498,7 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     }
     assert!(stayed, "two presses on an item opened it");
     assert_eq!((count, field), (Some(Ok(Outcome::Done)), Some(Ok(Outcome::Done))));
+    assert_eq!(covered, Some(Ok(Outcome::Done)));
     assert_ne!(nothing, Some(Ok(Outcome::Done)), "what the press before it did");
     assert!(bad.borrow().is_empty(), "the user noticed {:?}", bad.borrow());
 }
