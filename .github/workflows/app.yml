@@ -1,7 +1,7 @@
 name: app
 
 # Builds the Windows and Linux apps, installs them as a person would, and drives the installed app
-# (desktop/tests/app-e2e.mjs): runs, chats, diffs, the terminal and sign-in, with no model and no account.
+# (desktop/tests/app-e2e.mjs): runs, chats, diffs, the terminal, computer use and sign-in, with no model and no account.
 # Run it from the Actions tab before a release.
 on:
   workflow_dispatch:
@@ -78,6 +78,11 @@ jobs:
           New-Item -Force $k | Out-Null
           Set-ItemProperty $k practorum.exe '--remote-debugging-port=9222 --remote-allow-origins=*'
           $env:APP = "$env:LOCALAPPDATA\Practorum\practorum.exe"
+          # the app an agent works in, which prints what was done to it
+          New-Item -ItemType Directory -Force C:\desk | Out-Null
+          & C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /out:C:\desk\desk-app.exe desktop\src-tauri\tests-live\desk-app.cs
+          if ($LASTEXITCODE) { exit 1 }
+          $env:DESK_APP = "C:\desk\desk-app.exe"
           node desktop/tests/app-e2e.mjs
 
       - name: Core tests, with WSL

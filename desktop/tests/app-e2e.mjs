@@ -1,8 +1,9 @@
 // Drives the installed app on Windows (WebView2 over its debug port) or Linux (WebKitWebDriver): no model, no account.
-// A run with the built-in fake engine, a chat in its own worktree, diffs, files, the terminal and sign-in against a
-// stand-in server. CI runs it (.github/workflows/app.yml); it needs the app installed and git set up where the engine runs.
+// A run with the built-in fake engine, a chat in its own worktree, diffs, files, the terminal, computer use (Windows) and
+// sign-in against a stand-in server. CI runs it (.github/workflows/app.yml); it needs the app installed and git set up where
+// the engine runs.
 //
-//   APP=<path to the app> REPOS=<repo>[;<repo>] OUT=<folder for screenshots> node desktop/tests/app-e2e.mjs
+//   APP=<path to the app> REPOS=<repo>[;<repo>] OUT=<folder for screenshots> [DESK_APP=<desk-app.exe>] node desktop/tests/app-e2e.mjs
 //
 // Each repo is an empty git repo with one commit. The app gets a fresh state folder; nothing of the user's is read.
 import { spawn, spawnSync } from "node:child_process"
@@ -67,6 +68,7 @@ async function cdp() {
       return m.result?.result?.value
     },
     async key(key, code) { for (const type of ["rawKeyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key, code: "Key" + key.toUpperCase(), windowsVirtualKeyCode: code, modifiers: 2 }) },
+    async click(x, y) { for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 }) },
     async shot() { return (await send("Page.captureScreenshot")).result?.data },
     async close() { ws.close(); spawnSync("taskkill", ["/PID", String(app.pid), "/T", "/F"]) },
   }
@@ -217,6 +219,52 @@ for (const [i, { repo, name }] of projects.entries()) {
   })
   await shot(`run-${name}`)
 }
+
+// computer use, from a chat to the test app (desktop/src-tauri/tests-live/desk-app.cs, which prints what was done to it): the
+// fake engine in WSL files each call (practorum/engine/fake.py `_desk`), the user answers the cards in the window
+if (WIN) await check("computer use: a press after the user allowed the app, a Delete that asks again and is denied, and the Stop key", async () => {
+  const printed = [], deskApp = spawn(process.env.DESK_APP, [], { stdio: ["ignore", "pipe", "inherit"] })
+  deskApp.stdout.on("data", (d) => printed.push(...d.toString().split(/\r?\n/).filter(Boolean)))
+  try {
+    await sleep(3000)   // its window
+    const chat = await invoke("new_chat", { engine: "fake", cwd: projects[0].repo }), dir = path.join(STATE, "chats", chat)
+    await invoke("set_chat_computer", { id: chat, on: true, apps: ["desk-app"] })
+    const keys = await until(() => invoke("stop_keys"), (k) => k.now === "works", 30, "the Stop key does not work")
+    want(keys.choice === "ctrl+alt+.", keys)
+    await app.run(`window.__TAURI__.event.emit("notification-open", { chat: ${JSON.stringify(chat)} })`)
+    const lines = ['desk see {"app": "desk-app"}', 'desk press {"id": "@Count"}', 'desk press {"id": "@Delete"}', "desk wait stopped", 'desk see {"app": "desk-app"}']
+    await invoke("send_chat", { id: chat, message: lines.join("\n"), engine: "fake", spec: false, autonomy: "high" })
+    // each card as the user sees it: the app's first use is allowed for the app, the Delete is denied
+    const asked = []
+    for (let denied = false; !denied;) {
+      const q = (await until(() => invoke("desk_status"), (rows) => rows.some((r) => r.question && !asked.includes(r.question.id)), 120,
+        `no card (the test app printed: ${printed.join(" | ")})`)).find((r) => r.question && !asked.includes(r.question.id)).question
+      asked.push(q.id)
+      denied = /Delete/.test(q.text)
+      const answer = denied ? "deny" : q.answers.includes("allow_app") ? "allow_app" : "allow_once"
+      want(asked.length > 1 || answer === "allow_app", { first: q })
+      const at = await until(() => app.run(`const b = document.querySelector('[data-answer="${answer}"]'); if (!b) return null; b.scrollIntoView({ block: "center" });
+        if (b.disabled) return null; const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, text: b.textContent }`), Boolean, 30, `the card has no button ${answer}`)
+      if (answer === "allow_app") want(at.text === "Allow in this app", at)
+      await shot(`computer-card-${asked.length}`)
+      await app.click(at.x, at.y)
+      await until(() => invoke("desk_status"), (rows) => !rows.some((r) => r.question?.id === q.id), 20, "the card did not take the click")
+      if (!denied) await until(async () => printed, (p) => p.includes("pressed name=Count 1"), 60, "the test app did not print the press")
+    }
+    await sleep(2000)
+    want(!printed.includes("deleted") && printed.filter((l) => l.startsWith("pressed")).length === 1, printed)
+    // the Stop key, from any app: as a person presses it
+    const press = `Add-Type -Name K -Namespace W -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);';
+      foreach ($k in 0x11, 0x12, 0xBE) { [W.K]::keybd_event($k, 0, 0, [UIntPtr]::Zero) }; foreach ($k in 0xBE, 0x12, 0x11) { [W.K]::keybd_event($k, 0, 2, [UIntPtr]::Zero) }`
+    spawnSync("powershell.exe", ["-NoProfile", "-Command", press])
+    await until(() => invoke("read_chat", { id: chat }), (c) => c.meta?.computer?.on === false, 20, "the Stop key did not stop it")
+    fs.writeFileSync(path.join(dir, "stopped"), "")
+    const c = await until(() => invoke("read_chat", { id: chat }), (c) => JSON.stringify(c).includes("turn_done"), 120, "the turn did not end")
+    const said = JSON.stringify(c).match(/(see|press|release): (ok|refused)/g)
+    want(said?.join() === "see: ok,press: ok,press: refused,see: refused", { said, printed, engine: engineLog(dir) })
+    want(printed.filter((l) => /^(pressed|deleted)/.test(l)).join() === "pressed name=Count 1", printed)
+  } finally { deskApp.kill() }
+})
 
 for (const [cmd, args] of [["diagnostics", {}], ["setup_status", {}], ["list_automations", {}], ["preview_schedule", { text: "every day at 9" }],
   ["read_stats", {}], ["list_ports", {}], ["open_in_apps", {}], ["project_readiness", { repo: projects[0].repo, refresh: true, engine: "fake" }], ["disk_space", { path: projects[0].repo }]]) {

@@ -129,6 +129,8 @@ class DeskApp : Form
         watch.Tick += delegate { if (page.TopIndex != top) { top = page.TopIndex; Say("scrolled Long page to " + top); } };
         // draws itself and answers the mouse only: nothing to press. Its colour is nowhere else, so a picture can be measured by it
         var pad = Add(new Panel { BackColor = Color.FromArgb(255, 0, 255) }, "Pad", 20, 330, 520, 100);
+        // a press that must ask every time (the app's own check, app-e2e.mjs)
+        Add(new Button { Text = "Delete" }, "Delete", 20, 450, 120, 30).Click += delegate { Say("deleted"); };
         if (Array.IndexOf(a, "restless") < 0) return;
         var moves = new Timer { Interval = 30, Enabled = true };
         moves.Tick += delegate { pad.Left = 20 + (pad.Left - 19) % 40; };

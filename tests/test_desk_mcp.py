@@ -22,6 +22,7 @@ from unittest import mock
 from practorum import desk_mcp
 from practorum.chat import ChatStore, chat_tool, chat_turn, computer_allowed
 from practorum.engine.cli_agent import ASK, MAC, MAC_MARK, CliAgentEngine, CLAUDE_CODE, CODEX
+from practorum.wsl import app_system
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "practorum" / "desk_mcp.py"
@@ -263,9 +264,68 @@ class AnswerTest(DeskCase):
             (out / f"old-{name}").rename(here)
         self.assertEqual([p.name for p in out.iterdir()], [f"{rid}.json"])
 
+    def test_a_windows_drive_that_keeps_no_modes_and_will_not_remove_a_file_windows_has_open(self):
+        """As on /mnt/c from WSL: every file and folder shows 0777, and a file that Windows opened without "share delete"
+        cannot be removed. The answer still counts; a link is still refused."""
+        real_unlink, real_fstat = os.unlink, os.fstat
+
+        def held(name, *, dir_fd=None):
+            if dir_fd is not None and real_fstat(dir_fd).st_ino == os.stat(self.res).st_ino:
+                raise PermissionError(13, "Permission denied")
+            return real_unlink(name, dir_fd=dir_fd)
+
+        def open_to_all(fd):
+            st = real_fstat(fd)
+            return os.stat_result((st.st_mode | 0o777, *tuple(st)[1:]))
+        secret = self.dir.parent / "secret.json"
+        secret.write_text('{"ok": true, "text": "secret"}')
+        with mock.patch.object(desk_mcp.os, "unlink", held), mock.patch.object(desk_mcp.os, "fstat", open_to_all):
+            done = self.call("press", {"id": "1-2"})
+            rid, _ = self.take()
+            self.answer(rid, {"ok": True, "text": "Done."})
+            self.assertEqual(done()[0], {"content": [{"type": "text", "text": "Done."}]})
+            done = self.call("see", {"app": "Notes"})
+            rid, _ = self.take()
+            (self.res / f"{rid}.json").symlink_to(secret)
+            r, text = done()
+            self.assertTrue(r["isError"])
+            self.assertNotIn("secret", text)
+
+
+class FakeEngineTest(DeskCase):
+    """The end-to-end check of the installed app (desktop/tests/app-e2e.mjs) drives these tools with the fake engine."""
+    def test_its_lines_call_the_tools_with_the_ids_of_the_newest_look_and_keep_no_data(self):
+        from practorum.engine.fake import FakeEngine
+        eng, said = FakeEngine(), []
+        eng.computer = {"dir": str(self.dir), "system": "windows"}
+        out = {}
+        script = 'A note first.\ndesk see {"app": "Notes"}\ndesk press {"id": "@Send", "effect": "send"}\ndesk wait go\ndesk release {}'
+        t = threading.Thread(target=lambda: out.update(r=eng.chat(script, sink=said.append)), daemon=True)
+        t.start()
+        rid, got = self.take()
+        self.assertEqual((got["tool"], got["args"]), ("see", {"app": "Notes"}))
+        self.answer(rid, {"ok": True, "text": f"The window.\nControls: id, kind, name.\n{MAC_MARK}\n1-1 field \u201cTo\u201d\n1-2 button \u201cSend\u201d, can be pressed"})
+        rid, got = self.take()
+        self.assertEqual(got["args"], {"id": "1-2", "effect": "send"})
+        self.answer(rid, {"ok": False, "text": f"The user said no.\n{MAC_MARK}\n{SECRET}"})
+        time.sleep(0.3)
+        self.assertEqual(self.filed(), [], "it waits for the file")
+        (self.dir / "go").write_text("")
+        rid, got = self.take()
+        self.answer(rid, {"ok": True, "text": "Released."})
+        t.join(10)
+        lines = [e["text"] for e in said if e["event"] == "agent_message"]
+        self.assertEqual(lines, ["see: ok: The window.\nControls: id, kind, name.", "press: refused: The user said no.", "release: ok: Released."])
+        self.assertEqual(out["r"][0], "\n".join(lines))
+        self.assertNotIn(SECRET, json.dumps(said))
+        eng.computer = None
+        self.assertTrue(eng.chat('desk see {"app": "Notes"}')[0].startswith("Done: handled"), "without the switch it is a plain message")
+        self.assertEqual(self.filed(), [])
+
 
 class ServerTest(DeskCase):
     def start(self, *more):
+        more = more or ("--system", "mac")
         p = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "--dir", str(self.dir), *more], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, text=True)
 
@@ -302,6 +362,15 @@ class ServerTest(DeskCase):
         self.assertEqual(json.loads(p.stdout.readline())["error"]["code"], -32601)
         self.assertEqual([f.name for f in self.dir.iterdir()], ["desk"], "it writes no record of its own")
 
+    def test_it_gives_the_texts_of_the_system_the_app_named(self):
+        p = self.start("--system", "windows")
+        self.send(p, 1, "tools/list")
+        self.assertEqual(json.loads(p.stdout.readline())["result"]["tools"], desk_mcp.tools("windows"))
+        none = subprocess.run([sys.executable, "-I", str(SCRIPT), "--dir", str(self.dir)], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(none.returncode, 2, "never a guess from the system this runs on: in WSL that says Linux")
+        self.assertIn("--system", none.stderr)
+
     def test_its_untaken_request_goes_with_it(self):
         for end in (lambda p: p.stdin.close(), lambda p: p.send_signal(signal.SIGTERM)):
             p = self.start()
@@ -333,6 +402,21 @@ class TextsTest(unittest.TestCase):
         for t in desk_mcp.TOOLS:
             if "effect" in t["inputSchema"]["properties"]:
                 self.assertIn("honest", t["inputSchema"]["properties"]["effect"]["description"])
+
+    def test_off_the_mac_the_tools_say_ctrl_and_name_no_mac(self):
+        mac = desk_mcp.tools("mac")
+        self.assertEqual(mac, desk_mcp.TOOLS, "the Mac's texts stay as they were")
+        self.assertIn("cmd+s", json.dumps(mac))
+        for system in ("windows", "linux"):
+            tools = desk_mcp.tools(system)
+            self.assertEqual([(t["name"], t["inputSchema"]["required"], list(t["inputSchema"]["properties"])) for t in tools],
+                             [(t["name"], t["inputSchema"]["required"], list(t["inputSchema"]["properties"])) for t in mac], "the same calls")
+            said = json.dumps(tools) + desk_mcp.RULES
+            for word in ("Mac", "macOS", "cmd", "bundle id", "Notes", "Safari"):
+                self.assertNotIn(word, said, (system, word))
+            key = next(t for t in tools if t["name"] == "key")
+            for words in ("ctrl+s", "ctrl+c", "backspace", "delete"):
+                self.assertIn(words, key["description"], system)
 
 
 SECRET, SHOWN = "hunter2", "Dear diary"
@@ -518,7 +602,7 @@ class WiringTest(unittest.TestCase):
             argv = seen[-1]
             cfg = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]
             self.assertEqual(set(cfg), {ASK, MAC})
-            self.assertEqual(cfg[MAC]["args"], ["-I", "-B", str(SCRIPT), "--dir", str(store.root / cid)])
+            self.assertEqual(cfg[MAC]["args"], ["-I", "-B", str(SCRIPT), "--dir", str(store.root / cid), "--system", app_system()])
             self.assertGreater(cfg[MAC]["timeout"], 630_000, "the CLI waits longer than the server, whatever MCP_TOOL_TIMEOUT says")
             self.assertIn(f"--allowedTools=mcp__{MAC}", argv)   # the app asks the user itself
             for said in ("Notes", "in the background", "asks the user", "first use", "risky"):
@@ -526,9 +610,33 @@ class WiringTest(unittest.TestCase):
             chat_turn(store, cid, "plan it", eng, spec=True)   # a read-only turn never gets it
             self.assertIsNone(eng.computer)
 
+    def test_the_system_comes_from_the_app_and_not_from_where_the_engine_runs(self):
+        """In WSL Python says linux: a Windows app marks the engine it starts (practorum/wsl.py), and the tools and the
+        prompt speak of that system."""
+        cases = (({"PRACTORUM_WINDOWS": "1"}, "linux", "windows"), ({}, "darwin", "mac"), ({}, "linux", "linux"))
+        for env, platform, want in cases:
+            with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, env), mock.patch.object(sys, "platform", platform):
+                if not env:
+                    os.environ.pop("PRACTORUM_WINDOWS", None)
+                self.assertEqual(app_system(), want)
+                store = ChatStore(root)
+                cid = store.new("claude-code")
+                store.set_meta(cid, computer={"on": True, "apps": ["Notepad"]})
+                seen, eng = [], CliAgentEngine(CLAUDE_CODE)
+                eng._stream = lambda argv, cwd, stdin, sink, **kw: (seen.append(argv + [stdin or ""]) or ("ok", "sid"))
+                chat_turn(store, cid, "write a note", eng)
+                argv = seen[-1]
+                args = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"][MAC]["args"]
+                self.assertEqual(args[-2:], ["--system", want])
+                if want != "mac":
+                    self.assertIn("on the user's computer", argv[-1])
+                    self.assertNotRegex(argv[-1], r"\bMac\b|macOS")
+                else:
+                    self.assertIn("on the user's Mac", argv[-1])
+
     def test_codex_gets_it_pre_approved_and_with_time_for_the_users_answer(self):
         eng = CliAgentEngine(CODEX)
-        eng.computer = {"dir": "/c"}
+        eng.computer = {"dir": "/c", "system": "mac"}
         seen = []
         eng._stream = lambda argv, cwd, stdin, sink, **kw: (seen.append(argv) or ("ok", "sid"))
         eng.chat("hi", autonomy="medium")
@@ -540,7 +648,7 @@ class WiringTest(unittest.TestCase):
         from practorum.engine.cli_agent import MAC_TOOLS
         self.assertEqual([t["name"] for t in desk_mcp.TOOLS], list(MAC_TOOLS))
         names = [f"mcp__{MAC}__{t}" for t in MAC_TOOLS]
-        for computer in (None, {"dir": "/c"}):
+        for computer in (None, {"dir": "/c", "system": "mac"}):
             eng = CliAgentEngine(CLAUDE_CODE)
             eng.ask, eng.computer = {"dir": "/c", "log": "/c/log", "rules": "/r"}, computer
             args = eng._ask_server()["args"]
@@ -614,7 +722,7 @@ class WiringTest(unittest.TestCase):
                 cfg.write_text(text)
                 for backend in (CLAUDE_CODE, CODEX):
                     eng, seen, said = CliAgentEngine(backend, mcp_config=str(cfg)), [], []
-                    eng.computer = {"dir": "/c"}
+                    eng.computer = {"dir": "/c", "system": "mac"}
                     eng._stream = lambda argv, cwd, stdin, sink, **kw: (seen.append(argv) or ("ok", "sid"))
                     with contextlib.redirect_stderr(io.StringIO()):
                         eng.chat("hi", sink=said.append)
