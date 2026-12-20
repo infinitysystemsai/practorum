@@ -30,7 +30,7 @@ pub enum In {
     /// The user's sentence so far; each one replaces the one before. A `whole` one may count as a stop. It is no yes:
     /// a late piece can still turn it around.
     Heard { text: String, whole: bool },
-    /// The user's sentence, and no piece of it can follow. Only this may count as a yes.
+    /// The user's sentence, as far as the service can tell that it is over. Only this may become a yes, through `yes::Ear`.
     Settled(String),
     /// The next words of the agent.
     Said(String),

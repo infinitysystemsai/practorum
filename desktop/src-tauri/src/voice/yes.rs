@@ -1,8 +1,10 @@
 // What the user said, as a yes or a stop. The app compares the words itself; the model never decides that the user agreed.
-// The caller asks `agrees` only about `In::Settled`, and `is_stop` only about a whole `In::Heard` (wire.rs): a stop may come
-// too early, a yes may not.
+// A yes goes only through `Ear`; `is_stop` is for a whole `In::Heard` (wire.rs): a stop may come too early, a yes may not.
 
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use super::wire::In;
 
 /// Short words that sound like no other one here, and like no yes, no or stop.
 const WORDS: [&str; 200] = [
@@ -38,10 +40,52 @@ fn words(heard: &str) -> Vec<String> {
 
 /// Whether the sentence is a yes with the word of the question: at most four words, and besides the word only a yes. So a
 /// no in any language is none.
-pub fn agrees(heard: &str, word: &str) -> bool {
-    const YES: [&str; 7] = ["yes", "yeah", "yep", "ok", "okay", "sure", "please"];
+fn agrees(heard: &str, word: &str) -> bool {
     let said = words(heard);
-    said.len() <= 4 && said.iter().any(|w| w == word) && said.iter().all(|w| w == word || YES.contains(&w.as_str()))
+    said.len() <= 4 && said.iter().any(|w| w == word) && only_yes(&said, word)
+}
+
+fn only_yes(said: &[String], word: &str) -> bool {
+    const YES: [&str; 7] = ["yes", "yeah", "yep", "ok", "okay", "sure", "please"];
+    said.iter().all(|w| w == word || YES.contains(&w.as_str()))
+}
+
+/// A pause can split a sentence and its end can come late, so a yes needs this long without other words before and after it.
+const QUIET: Duration = Duration::from_secs(2);
+
+/// Listens for the yes to one question, from the moment it is asked. It gets every message of the service.
+pub struct Ear {
+    word: &'static str,
+    /// When other words than a yes were last heard.
+    other: Instant,
+    yes: Option<Instant>,
+}
+
+impl Ear {
+    pub fn new(word: &'static str, now: Instant) -> Self {
+        Ear { word, other: now, yes: None }   // the end of the request can still come
+    }
+
+    pub fn hear(&mut self, i: &In, now: Instant) {
+        match i {
+            In::Heard { text, whole } => {
+                self.yes = None;
+                if *whole && !only_yes(&words(text), self.word) { self.other = now }
+            }
+            In::Settled(text) if agrees(text, self.word) => self.yes = (now - self.other >= QUIET).then_some(now),
+            In::Settled(text) => {
+                self.yes = None;
+                if !only_yes(&words(text), self.word) { self.other = now }
+            }
+            In::Interrupted => self.yes = None,   // they talk on
+            _ => {}
+        }
+    }
+
+    /// Ask again and again: it gets true by time, not by a message.
+    pub fn agreed(&self, now: Instant) -> bool {
+        self.yes.is_some_and(|t| now - t >= QUIET)
+    }
 }
 
 /// Whether the whole sentence says stop, and nothing else to stop than the agent.
@@ -52,7 +96,7 @@ pub fn is_stop(heard: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{wire, wire::In, Service};
+    use super::super::{wire, Service};
     use super::*;
     use serde_json::{json, Value};
 
@@ -98,6 +142,7 @@ mod tests {
     #[test]
     fn pieces_of_a_sentence_are_never_a_yes() {
         let gemini = |t: &str| json!({ "serverContent": { "inputTranscription": { "text": t } } });
+        let starts = || json!({ "type": "input_audio_buffer.speech_started", "item_id": "u" });
         let openai = |t: &str| json!({ "type": "conversation.item.input_audio_transcription.delta", "item_id": "u", "delta": t });
         let whole = |said: &str| json!({ "type": "conversation.item.input_audio_transcription.completed", "item_id": "u", "transcript": said });
         let answer = || json!({ "serverContent": { "outputTranscription": { "text": "Ok" } } });
@@ -108,20 +153,80 @@ mod tests {
             messages.iter().flat_map(|m| w.read(m)).any(|i| matches!(i, In::Settled(text) if agrees(&text, "river")))
         };
         for ([a, b], want) in [(["not", " river"], false), (["yes", " river"], true), (["river", " is not what I want"], false), (["do", "n't river"], false)] {
-            assert_eq!(agreed(Service::OpenAi, vec![openai(a), openai(b), whole(&format!("{a}{b}"))]), want, "{a}{b}");
-            assert!(!agreed(Service::OpenAi, vec![openai(a), openai(b)]) && !agreed(Service::Gemini, vec![gemini(a), gemini(b), answer()]), "no end, no yes: {a}{b}");
+            assert_eq!(agreed(Service::OpenAi, vec![starts(), openai(a), openai(b), whole(&format!("{a}{b}"))]), want, "{a}{b}");
+            assert!(!agreed(Service::OpenAi, vec![starts(), openai(a), openai(b)]) && !agreed(Service::Gemini, vec![gemini(a), gemini(b), answer()]), "no end, no yes: {a}{b}");
             assert_eq!(agreed(Service::Gemini, vec![gemini(a), gemini(b), answer(), over()]), want, "{a}{b}");
             assert_eq!(agreed(Service::Gemini, vec![gemini(a), answer(), gemini(b), answer(), over()]), want, "the rest came late: {a}{b}");
             assert!(!agreed(Service::Gemini, vec![gemini(a), call(), gemini(b), answer(), over()]), "a call came between, so nobody knows: {a}{b}");
         }
-        // the question comes with a call: the yes to it is a sentence of its own, after the turn of the call or a cut
+        // the question comes with a call: the yes to it is a sentence of its own, after the turn of the call
         let cut = || json!({ "serverContent": { "interrupted": true } });
         assert!(agreed(Service::Gemini, vec![gemini("Press it"), call(), over(), gemini("yes river"), answer(), over()]));
-        assert!(agreed(Service::Gemini, vec![gemini("Press it"), call(), cut(), over(), gemini("yes river"), answer(), over()]));
         assert!(!agreed(Service::Gemini, vec![gemini("yes river"), answer(), cut(), over()]), "cut before it was settled");
-        for before in [vec![answer(), gemini("not")], vec![gemini("not")], vec![gemini("Press it"), call(), gemini("not")]] {
+        for before in [vec![answer(), gemini("not")], vec![gemini("not")], vec![gemini("Press it"), call(), gemini("not")],
+                       vec![gemini("not"), call()], vec![gemini("not"), answer()], vec![gemini("not"), cut()], vec![gemini("not"), cut(), over()]] {
             let after = vec![cut(), over(), gemini("river"), answer(), over()];
             assert!(!agreed(Service::Gemini, [before.clone(), after].concat()), "the cut came in the middle of the sentence: {before:?}");
+            let again = vec![cut(), over(), gemini("river"), answer(), over(), gemini("yes river"), answer(), over()];
+            assert!(agreed(Service::Gemini, [before, again].concat()), "said again it counts");
         }
+    }
+
+    /// One sentence that a pause split into two items, for the service that tells each item's words on its own.
+    #[test]
+    fn the_rest_of_a_split_sentence_is_never_a_yes() {
+        let ev = |t: &str, item: &str| json!({ "type": t, "item_id": item });
+        let starts = |item| ev("input_audio_buffer.speech_started", item);
+        let stops = |item| ev("input_audio_buffer.speech_stopped", item);
+        let fails = |item| ev("conversation.item.input_audio_transcription.failed", item);
+        let says = |item: &str, t: &str| json!({ "type": "conversation.item.input_audio_transcription.completed", "item_id": item, "transcript": t });
+        let done = |status: &str| json!({ "type": "response.done", "response": { "id": "r", "status": status, "output": [] } });
+        let agreed = |messages: &[Value]| {
+            let mut w = wire(Service::OpenAi);
+            messages.iter().flat_map(|m| w.read(m)).any(|i| matches!(i, In::Settled(text) if agrees(&text, "river")))
+        };
+        let (a, b) = ([starts("a"), stops("a")], [starts("b"), stops("b")]);
+        for (name, rest) in [
+            ("in order", [vec![says("a", "not")], b.to_vec(), vec![says("b", "river")]].concat()),
+            ("the second first", [b.to_vec(), vec![says("b", "river"), says("a", "not")]].concat()),
+            ("the first is unreadable", [vec![fails("a")], b.to_vec(), vec![says("b", "river")]].concat()),
+            ("the answer between was cut", [vec![says("a", "not"), starts("b"), done("cancelled"), stops("b"), says("b", "river")]].concat()),
+            ("the first is still unread after its answer", [vec![done("completed")], b.to_vec(), vec![says("b", "river"), says("a", "not")]].concat()),
+        ] {
+            assert!(!agreed(&[a.to_vec(), rest].concat()), "{name}");
+        }
+        assert!(!agreed(&[starts("a"), done("completed"), stops("a"), says("a", "not"), starts("b"), stops("b"), says("b", "river")]), "that answer was to older words");
+        assert!(!agreed(&[starts("a"), stops("a"), starts("b"), says("a", "river")]), "they already talk on");
+        assert!(!agreed(&[says("a", "river")]), "nobody heard it begin");
+        assert!(agreed(&[a.to_vec(), vec![says("a", "Press it"), done("completed")], b.to_vec(), vec![says("b", "yes river")]].concat()));
+        assert!(agreed(&[a.to_vec(), vec![done("completed"), says("a", "Press it")], b.to_vec(), vec![says("b", "yes river")]].concat()), "the words of the request came late");
+    }
+
+    #[test]
+    fn a_yes_needs_quiet_before_and_after_it() {
+        let whole = |t: &str| In::Heard { text: t.into(), whole: true };
+        let part = |t: &str| In::Heard { text: t.into(), whole: false };
+        let yes = || In::Settled("Yes, river.".into());
+        // messages with the second they come in after the question; asked one quiet time after the last one
+        let agreed = |messages: &[(u64, In)], wait: Duration| {
+            let start = Instant::now();
+            let at = |s: u64| start + Duration::from_secs(s);
+            let mut ear = Ear::new("river", start);
+            for (s, i) in messages { ear.hear(i, at(*s)) }
+            ear.agreed(at(messages.last().unwrap().0) + wait)
+        };
+        assert!(agreed(&[(9, part("ri")), (9, part("river")), (9, whole("river")), (9, In::Settled("river".into())), (9, In::TurnOver)], QUIET));
+        assert!(!agreed(&[(9, yes())], QUIET - Duration::from_millis(1)), "too early to know");
+        assert!(!agreed(&[(9, whole("yes river"))], QUIET), "not settled");
+        for late in [part("is"), whole("is not what I want"), In::Settled("no".into()), In::Interrupted] {
+            assert!(!agreed(&[(9, yes()), (10, late)], QUIET), "more came after it");
+        }
+        for before in [whole("not"), In::Settled("not".into())] {
+            assert!(!agreed(&[(8, before.clone()), (9, yes())], QUIET), "other words just before it");
+            assert!(agreed(&[(8, before), (12, yes())], QUIET), "a sentence of its own");
+        }
+        assert!(!agreed(&[(1, yes())], QUIET), "the question is too new");
+        assert!(agreed(&[(8, whole("yes")), (9, yes())], QUIET), "a yes is no other word");
+        assert!(!agreed(&[(9, In::Settled("yes lemon".into()))], QUIET));
     }
 }

@@ -16,9 +16,8 @@ pub struct Gemini {
     answered: bool,
     /// The user cut the answer: the end of that turn is not the end of their sentence.
     cut: bool,
-    /// A piece came that no answer followed yet.
-    open: bool,
     /// A call or a cut came where a sentence may go on: the words after it may be only its rest, so they are never settled.
+    /// Only the end of a turn that was not cut ends this.
     loose: bool,
     /// A note cuts an answer that is being made, so it waits.
     notes: Vec<Value>,
@@ -33,7 +32,6 @@ impl Gemini {
     fn whole(&mut self, out: &mut Vec<In>) {
         if !self.answered && !self.heard.is_empty() {
             out.push(In::Heard { text: self.heard.clone(), whole: true });
-            self.open = false;
         }
         self.answered = true;
     }
@@ -41,7 +39,6 @@ impl Gemini {
     fn forget(&mut self) {
         self.heard.clear();
         self.answered = false;
-        self.open = false;
     }
 
     fn words(&mut self, c: &Value, out: &mut Vec<In>) {
@@ -50,7 +47,6 @@ impl Gemini {
         }
         if let Some(t) = c["inputTranscription"]["text"].as_str().filter(|t| !t.trim().is_empty()) {
             self.heard = self.sentence(t);
-            self.open = true;
             out.push(In::Heard { text: self.heard.clone(), whole: self.answered });
         }
     }
@@ -113,7 +109,7 @@ impl Wire for Gemini {
         out.extend(said);
         if interrupted {
             out.push(In::Interrupted);
-            self.loose = self.open;
+            self.loose |= !self.heard.is_empty();
             self.forget();
             self.cut = true;
             self.words(c, &mut out);   // the user's words are the new sentence

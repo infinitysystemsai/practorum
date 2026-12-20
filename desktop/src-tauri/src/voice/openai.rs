@@ -23,6 +23,10 @@ pub struct OpenAi {
     ready: bool,
     /// The item and the words so far of the user's sentence.
     heard: (String, String),
+    /// What the user said and no words came for yet. True: it may be only the rest of the sentence before it.
+    unread: HashMap<String, bool>,
+    /// The last thing the user said has no finished answer.
+    unanswered: bool,
     /// The user talks. The service answers by itself after that.
     talks: bool,
     /// The answer that is being made; empty while only asked for.
@@ -64,6 +68,7 @@ impl OpenAi {
         self.answer = None;
         let mut out = Vec::new();
         if r["status"] == "completed" {
+            if !self.talks { self.unanswered = false }
             for c in r["output"].as_array().into_iter().flatten().filter(|c| c["type"] == "function_call" && c["status"] == "completed") {
                 let (id, name) = (text(c, "call_id"), text(c, "name"));
                 if id.is_empty() || name.is_empty() { continue }
@@ -189,6 +194,8 @@ impl Wire for OpenAi {
             "response.done" => self.done(&m["response"]),
             "input_audio_buffer.speech_started" => {
                 self.talks = true;
+                self.unread.insert(text(m, "item_id").into(), self.unanswered);
+                self.unanswered = true;
                 if self.answer.is_some() { self.cut = self.answer.clone() }
                 vec![In::Interrupted]
             }
@@ -201,10 +208,16 @@ impl Wire for OpenAi {
                 self.heard.1 += text(m, "delta");
                 self.heard(false)
             }
+            "conversation.item.input_audio_transcription.failed" => {
+                self.unread.remove(text(m, "item_id"));
+                self.unanswered = true;   // nobody knows what it was
+                vec![]
+            }
             "conversation.item.input_audio_transcription.completed" => {
                 self.heard = (text(m, "item_id").into(), text(m, "transcript").into());
                 let mut out = self.heard(true);
-                if !out.is_empty() { out.push(In::Settled(self.heard.1.trim().into())) }   // this service says itself that it is all
+                let alone = self.unread.remove(&self.heard.0) == Some(false) && self.unread.is_empty();
+                if alone && !out.is_empty() { out.push(In::Settled(self.heard.1.trim().into())) }
                 let heard_ms = (m["usage"]["seconds"].as_f64().unwrap_or(0.0) * 1000.0) as u64;
                 if heard_ms > 0 { out.push(In::Used(Used { heard_ms, ..Default::default() })) }
                 out
@@ -447,6 +460,7 @@ mod tests {
         let delta = |item: &str, t: &str| json!({ "type": "conversation.item.input_audio_transcription.delta", "item_id": item, "delta": t });
         let heard = |t: &str, whole| vec![In::Heard { text: t.into(), whole }];
         let mut o = ready();
+        o.read(&started());
         assert_eq!(o.read(&delta("u1", "not")), heard("not", false));
         assert_eq!(o.read(&delta("u1", " river")), heard("not river", false));
         assert_eq!(o.read(&delta("u2", "yes")), heard("yes", false), "another sentence");
