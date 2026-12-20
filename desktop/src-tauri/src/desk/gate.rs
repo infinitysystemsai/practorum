@@ -16,6 +16,8 @@ pub enum Verdict {
     AskAct(&'static str),
     /// Not done: nobody is there to ask, and the user did not allow it beforehand.
     Skip(&'static str),
+    /// Nobody is there, but the user chose to be asked: a question waits for them.
+    AskWait(&'static str),
     Wait,
     Go,
 }
@@ -154,7 +156,7 @@ pub fn decide(sys: System, s: &Session, app: &AppId, _act: &Act, risk: Risk, now
         };
         match (asks, &now.nobody) {
             (Some((_, kinds)), Some(Nobody::Allow(ticks))) if kinds.ticked(ticks) => {}
-            // shortcut: `Wait` is skipped too, until a question can wait for the user
+            (Some((why, _)), Some(Nobody::Wait)) => return Verdict::AskWait(why),
             (Some((why, _)), Some(_)) => return Verdict::Skip(why),
             (Some((why, _)), None) => return Verdict::AskAct(why),
             (None, _) => {}
@@ -313,8 +315,10 @@ mod tests {
         ] {
             assert_eq!(says(ticks, ks), Verdict::Skip("r"), "{ticks:?} {ks:?}");
         }
+        // Skip answers at once; Wait asks the user and keeps the act until they do
+        assert_eq!(go(&s, &notes(), Risk::Risky("r", SEND), &nobody(Nobody::Skip)), Verdict::Skip("r"));
+        assert_eq!(go(&s, &notes(), Risk::Risky("r", SEND), &nobody(Nobody::Wait)), Verdict::AskWait("r"));
         for n in [Nobody::Skip, Nobody::Wait] {
-            assert_eq!(go(&s, &notes(), Risk::Risky("r", SEND), &nobody(n.clone())), Verdict::Skip("r"));
             assert_eq!(go(&s, &notes(), Risk::Plain, &nobody(n)), Verdict::Go);
         }
         // not known: with every box

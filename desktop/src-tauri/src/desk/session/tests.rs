@@ -18,6 +18,8 @@ struct Place {
     skipped: Mutex<Vec<Skipped>>,
     before: Mutex<Before>,
     changes: Mutex<usize>,
+    /// The owners whose question waits for the user now.
+    waiting: Mutex<Vec<Owner>>,
     /// What happens during the next sleep.
     asleep: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -52,6 +54,13 @@ impl World for Place {
     }
     fn skipped(&self, _: &Owner, what: &Skipped) {
         self.skipped.lock().unwrap().push(what.clone());
+    }
+    fn waiting(&self, owner: &Owner, waiting: bool) {
+        let mut w = self.waiting.lock().unwrap();
+        w.retain(|o| o != owner);
+        if waiting {
+            w.push(owner.clone());
+        }
     }
 }
 

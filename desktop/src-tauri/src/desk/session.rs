@@ -40,6 +40,10 @@ const LINE_MAX: Duration = Duration::from_secs(300);
 const SAME_MAX: u8 = 4;
 /// After so many skips a job has no more tools.
 const SKIPS_MAX: u8 = 20;
+/// How long a "wait for me" question stays open for the user to answer; after that it is a skip.
+const WAIT_FOR_USER: Duration = Duration::from_secs(12 * 3600);
+/// After a yes the agent may do that one act on that one target this long, once.
+const ONCE_GOOD: Duration = Duration::from_secs(600);
 const TEXT_MAX: usize = 8 * 1024;
 const PICTURE_MAX: usize = 1_500_000;
 const CONTROLS_MAX: usize = 500;
@@ -91,6 +95,8 @@ pub trait World: Send + Sync {
     fn skips_before(&self, owner: &Owner) -> Before;
     /// An act of a job nobody was there to allow, for the Inbox. When it cannot be kept, the act is skipped all the same.
     fn skipped(&self, owner: &Owner, what: &Skipped);
+    /// A job's question opened (`true`) or ended (`false`): while open, the Inbox shows it and the job's clocks stand still.
+    fn waiting(&self, owner: &Owner, waiting: bool);
 }
 
 /// What is known of the skips of a job from an earlier start of this app.
@@ -420,6 +426,8 @@ fn same(a: &AppId, b: &AppId) -> bool {
 const APP: &[&str] = &["allow_app", "deny"];
 const ONCE: &[&str] = &["allow_once", "deny"];
 const UNSURE: &[&str] = &["allow_once", "allow_unnamed", "deny"];
+/// A job's "wait for me" question in the Inbox: do the one act once, or leave it.
+const WAIT_ANSWERS: &[&str] = &["do_it_once", "dont"];
 
 struct Question {
     id: String,
@@ -433,6 +441,8 @@ struct Question {
     answers: &'static [&'static str],
     answer: Option<&'static str>,
     until: Duration,
+    /// A job's "wait for me" question: the act it waits to do, to redo once after a yes or to record as a skip after a no.
+    act: Option<(Act, Effect, bool)>,
 }
 
 /// What the window shows of an app, and the point where the agent acts.
@@ -510,6 +520,8 @@ struct Session {
     /// Where the agent acts in the picture of that app.
     arrow: Option<(AppId, [f64; 2])>,
     question: Option<Question>,
+    /// After a "wait for me" yes: the one act on the one target the agent may redo, until this time. One use.
+    once: Option<(Vain, Duration)>,
     waits: Option<AppId>,
     /// What changed nothing, since an act may last have worked or a look showed something new.
     vain: Vec<Vain>,
@@ -732,7 +744,13 @@ impl Desk {
                     return Ok(Step::Answer(yes(format!("You may use the mouse in {name} now. If the user moves it, you must stop."))));
                 }
                 if matches!(job.owner, Owner::Job(_)) {
-                    return Err(self.skip(job, &app, None, &format!("the agent says: “{}”", clean(&reason, 300))));
+                    let why = format!("the agent says: “{}”", clean(&reason, 300));
+                    // the mouse comes to the front, so only Wait asks; Skip and ticks never move it with nobody there
+                    return if known.nobody == Nobody::Wait {
+                        self.wait_for_user(job, app, None, &why)
+                    } else {
+                        Err(self.skip(job, &app, None, &why, "Nobody is there to allow it."))
+                    };
                 }
                 let text = format!("Let the agent use your mouse and bring {name} to the front? It starts when you have not used mouse and keyboard for 3 seconds, and stops when you move the mouse.");
                 self.ask(job, app, None, text.clone(), text, format!("The agent says: “{}”", clean(&reason, 300)), ONCE)
@@ -895,7 +913,7 @@ impl Desk {
     #[allow(clippy::too_many_arguments)]
     fn ask(&self, job: &mut Job, app: AppId, target: Option<Target>, text: String, kept: String, why: String, answers: &'static [&'static str]) -> Result<Step, Reply> {
         let id = crate::account::random_token().map_err(no)?;
-        self.lock().mine(job)?.question = Some(Question { id: id.clone(), app, target, text, kept, why, answers, answer: None, until: job.until });
+        self.lock().mine(job)?.question = Some(Question { id: id.clone(), app, target, text, kept, why, answers, answer: None, until: job.until, act: None });
         job.question = Some(id);
         self.driver.asks();
         self.world.changed();
@@ -922,6 +940,9 @@ impl Desk {
             }
             q
         };
+        if q.answers == WAIT_ANSWERS {
+            return self.resolve_wait(job, q);
+        }
         job.question = None;
         let said = match q.answer {
             Some("deny") => "You said no",
@@ -959,18 +980,24 @@ impl Desk {
         let now = self.world.now();
         let st = self.lock();
         let mut out = vec![];
+        let qjson = |q: &Question| json!({ "id": q.id, "text": q.text, "why": q.why, "answers": q.answers, "mouse": q.target.is_none() && q.answers != APP });
         for (owner, s) in &st.sessions {
             let (key, id) = match owner {
                 Owner::Chat(id) => ("chat", id),
                 Owner::Job(id) => ("job", id),
             };
+            let open = s.question.as_ref().filter(|q| q.answer.is_none() && now < q.until);
             for (app, _) in &s.holds {
-                let q = s.question.as_ref().filter(|q| q.answer.is_none() && now < q.until && same(&q.app, app));
-                let question = q.map(|q| json!({ "id": q.id, "text": q.text, "why": q.why, "answers": q.answers, "mouse": q.target.is_none() && q.answers == ONCE }));
-                let waits = question.is_some() || s.waits.as_ref().is_some_and(|w| same(w, app));
+                let q = open.filter(|q| same(&q.app, app));
+                let waits = q.is_some() || s.waits.as_ref().is_some_and(|w| same(w, app));
                 let mode = if s.gate.in_front_mode(app) { "front" } else { "background" };
                 let picture = s.shown().map(|(l, arrow)| json!([l.n, arrow]));
-                out.push(json!({ key: id, "app": label(&app.name), "mode": mode, "waiting": waits, "question": question, "picture": picture }));
+                out.push(json!({ key: id, "app": label(&app.name), "mode": mode, "waiting": waits, "question": q.map(qjson), "picture": picture }));
+            }
+            // a "wait for me" question whose app was let go so a chat may use it: still shown, so the user can answer
+            if let Some(q) = open.filter(|q| !s.holds.iter().any(|(a, _)| same(&q.app, a))) {
+                let picture = s.shown().map(|(l, arrow)| json!([l.n, arrow]));
+                out.push(json!({ key: id, "app": label(&q.app.name), "mode": "background", "waiting": true, "question": qjson(q), "picture": picture }));
             }
         }
         out.sort_by_key(|s| s["chat"].as_str().or(s["job"].as_str()).unwrap_or("").to_string());
@@ -1232,7 +1259,12 @@ impl Desk {
         if matches!(job.owner, Owner::Job(_)) {
             risk = with_amounts(risk, act, &target);
         }
-        let approved = job.approved.as_ref().is_some_and(|(a, t)| same(a, &app) && t.holds(&target));
+        // a "wait for me" yes lets this one act on this one target through once; a restart or other act or text does not match
+        let once_hit = {
+            let at = self.world.now();
+            self.lock().mine(job)?.once.as_ref().is_some_and(|(v, until)| at < *until && v.is(&app, act, &target, front_mode))
+        };
+        let approved = once_hit || job.approved.as_ref().is_some_and(|(a, t)| same(a, &app) && t.holds(&target));
         // read again: the target took time, and the user may have come, stopped or switched off since
         let (known, now) = self.now(job, &app, approved);
         let verdict = decide(self.sys, &self.lock().mine(job)?.gate, &app, act, risk, &now);
@@ -1250,14 +1282,21 @@ impl Desk {
                 let answers = if matches!(risk, Risk::Unsure(_)) { UNSURE } else { ONCE };
                 self.ask(job, app, Some(target), text, kept, format!("It asks because {why}."), answers)
             }
-            Verdict::Skip(why) => Err(self.skip(job, &app, Some((act, &target, effect)), why)),
+            Verdict::Skip(why) => Err(self.skip(job, &app, Some((act, &target, effect)), why, "Nobody is there to allow it.")),
+            Verdict::AskWait(why) => self.wait_for_user(job, app, Some((act.clone(), target, effect, front_mode)), why),
             Verdict::Go if front_mode && !self.settled(job)? => self.wait(job, &app, target),
-            Verdict::Go => self.perform(job, app, act, &target, effect, front_mode).map(Step::Answer),
+            Verdict::Go => {
+                if once_hit {
+                    self.lock().mine(job)?.once = None;   // one use
+                }
+                self.perform(job, app, act, &target, effect, front_mode).map(Step::Answer)
+            }
         }
     }
 
     /// Nobody is there to allow it: what the agent is told, and what the user finds later. None: it asked for the mouse.
-    fn skip(&self, job: &Job, app: &AppId, act: Option<(&Act, &Target, Effect)>, why: &str) -> Reply {
+    /// `said`: the reason in the agent's message (nobody was there, or the user said no to a question that waited).
+    fn skip(&self, job: &Job, app: &AppId, act: Option<(&Act, &Target, Effect)>, why: &str, said: &str) -> Reply {
         let (what, says, secret) = match act {
             Some((act, t, effect)) => {
                 (describe(self.sys, act, t, effect, app, true), besides(act, t), effect == Effect::Secret || t.control.as_ref().is_some_and(is_secret))
@@ -1295,7 +1334,7 @@ impl Desk {
         let record = Skipped { n, times, app: clean(&app.name, 100), what: cut(what.clone(), TYPE_MAX), says: cut(says, 150), why: why.into(), picture };
         self.world.skipped(&job.owner, &record);
         let again = if times >= SAME_MAX { " Do not try this again." } else { "" };
-        let text = format!("{SKIPPED}{n}): {}. Nobody is there to allow it.{again} Go on without it and say so in your report.", cut(what, 300));
+        let text = format!("{SKIPPED}{n}): {}. {said}{again} Go on without it and say so in your report.", cut(what, 300));
         if all < SKIPS_MAX {
             return no(text);
         }
@@ -1317,6 +1356,76 @@ impl Desk {
             self.world.changed();
         }
         Ok(Step::Wait)
+    }
+
+    /// "Wait for me": nobody is there, but the user chose to be asked. A question goes to the Inbox and the tool call stays open;
+    /// meanwhile the app is free for a chat and the job's clocks stand still. `what` None: the agent asked for the mouse.
+    fn wait_for_user(&self, job: &mut Job, app: AppId, what: Option<(Act, Target, Effect, bool)>, why: &str) -> Result<Step, Reply> {
+        // one question at a time: a second request of the same job waits for the first answer
+        if self.lock().mine(job)?.question.is_some() {
+            return Err(no("A question about this job is already waiting for the user. Wait for that answer first."));
+        }
+        let now = self.world.now();
+        let (target, act) = match &what {
+            Some((a, t, e, fm)) => (Some(t.clone()), Some((a.clone(), *e, *fm))),
+            None => (None, None),
+        };
+        let (text, kept) = match &what {
+            Some((a, t, e, _)) => {
+                let d = |kept| format!("Let the agent {}?{}", describe(self.sys, a, t, *e, &app, kept), besides(a, t));
+                (d(false), d(true))
+            }
+            None => {
+                let t = format!("Let the agent use the mouse and bring {} to the front?", quoted(&app.name));
+                (t.clone(), t)
+            }
+        };
+        {
+            let mut st = self.lock();
+            let s = st.mine(job)?;
+            let id = crate::account::random_token().map_err(no)?;
+            s.question = Some(Question { id: id.clone(), app: app.clone(), target, text, kept, why: why.into(), answers: WAIT_ANSWERS, answer: None, until: now + WAIT_FOR_USER, act });
+            job.question = Some(id);
+            // let go of the app so a chat may use it; its look stays for the picture and the re-try
+            s.holds.retain(|h| !same(&h.0, &app));
+            s.gate.end_front_mode(&app);
+        }
+        if !self.held(&app) {
+            self.driver.release(&app);
+        }
+        self.world.waiting(&job.owner, true);
+        self.driver.asks();
+        self.world.changed();
+        Ok(Step::Ask)
+    }
+
+    /// A "wait for me" question was answered or ran out. A yes lets the act be redone once; anything else records a skip.
+    fn resolve_wait(&self, job: &mut Job, q: Question) -> Result<bool, Reply> {
+        job.question = None;
+        self.world.waiting(&job.owner, false);   // the clocks run again
+        let (act, effect, front_mode) = q.act.clone().unwrap_or((Act::Open, Effect::None, true));
+        if q.answer == Some("do_it_once") {
+            match &q.target {
+                Some(t) => {
+                    let v = Vain { app: q.app.clone(), act: Vain::bare(&act), target: t.clone(), front_mode, times: 0 };
+                    self.lock().mine(job)?.once = Some((v, self.world.now() + ONCE_GOOD));
+                }
+                None => self.lock().mine(job)?.gate.use_front_mode(&q.app),   // the mouse, at once: the user is there now
+            }
+            self.world.note(&job.owner, &format!("{} You said yes.", q.kept));
+            self.world.changed();
+            return Err(yes(match &q.target {
+                Some(_) => format!("The user said yes to: {} Look at the app again with see, then do exactly this once.", q.kept),
+                None => format!("You may use the mouse in {} now. It starts when the user has left the mouse and keyboard alone for 3 seconds, and stops if they move it.", quoted(&q.app.name)),
+            }));
+        }
+        let said = if q.answer.is_none() { "Nobody answered in 12 hours." } else { "The user said no." };
+        self.world.note(&job.owner, &format!("{} {}.", q.kept, if q.answer.is_none() { "You did not answer in time" } else { "You said no" }));
+        self.world.changed();
+        Err(match &q.target {
+            Some(t) => self.skip(job, &q.app, Some((&act, t, effect)), &q.why, said),
+            None => self.skip(job, &q.app, None, &q.why, said),
+        })
     }
 
     /// Front mode: whether the mouse is ours. After an answer it is so once the user left it alone, at the place where it is then.

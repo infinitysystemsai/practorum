@@ -592,6 +592,26 @@ impl App {
         asked::keep(&self.state, id, of, s);
     }
 
+    /// The job's agent waits for the user: its tool call and its clocks stand still (practorum/desk_job.py `Clock`).
+    /// `waiting_since` is wall-clock seconds while a question is open; when it ends, the time stood still is added to `waited`.
+    /// Merged into the app.json the engine already reads, so the engine never reads half of it.
+    pub(super) fn job_waiting(&self, id: &str, waiting: bool) {
+        let dir = self.jobs_dir();
+        let mut o = fs::OpenOptions::new();
+        crate::no_follow(o.read(true));
+        let mut v = o.open(dir.join(format!("{id}.app.json"))).ok()
+            .and_then(|f| serde_json::from_reader::<_, Value>(std::io::BufReader::new(f)).ok())
+            .and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        let now = seconds();
+        if waiting {
+            v.insert("waiting_since".into(), json!(now));
+        } else if let Some(since) = v.remove("waiting_since").and_then(|s| s.as_f64()) {
+            let waited = v.get("waited").and_then(Value::as_f64).unwrap_or(0.0) + (now - since).max(0.0);
+            v.insert("waited".into(), json!(waited));
+        }
+        let _ = Folder::open(&dir).map(|d| d.write(&format!("{id}.app.json"), Value::Object(v).to_string().as_bytes()));
+    }
+
     /// A line in the job's log, which its agent can neither read nor write. None once the engine closed the job: it would stay.
     pub(super) fn job_log(&self, id: &str, kind: &str, text: &str) {
         self.job_writes(id, json!({ "at": seconds(), "kind": kind, "text": text }));

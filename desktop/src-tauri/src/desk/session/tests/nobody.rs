@@ -37,7 +37,8 @@ impl Rig {
 
 #[test]
 fn an_act_that_needs_a_yes_is_skipped_and_the_agent_goes_on() {
-    for n in [Nobody::Skip, Nobody::Wait, Nobody::Allow(vec![Tick::Delete, Tick::Pay])] {
+    // Wait has its own path (it asks the user); Skip and ticks that do not cover the act skip at once
+    for n in [Nobody::Skip, Nobody::Allow(vec![Tick::Delete, Tick::Pay])] {
         let r = rig_jobs(n);
         assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
         let a = r.says("j", "press", json!({ "id": "1-2" }));
@@ -274,4 +275,119 @@ fn a_chat_is_not_asked_about_an_amount() {
     r.desk.answer(&id, "allow_app").unwrap();
     assert!(r.reply(&mut see).ok);
     assert!(matches!(r.step("a", "press", json!({ "id": "1-2" })), Step::Answer(Reply { ok: true, .. })));
+}
+
+// ---------- Wait for me ----------
+
+impl Rig {
+    /// The job's open "wait for me" question in the Inbox (`desk_status`).
+    fn jq(&self, id: &str) -> Value {
+        self.desk.status().into_iter().find(|s| s["job"] == id && !s["question"].is_null())
+            .map(|s| s["question"].clone()).unwrap_or_default()
+    }
+    /// Answer that question from the Inbox.
+    fn jsay(&self, id: &str, answer: &str) -> Result<(), String> {
+        self.desk.answer(self.jq(id)["id"].as_str().unwrap_or(""), answer)
+    }
+}
+
+#[test]
+fn a_yes_lets_the_agent_do_that_one_act_once_then_asks_again() {
+    let r = rig_jobs(Nobody::Wait);
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut press = r.ask("j", "press", json!({ "id": "1-2" }));   // Send
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    assert!(r.d.acts().is_empty());   // nothing done while it waits
+    // the Inbox card: two answers, and the app is let go so a chat may use it
+    let q = r.jq("j");
+    assert_eq!(q["answers"], json!(["do_it_once", "dont"]));
+    assert!(q["text"].as_str().unwrap().contains("Send"));
+    assert!(r.d.released().iter().any(|a| a.name == "Notes"));
+    // yes: the call ends with a message; the act is not done yet
+    r.jsay("j", "do_it_once").unwrap();
+    let said = r.reply(&mut press);
+    assert!(said.ok && said.text.contains("Look at the app again"), "{}", said.text);
+    assert!(r.d.acts().is_empty());
+    // look again and do exactly this → goes once
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    assert!(r.says("j", "press", json!({ "id": "1-2" })).ok);
+    assert_eq!(r.d.acts().len(), 1);
+    // the same act again → asks anew
+    let mut again = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut again), Step::Ask);
+    assert_eq!(r.d.acts().len(), 1);
+}
+
+#[test]
+fn a_no_to_a_waiting_question_is_recorded_as_a_skip() {
+    let r = rig_jobs(Nobody::Wait);
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut press = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    r.jsay("j", "dont").unwrap();
+    let said = r.reply(&mut press);
+    assert!(said.text.starts_with("Skipped (s1)") && said.text.contains("The user said no"), "{}", said.text);
+    assert!(r.d.acts().is_empty());
+    let k = r.kept();
+    assert_eq!((k[0].n, k[0].what.as_str()), (1, "Press “Send” in “Notes”"));
+}
+
+#[test]
+fn a_waiting_question_lasts_twelve_hours_and_a_late_yes_is_too_late() {
+    // a yes just before 12 hours still counts
+    let r = rig_jobs(Nobody::Wait);
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut press = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    r.later(Duration::from_secs(12 * 3600 - 60));
+    assert!(r.jsay("j", "do_it_once").is_ok());
+    assert!(r.reply(&mut press).text.contains("Look at the app again"));
+    // past 12 hours with no answer: a skip, and a late answer is refused
+    let r = rig_jobs(Nobody::Wait);
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut press = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    r.later(Duration::from_secs(12 * 3600 + 60));
+    assert!(r.jsay("j", "do_it_once").is_err());   // the card is gone
+    assert!(r.reply(&mut press).text.starts_with("Skipped (s1)"));
+}
+
+#[test]
+fn a_yes_covers_only_that_act_and_target() {
+    let r = rig_jobs(Nobody::Wait);
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut press = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    r.jsay("j", "do_it_once").unwrap();
+    assert!(r.reply(&mut press).ok);
+    // the same id now shows a different button: the yes does not cover it, so it asks anew
+    r.d.set_seen(&notes(), seen(vec![ctl("1-2", "AXButton", "Delete all")]));
+    r.says("j", "see", json!({ "app": "Notes" }));
+    let mut other = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut other), Step::Ask);
+    assert!(r.d.acts().is_empty());
+}
+
+#[test]
+fn a_job_has_one_waiting_question_at_a_time() {
+    let r = rig_jobs(Nobody::Wait);
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut first = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut first), Step::Ask);
+    // a second request of the same job, in parallel, waits for the first answer
+    let second = r.says("j", "press", json!({ "id": "1-2" }));
+    assert!(second.text.contains("already waiting"), "{}", second.text);
+}
+
+#[test]
+fn asking_for_the_mouse_waits_and_a_yes_starts_front_mode() {
+    let r = rig_jobs(Nobody::Wait);
+    r.says("j", "see", json!({ "app": "Notes" }));
+    let mut m = r.ask("j", "ask_for_mouse", json!({ "reason": "the list does not scroll" }));
+    assert_eq!(r.desk.step(&mut m), Step::Ask);
+    assert_eq!(r.jq("j")["mouse"], true);
+    r.jsay("j", "do_it_once").unwrap();
+    assert!(r.reply(&mut m).text.contains("use the mouse"));
+    // front mode is on now, so the next ask for the mouse says so
+    assert!(r.says("j", "ask_for_mouse", json!({ "reason": "again" })).text.contains("You may use the mouse in"));
 }

@@ -462,6 +462,11 @@ impl World for App {
             self.job_skips(id, what);
         }
     }
+    fn waiting(&self, owner: &Owner, waiting: bool) {
+        if let Owner::Job(id) = owner {
+            self.job_waiting(id, waiting);
+        }
+    }
 }
 
 impl App {
