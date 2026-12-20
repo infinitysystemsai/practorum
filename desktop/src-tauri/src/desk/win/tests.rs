@@ -239,7 +239,7 @@ fn click_to_front(h: isize) {
 }
 
 /// What the user does, as another program than the one with the driver: "move 40 0", "click 100 50", "key 65", "key 17 18 190" (all
-/// at once), "down 16", "up 16".
+/// at once), "down 16", "up 16"; "close 1234" for the window with that number.
 fn hands(what: &str) {
     let mut words = what.split(' ');
     let (what, n) = (words.next().unwrap(), words.map(|n| n.parse::<i32>().unwrap()).collect::<Vec<_>>());
@@ -251,6 +251,7 @@ fn hands(what: &str) {
                 mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
                 mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
             }
+            "close" => _ = PostMessageW(Some(hwnd(n[0] as isize)), WM_CLOSE, WPARAM(0), LPARAM(0)),
             "down" => keybd_event(n[0] as u8, 0, KEYBD_EVENT_FLAGS(0), 0),
             "up" => keybd_event(n[0] as u8, 0, KEYEVENTF_KEYUP, 0),
             _ => {
@@ -656,7 +657,9 @@ fn it_knows_the_real_apps() {
     say(&format!("    code: {} controls at first, left out {}; its page is there {}, {ms} ms later", first.controls.len(), first.left_out, ready.is_some()));
     let (seen, no) = tell("code", &app, &w);
     assert!(!no && d.is_web(&app) && !System::Windows.browser(&app.id) && !System::Windows.editor(&app.id));
-    assert!(seen.is_ok_and(|s| !s.no_page && !s.left_out && s.controls.len() > 10));
+    // it goes on to load, and then a look says that something is left out
+    let whole = |s: &Seen| !s.no_page && !s.left_out && s.controls.len() > 10;
+    assert!(seen.is_ok_and(|s| whole(&s)) || wait(30, || d.see(&app).ok().filter(whole)).is_some());
     assert_eq!(d.resolve("Visual Studio Code").map(|a| a.id), Some(app.id.clone()));
     close(&w);
 

@@ -345,7 +345,7 @@ fn it_opens_an_app_from_the_start_menu() {
         assert!(r.text.starts_with("Done."), "{name}");
         let refused = r.text.contains("could not be put back");   // Windows may, and then the agent hears that
         for w in windows::list().iter().filter(|w| !old.iter().any(|o| o.hwnd == w.hwnd) && w.pid != std::process::id() as i32) {
-            unsafe { let _ = PostMessageW(Some(hwnd(w.hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+            user_does(&format!("close {}", w.hwnd));   // the Explorer of the test machine may have more rights than this process
         }
         assert!(refused || wait(3, || (windows::front_window() == user.window).then_some(())).is_some(), "{name}");
     }

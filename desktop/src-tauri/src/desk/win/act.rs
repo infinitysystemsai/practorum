@@ -518,7 +518,7 @@ impl Acting<'_> {
         let (mut ticked, mut stood): (Option<Instant>, Option<(Instant, Lines<Vec<i32>>)>) = (None, None);
         loop {
             // what changes while a reading is made may be missing in it, so one that began later has the last word
-            let settled = t.elapsed() >= SETTLE;
+            let (settled, began) = (t.elapsed() >= SETTLE, Instant::now());
             if text.is_some() && self.hidden(r) {
                 let _ = self.me().read(self.app, self.ended, true);   // else the field says what it held before
             }
@@ -591,7 +591,7 @@ impl Acting<'_> {
             if let Some(s) = later.as_ref().and_then(|l| l.try_recv().ok()) {
                 (said, later) = (s, None);
             }
-            let over = ticked.map_or(settled, |at| at.elapsed() >= CALM + TICK + Duration::from_millis(400));
+            let over = ticked.map_or(settled, |at| began.saturating_duration_since(at) >= CALM + TICK + Duration::from_millis(400));
             if changed == Some(true) || over || matches!(said, Said::No | Said::Off) {
                 if opens && changed != Some(true) && said == Said::Yes {
                     return Ok(Outcome::NotKnownBecause("what it opened may be in another app"));
