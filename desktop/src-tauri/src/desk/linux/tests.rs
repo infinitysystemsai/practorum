@@ -32,6 +32,8 @@ struct World {
     touched: Vec<String>,
     /// Firefox names the actions of these only when it is asked again.
     late: HashSet<String>,
+    /// Happens once, between the reading before an act and the act.
+    meanwhile: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl World {
@@ -90,6 +92,8 @@ impl Bus for Fake {
         }).collect())
     }
     fn actions(&self, of: &[Obj], _: &Clock) -> Result<Vec<Vec<String>>, Miss> {
+        let f = self.st().meanwhile.take();
+        if let Some(f) = f { f() }
         let w = self.awake()?;
         Ok(of.iter().map(|o| w.els.get(o).map(|s| s.actions.clone()).unwrap_or_default()).collect())
     }
@@ -215,6 +219,7 @@ fn is_mouse(r: Result<impl std::fmt::Debug, Fail>) {
 #[test]
 fn a_look_lists_the_controls_and_tells_no_password() {
     let (bus, d, app) = desk();
+    bus.st().add("/secret", "/in it", label(SECRET, [12, 102, 80, 10]));
     let seen = d.see(&app).unwrap();
     let names: Vec<(&str, &str, bool, bool)> = seen.controls.iter().map(|c| (c.role.as_str(), c.name.as_str(), c.can_press, c.secure)).collect();
     assert_eq!(names, [("AXButton", "Count", true, false), ("AXCheckBox", "Tick", true, false), ("AXTextField", "Name:", false, false),
@@ -363,7 +368,12 @@ fn another_process_or_another_control_means_look_again() {
     assert!(d.act(&app, &press, &t, false).is_ok());
     bus.st().el("/count").name = "Delete all".into();
     assert_eq!(d.act(&app, &press, &t, false), Err(Fail::LookAgain));
+    assert_eq!(d.target(&app, &press), Err(Fail::LookAgain));
     bus.st().el("/count").name = "Count".into();
+    // the same name, but something else is in it now
+    bus.st().add("/count", "/inner", label("Delete all", [12, 12, 20, 10]));
+    assert_eq!(d.act(&app, &press, &t, false), Err(Fail::LookAgain));
+    bus.st().el("/count").kids.pop();
     // something asks meanwhile
     bus.st().add("/app", "/ask", said("dialog", "Sure?", ON, [0, 0, 200, 100], &[], &[]));
     assert_eq!(d.act(&app, &press, &t, false), Err(Fail::LookAgain));
@@ -394,6 +404,7 @@ fn a_target_says_what_is_in_it_and_what_the_dialog_asks() {
         let c = d.see(&app).unwrap().controls.into_iter().find(|c| c.role == "AXButton").unwrap();
         d.target(&app, &Act::Press(c.id)).unwrap()
     };
+    assert_eq!(d.see(&app).unwrap().controls.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), ["Note", "Yes"], "what asks comes first");
     bus.st().el("/win").states |= state::ACTIVE;
     let t = of(&d);
     assert_eq!(t.control.as_ref().unwrap().name, "Pay now");
@@ -463,6 +474,13 @@ fn nothing_is_done_after_the_session_ended() {
     let press = Act::Press(seen.controls[0].id.clone());
     let t = d.target(&app, &press).unwrap();
     d.release(&app);
+    assert_eq!(d.act(&app, &press, &t, false), Err(stopped()));
+    assert!(bus.touched().is_empty());
+    // it ends just before the app is touched
+    let press = Act::Press(d.see(&app).unwrap().controls[0].id.clone());
+    let t = d.target(&app, &press).unwrap();
+    let (d2, a2) = (d.clone(), app.clone());
+    bus.st().meanwhile = Some(Box::new(move || d2.release(&a2)));
     assert_eq!(d.act(&app, &press, &t, false), Err(stopped()));
     assert!(bus.touched().is_empty());
     // it ends while the act waits for a change

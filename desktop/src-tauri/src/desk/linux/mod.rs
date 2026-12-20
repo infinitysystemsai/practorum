@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use super::driver::{undisturbed, About, Act, AppId, Control, Driver, Fail, Outcome, Seen, Target};
 use super::evidence::{at_rest, bare, evidence, outcome, renamed, set_changed, Lines};
 use super::system::System;
-use read::{missed, snap, stopped, tops, Bus, Clock, Installed, Miss, Obj, Proc, Snap, Tops, LATE, MAX_NODES};
+use read::{missed, snap, stopped, tops, Bus, Clock, Installed, Miss, Obj, Proc, Snap, Tops, MAX_NODES};
 use rules::{readable, set_outcome, state, Kit};
 
 #[cfg(target_os = "linux")]
@@ -308,12 +308,7 @@ impl LinuxDriver {
         let (node, miss) = (&s.nodes[way.at()], |m| o.miss(m));
         let el = &node.obj;
         let press = if let Way::Press(_) = way {
-            let one = || Ok::<_, Fail>(self.bus.actions(std::slice::from_ref(el), &clock).map_err(miss)?.pop().unwrap_or_default());
-            let mut names = one()?;
-            if names.is_empty() && s.kit == Kit::Firefox {
-                sleep(LATE);
-                names = one()?;
-            }
+            let names = self.bus.actions(std::slice::from_ref(el), &clock).map_err(miss)?.pop().unwrap_or_default();
             rules::press(node.role, node.web, &names).ok_or_else(|| needs_mouse(NO_PRESS))?
         } else {
             0

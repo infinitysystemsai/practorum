@@ -128,7 +128,7 @@ jobs:
           PRACTORUM_LIVE_DESK: 1
         run: |
           export PRACTORUM_STATE=$(mktemp -d)
-          xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" dbus-run-session -- sh -c "openbox & sleep 1; cargo test --locked --lib desk::linux -- --nocapture --test-threads=1"
+          xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" dbus-run-session -- sh -c "openbox & sleep 1; cargo test --locked --lib desk:: -- --nocapture --test-threads=1"
       - name: Build the spike, fetch VS Code
         if: github.ref_name != 'background-mode-2-linux'
         run: |

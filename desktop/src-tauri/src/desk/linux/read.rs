@@ -310,7 +310,7 @@ pub fn snap(bus: &dyn Bus, name: &str, roots: &[Obj], sys: System, noted: Option
 }
 
 /// Firefox finds the actions of an element only after the first question, this much later.
-pub const LATE: Duration = Duration::from_millis(350);
+const LATE: Duration = Duration::from_millis(350);
 
 pub fn missed(m: Miss, name: &str) -> Fail {
     match m {
