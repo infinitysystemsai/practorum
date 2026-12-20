@@ -133,12 +133,21 @@ impl Bus {
     fn press(&self, n: &Node) -> Result<String, String> {
         let k = "org.a11y.atspi.Action";
         // not GetActions: on Ubuntu 22.04 that call ends Chrome and Electron
-        let many: i32 = self.call::<_, OwnedValue>(&n.bus, &n.path, PROPS, "Get", &(k, "NActions")).and_then(|v| v.try_into().map_err(|x: zbus::zvariant::Error| e(x)))?;
+        let number = || -> Result<i32, String> { self.call::<_, OwnedValue>(&n.bus, &n.path, PROPS, "Get", &(k, "NActions")).and_then(|v| v.try_into().map_err(|x: zbus::zvariant::Error| e(x))) };
+        let first = number()?;
+        if first == 0 {
+            nap(300);   // Firefox finds them after the first question
+        }
+        let mut many = number()?;
+        let blind: String = if many == 0 { self.call(&n.bus, &n.path, k, "GetName", &(0i32,)).unwrap_or_default() } else { String::new() };
+        if !blind.is_empty() {
+            many = 1;
+        }
         let names: Vec<String> = (0..many).map(|i| self.call(&n.bus, &n.path, k, "GetName", &(i,)).unwrap_or_default()).collect();
         let known = ["click", "press", "activate", "toggle", "jump", "doDefault", "dodefault"];
         let i = names.iter().position(|n| known.contains(&n.to_lowercase().as_str()) || known.contains(&n.as_str())).ok_or(format!("no press action, only {names:?}"))?;
         let ok: bool = self.call(&n.bus, &n.path, k, "DoAction", &(i as i32,))?;
-        Ok(format!("action {:?} of {names:?} said {ok}", names[i]))
+        Ok(format!("action {:?} of {names:?} (number: {first}, later {}) said {ok}", names[i], number()?))
     }
     fn set_text(&self, n: &Node, text: &str) -> Result<String, String> {
         let ok: bool = self.call(&n.bus, &n.path, "org.a11y.atspi.EditableText", "SetTextContents", &(text,))?;
@@ -461,6 +470,13 @@ fn acts(app: &App) {
     }
     if app.name == "vscode" {
         act(app, "the Search tab at the side", |n| n.name.starts_with("Search (") && n.role == "page tab", Do::Press, "Search: Type");
+        let a = app.clone();
+        ask_for(20, "vscode: what changed in the tree", move || {
+            let all = a.read(&Bus::new()?)?;
+            save_tree("vscode-later", &all);
+            Ok(format!("yes: {} nodes; the tabs at the side: {:?}", all.len(), all.iter().filter(|n| n.role == "page tab").map(|n| format!("{} {:x}", n.name, n.states)).collect::<Vec<_>>()))
+        });
+        act(app, "a button above the editor", |n| n.name.starts_with("Split Editor Right"), Do::Press, "Group 2");
         act(app, "the search field", |n| n.name.starts_with("Search: Type") && n.kinds.iter().any(|k| k == "EditableText"), Do::Set("one"), "one");
         act(app, "the text in the editor", |n| n.name.contains("code.txt") && n.kinds.iter().any(|k| k == "EditableText"), Do::Set("editor one"), "editor one");
     }
@@ -780,10 +796,14 @@ fn gnome() {
                 all.push(c);
                 nap(3000);
                 leave_overview();
+                let pid = a.pid;
+                ask_for(25, "Alt+Tab brings it in front", move || Ok(yes_no(alt_tab_to(|| is_active(pid, ""))).into()));
                 active(&a, 0, true);
                 // another window over it, which then has the focus
                 let mut front = start("front", &["/usr/bin/python3".into(), format!("{here}/desk-app-gtk.py"), "4".into(), "front".into()]).expect("the front app");
                 nap(3000);
+                let pid = front.id();
+                ask_for(25, "Alt+Tab brings the front app in front", move || Ok(yes_no(alt_tab_to(|| is_active(pid, ""))).into()));
                 active(&a, front.id(), false);
                 tree(&a);
                 extents(&a);
@@ -816,6 +836,36 @@ fn gnome_keys(keys: &[u32]) -> Result<(), String> {
     s.call_method(Some(to), &at, Some(kind), "Stop", &()).map_err(e)?;
     Ok(())
 }
+/// Alt+Tab, as often as it takes to bring the app with this process in front; `ask` says whether it is.
+fn alt_tab_to(there: impl Fn() -> bool) -> bool {
+    let go = |times: usize| -> Result<(), String> {
+        let (to, kind) = ("org.gnome.Mutter.RemoteDesktop", "org.gnome.Mutter.RemoteDesktop.Session");
+        let s = session()?;
+        let at: OwnedObjectPath = s.call_method(Some(to), "/org/gnome/Mutter/RemoteDesktop", Some(to), "CreateSession", &()).map_err(e)?.body().deserialize().map_err(e)?;
+        let key = |k: u32, on: bool| s.call_method(Some(to), &at, Some(kind), "NotifyKeyboardKeysym", &(k, on)).map(|_| nap(60)).map_err(e);
+        s.call_method(Some(to), &at, Some(kind), "Start", &()).map_err(e)?;
+        nap(200);
+        key(0xffe9, true)?;
+        for _ in 0..times {
+            key(TAB, true)?;
+            key(TAB, false)?;
+        }
+        nap(300);
+        key(0xffe9, false)?;
+        s.call_method(Some(to), &at, Some(kind), "Stop", &()).map_err(e)?;
+        Ok(())
+    };
+    there() || (1..=6).any(|n| {
+        let _ = go(n);
+        nap(900);
+        there()
+    })
+}
+fn is_active(pid: u32, hint: &str) -> bool {
+    Bus::new().ok().and_then(|bus| app_of(&bus, pid, hint).map(|(b, r)| bus.children(&b, &r).unwrap_or_default().into_iter().any(|(b, p)| {
+        bus.call::<_, Vec<u32>>(&b, p.as_str(), ACCESSIBLE, "GetState", &()).is_ok_and(|s| s.first().is_some_and(|s| *s as u64 & ACTIVE != 0))
+    }))).unwrap_or(false)
+}
 const ESCAPE: u32 = 0xff1b;
 const TAB: u32 = 0xff09;
 const DOWN: u32 = 0xff54;
@@ -841,7 +891,7 @@ static SAID: Mutex<String> = Mutex::new(String::new());
 static SAW: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn portal() {
-    ask_for(90, "A test can answer the picker, and a frame of the window can be read", || pick(None));
+    ask_for(120, "A test can answer the picker, and a frame of the window can be read", || pick(None));
     let token = std::fs::read_to_string(out().join("token")).unwrap_or_default();
     ask_for(60, "The token gives the same window again without the picker", move || if token.is_empty() { Err("not answered: there is no token from the question before".into()) } else { pick(Some(token)) });
     line(&format!("\nWhat the picker showed: {:?}", SAW.lock().unwrap()));
@@ -861,7 +911,7 @@ fn pick(token: Option<String>) -> Result<String, String> {
     request(&c, "SelectSources", "t2", &(&s, o), 20, || {})?;
     let t = Instant::now();
     let mut answered = String::new();
-    let (code, r) = request(&c, "Start", "t3", &(&s, "", Options::from([("handle_token", Value::from("t3"))])), 30, || {
+    let (code, r) = request(&c, "Start", "t3", &(&s, "", Options::from([("handle_token", Value::from("t3"))])), 20, || {
         if !again {
             answered = answer_picker().unwrap_or_else(|x| format!("not answered: {x}"));
             SAID.lock().unwrap().clone_from(&answered);
@@ -904,6 +954,7 @@ fn answer_picker() -> Result<String, String> {
         now.iter().filter(|n| n.states & FOCUSED != 0).last().map(|n| format!("{} {:?}", n.role, n.name)).unwrap_or_default()
     };
     // as the user would with the keyboard
+    said.push(format!("Alt+Tab brought the picker in front: {}", alt_tab_to(|| is_active(0, "portal-gnome"))));
     let mut seen = vec![focus()];
     for k in [TAB, TAB, TAB, TAB, TAB, TAB, DOWN, DOWN, DOWN] {
         if seen.last().is_some_and(|f| f.contains("Desk test gtk4")) {

@@ -622,7 +622,10 @@ fn by_post(app: &App, label: &str, pick: Pick, what: Post, proof: Proof) {
         let at = inner_at(a.h, x, y);
         let focus = gui(pid_of(at).0).hwndFocus.0 as isize;
         let to = match what {
-            Post::Inner(_) => unsafe { FindWindowExW(Some(hwnd(a.h)), None, w!("Chrome_RenderWidgetHostHWND"), None) }.map_err(e)?.0 as isize,
+            Post::Inner(_) => match unsafe { FindWindowExW(Some(hwnd(a.h)), None, w!("Chrome_RenderWidgetHostHWND"), None) } {
+                Ok(h) => h.0 as isize,
+                Err(_) => return Ok("no: it has no such window".into()),
+            },
             Post::Text(_) | Post::Key(_) if focus != 0 => focus,
             _ => at,
         };
@@ -1009,8 +1012,19 @@ fn who_is_in_front(test: &App) {
     let (t, f) = (test.h, test.front);
     let s = |h: isize| h.to_string();
     let user_types = || other(&["type".into()]).map(|_| nap(300));
+    // by a click, as a person does it: the Alt key of force_front would open the lock for everybody
+    let user_clicks = |h: isize, x: i32| -> Result<(), String> {
+        for _ in 0..3 {
+            other(&["click".into(), x.to_string(), "300".into()])?;
+            nap(200);
+            if now().front == h {
+                return Ok(());
+            }
+        }
+        Err(format!("a click did not bring the app in front, but {}", name_of(now().front)))
+    };
     let run = move |front: isize, args: Vec<String>, rest: u64| {
-        force_front(front);
+        user_clicks(front, 53)?;
         user_types()?;
         nap(rest);
         let was = now().front == front;
@@ -1021,7 +1035,7 @@ fn who_is_in_front(test: &App) {
     ask("The same, after that process moved the pointer by SendInput", move || run(f, vec![s(t), "move".into()], 0));
     ask("The same, after that process clicked by SendInput; then it puts the user's app back", move || run(f, vec![s(t), "click".into(), s(f)], 0));
     ask_for(20, "Our own window was clicked by the user (as our card is): it brings the app forward, then puts the user's app back", move || {
-        force_front(f);
+        user_clicks(f, 53)?;
         user_types()?;
         let mut card = me()?.args(["card", &s(t), &s(f)]).stdout(Stdio::piped()).spawn().map_err(e)?;
         nap(1200);
@@ -1230,13 +1244,13 @@ fn real_apps(front: isize) {
         dump(&app);
         pictures(&app);
         place(front, OVER);
+        by_uia(&app, false, "the button Up", |n| n.id == "upButton", Do::Invoke, Proof::Title("work"));
+        by_uia(&app, false, "the folder it came from (opens it)", |n| n.name == "files" && n.kind == UIA_ListItemControlTypeId.0, Do::Invoke, Proof::Title("files"));
         for auto in [false, true] {
             by_uia(&app, auto, "a file", if auto { |n| n.name == "alpha" && n.can.contains(&"SelectionItem") } else { |n| n.name.starts_with("beta") && n.can.contains(&"SelectionItem") }, Do::Select, Proof::Selected);
             by_uia(&app, auto, "the search field", |n| n.name.trim().starts_with("Search") && n.class == "TextBox", Do::Set(if auto { "two" } else { "one" }), Proof::Value(if auto { "two" } else { "one" }));
             by_uia(&app, auto, "the address bar", |n| n.name == "Address Bar", Do::Set(r"C:\"), Proof::Value(r"C:\"));
         }
-        by_uia(&app, false, "the button Up", |n| n.id == "upButton", Do::Invoke, Proof::Title("work"));
-        by_uia(&app, false, "the folder it came from (opens it)", |n| n.name == "files" && n.kind == UIA_ListItemControlTypeId.0, Do::Invoke, Proof::Title("files"));
         by_post(&app, "click on a file", |n| n.name == "alpha" && n.can.contains(&"SelectionItem"), Post::Click, Proof::Selected);
         by_uia(&app, false, "a folder (opens it)", |n| n.name == "alpha" && n.can.contains(&"Invoke"), Do::Invoke, Proof::Title("alpha"));
         let _ = post(app.h, WM_CLOSE, 0, 0);
@@ -1292,27 +1306,29 @@ fn real_apps(front: isize) {
         tree_after(&app, t, |n| n.name == "Count");
         dump(&app);
         pictures(&app);
-        for covered in [false, true] {
-            place(front, if covered { OVER } else { [720, 40, 280, 620] });
-            nap(3000);
+        for (how, to) in [("free", [720, 40, 280, 620]), ("covered", OVER), ("under a window as large as the screen", [-8, -8, 1040, 784])] {
+            place(front, to);
+            nap(5000);
             let h = app.h;
-            ask(&format!("edge: {}, does the page think it is seen, and how often does it draw in a second", if covered { "covered" } else { "free" }), move || {
+            ask(&format!("edge: {how}, does the page think it is seen, and how often does it draw in a second"), move || {
                 let n = Uia::new(false)?.find(h, |n| n.name.starts_with("page is"))?.name;
                 Ok(format!("{}: {n}", yes_no(n.contains("visible"))))
             });
         }
-        let a = app.clone();
-        for (what, label) in [(Do::Invoke, "Invoke on a button"), (Do::Set("again"), "SetValue on a field")] {
+        place(front, OVER);
+        for (what, label) in [(None, "nothing done"), (Some(Do::Invoke), "Invoke on a button"), (Some(Do::Set("again")), "SetValue on a field")] {
             force_front(front);
-            let a = a.clone();
-            ask_for(60, &format!("edge: {label} 10 times while the user types, AutoSetFocus off"), move || {
+            let a = app.clone();
+            ask_for(90, &format!("edge: {label}, 30 times while the user types, AutoSetFocus off"), move || {
                 let u = Uia::new(false)?;
-                let n = u.find(a.h, if matches!(what, Do::Invoke) { |n| n.name == "Nothing" } else { |n| n.name == "Report name" })?;
+                let n = u.find(a.h, if !matches!(what, Some(Do::Set(_))) { |n| n.name == "Nothing" } else { |n| n.name == "Report name" })?;
                 let (before, mut lost) = (now(), Vec::new());
-                for _ in 0..10 {
+                for _ in 0..30 {
                     let (from, t) = (std::fs::read_to_string(log_of("front")).unwrap_or_default().len(), Typist::start());
                     nap(200);
-                    act(&n.el, what).map_err(e)?;
+                    if let Some(what) = what {
+                        act(&n.el, what).map_err(e)?;
+                    }
                     nap(400);
                     let sent = t.stop();
                     nap(100);
@@ -1321,7 +1337,7 @@ fn real_apps(front: isize) {
                         lost.push(said);
                     }
                 }
-                Ok(format!("{}: {} of 10 without a lost letter; {}; {}", yes_no(lost.is_empty()), 10 - lost.len(), moved(before, now()), lost.join("; ")))
+                Ok(format!("{}: {} of 30 without a lost letter; {}; {}", yes_no(lost.is_empty()), 30 - lost.len(), moved(before, now()), lost.join("; ")))
             });
         }
         place(front, OVER);
