@@ -264,13 +264,12 @@ fn read_program(pid: i32) -> Option<(Program, bool)> {
     Some((Program { name, file, path, package }, sure))
 }
 
-/// Whether that process draws a part of a window of the app: it runs the same file, as the graphics process of a browser does, or
-/// it is the WebView the app started.
+/// Whether that process draws a part of a window of the app: the app started it, and it runs the same file, as the graphics process
+/// of a browser does, or WebView. Another copy of the app that somebody else started is another app.
 pub fn draws_for(app: &AppId, pid: i32) -> bool {
     let program = |pid: i32| started(pid).and_then(|t| program_of(pid, t)).and_then(|p| p.path);
-    let Some(path) = program(pid) else { return false };
-    program(app.pid).is_some_and(|own| own == path)
-        || system().is_some_and(|s| is_webview(&path, &s) && is_part(pid, app.pid, |p| program(p).is_some_and(|p| is_webview(&p, &s)), parent))
+    let (Some(own), Some(system)) = (program(app.pid), system()) else { return false };
+    is_part(pid, app.pid, |p| program(p).is_some_and(|p| p == own || is_webview(&p, &system)), parent)
 }
 
 /// The app of a process, and its program. `all`: the windows there are now.

@@ -129,11 +129,11 @@ pub fn is_webview(path: &str, system: &str) -> bool {
         && (path.starts_with(&format!(r"{drive}\program files (x86)\microsoft\edgewebview\application\")) || path.starts_with(&format!(r"{system}\microsoft-edge-webview\")))
 }
 
-/// Whether a process draws a web page for this app: one of WebView that the app started, or that such a one started.
-pub fn is_part(pid: i32, app: i32, webview: impl Fn(i32) -> bool, parent: impl Fn(i32) -> Option<i32>) -> bool {
+/// Whether a process draws for this app: one that may, and that the app started, or that such a one started.
+pub fn is_part(pid: i32, app: i32, may: impl Fn(i32) -> bool, parent: impl Fn(i32) -> Option<i32>) -> bool {
     let mut at = pid;
     for _ in 0..4 {
-        match parent(at).filter(|_| webview(at)) {
+        match parent(at).filter(|_| may(at)) {
             Some(up) if up == app => return true,
             Some(up) => at = up,
             None => return false,

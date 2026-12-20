@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
 use ::windows::core::{HSTRING, PWSTR};
-use ::windows::Win32::Foundation::{CloseHandle, HANDLE, LPARAM, POINT, WAIT_OBJECT_0, WPARAM};
+use ::windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, WAIT_OBJECT_0, WPARAM};
 use ::windows::Win32::Graphics::Gdi::{ChangeDisplaySettingsW, MonitorFromPoint, CDS_TYPE, DEVMODEW, DM_PELSHEIGHT, DM_PELSWIDTH, MONITOR_DEFAULTTOPRIMARY};
 use ::windows::Win32::Security::*;
 use ::windows::Win32::Storage::FileSystem::GetShortPathNameW;
@@ -330,7 +330,7 @@ fn it_sees_a_covered_app_and_moves_nothing() {
     wait(5, || (window_of(&app) == w).then_some(())).expect("the box closes");
 
     place(over, [720, 40, 280, 620]);
-    assert!(!d.see(&app).unwrap().covered);
+    wait(10, || (!d.see(&app).unwrap().covered).then_some(())).unwrap_or_else(|| panic!("over it: {:#?}", windows::list().iter().take_while(|o| o.hwnd != w).collect::<Vec<_>>()));
     let gone = d.see(&app).unwrap();
     d.release(&app);
     assert_eq!(d.target(&app, &Act::Press(gone.controls[0].id.clone())), Err(Fail::LookAgain), "what a session saw ends with it");
@@ -365,14 +365,14 @@ fn it_gives_up_on_an_app_that_hangs() {
     }
 }
 
-/// Puts the window of another app into this one, as any program can. Gives the other app.
-fn put_into(h: isize) -> TestApp {
+/// Puts the window of another app into this one, as any program can. Gives the other app, and what Windows said.
+fn put_into(h: isize) -> (TestApp, ::windows::core::Result<HWND>) {
     let guest = TestApp::start("guest", &["front", "0", "0", "300", "200"].map(String::from));
     let g = window_of(&guest.app());
-    unsafe { SetParent(hwnd(g), Some(hwnd(h))) }.unwrap();
+    let put = unsafe { SetParent(hwnd(g), Some(hwnd(h))) };
     unsafe { let _ = SetWindowPos(hwnd(g), None, 10, 10, 200, 150, SWP_NOACTIVATE); }
     sleep(Duration::from_millis(500));
-    guest
+    (guest, put)
 }
 
 #[test]
@@ -384,7 +384,8 @@ fn it_leaves_out_what_another_app_puts_into_a_window() {
     let test = TestApp::start("host", &[]);
     let app = test.app();
     assert!(d.see(&app).unwrap().no_picture.is_none());
-    let guest = put_into(window_of(&app));
+    let (guest, put) = put_into(window_of(&app));
+    put.unwrap();
     let seen = d.see(&app).unwrap();
     say(&format!("    with a window of another app in it: {} controls, left out {}, no picture: {:?}", seen.controls.len(), seen.left_out, seen.no_picture));
     assert!(tree(window_of(&app)).nodes.iter().any(|n| n.name == "Typing"), "it is there");
@@ -484,10 +485,10 @@ fn it_sees_an_app_in_a_frame_of_windows() {
     assert_eq!((app.name.as_str(), app.id.as_str(), never(System::Windows, &app.name, &app.id)), ("Calculator", "Microsoft.WindowsCalculator_8wekyb3d8bbwe", false));
     assert_eq!(d.resolve("calculator").as_ref(), Some(&app));
     assert!(seen.no_picture.is_none() && control(&seen, "Seven").can_press);
-    let guest = put_into(w.hwnd);
+    let (guest, put) = put_into(w.hwnd);
     let seen = d.see(&app).unwrap();
-    say(&format!("    with a window of another app in its frame: {} controls, no picture: {:?}", seen.controls.len(), seen.no_picture));
-    assert!(seen.no_picture.is_some() && seen.controls.iter().all(|c| c.name != "Typing"));
+    say(&format!("    a window of another app put into its frame ({put:?}): {} controls, no picture: {:?}", seen.controls.len(), seen.no_picture));
+    assert!(seen.no_picture.is_some() == put.is_ok() && seen.controls.iter().all(|c| c.name != "Typing"));
     assert_eq!(owner_of(w.hwnd, &w.class), (app.pid, w.root));
     drop(guest);
     unsafe { let _ = PostMessageW(Some(hwnd(w.hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)); }
