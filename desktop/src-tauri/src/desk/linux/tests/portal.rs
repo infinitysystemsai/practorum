@@ -50,7 +50,7 @@ const SESSION: &str = "/org/freedesktop/portal/desktop/session/x/y";
 fn fake(says: Says) -> Fake {
     // without the services of this computer, or it starts the real portal when nobody has the name
     const RULES: &str = r#"<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>
-        <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow own="*"/></policy></busconfig>"#;
+        <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>"#;
     static RULES_FILE: std::sync::LazyLock<std::path::PathBuf> = std::sync::LazyLock::new(|| {
         let file = std::env::temp_dir().join(format!("practorum-bus-{}.conf", std::process::id()));
         std::fs::write(&file, RULES).unwrap();
