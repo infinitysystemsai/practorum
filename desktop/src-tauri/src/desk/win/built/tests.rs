@@ -191,8 +191,11 @@ fn the_app_is_killed(w: &Work, program: Option<&Path>, also: impl Fn() -> Vec<i3
     app.wait().unwrap();
     until(2.0, "they live on", || all.iter().all(|p| !runs_now(*p)));
     assert_eq!(w.copies("job-1").len(), 2, "the copy goes at the next start");
-    sweep(&w.state);
-    assert!(w.copies("job-1").is_empty() && !copies(&w.state, "job-1").exists(), "{:?}", w.copies("job-1"));
+    // Windows lets go of the files of a process a moment after it ended
+    until(5.0, "the copy goes", || {
+        sweep(&w.state);
+        !copies(&w.state, "job-1").exists()
+    });
 }
 
 #[test]
@@ -276,7 +279,7 @@ fn live_a_program_built_in_wsl_shows_its_window_and_all_it_starts_in_its_job_is_
     let service = window("Built service");
     let is = |title: &str| {
         let p = proc_of(window(title).unwrap(), &|p| runs.mine("job-1", p)).unwrap();
-        own(&p, &copies(&w.state, "job-1"), &Ids::new(None, ""), &|_| false)
+        own(&p, &copies(&w.state, "job-1").canonicalize().unwrap(), &Ids::new(None, ""), &|_| false)
     };
     let said = said(&w);
     println!("what Windows said to the program: {said}");
