@@ -189,13 +189,13 @@ const WINDOWS_NEVER_PARTS: &[&str] = &["terminal", "command prompt", "powershell
 // ... and whole ones. The second block is what starts programs or asks the user something; the frame of a Store app is not
 // the app itself.
 const WINDOWS_NEVER: &[&str] = &["cmd", "pwsh", "wt", "conhost", "openconsole", "wsl", "wslg", "wslhost", "canonicalgrouplimited.", "kali", "arch", "alpine",
-    "ssh", "telnet", "plink", "nu", "nushell", "far", "far manager", "xonsh", "mintty", "git-bash", "git-cmd", "putty", "kitty", "hyper", "tabby", "warp", "mobaxterm", "msrdc", "msrdcw", "mstsc",
+    "ssh", "telnet", "plink", "nu", "nushell", "far", "far manager", "xonsh", "rio", "contour", "wave", "waveterm", "mintty", "git-bash", "git-cmd", "putty", "kitty", "hyper", "tabby", "warp", "mobaxterm", "msrdc", "msrdcw", "mstsc",
     "windows.immersivecontrolpanel_", "control", "mmc", "regedit", "regedt32", "taskmgr", "msconfig",
     "msiexec", "appinstaller", "microsoft.desktopappinstaller_", "consent", "creddialoghost", "microsoft.creddialoghost_", "logonui", "lockapp",
     "microsoft.lockapp_", "microsoft.aad.brokerplugin_", "microsoft.accountscontrol_", "microsoft.windows.apprep.chxapp_",
     "wscript", "cscript", "mshta", "rundll32", "regsvr32", "pad.", "searchhost", "searchapp", "searchui",
     "microsoft.windows.search_", "microsoftwindows.client.cbs_", "powertoys.", "applicationframehost"];
-const LINUX_NEVER_PARTS: &[&str] = &["terminal", "terminator", "terminology", "konsole", "rxvt", "kitty", "rioterm", "ptyxis", "tilix", "guake", "yakuake", "alacritty",
+const LINUX_NEVER_PARTS: &[&str] = &["terminal", "terminator", "terminology", "konsole", "xterm", "cool-retro-term", "rxvt", "kitty", "rioterm", "ptyxis", "tilix", "guake", "yakuake", "alacritty",
     "wezterm", "ghostty", "settings", "control-center", "control center", "dconf", "seahorse", "keyring", "kwallet",
     "pinentry", "askpass", "gcr-prompter", "polkit", "policykit", "xdg-desktop-portal", "gnome-shell", "kwin", "plasmashell", "kcmshell",
     "gnome-software", "org.gnome.software", "plasma-discover", "org.kde.discover", "snap-store", "software-center", "software center",
@@ -290,7 +290,7 @@ mod tests {
             "8bitSolutionsLLC.bitwardendesktop_h4e712dmw3xyy", "practorum.exe", "StartMenuExperienceHost.exe", "SearchHost.exe", "ApplicationFrameHost.exe",
             "TheDebianProject.DebianGNULinux_76v4gfsz19hv4", "debian.exe", "46932SUSE.openSUSETumbleweed_022rs5jcyhyac", "opensuse-leap-15.6.exe", "SLES-15-SP6.exe",
             "KaliLinux.54290C8133FEE_ey8k8hqnwqnmg", "kali.exe", "Somebody.Ubuntu24_abc", "ubuntu2204.exe", "fedoraremix.exe", "FedoraLinux-42.exe", "Arch.exe", "archlinux.exe",
-            "WhitewaterFoundryLtd.Co.16571368D6CFF_kd1vv0z0vy70w", "ssh.exe", "nu.exe", "Far.exe", "mlterm.exe",
+            "WhitewaterFoundryLtd.Co.16571368D6CFF_kd1vv0z0vy70w", "ssh.exe", "nu.exe", "Far.exe", "mlterm.exe", "rio.exe", "contour.exe", "Wave.exe", "waveterm.exe",
         ] {
             assert!(never(Windows, "x", id), "{id}");
         }
@@ -307,7 +307,7 @@ mod tests {
     #[test]
     fn linux_never_gives_a_terminal_the_settings_or_a_question_of_the_system() {
         for id in [
-            "gnome-terminal-server", "kgx", "org.gnome.Console", "ptyxis", "org.gnome.Ptyxis", "konsole", "org.kde.konsole", "xterm", "tilix", "com.gexperts.Tilix",
+            "gnome-terminal-server", "kgx", "org.gnome.Console", "ptyxis", "org.gnome.Ptyxis", "konsole", "org.kde.konsole", "xterm", "xterm-256color", "cool-retro-term-bin", "tilix", "com.gexperts.Tilix",
             "terminator", "guake", "yakuake", "gnome-control-center", "org.gnome.Settings", "systemsettings", "systemsettings5", "seahorse", "kwalletmanager5",
             "kwalletd6", "polkit-gnome-authentication-agent-1", "polkit-kde-authentication-agent-1", "xdg-desktop-portal-gnome", "xdg-desktop-portal-gtk",
             "gnome-shell", "kwin_wayland", "kwin_x11", "plasmashell", "dconf-editor", "ca.desrt.dconf-editor", "gnome-software", "plasma-discover", "snap-store",
