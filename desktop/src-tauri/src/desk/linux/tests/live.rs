@@ -238,7 +238,7 @@ fn it_works_in_firefox() {
     let r = run(&d, &app, "Report name", set("hello there")).unwrap();
     println!("  its title after that: {}", title());
     assert_eq!(r == Outcome::Done, title().starts_with("field: hello there"), "{r:?}");
-    let below = run(&d, &app, "Rows", |id| Act::Scroll(Some(id), crate::desk::driver::Dir::Down, 1));
+    let below = run(&d, &app, "Load again", |id| Act::Scroll(Some(id), crate::desk::driver::Dir::Down, 1));
     assert_eq!(below, Ok(Outcome::Done));
     wait("the title", || title().starts_with("scrolled to").then_some(()));
     assert_eq!(lock(&front.said)[before..], [] as [String; 0]);
