@@ -122,7 +122,9 @@ them, and the settings and hooks there would run unsandboxed later. Things this 
 store in `~/Library/pnpm`, Go modules in `~/go`) fail inside the sandbox: turn it off for such repos.
 The caches are shared with your other tools, so the sandbox stops stray writes, not a determined attack. It also keeps
 the worktree's `.git` pointer read-only (the runner checks it again before it commits), and it blocks
-starting apps and sending Apple events, which would run outside it. It is a guard, not a full security
+starting apps and sending Apple events, which would run outside it. On macOS it also refuses changes to any app's settings
+(its preferences, as `defaults write` makes them), which that app would act on later, outside: a program in it still reads
+back what it sets while it runs, but nothing is saved. It is a guard, not a full security
 boundary: do not run work you do not trust with the sandbox as your only guard.
 
 - **macOS**: `sandbox-exec` with a profile that allows everything except file writes, then allows the list.

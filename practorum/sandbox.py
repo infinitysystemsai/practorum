@@ -546,8 +546,8 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
             fixed: list[str] = (), noexec: list[str] = (), launch: bool = False, private: list[str] = (), sockets: list[str] = (),
             doors: list[str] = ()) -> str:
     """A sandbox-exec profile: everything allowed, file writes only under `folders` and `prefixes`,
-    never to `protect`; no reads under `hide`; no starting apps through LaunchServices, no bundled XPC service and no
-    Apple events (all three run outside). `limited`: outbound connections only to localhost:`ports` and the unix sockets under `own`: no other local
+    never to `protect`; no reads under `hide`; no starting apps through LaunchServices, no bundled XPC service, no
+    Apple events (all three run outside) and no writes to any app's preferences (read later, outside). `limited`: outbound connections only to localhost:`ports` and the unix sockets under `own`: no other local
     program (a docker socket, ssh-agent, a local proxy) and no name lookup, which could carry data out.
     `git_under`: folders in which no `.git` and no `.practorum` (a run's settings and overrides, read outside) may be
     written, at any depth; `own`, the command's own roots, stay writable inside a `.practorum` (a build's worktree).
@@ -602,6 +602,9 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
             # cannot escape that way. No name allowlist (not even com.apple.WebKit.*): the com.apple.* namespace is not
             # Apple-gated, a third-party bundle squats any name and launchd still starts it, which reopens the escape.
             + '(deny mach-lookup (xpc-service-name-regex #"."))\n'
+            # cfprefsd writes for the program into the real ~/Library/Preferences, past the file rules: another app's settings
+            # (a Terminal start command) would run later, outside. No build tool needs it: a program still reads back what it set
+            + '(deny user-preference-write)\n'
             + '(deny appleevent-send)\n')
 
 
