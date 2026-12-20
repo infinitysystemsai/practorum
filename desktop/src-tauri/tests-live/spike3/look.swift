@@ -38,7 +38,7 @@ if a.count > 2 {
     out["controls"] = seen.count
     if let count {
         out["press"] = AXUIElementPerformAction(count, "AXPress" as CFString).rawValue
-        usleep(500_000)
+        usleep(2_000_000)
         var left = 400, after: [String] = []
         walk(app, &left) { _, _, words in if words.contains("Pressed") { after.append(words) } }
         out["after"] = after

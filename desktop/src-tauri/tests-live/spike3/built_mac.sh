@@ -4,6 +4,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd); b="$1/built"; app="$b/Desk Test.app/Contents"
 mkdir -p "$app/MacOS"
 swiftc -o "$1/look" "$here/look.swift"
+cc -o "$1/box" "$here/box.c"
 swiftc -o "$1/probe" "$here/probe.swift"
 cp "$1/probe" "$b/probe"
 swiftc -o "$b/bare" "$here/../desk-app.swift"

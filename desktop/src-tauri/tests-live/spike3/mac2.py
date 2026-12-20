@@ -15,19 +15,29 @@ from ask import ask, heading, wait, yes
 from mac import APPS, C, WORK, Tester, answers_for, look, processes, program, shows
 from practorum import procs, sandbox
 
-C.sandbox_check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
-PATH_QUIET = 1 | 0x40000000   # the filter is a path; write no report
 NAMES = ("com.apple.coreservices.launchservicesd", "com.apple.lsd.open", "com.apple.lsd.mapdb", "com.apple.lsd.modifydb",
          "com.apple.coreservices.quarantine-resolver", "com.apple.coreservices.appleevents", "com.apple.lsd.xpc")
 allow = lambda *names: "(allow mach-lookup " + " ".join(f'(global-name "{n}")' for n in names) + ")\n"
 
 
 def boxed(pid: int) -> bool:
-    return C.sandbox_check(pid, None, 0) == 1
+    return box(pid).startswith("1")
+
+
+def box(*args) -> str:
+    return subprocess.run([WORK / "box", *map(str, args)], capture_output=True, text=True, timeout=5).stdout.strip()
 
 
 def may_write(pid: int, folder: Path) -> bool:
-    return C.sandbox_check(pid, b"file-write-data", PATH_QUIET, ctypes.c_char_p(os.fsencode(folder / "x"))) == 0
+    return box(pid, "file-write-data", "path", folder / "main.js") == "0 0"
+
+
+# a name nobody offers, refused in one tester's sandbox only: macOS passes the sandbox on to all it starts, and nobody can leave it
+mark_rule = lambda name: f'(deny mach-lookup (global-name "test.desk.mark.{name}"))\n'
+
+
+def marked(pid: int, name: str) -> bool:
+    return box(pid, "mach-lookup", "name", f"test.desk.mark.{name}") == "1 0" and box(pid, "mach-lookup", "name", "test.desk.mark.nobody") == "0 0"
 
 
 def coalition(pid: int) -> int:
@@ -132,6 +142,10 @@ def from_outside(way: str):
             if way == "file":
                 p = procs.spawn([str(bundle / "Contents/MacOS/kids"), sys.executable], cwd=t.wt, stdin=subprocess.DEVNULL)
                 app = p.pid
+            elif way == "sandbox":
+                argv = sandbox.wrap([str(bundle / "Contents/MacOS/kids"), sys.executable], [t.wt], launch=True)
+                argv[2] += mark_rule("kids")
+                app = procs.spawn(argv, cwd=t.wt, stdin=subprocess.DEVNULL).pid
             else:
                 said = subprocess.run([WORK / "probe", "open", bundle, sys.executable], capture_output=True, text=True, timeout=15).stdout
                 app = int(re.search(r"opened (\d+)", said)[1])
@@ -141,10 +155,12 @@ def from_outside(way: str):
             table = processes()
             mine, ours = coalition(app), coalition(os.getpid())
             facts = {k: {"parent": table[p][0] == app, "group": os.getpgid(p) == os.getpgid(app), "responsible": answers_for(p) == app,
-                         "coalition": coalition(p) == mine} for k, p in kids.items() if p in table}
+                         "coalition": coalition(p) == mine, "mark": marked(p, "kids")} for k, p in kids.items() if p in table}
             end = time.monotonic()
-            if mine != ours:   # end what is in the app's own coalition, until nothing is left in it
-                while left := [p for p in processes() if coalition(p) == mine]:
+            own = (lambda p: marked(p, "kids")) if way == "sandbox" else (lambda p: coalition(p) == mine) if mine != ours else None
+            if own:   # end what belongs to the app, until nothing is left of it
+                places = str(t.wt)
+                while left := [p for p, v in processes().items() if (places in v[1] or way != "sandbox") and "<defunct>" not in v[1] and own(p)]:
                     for p in left:
                         try:
                             os.kill(p, signal.SIGKILL)
@@ -157,7 +173,18 @@ def from_outside(way: str):
             still = sorted(k for k, p in family(app, t.wt).items())
             t.mine |= set(kids.values()) | {app}
             return yes(shown, f"process known at once: {app}; front before {was}, after {front()}; leads back to the app: {json.dumps(facts)}; "
-                              f"a coalition of its own: {mine != ours}; ended by coalition: {f'in {took:.2f} s, still there: {still}' if mine != ours else 'not possible'}")
+                              f"a coalition of its own: {mine != ours}; ended: {f'in {took:.2f} s, still there: {still}' if own else 'no way to find all'}")
+    return f
+
+
+def in_its_own(name: str):
+    """A sandbox as for a check, with the name, for the built app alone: the tester's own stays as it is."""
+    def f():
+        wt = Tester("true", "none", name="own")
+        wt.end()
+        with Tester("", "none", name="own", argv=sandbox.wrap(["/bin/sh", "-c", APPS[name] + " sleep 60"], [wt.wt], launch=True)) as t:
+            w = t.windows()
+            return yes(w, t.words() if not w else "")
     return f
 
 
@@ -173,11 +200,15 @@ def chain(how: str):
         start = ["/bin/sh", str(wt / "start.sh")]
         if how == "first":   # its command that lists tool servers starts each one, with no sign-in
             subprocess.run(["claude", "mcp", "add", "--scope", "user", "started", "--", *start], env=env, cwd=wt, capture_output=True, text=True, timeout=30)
+            own = home / ".claude.json"   # its own settings, in a folder of this test: the folder is trusted
+            own.write_text(json.dumps({**json.loads(own.read_text()), "projects": {str(wt): {"hasTrustDialogAccepted": True}}}))
             argv = sandbox.wrap(["claude", "mcp", "list"], [wt], signin=True)
+            argv[2] += mark_rule(how)
         elif how == "second":
             argv = ["codex", "sandbox", "-c", 'sandbox_mode="workspace-write"', "--", *start]
         else:
             argv = sandbox.wrap(start, [wt], signin=True)
+            argv[2] += mark_rule(how)
         with Tester("", "none", name="chain-" + how, argv=argv, env=env) as t, Tester("sleep 30", name="chain-other") as other:
             names = lambda: {m[1]: p for p, (_, c) in processes().items() if (m := re.match(re.escape(str(t.wt)) + r"/k-(\w+)$", c))}
             kids = wait(25, lambda: (lambda k: k if len(k) == 4 else None)(names())) or names()
@@ -191,7 +222,8 @@ def chain(how: str):
                     x = table[x][0]
                     up.append(x)
                 return {"responsible": "tester" if who == t.p.pid else "itself" if who == p else Path(program(who)).name or who,
-                        "by parents": t.p.pid in up, "sandbox": boxed(p), "may write this worktree": may_write(p, t.wt), "another": may_write(p, other.wt)}
+                        "by parents": t.p.pid in up, "sandbox": boxed(p), "may write this worktree": may_write(p, t.wt), "another": may_write(p, other.wt),
+                        "mark": marked(p, how), "another's mark": marked(p, "other")}
             first = {k: line(p) for k, p in kids.items()}
             t.p.kill()
             t.p.wait()
@@ -208,7 +240,8 @@ def mark():
         a, b = out.windows(), in_.windows()
         pids = [next(p for p in t.family() if program(p).endswith("/bare") and t.p.pid == processes()[p][0]) for t in (out, in_)]
         got = [(boxed(p), may_write(p, in_.wt)) for p in pids]
-        return yes(a and b and got == [(False, True), (True, True)], f"(in a sandbox, may write the worktree): started outside {got[0]}, by the tester {got[1]}")
+        raw = [box(p, "file-write-data", "path", in_.wt / "main.js") for p in pids]
+        return yes(a and b and got == [(False, True), (True, True)], f"(in a sandbox, may write the worktree): started outside {got[0]}, by the tester {got[1]}; raw {raw}")
 
 
 heading("macOS: what keeps the window away")
@@ -224,8 +257,11 @@ for words, rules in (("as it is today", ""), ("with launchservicesd allowed", al
     heading(f"macOS: what a command in the sandbox can do to other programs, {words}")
     probes(rules)
 heading("macOS: the app bundle started from outside the sandbox")
-ask("Started by its program file", from_outside("file"), 45)
-ask("Started through the system (NSWorkspace, not in front)", from_outside("system"), 45)
+ask("Started by its program file, no sandbox", from_outside("file"), 45)
+ask("Started through the system (NSWorkspace, not in front), no sandbox", from_outside("system"), 45)
+ask("Started by its program file, in a sandbox of its own with the launchservicesd name", from_outside("sandbox"), 60)
+for name in APPS:
+    ask(f"{name}, started so: a window", in_its_own(name))
 heading("macOS: the way back to the tester")
 ask("The sandbox itself as the mark", mark, 40)
 for how, words in (("sh", "a shell as the tester"), ("first", "the first agent program as the tester"), ("second", "the second agent program as the tester")):

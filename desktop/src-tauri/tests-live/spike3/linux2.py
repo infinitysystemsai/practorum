@@ -25,6 +25,15 @@ def inside(what: str) -> None:
             return print("yes")
         except OSError as e:
             return print("no", e)
+    if what == "scoped":   # Landlock's rule against sockets that are no files, then the command (Linux 6.12 and later)
+        import ctypes
+        c = ctypes.CDLL(None, use_errno=True)
+        c.syscall.restype = ctypes.c_long
+        rules = (ctypes.c_uint64 * 3)(0, 0, 1)
+        fd = c.syscall(444, ctypes.byref(rules), ctypes.c_size_t(24), 0)
+        if fd < 0 or c.prctl(38, 1, 0, 0, 0) or c.syscall(446, fd, 0):
+            return print(f"error: this kernel ({os.uname().release}) does not have it: {os.strerror(ctypes.get_errno())}")
+        os.execvp(sys.argv[3], sys.argv[3:])
     from Xlib import X, XK, display
     from Xlib.ext import xtest
     d = display.Display()
@@ -68,10 +77,13 @@ def argv(command: str, way: str) -> list[str]:
     """`command` as a builder runs it: "today" and "token" are the engine's own sandbox; the others put more rules in it."""
     if way == "outside":
         return ["/bin/sh", "-c", command]
-    a = sandbox.wrap(["/bin/sh", "-c", command], [wt], signin=way != "token")
-    more = {"today": [], "token": [],
-            "bus": ["--tmpfs", RUN, "--unsetenv", "DBUS_SESSION_BUS_ADDRESS"],
-            "bus and X": ["--tmpfs", RUN, "--unsetenv", "DBUS_SESSION_BUS_ADDRESS", "--tmpfs", "/tmp/.X11-unix", "--unsetenv", "DISPLAY"]}[way]
+    line = ["/bin/sh", "-c", command]
+    if way == "scoped":
+        line = ["/usr/bin/python3", "-B", f"{HERE}/linux2.py", "--inside", "scoped", *line]
+    a = sandbox.wrap(line, [wt], signin=way != "token")
+    bus = ["--tmpfs", RUN, "--unsetenv", "DBUS_SESSION_BUS_ADDRESS"]
+    x = [*bus, "--tmpfs", "/tmp/.X11-unix", "--unsetenv", "DISPLAY"]
+    more = {"today": [], "token": [], "bus": bus, "bus and X": x, "scoped": x, "no net": [*x, "--unshare-net"]}[way]
     i = a.index("--unshare-pid")
     return a[:i] + more + a[i:]
 
@@ -129,7 +141,7 @@ def works(way: str) -> None:
 
     def headless():
         shot.unlink(missing_ok=True)
-        said = run(f'{CHROME} --user-data-dir="$PWD/profile" --screenshot="$PWD/shot.png" "file://$PWD/page.html"', way, 18)
+        said = run(f'XDG_CONFIG_HOME="$PWD/profile" BREAKPAD_DUMP_LOCATION="$PWD/profile" {CHROME} --user-data-dir="$PWD/profile" --screenshot="$PWD/shot.png" "file://$PWD/page.html"', way, 18)
         return yes(shot.exists() and shot.stat().st_size > 1000, said[-120:])
 
     def headed(command: str):
@@ -141,21 +153,28 @@ def works(way: str) -> None:
     ask("A headless browser takes a picture of a page", headless)
     ask("A program with a window starts on the user's screen", headed(""))
     ask("A program with a window starts on a screen of its own (xvfb-run)", headed("xvfb-run -a"))
+    ask("The network is there", lambda: (lambda x: yes("200" in x, x))(run("curl -sS -o /dev/null -m 8 -w '%{http_code}' https://github.com", way)))
     ask("The first agent program starts and answers", lambda: (lambda x: yes("ended 0" in x, x))(run("claude mcp list; echo ended $?", way, 18)))
 
 
 if __name__ == "__main__":
     wt.mkdir(exist_ok=True)
     for way, words in (("outside", "no sandbox, for comparison"), ("today", "a builder as a run starts it today, agent with its own sign-in"),
-                       ("token", "a builder today, agent with a token or a model source; also checks and services")):
+                       ("token", "a builder today, agent with a token or a model source; also checks and services"),
+                       ("bus", "today's sandbox and the session's folder closed (the rule of a run with a hidden secret)")):
         heading(f"Linux, what it reaches: {words}")
         tries(way)
+    rule = Path("/etc/X11/Xsession.d/35x11-common_xhost-local")
+    heading("Linux: the X server lets every program of the user in")
+    ask("This system has a start file that does it", lambda: yes(rule.exists(), rule.read_text()[-160:] if rule.exists() else ""))
     subprocess.run(["xhost", f"+si:localuser:{os.environ.get('USER') or os.getlogin()}"], capture_output=True)
     for way, words in (("token", "the same, where the desktop lets every program of the user in (xhost, as Debian and Ubuntu set it)"),
-                       ("bus", "today's sandbox and the session's folder closed (the rule of a run with a hidden secret), same xhost"),
-                       ("bus and X", "and the X server's folder closed too, same xhost")):
+                       ("bus", "the session's folder closed, same xhost"),
+                       ("bus and X", "and the X server's folder closed too, same xhost"),
+                       ("scoped", "and sockets that are no files closed by Landlock, same xhost"),
+                       ("no net", "and a network of its own (none) instead of Landlock, same xhost")):
         heading(f"Linux, what it reaches: {words}")
         tries(way)
-    for way in ("today", "bus", "bus and X"):
+    for way in ("today", "bus", "bus and X", "scoped", "no net"):
         heading(f"Linux, what still works: {way}")
         works(way)
