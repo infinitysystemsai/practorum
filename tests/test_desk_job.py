@@ -68,7 +68,7 @@ class OpenTest(JobCase):
             file = self.jobs / f"{job.id}.json"
             self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o600)
             self.assertEqual(self.records, [{
-                "id": job.id, "kind": "run", **RUN, "automation": None, "outside": False, "brief_sha": "ab", "tester": None,
+                "id": job.id, "kind": "run", **RUN, "automation": None, "outside": False, "brief_sha": "ab", "token": "", "tester": None,
                 "engine_pid": os.getpid(), "engine_started": desk_job.proc_started(os.getpid())}])
             job.started(os.getpid())
             self.assertEqual(json.loads(file.read_text()), {**self.records[0], "tester": [os.getpid(), desk_job.proc_started(os.getpid())]})
@@ -106,6 +106,31 @@ class OpenTest(JobCase):
             self.assertFalse(job.ok)
         self.assertFalse(self.jobs.exists(), "no folder is made")
 
+    def test_a_no_of_the_engine_asks_nobody(self, _):
+        self.app({"ok": True})
+        with desk_job.opened("run", **RUN, why_not="Too old.") as job:
+            self.assertEqual((job.ok, job.why), (False, "Too old."))
+        self.assertFalse(self.jobs.exists())
+
+    def test_the_folder_is_looked_at_before_each_use(self, _):
+        self.app({"ok": True})
+        mine = self.tmp / "mine"
+        for part in ("", "desk"):   # the whole folder of the job, or the part its agent may write in
+            with desk_job.opened("run", **RUN) as job:
+                desk = job.reach()
+                self.assertEqual(desk, self.jobs / job.id / "desk")
+                was = job.folder / part
+                shutil.rmtree(was)
+                with self.assertRaisesRegex(RuntimeError, "replaced"):
+                    job.reach()
+                (mine / "desk").mkdir(parents=True, exist_ok=True)
+                was.symlink_to(mine)
+                with self.assertRaisesRegex(RuntimeError, "replaced"):
+                    job.reach()
+                with mock.patch.object(cli_agent, "_call", side_effect=AssertionError("started")), self.assertRaisesRegex(RuntimeError, "replaced"):
+                    CliAgentEngine(CLAUDE_CODE)._run("x", "/w", write=True, writable=["/w"], job=job)
+            self.assertTrue((mine / "desk").is_dir(), "what the link led to stays")
+
     def test_a_job_ends_also_with_an_error_and_leaves_what_a_link_leads_to(self, _):
         self.app({"ok": True})
         (self.tmp / "mine").mkdir()
@@ -140,6 +165,11 @@ class OpenTest(JobCase):
 
 class EngineTest(JobCase):
     """What the agent's command line gets."""
+    def setUp(self):
+        super().setUp()
+        self.closes = mock.patch.object(cli_agent, "_codex_closes", return_value=True).start()
+        self.addCleanup(mock.patch.stopall)
+
     def run_(self, backend, job, kind="sandbox-exec", **kw):
         seen = {}
 
@@ -154,6 +184,7 @@ class EngineTest(JobCase):
 
     def job(self, ok=True):
         job = desk_job.Job({})
+        (job.folder / "desk").mkdir(parents=True)
         job.ok = ok
         return job
 
@@ -164,11 +195,49 @@ class EngineTest(JobCase):
         cfg = json.loads(got["argv"][got["argv"].index("--mcp-config") + 1])["mcpServers"][MAC]
         self.assertEqual(cfg["args"][-4:], ["--dir", str(job.folder), "--wait", "5000.0"])
         self.assertEqual(cfg["timeout"], 5_030_000)
-        self.assertIn(f'(allow file-read* file-write* (subpath "{job.folder.resolve()}"))', got["argv"][2])
+        self.assertIn(f'(allow file-read* file-write* (subpath "{job.folder.resolve()}/desk"))', got["argv"][2])
+        self.assertNotIn(f'(allow file-read* file-write* (subpath "{job.folder.resolve()}"))', got["argv"][2])
         self.assertIs(got["job"], job)
         got = self.run_(CODEX, job)["argv"]
         self.assertIn(f"mcp_servers.{MAC}.tool_timeout_sec=5030", got)
         self.assertTrue(any(str(job.folder) in a for a in got))
+
+    def shut(self, kind):
+        return f'permissions.{cli_agent._CODEX_PROFILE}.extends="{kind}"'
+
+    def test_codex_is_kept_out_of_the_jobs_where_there_may_be_some(self):
+        deny = f'permissions.{cli_agent._CODEX_PROFILE}.filesystem={{"{self.jobs}"="deny"}}'
+        build = lambda said=None: CliAgentEngine(CODEX, sandbox=True)._codex_network(CODEX.stream_argv(None), True, said and said.append)
+        today = build()
+        self.assertFalse(any("permissions" in a for a in today), "without the user's rules all is as before")
+        self.assertIn("--sandbox", self.run_(CODEX, None, write=False, writable=None)["argv"])
+        tester = self.run_(CODEX, self.job())["argv"]   # its own shell has no business there either
+        self.assertTrue(deny in tester and self.shut(":workspace") in tester and "--approve-for-me" in tester)
+        (self.state / "desk-rules.json").write_text("{}")
+        said = [{}]
+        argv = build(said)
+        self.assertEqual([a for a in argv if a not in today and a != "-c"], [f'default_permissions="{cli_agent._CODEX_PROFILE}"', self.shut(":workspace"), deny])
+        self.assertTrue(any("needs the network gets none" in r.get("text", "") for r in said))
+        read = self.run_(CODEX, None, write=False, writable=None)["argv"]
+        self.assertTrue(deny in read and self.shut(":read-only") in read and "--sandbox" not in read)
+        with mock.patch.object(sandbox, "settings", return_value={"network": "limited", "hidden": [], "writable": []}):
+            argv = build()
+        # --sandbox would win over the folder that is closed
+        self.assertTrue(deny in argv and 'approval_policy="never"' in argv and not {"--sandbox", "--approve-for-me"} & set(argv))
+
+    def test_an_old_codex_gets_no_job_and_no_way_to_write_one(self):
+        self.closes.return_value = False
+        (self.state).mkdir()
+        (self.state / "desk-rules.json").write_text("{}")
+        self.assertEqual(CliAgentEngine(CODEX).no_job(), cli_agent.CODEX_TOO_OLD)
+        self.assertEqual(CliAgentEngine(CLAUDE_CODE).no_job(), "")
+        with self.assertRaisesRegex(RuntimeError, "Update Codex"):
+            self.run_(CODEX, self.job())
+        said = [{}]
+        argv = CliAgentEngine(CODEX, sandbox=True)._codex_network(CODEX.stream_argv(None), True, said.append)
+        self.assertEqual(argv[argv.index("--sandbox") + 1], "workspace-write")
+        self.assertNotIn("--approve-for-me", argv, "its review could let a command out, which then writes there")
+        self.assertTrue(any("can read that folder" in r.get("text", "") for r in said))
 
     def test_a_no_gives_nothing(self):
         for backend in (CLAUDE_CODE, CODEX):
@@ -194,7 +263,6 @@ class EngineTest(JobCase):
 
     def test_the_agents_process_is_written_into_the_record(self):
         job = self.job()
-        self.jobs.mkdir(parents=True)
         cli_agent._call(["/bin/sh", "-c", "sleep 0.5"], ".", None, 30, None, job=job)
         pid, at = json.loads((self.jobs / f"{job.id}.json").read_text())["tester"]
         self.assertTrue(pid > 0 and at > 0)
@@ -221,6 +289,25 @@ class ClosedFolderTest(JobCase):
         self.assertEqual(own[at - 2:at + 1], ["--bind", mine, mine])
         self.assertGreater(at, own.index(root), "bound back after the folder was closed")
 
+    @unittest.skipUnless(shutil.which("codex"), "needs Codex")
+    def test_the_sandbox_of_this_codex_closes_the_folder(self):
+        cli_agent._codex_closes.cache_clear()
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.tmp)}):
+            self.assertTrue(cli_agent._codex_closes(desk_job.root()))
+            self.assertEqual(list(self.jobs.iterdir()), [])
+            cli_agent._codex_closes.cache_clear()
+            with mock.patch.object(cli_agent, "_codex_shut", lambda kind: ["-c", f'permissions.{cli_agent._CODEX_PROFILE}.extends="{kind}"']):
+                self.assertFalse(cli_agent._codex_closes(desk_job.root()), "it is tried, not believed")
+        cli_agent._codex_closes.cache_clear()
+
+    def test_codex_that_does_not_answer_or_is_old_does_not_close(self):
+        for said in ("codex-cli 0.177.9", "", "codex"):
+            cli_agent._codex_closes.cache_clear()
+            with mock.patch.object(cli_agent.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, said, "")) as run:
+                self.assertFalse(cli_agent._codex_closes(self.jobs))
+            run.assert_called_once()
+        cli_agent._codex_closes.cache_clear()
+
     def test_in_wsl_it_comes_back_after_the_windows_drives_are_closed(self):
         with mock.patch.dict(os.environ, {"PRACTORUM_STATE": "/mnt/c/Users/me/.practorum"}), mock.patch.object(sandbox, "wsl", return_value=True), \
                 mock.patch.object(sandbox, "kind", return_value="bwrap"), mock.patch("os.makedirs"):
@@ -233,6 +320,11 @@ class ClosedFolderTest(JobCase):
 
     @unittest.skipUnless(sandbox.kind(), "needs a sandbox")
     def test_a_sandboxed_agent_is_answered_and_nobody_else_reads_or_writes_a_thing(self):
+        if sandbox.kind() == "bwrap":   # a state folder in a temp folder could be moved as a whole there: it is in the home folder, as the app's is
+            home = Path(tempfile.mkdtemp(dir=Path.home(), prefix=".practorum-test-")).resolve()
+            self.addCleanup(shutil.rmtree, home, True)
+            self.state, self.jobs = home, home / "desk-jobs"
+            os.environ["PRACTORUM_STATE"] = str(home)   # JobCase puts it back
         self.app({"ok": True, "apps": ["Notes"]}, answer={"ok": True, "text": "Nothing is missing."})
         tree = self.tmp / "tree"
         tree.mkdir()
@@ -246,7 +338,7 @@ class ClosedFolderTest(JobCase):
             (two.folder / "desk" / "responses" / "r").write_text("theirs")
             call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "setup", "arguments": {}}}
             argv = [sys.executable, "-I", "-B", str(ROOT / "practorum" / "desk_mcp.py"), "--dir", str(one.folder)]
-            p = subprocess.Popen(sandbox.wrap(argv, [tree, one.folder]), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            p = subprocess.Popen(sandbox.wrap(argv, [tree, one.reach()]), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             p.stdin.write(json.dumps(call) + "\n")
             p.stdin.flush()
             said = p.stdout.readline()
@@ -254,8 +346,8 @@ class ClosedFolderTest(JobCase):
             self.assertIn("Nothing is missing.", said, err)
             record = (self.jobs / f"{one.id}.json").read_text()
             # a build or a check, the agent program itself, another job's agent, and this job's agent outside its own folder
-            for who, writable, kw, own in (("build", [tree], {}, None), ("agent", [tree], {"signin": True}, None), ("other job", [tree, two.folder], {}, two),
-                                           ("its own agent", [tree, one.folder], {}, one)):
+            for who, writable, kw, own in (("build", [tree], {}, None), ("agent", [tree], {"signin": True}, None), ("other job", [tree, two.reach()], {}, two),
+                                           ("its own agent", [tree, one.reach()], {}, one)):
                 for f in (self.jobs / f"{one.id}.json", self.jobs / f"{one.id}.app.json", log):
                     r = run(["cat", str(f)], writable, **kw)
                     self.assertTrue(r.returncode and not r.stdout, (who, f.name, r.stdout))
@@ -270,6 +362,18 @@ class ClosedFolderTest(JobCase):
                 self.assertNotIn(f"{one.id}.json", listed, who)
                 run(["sh", "-c", f"mv '{self.jobs}' '{self.state}/moved'; mv '{self.state}' '{self.tmp}/moved'; echo x > '{self.jobs}/forged.json'"], writable, **kw)
             self.assertEqual(((self.jobs / f"{one.id}.json").read_text(), log.read_text()), (record, "the log"))
+            # its own agent cannot put a link in the place of the job's folder. In the place of the part it may write in it can on
+            # macOS, and then the next call does not start
+            run(["sh", "-c", f"mv '{one.folder}' '{tree}/was'; rm -rf '{one.folder}'; ln -s '{self.tmp}' '{one.folder}'"], [tree, one.reach()])
+            self.assertTrue(one.folder.is_dir() and not one.folder.is_symlink())
+            desk = one.folder / "desk"
+            desk.mkdir(exist_ok=True)
+            run(["sh", "-c", f"rm -rf '{desk}'; ln -s '{self.tmp}' '{desk}'"], [tree, one.reach()])
+            if desk.is_symlink():
+                with self.assertRaisesRegex(RuntimeError, "replaced"):
+                    one.reach()
+            else:
+                self.assertEqual(one.reach(), desk)
             self.assertEqual(sorted(p.name for p in self.jobs.iterdir() if p.is_dir()), sorted([one.id, two.id]))
             self.assertFalse((self.jobs / "forged.json").exists())
 

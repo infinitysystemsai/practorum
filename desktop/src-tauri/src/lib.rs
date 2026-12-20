@@ -3029,7 +3029,7 @@ pub fn run() {
             readiness::print_page, readiness::readiness_criteria, readiness::set_readiness_criteria,
             worktrees::disk_space, diagnostics::network_check,
             computer::computer_permissions, computer::open_privacy_pane,
-            desk::desk_answer, desk::desk_status, desk::desk_picture, desk::desk_confirmed, desk::hotkey::stop_keys, desk::hotkey::set_stop_keys, desk::hotkey::pause_stop_keys,
+            desk::desk_answer, desk::desk_allow_run, desk::desk_run_stopped, desk::desk_status, desk::desk_picture, desk::desk_confirmed, desk::hotkey::stop_keys, desk::hotkey::set_stop_keys, desk::hotkey::pause_stop_keys,
             stats::plan_limits, diagnostics::update_cli,
             // end of wave 7
             // wave 8-sessions: its own commands

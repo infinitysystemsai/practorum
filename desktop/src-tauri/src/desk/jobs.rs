@@ -2,7 +2,8 @@
 // (practorum/desk_job.py): a record `<state>/desk-jobs/<id>.json` and a folder `<id>/` for the requests. No sandboxed command
 // reaches the records, and only the job's own agent its folder. This app finds the record, judges it and answers in
 // `<id>.app.json`; from then on the job is to `Desk` what the turn of a chat is, until its record goes or something in `still`
-// is not so any more. A record says what the job is, never what it may do: that is in the user's rules.
+// is not so any more. A record says what the job is, never what it may do: that is in the user's rules. Whose it is, and whether
+// its agent is in the sandbox and reads no text from outside, the app takes from its own notes (`Own`): the record may only say no.
 
 use std::collections::HashSet;
 
@@ -40,7 +41,9 @@ impl From<&str> for Owner {
     }
 }
 
-const OVER: &str = "This job is over.";
+pub(super) const OVER: &str = "This job is over.";
+/// Also the beginning of what `Desk` says then.
+pub(super) const STOPPED: &str = "The user pressed Stop. Do not use these tools again in this turn.";
 const UNREADABLE: &str = "Practorum could not read what this job is. It may be older than the engine: update it.";
 const FILE_MAX: u64 = 64 * 1024;
 /// Refusals in a job's log: an agent can make any number of them. What was done is always written.
@@ -60,6 +63,9 @@ pub struct JobFile {
     pub outside: bool,
     pub sandbox: bool,
     pub brief_sha: String,
+    /// What this app gave a QA pass when it started it.
+    #[serde(default)]
+    pub token: String,
     pub engine_pid: i32,
     pub engine_started: u64,
     /// Its agent's process, once it runs: the pid, and when it started (as `started` gives it).
@@ -81,16 +87,24 @@ impl Rules {
     }
 }
 
+/// What this app knows of a run, a QA pass or an app task from its own notes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Own {
+    pub repo: PathBuf,
+    pub sandbox: bool,
+    pub outside: bool,
+    /// The user pressed Stop and did not allow it again.
+    pub stopped: bool,
+}
+
 /// What the app knows besides the record; a fake in the tests.
 pub trait Facts {
     /// A process that started at that time still runs.
     fn alive(&self, pid: i32, started: u64) -> bool;
-    /// The repo of a run that this app started.
-    fn own_run(&self, space: &str) -> Option<PathBuf>;
+    /// What this app started and whose engine asks; None: not so.
+    fn own(&self, j: &JobFile) -> Option<Own>;
     /// As the run's page says it (`run_state`).
     fn run_state(&self, space: &str) -> &'static str;
-    /// A folder as this app names it. None: it is not there.
-    fn real(&self, folder: &str) -> Option<PathBuf>;
     fn trusted(&self, repo: &Path) -> bool;
     fn locked(&self) -> bool;
     fn about(&self) -> Option<About>;
@@ -116,33 +130,34 @@ fn still(j: &JobFile, rules: &Rules, w: &dyn Facts) -> Result<PathBuf, String> {
     if !matches!(j.kind.as_str(), "run" | "qa" | "task") {
         return no("This version of Practorum does not know this kind of job.");
     }
-    if !j.sandbox {
-        return no("Using apps on this computer needs the sandbox.");
-    }
-    if j.outside {
-        return no("This job holds text from outside, so its agent may not use apps on this computer.");
-    }
     if !w.alive(j.engine_pid, j.engine_started) {
         return no(OVER);
     }
-    let repo = if j.kind == "run" {
-        let Some(repo) = w.own_run(&j.space) else { return no("Practorum did not start this run.") };
+    let Some(own) = w.own(j) else {
+        return Err(format!("Practorum did not start this {}.", match j.kind.as_str() { "run" => "run", "qa" => "QA pass", _ => "app task" }));
+    };
+    if !(j.sandbox && own.sandbox) {
+        return no("Using apps on this computer needs the sandbox.");
+    }
+    if j.outside || own.outside {
+        return no("This job holds text from outside, so its agent may not use apps on this computer.");
+    }
+    if own.stopped {
+        return no(STOPPED);
+    }
+    if j.kind == "run" {
         match w.run_state(&j.space) {
             "running" | "merge_waiting" => {}
             "paused" => return no("The run was paused."),
             "awaiting" => return no("The plan of this run waits for your approval."),
             _ => return no("The run was over."),
         }
-        repo   // the one its folder is in, whatever the record says
-    } else {
-        let Some(repo) = w.real(&j.repo) else { return no("The folder of this project is gone.") };
-        repo
-    };
-    if !w.trusted(&repo) {
+    }
+    if !w.trusted(&own.repo) {
         return no("The folder of this project is not trusted.");
     }
-    rules.apps(j, &repo)?;
-    Ok(repo)
+    rules.apps(j, &own.repo)?;
+    Ok(own.repo)
 }
 
 // ---------- the facts ----------
@@ -154,16 +169,16 @@ impl Facts for Here<'_> {
     fn alive(&self, pid: i32, started: u64) -> bool {
         self::started(pid) == Some(started)
     }
-    fn own_run(&self, space: &str) -> Option<PathBuf> {
-        let space = crate::wsl::from_wsl(space);
-        let real = Path::new(&space).canonicalize().ok().filter(|_| crate::valid_space(&space))?;
-        crate::own_runs(&self.0.state).contains(&real).then(|| real.parent()?.parent().map(PathBuf::from)).flatten()
+    fn own(&self, j: &JobFile) -> Option<Own> {
+        match j.kind.as_str() {
+            "run" => self.0.own_run(j),
+            "qa" => self.0.own_pass(j),
+            "task" => self.0.own_task(j),
+            _ => None,
+        }
     }
     fn run_state(&self, space: &str) -> &'static str {
         crate::run_state(Path::new(&crate::wsl::from_wsl(space)))
-    }
-    fn real(&self, folder: &str) -> Option<PathBuf> {
-        Path::new(&crate::wsl::from_wsl(folder)).canonicalize().ok().filter(|_| !folder.is_empty())
     }
     fn trusted(&self, repo: &Path) -> bool {
         crate::permissions::trusted(&self.0.state, repo)
@@ -195,6 +210,135 @@ fn started(pid: i32) -> Option<u64> {
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn stat_started(stat: &str) -> Option<u64> {
     stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+}
+
+// ---------- what this app started, and the user's Stop ----------
+
+/// A QA pass this app started and that runs now.
+pub(super) struct Pass {
+    own: Own,
+    /// The one job it opened.
+    job: Option<String>,
+}
+
+/// What the user's Stop for everything holds back, in `<state>/desk-stopped.json`: each run there was then, until the user allows
+/// it again, and each automation that worked then, until it ends.
+#[derive(Default)]
+pub(super) struct Stops {
+    /// How often, since the app started.
+    n: u64,
+    /// Seconds since 1970.
+    at: f64,
+    runs: HashSet<PathBuf>,
+}
+
+/// Ends with the QA pass.
+pub(crate) struct PassGuard(pub String);
+
+impl Drop for PassGuard {
+    fn drop(&mut self) {
+        lock(&APP.passes).remove(&self.0);
+    }
+}
+
+impl App {
+    fn own_run(&self, j: &JobFile) -> Option<Own> {
+        let space = crate::wsl::from_wsl(&j.space);
+        let real = Path::new(&space).canonicalize().ok().filter(|_| crate::valid_space(&space))?;
+        // the last note for it counts, as in practorum/space.py own_run. One without settings is from an older version: no sandbox known
+        let notes = fs::read_to_string(self.state.join("own-runs.txt")).ok()?;
+        let note = notes.lines().rev().map(|l| l.split_once('\t').unwrap_or((l, ""))).find(|l| Path::new(&crate::wsl::from_wsl(l.0)) == real)?.1;
+        let note: Value = serde_json::from_str(note).unwrap_or_default();
+        crate::read_pid(&real.join("run.pid")).filter(|pid| pid.checked_abs() == Some(j.engine_pid))?;
+        let stopped = self.with_stops(|_, s| s.runs.contains(&real));
+        Some(Own { repo: real.parent()?.parent()?.into(), sandbox: note["sandbox"] == true, outside: note["automation"]["outside"] == true, stopped })
+    }
+
+    /// Its token counts for the first job that brings it.
+    fn own_pass(&self, j: &JobFile) -> Option<Own> {
+        let mut all = lock(&self.passes);
+        let pass = all.get_mut(&j.token)?;
+        (pass.job.get_or_insert_with(|| j.id.clone()) == &j.id).then(|| pass.own.clone())
+    }
+
+    /// The process that holds the lock of an automation works for it (practorum/automations.py `_take_lock`).
+    fn own_task(&self, j: &JobFile) -> Option<Own> {
+        let name = j.automation.as_deref()?;
+        let entry = crate::automations(&self.state).remove(name).filter(|e| e["does"] == "app-task")?;
+        let file = self.state.join("automations").join(format!("{name}.lock"));
+        crate::number_in(&file).filter(|pid| *pid == j.engine_pid)?;
+        let began = fs::metadata(&file).and_then(|m| m.modified()).ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs_f64();
+        let repo = Path::new(entry["repo"].as_str()?).canonicalize().ok()?;
+        let outside = !matches!(entry["kind"].as_str(), Some("cron" | "watch" | "git-hook" | "after"));
+        // the sandbox: an app task has no switch for it, and its engine starts no agent without one
+        Some(Own { repo, sandbox: true, outside, stopped: self.with_stops(|_, s| began <= s.at) })
+    }
+
+    pub(super) fn pass_starts(&self, token: &str, repo: &Path, outside: bool) {
+        let own = Own { repo: repo.into(), sandbox: true, outside, stopped: false };   // practorum/qa.py runs in no other way
+        lock(&self.passes).insert(token.into(), Pass { own, job: None });
+    }
+
+    fn with_stops<T>(&self, f: impl FnOnce(&Path, &mut Stops) -> T) -> T {
+        let file = self.state.join("desk-stopped.json");
+        let mut s = lock(&self.stops);
+        f(&file, s.get_or_insert_with(|| {
+            let v = match fs::symlink_metadata(&file) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Stops::default(),
+                _ => read_plain(&file, META_MAX).filter(|v| v["runs"].is_array()),
+            };
+            match v {
+                Some(v) => Stops { n: 0, at: v["at"].as_f64().unwrap_or(0.0), runs: v["runs"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect() },
+                None => Stops { n: 0, at: seconds(), runs: crate::own_runs(&self.state) },   // damaged: as if the user had just pressed it
+            }
+        }))
+    }
+
+    /// The user's Stop for everything holds each run, QA pass and app task there is now. It counts also when the file cannot be
+    /// written.
+    pub(super) fn jobs_hold(&self) -> Result<(), String> {
+        let saved = self.with_stops(|file, s| {
+            (s.n, s.at, s.runs) = (s.n + 1, seconds(), crate::own_runs(&self.state));
+            s.save(file)
+        });
+        lock(&self.passes).values_mut().for_each(|p| p.own.stopped = true);
+        saved
+    }
+
+    /// Then the open jobs end. A job that opens from `jobs_hold` on sees the Stop itself (`job_opens`). Gives how many there were.
+    pub(super) fn jobs_stop(&self) -> usize {
+        let open = self.jobs_open();
+        for (owner, _) in &open {
+            let Owner::Job(id) = owner else { continue };
+            if let Some(o) = lock(&self.jobs).get_mut(id) {
+                o.is = Err(STOPPED.into());
+            }
+            self.job_answer(id, &Err(STOPPED.into()));
+        }
+        open.len()
+    }
+
+    /// The user allows a run again after a Stop. What its rules say stays as it is.
+    pub(super) fn run_allowed(&self, space: &str) -> Result<(), String> {
+        crate::own_run_in(&self.state, space)?;
+        let real = Path::new(space).canonicalize().map_err(|e| e.to_string())?;
+        self.with_stops(|file, s| {
+            if !s.runs.remove(&real) {
+                return Ok(());
+            }
+            s.save(file).inspect_err(|_| _ = s.runs.insert(real))
+        })
+    }
+
+    pub(super) fn run_stopped(&self, space: &str) -> bool {
+        Path::new(space).canonicalize().is_ok_and(|real| self.with_stops(|_, s| s.runs.contains(&real)))
+    }
+}
+
+impl Stops {
+    fn save(&self, file: &Path) -> Result<(), String> {
+        crate::permissions::write_json(file, &json!({ "at": self.at, "runs": self.runs }))
+    }
 }
 
 // ---------- the jobs of this app ----------
@@ -307,7 +451,9 @@ impl App {
     }
 
     fn job_opens(&self, id: &str, rules: &Rules, w: &dyn Facts) {
-        let is = match self.job_file(id) {
+        let stops = || self.with_stops(|_, s| s.n);
+        let before = stops();
+        let mut is = match self.job_file(id) {
             None => Err(UNREADABLE.into()),
             Some(file) => check(&file, rules, w).map(|repo| {
                 let title = if file.kind == "run" { crate::run_title(Path::new(&crate::wsl::from_wsl(&file.space))) } else { file.automation.clone().unwrap_or_default() };
@@ -316,8 +462,13 @@ impl App {
         };
         let owner = Owner::Job(id.into());
         self.clear_taken(&owner);
+        let mut jobs = lock(&self.jobs);
+        if stops() != before {   // while it was judged. A Stop from here on finds it in the list
+            is = Err(STOPPED.into());
+        }
         let says = is.as_ref().map(|_| ()).map_err(String::clone);
-        lock(&self.jobs).insert(id.into(), Open { n: number(), since: seconds(), next: self.now() + AGAIN, is });
+        jobs.insert(id.into(), Open { n: number(), since: seconds(), next: self.now() + AGAIN, is });
+        drop(jobs);
         let says = says.map(|()| self.known(&owner).apps.iter().map(|a| label(&a.0)).collect());
         self.job_answer(id, &says);
         self.changed();   // Stop has something to stop now

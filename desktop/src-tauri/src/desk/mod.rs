@@ -88,6 +88,9 @@ struct App {
     /// The jobs this app saw since its start, by id.
     jobs: Mutex<BTreeMap<String, jobs::Open>>,
     rules: Mutex<jobs::Rules>,
+    /// The QA passes this app started, by token.
+    passes: Mutex<BTreeMap<String, jobs::Pass>>,
+    stops: Mutex<Option<jobs::Stops>>,
     window: OnceLock<AppHandle>,
 }
 
@@ -149,7 +152,7 @@ fn is_track(meta: &Value) -> bool {
 
 impl App {
     fn new(sys: System, root: PathBuf, state: PathBuf) -> App {
-        App { sys, root, state, start: Instant::now(), turns: Mutex::default(), confirmed: Mutex::default(), offs: AtomicU64::new(0), open: Mutex::default(), jobs: Mutex::default(), rules: Mutex::default(), window: OnceLock::new() }
+        App { sys, root, state, start: Instant::now(), turns: Mutex::default(), confirmed: Mutex::default(), offs: AtomicU64::new(0), open: Mutex::default(), jobs: Mutex::default(), rules: Mutex::default(), passes: Mutex::default(), stops: Mutex::default(), window: OnceLock::new() }
     }
 
     fn turn_starts(&self, chat: &str, read_only: bool, meta: &Value) -> u64 {
@@ -280,7 +283,7 @@ impl App {
                         lock(&self.open).insert(key);
                         found.push((at.unwrap_or(0.0), Request { id, job: job(&owner) }));
                     }
-                    Err(why) => self.respond(&owner, &id, &no(why)),
+                    Err(why) => self.respond(&owner, &id, &refused(why)),
                 }
             }
         }
@@ -319,6 +322,10 @@ impl App {
         }
         self.forget(owner, id);
     }
+}
+
+fn refused(why: String) -> Reply {
+    Reply { stop: why == jobs::STOPPED, ..no(why) }
 }
 
 /// A number for a turn of a chat or a job.
@@ -440,6 +447,9 @@ fn work(desk: &Arc<Desk>, app: &App, open: &mut Vec<Request>) {
             Step::Answer(no("Something went wrong in Practorum. It is not known if anything was done. Look with see before you go on."))
         });
         if let Step::Answer(a) = &step {
+            // `Desk` knows only that a job is over, not why
+            let why = app.runs(&r.job.owner).err().filter(|_| a.text == jobs::OVER).map(refused);
+            let a = why.as_ref().unwrap_or(a);
             // nobody waits for the answer of a chat's turn that is over. The agent of a job runs on when the run is only paused
             if matches!(r.job.owner, Owner::Job(_)) || app.turns().contains(&(r.job.owner.clone(), r.job.turn)) {
                 app.respond(&r.job.owner, &r.id, a);
@@ -562,10 +572,19 @@ pub(crate) fn stop(chat: Option<&str>) -> Result<usize, String> {
 
 fn stop_with(desk: &Arc<Desk>, app: &App, chat: Option<&str>) -> Result<usize, String> {
     let on = app.confirmed().iter().filter(|(c, copy)| is_on(copy) && chat.is_none_or(|x| x == c.as_str())).count();
-    let on = on + if chat.is_none() { app.jobs_open().len() } else { 0 };
-    let saved = app.forbid(chat, false);
+    let held = if chat.is_none() { app.jobs_hold() } else { Ok(()) };
+    let saved = app.forbid(chat, false).and(held);
     desk.stop(chat.map(|c| Owner::Chat(c.into())).as_ref());   // after it, so no question opens again
-    saved.map(|()| on)
+    let jobs = if chat.is_none() { app.jobs_stop() } else { 0 };   // last: `Desk` tells the agent of an open one why
+    saved.map(|()| on + jobs)
+}
+
+/// This app starts a QA pass on a pull request of `repo`: the token that its engine shows for its one job, as long as the guard
+/// lives. `outside`: from a fork.
+pub(crate) fn qa_starts(repo: &Path, outside: bool) -> Result<jobs::PassGuard, String> {
+    let token = crate::account::random_token()?;
+    APP.pass_starts(&token, &repo.canonicalize().map_err(|e| e.to_string())?, outside);
+    Ok(jobs::PassGuard(token))
 }
 
 /// A chat's title for a place outside the windows: cleaned and cut like the names in a question.
@@ -586,6 +605,18 @@ fn in_use() -> bool {
 #[tauri::command(async)]
 pub fn desk_answer(id: String, answer: String) -> Result<(), String> {
     DESK.as_ref().ok_or("this question is not open any more")?.answer(&id, &answer)
+}
+
+/// The user lets the testers of a run use apps again, after a Stop for everything.
+#[tauri::command(async)]
+pub fn desk_allow_run(space: String) -> Result<(), String> {
+    APP.run_allowed(&space)
+}
+
+/// Whether a Stop for everything holds this run back from using apps.
+#[tauri::command(async)]
+pub fn desk_run_stopped(space: String) -> bool {
+    APP.run_stopped(&space)
 }
 
 /// Which chat (`chat`) or job (`job`) works in which app, how, and what it waits for: `question` is what the user must answer, if anything.

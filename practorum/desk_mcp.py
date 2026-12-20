@@ -115,8 +115,11 @@ def _wrong(name: str, args) -> str:
 
 def _folder(owner: Path, name: str, make: bool = False) -> int:
     """`desk/<name>` of the chat or the job, opened step by step and never through a link."""
-    fd = os.open(owner, _DIR)
-    for part in ("desk", name):
+    try:
+        fd, parts = os.open(owner, _DIR), ("desk", name)
+    except PermissionError:   # a job: its sandbox opens only `desk` in there, which the engine made and looked at
+        fd, parts = os.open(Path(owner) / "desk", _DIR), (name,)
+    for part in parts:
         try:
             if make:
                 try:

@@ -6,10 +6,10 @@ The engine opens a job, waits for the app's answer and closes the job when its a
     <id>.json          the engine: what this job is
     <id>.app.json      the app: {"ok", "why", "apps"}
     <id>.log.jsonl     the app: {"at", "kind": "act" | "refused", "text"} for each act and each refusal
-    <id>/desk/         requests and responses, all that the agent may reach
+    <id>/desk/         requests and responses, all that the agent may reach (`Job.reach`)
 
 The app decides (desktop/src-tauri/src/desk/jobs.rs). Nothing in here gives a right: which apps count, and whether any do, the
-app knows from the user's own settings. No sandbox, no job.
+app knows from the user's own settings, and whose job it is from its own notes of what it started. No sandbox, no job.
 """
 from __future__ import annotations
 import json
@@ -32,6 +32,12 @@ NOT_OPEN = "Practorum was not open."
 
 def root() -> Path:
     return sandboxing.desk_jobs_root()
+
+
+def wanted() -> bool:
+    """Whether there may be jobs on this computer: the user saved rules for them (desktop/src-tauri/src/desk/rules.rs), without
+    which the app refuses each one. It only closes more (cli_agent.py `_codex_network`)."""
+    return (root().parent / "desk-rules.json").exists()
 
 
 def proc_started(pid: int) -> int | None:
@@ -59,6 +65,14 @@ class Job:
         self.folder = root() / self.id  # for --dir and `writable`
         self._record = {**record, "id": self.id}
         self._log: list[dict] | None = None
+
+    def reach(self) -> Path:
+        """The one folder its agent may write in. Asked before each call: an earlier one may have put a link there, which would
+        open what it leads to."""
+        d = Path(os.path.realpath(root())) / self.id / "desk"
+        if os.path.realpath(d) != str(d) or not d.is_dir():
+            raise RuntimeError("the folder for using apps on this computer was replaced")
+        return d
 
     def started(self, pid: int) -> None:
         """The agent of this job runs, as process `pid`."""
@@ -125,16 +139,18 @@ class Job:
 
 @contextmanager
 def opened(kind: str, *, space, repo, worktree="", automation: str | None = None, outside: bool = False, sandbox: bool,
-           brief_sha: str = "") -> Iterator[Job]:
+           brief_sha: str = "", token: str = "", why_not: str = "") -> Iterator[Job]:
     """A job while inside; `ok` says whether its agent gets the tools. `kind`: "run", "qa" or "task". `outside`: it carries text
-    from outside (a webhook, a fork), which never gets them. `sandbox`: whether its agent runs in the sandbox."""
+    from outside (a webhook, a fork), which never gets them. `sandbox`: whether its agent runs in the sandbox. The app believes
+    neither: a yes needs its own notes too. `token`: what the app gave this QA pass on its stdin. `why_not`: a no of the engine
+    (CliAgentEngine.no_job)."""
     if kind not in KINDS:
         raise ValueError(f"no such kind of job: {kind}")
     job = Job({"kind": kind, "space": str(space or ""), "repo": str(repo), "worktree": str(worktree or ""), "automation": automation,
-               "outside": bool(outside), "sandbox": bool(sandbox), "brief_sha": brief_sha,
+               "outside": bool(outside), "sandbox": bool(sandbox), "brief_sha": brief_sha, "token": token,
                "engine_pid": os.getpid(), "engine_started": proc_started(os.getpid()), "tester": None})
-    if not (sandbox and sandboxing.kind()):
-        job.why = NO_SANDBOX
+    if why_not or not (sandbox and sandboxing.kind()):
+        job.why = why_not or NO_SANDBOX
         yield job
         return
     try:

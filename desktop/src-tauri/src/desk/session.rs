@@ -220,7 +220,7 @@ fn key_allowed(sys: System, c: &Combo) -> bool {
 
 // ---------- texts ----------
 
-const STOPPED: &str = "The user pressed Stop. Do not use these tools again in this turn.";
+use super::jobs::STOPPED;
 const MOVED: &str = "The user moved the mouse, so the work in other apps stopped. Do not use these tools again in this turn. \
                      Tell the user what is left to do.";
 const CHANGED: &str = "The settings of computer use changed. Nothing was done. Try again.";
