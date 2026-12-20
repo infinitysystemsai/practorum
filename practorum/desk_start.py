@@ -124,7 +124,7 @@ def env_for(ports: dict[str, int], home: str = "") -> dict[str, str]:
     return {**{k: v for k, v in os.environ.items() if _ENV.fullmatch(k)}, **{k: str(v) for k, v in ports.items()},
             "ELECTRON_DISABLE_SANDBOX": "1",   # macOS takes no sandbox inside a sandbox: Electron's own would only end it
             **({"CFFIXED_USER_HOME": home} if home else {})}   # where the system's own calls look for Library; HOME stays for tools
-            # this only moves the app's own data: reads of the real ~/Library by absolute path are the sandbox's to stop, and it does
+            # this only moves the app's own data; the marked sandbox separately denies reads of the real ~/Library (sandbox.py _marked)
 
 
 def _spawn(argv: list[str], wt: str, mark: str, home: str = "", **kw) -> subprocess.Popen:

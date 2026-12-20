@@ -86,9 +86,13 @@ class ProfileTest(unittest.TestCase):
             self.assertIn('(deny mach-lookup (global-name "com.practorum.job.0a1b-2"))\n', p)
             # the Service-Management daemon: no login or background item that outlives the job
             self.assertIn('(deny mach-lookup (global-name "com.apple.xpc.smd"))\n', p)
+            # a built app may not read the user's real ~/Library, but its own Caches
+            home = os.path.realpath(Path.home())
+            self.assertIn(f'(deny file-read* (subpath "{home}/Library"))\n', p)
+            self.assertIn(f'(allow file-read* (subpath "{home}/Library/Caches"))\n', p)
             self.assertNotIn("nojob", p)
             # all else is as without it
-            extra = sandbox._marked("0a1b-2")
+            extra = sandbox._marked("0a1b-2", home, [sandbox._real("/w")])
             self.assertTrue(p.endswith(extra))
             self.assertEqual(p.removesuffix(extra), sandbox.wrap(["x"], ["/w"], launch=True)[2])
             for bad in ('a"b', "a\nb", "a\n", "A", "a b", "a.b", "é", "x" * 65):
@@ -102,6 +106,7 @@ class ProfileTest(unittest.TestCase):
                 self.assertNotIn("launchservicesd", p)
                 self.assertNotIn("xpc.smd", p)
                 self.assertNotIn("signal", p)
+                self.assertNotIn(f'(deny file-read* (subpath "{home}/Library"))', p)   # the blanket deny is the marked profile's only
         for none in ("bwrap", ""):
             with mock.patch.object(sandbox, "kind", return_value=none), self.assertRaises(RuntimeError):
                 sandbox.wrap(["x"], ["/w"], launch=True, mark="a")

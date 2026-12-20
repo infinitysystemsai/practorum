@@ -558,14 +558,23 @@ def mark_names(mark: str) -> tuple[str, str]:
     return f"com.practorum.job.{mark}", f"com.practorum.nojob.{mark}"
 
 
-def _marked(mark: str) -> str:
-    """The rules of a marked sandbox. Whoever started the program ends all that has the mark, so the program may not end that one
-    first, nor have the system start something for it: no signals to others, no helper services, nor leave behind a login or
-    background item of Service Management (smd), which would outlive the job. Writing a launchd plist to the user's Library and
-    launchctl are already refused (file-write, job-creation), so this is the one more name a built program could reach."""
+def _marked(mark: str, home: str = "", own: list[str] = ()) -> str:
+    """The rules of a marked sandbox: a program a run built, that the tester only clicks around in. Whoever started it ends all
+    that has the mark, so the program may not end that one first, nor have the system start something for it: no signals to others,
+    no helper services, nor leave behind a login or background item of Service Management (smd), which would outlive the job
+    (writing a launchd plist to the user's Library and launchctl are already refused by file-write and job-creation).
+    `home`: the real user home. The base profile reads everywhere by default, so it also denies reads of the user's `~/Library`
+    (another app's data, Mail, Messages, Safari): a built app has no business there. `~/Library/Caches` and the program's own data
+    folder under `~/Library` (CFFIXED_USER_HOME, in `own`) are allowed back, after the deny so they win; system paths are untouched."""
+    reads = ""
+    if home:
+        lib = os.path.join(home, "Library")
+        reads = (f"(deny file-read* (subpath {_quote(lib)}))\n"
+                 f"(allow file-read* (subpath {_quote(os.path.join(lib, 'Caches'))}))\n"
+                 + "".join(f"(allow file-read* (subpath {_quote(o)}))\n" for o in own if _within(o, lib)))
     return ('(deny signal)\n(allow signal (target same-sandbox))\n(deny mach-lookup (xpc-service-name-regex #"."))\n'
             '(deny mach-lookup (global-name "com.apple.xpc.smd"))\n'
-            f"(deny mach-lookup (global-name {_quote(mark_names(mark)[0])}))\n")
+            f"(deny mach-lookup (global-name {_quote(mark_names(mark)[0])}))\n" + reads)
 
 
 def _quote(s: str) -> str:
@@ -575,7 +584,7 @@ def _quote(s: str) -> str:
 def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (), hide: list[str] = (),
             limited: bool = False, git_under: list[str] = (), own: list[str] = (), ports: list[int] = (),
             fixed: list[str] = (), noexec: list[str] = (), launch: bool = False, private: list[str] = (), sockets: list[str] = (),
-            doors: list[str] = (), mark: str = "") -> str:
+            doors: list[str] = (), mark: str = "", home: str = "") -> str:
     """A sandbox-exec profile: everything allowed, file writes only under `folders` and `prefixes`,
     never to `protect`; no reads under `hide`; no starting apps through LaunchServices, no jobs of launchd and no Apple events
     (all run outside). `limited`: outbound connections only to localhost:`ports` and the unix sockets under `own`: no other local
@@ -630,7 +639,7 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
     return ("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write*\n  " + "\n  ".join(allow) + ")\n"
             + deny + '(deny mach-lookup (global-name-prefix "com.apple.coreservices.") (global-name-prefix "com.apple.lsd."))\n'
             + ('(allow mach-lookup (global-name "com.apple.coreservices.launchservicesd"))\n' if launch else "")
-            + '(deny appleevent-send)\n(deny job-creation)\n' + (_marked(mark) if mark else ""))
+            + '(deny appleevent-send)\n(deny job-creation)\n' + (_marked(mark, home, own) if mark else ""))
 
 
 SECURITY = "/usr/bin/security"
@@ -703,7 +712,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
         return [SANDBOX_EXEC, "-p", profile(folders, prefixes, protect + net["hidden"] + closed, hide, limited, net["writable"], own, ports,
                                             [*(f for f in roots if f != "/dev"), run_temp(), *above],
                                             [] if signin else [SECURITY], launch, private,
-                                            [*own, run_temp()] if runsecrets.HIDING else [], terminals, mark),
+                                            [*own, run_temp()] if runsecrets.HIDING else [], terminals, mark, os.path.realpath(Path.home())),
                 # its own tmux and screen keep their sockets elsewhere
                 "/usr/bin/env", *(x for n in _TERMINAL for x in ("-u", n)), f"TMUX_TMPDIR={run_temp()}", f"SCREENDIR={run_temp()}", *via, *argv]
     inside = [p for f in net["writable"] for p in _git_inside(f, names=(".git", ".practorum"))]

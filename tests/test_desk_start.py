@@ -307,6 +307,35 @@ class RealTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual((got.count("not permitted"), "another" in got, place.exists()), (2, False, False), got)
 
+    def test_it_cannot_read_the_users_real_library_but_reads_its_caches_and_its_own_home(self):
+        lib = Path.home() / "Library"
+        secret = lib / "Application Support" / f"practorum-test-{self.mark}"   # stands for another app's data
+        cache = lib / "Caches" / f"practorum-test-{self.mark}"
+        self.addCleanup(secret.unlink, True)
+        self.addCleanup(cache.unlink, True)
+        secret.write_text("another app's data")
+        cache.write_text("a cache")
+        mine = self.tmp / "home"   # its own data folder, given as --home
+        (mine / "Library" / "Application Support").mkdir(parents=True)
+        (mine / "Library" / "Application Support" / "mine").write_text("its own data")
+        (self.wt / "read.py").write_text(
+            "import json, os, sys, time\n"
+            "def rd(p):\n    try:\n        return open(p).read()\n    except OSError as e:\n        return f'error {e.errno}'\n"
+            "out = {'users': rd(sys.argv[1]), 'caches': rd(sys.argv[2]), 'own': rd(sys.argv[3])}\n"
+            "open('said.tmp', 'w').write(json.dumps(out)); os.rename('said.tmp', 'said.json'); time.sleep(60)\n")
+        p, said = self.start(sys.executable, str(self.wt / "read.py"), str(secret), str(cache),
+                             str(mine / "Library/Application Support/mine"), more=("--home", str(mine)))
+        self.assertIn("pid", said)
+        end = time.monotonic() + 10
+        while not (self.wt / "said.json").exists():
+            self.assertLess(time.monotonic(), end, self.log.read_text())
+            time.sleep(0.05)
+        out = json.loads((self.wt / "said.json").read_text())
+        self.assertTrue(out["users"].startswith("error"), out)   # the user's real ~/Library is denied
+        self.assertEqual(out["caches"], "a cache")               # its own Caches is allowed back
+        self.assertEqual(out["own"], "its own data")             # and its own data folder
+        self.assertIsNone(p.poll())
+
     def test_without_the_answer_of_the_system_nothing_starts(self):
         for broken in ({"_refused": mock.Mock(side_effect=AttributeError("no such call"))}, {"_refused": lambda pid, name: 0}, {"_refused": lambda pid, name: 1}):
             with mock.patch.multiple(desk_start, START=0.5, **broken), mock.patch.object(procs, "spawn", wraps=procs.spawn) as spawn:
