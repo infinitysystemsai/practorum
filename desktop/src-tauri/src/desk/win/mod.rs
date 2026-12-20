@@ -488,6 +488,10 @@ impl Driver for WinDriver {
         About { look: true, act: true, mouse: true, missing: vec![] }
     }
 
+    fn keys_unheard(&self) -> bool {
+        user::unheard()
+    }
+
     fn is_web(&self, app: &AppId) -> bool {
         let all = windows::list();
         // Explorer may have one for a part of itself, and its files are none
