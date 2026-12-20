@@ -32,6 +32,7 @@ pub mod hotkey;
 #[cfg(target_os = "macos")]
 pub mod mac;
 pub mod risk;
+pub mod rules;
 pub mod session;
 pub mod system;
 // the drivers of the other systems; their pure rules are tested on every system

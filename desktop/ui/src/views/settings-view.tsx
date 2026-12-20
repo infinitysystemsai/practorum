@@ -6,7 +6,7 @@ import { ModelPicker } from "@/components/model-picker"
 import { FallbackModels } from "@/components/fallback-models"
 import { SandboxSettings } from "@/components/sandbox-settings"
 import { keyFields, keyProvider, ProviderKey, type KeyFields } from "@/components/provider-key"
-import { Bell, BookOpen, Boxes, Waypoints, Check, Cpu, Download, FileDiff, FolderGit2, KeyRound, Puzzle, Stethoscope, Inbox, Keyboard, LayoutGrid, MessageSquare, MoreHorizontal, Palette, Pencil, Plug, Plus, Server, ShieldCheck, SlidersHorizontal, SquarePen, Trash2, UserRound, Wrench, X } from "lucide-react"
+import { Bell, BookOpen, Boxes, Waypoints, Check, Cpu, Download, FileDiff, FolderGit2, KeyRound, Puzzle, Stethoscope, Inbox, Keyboard, LayoutGrid, MessageSquare, Monitor, MoreHorizontal, Palette, Pencil, Plug, Plus, Server, ShieldCheck, SlidersHorizontal, SquarePen, Trash2, UserRound, Wrench, X } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -45,6 +45,7 @@ import { DiffSettings } from "@/views/diff-settings"
 import { PluginsSettings } from "@/views/plugins-settings"
 import { SecretsSettings } from "@/views/secrets-settings"
 import { AccountSettings } from "@/views/account-settings"
+import { ComputerSettings } from "@/views/computer-settings"
 import { Worktrees } from "@/views/worktree-settings"
 import { findSetting, SettingsSearch, takeSetting } from "@/views/settings-search"
 import { useUpdate } from "@/components/update-badge"
@@ -70,6 +71,7 @@ export const SETTINGS_TABS = [
   { id: "skills", label: "Skills", icon: BookOpen, group: "Agents", description: "Instructions the agents load when a task needs them." },
   { id: "plugins", label: "Plugins", icon: Puzzle, group: "Agents", description: "Bundles of skills, commands and connectors. Install one from a marketplace, turn it on or off, or uninstall it; a restart of the CLI applies a change." },
   { id: "permissions", label: "Permissions", icon: ShieldCheck, group: "Safety", description: "What agents may do without asking. Saved on this Mac, never in a repo; a project's rule wins over a global one for the same pattern." },
+  { id: "computer", label: "Computer use", icon: Monitor, group: "Safety", description: "Which apps agents may use, and what happens when nobody is there. Each chat still has its own switch, which is off at the start." },
   { id: "secrets", label: "Secrets", icon: KeyRound, group: "Safety", description: "Keys and sign-ins kept in the macOS Keychain, and where each is used. Values are never shown: replace one with a new value, or delete it." },
   { id: "account", label: "Account", icon: UserRound, group: "Support", description: "Your Practorum plan, billing and team seats, and the usage counts you can choose to share." },
   { id: "diagnostics", label: "Diagnostics", icon: Stethoscope, group: "Support", description: "Versions, paths, logs and recent errors for a bug report. Secrets, e-mail addresses and your home folder are taken out of everything here." },
@@ -1066,6 +1068,7 @@ export function SettingsView({ tab, setTab, settings, update, addingConnector, s
           {tab === "skills" && <Skills repo={repo} />}
           {tab === "tracks" && <TrackDefaults />}
           {tab === "plugins" && <PluginsSettings repo={repo} />}
+          {tab === "computer" && <ComputerSettings />}
           {tab === "secrets" && <SecretsSettings />}
           {tab === "account" && <AccountSettings />}
           {tab === "diffs" && <DiffSettings s={settings} set={update} />}

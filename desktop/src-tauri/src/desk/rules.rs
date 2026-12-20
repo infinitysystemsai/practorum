@@ -1,0 +1,512 @@
+// Background mode: which apps an agent may use, and what happens when nobody is there. All of it is in one file of the app,
+// `<state>/desk-rules.json`, read once at the start: what something writes into it later counts for nothing. Only a command
+// of the app changes it, and a change that gives agents more waits for the user's yes in a dialog of the system.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::AppHandle;
+
+use super::session::{label, Known, World as _};
+use super::system::{never, System};
+use super::{is_on, lock, read_meta, read_plain, META_MAX};
+use crate::computer::{app_name, MAX_APPS};
+
+#[cfg(test)]
+mod tests;
+
+/// A higher one was written by a newer app.
+const VERSION: u64 = 1;
+const EDITOR: &str = "A code editor has a terminal inside: an agent that may use it can run commands there, outside its sandbox.";
+const TRICK: &str = "Text inside an app can trick an agent into doing this.";
+
+/// The name as the user typed it, and the id.
+pub type App = (String, String);
+
+/// Who shares a list of apps. A later one is wider.
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lists {
+    /// Each chat and automation has its own; runs use the one of their project.
+    #[default]
+    Own,
+    /// The chats, automations and runs of a project use the project's.
+    Project,
+    All,
+}
+
+/// What the user may allow for when nobody is there. Nothing else can be allowed, so nothing else is here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Send,
+    Delete,
+    Pay,
+}
+
+/// What happens to an act that needs a yes when nobody is there.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Nobody {
+    #[default]
+    Skip,
+    Wait,
+    Allow(Vec<Kind>),
+}
+
+/// What an agent may do by voice. A later one is wider. Nothing reads it yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Voice {
+    /// Practorum, no other app.
+    Practorum,
+    /// The listed apps too; a risky act needs a click.
+    #[default]
+    Click,
+    /// A spoken yes is enough.
+    Spoken,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Project {
+    pub apps: Vec<App>,
+    /// Testers of its runs may use apps on this computer.
+    pub testers: bool,
+    /// Windows programs that its runs built may run outside the sandbox. Never true on another system.
+    pub windows_programs: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Auto {
+    pub apps: Vec<App>,
+    /// None: as in Settings.
+    pub nobody: Option<Nobody>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Rules {
+    pub lists: Lists,
+    pub all: Vec<App>,
+    pub nobody: Nobody,
+    pub voice: Voice,
+    /// By the folder `project_of` gives.
+    pub projects: BTreeMap<PathBuf, Project>,
+    pub automations: BTreeMap<String, Auto>,
+}
+
+/// Who asks for a list. A project is the folder `project_of` gives.
+#[allow(dead_code)] // automations do not ask yet
+pub enum Scope<'a> {
+    /// `project` None: a chat in no project, which always has its own list.
+    Chat { own: &'a [App], project: Option<&'a Path> },
+    Run { project: &'a Path },
+    Automation { name: &'a str, project: &'a Path },
+}
+
+impl Rules {
+    pub fn apps_for(&self, o: &Scope) -> Vec<App> {
+        let of = |p: &Path| self.projects.get(p).map(|p| p.apps.clone()).unwrap_or_default();
+        match (self.lists, o) {
+            (Lists::All, _) => self.all.clone(),
+            (Lists::Own, Scope::Chat { own, .. }) | (_, Scope::Chat { own, project: None }) => own.to_vec(),
+            (Lists::Own, Scope::Automation { name, .. }) => self.automations.get(*name).map(|a| a.apps.clone()).unwrap_or_default(),
+            (_, Scope::Run { project } | Scope::Automation { project, .. } | Scope::Chat { project: Some(project), .. }) => of(project),
+        }
+    }
+
+    /// The switches of a project; all off when the user set none.
+    #[allow(dead_code)] // for the jobs of runs
+    pub fn project(&self, p: &Path) -> Project {
+        self.projects.get(p).cloned().unwrap_or_default()
+    }
+
+    /// `automation` None: a run.
+    pub fn nobody_for(&self, automation: Option<&str>) -> Nobody {
+        automation.and_then(|a| self.automations.get(a)?.nobody.clone()).unwrap_or_else(|| self.nobody.clone())
+    }
+
+    /// What a chat may use. `k`: by its own switch and list. `copy`: the app's own copy of them, with the project the chat was in
+    /// when the user saved it. The chat's file may name another folder since: an agent can write it.
+    pub fn chat(&self, copy: &Value, k: Known) -> Known {
+        match (self.lists, copy.get("project").map(Value::as_str)) {
+            (Lists::Own, _) | (Lists::Project, Some(None)) => k,
+            // saved by an older version: the user confirms it once more, and then it is known
+            (Lists::Project, None) => Known { on: false, claims_on: k.on || k.claims_on, apps: vec![], claims: vec![], ..k },
+            (_, project) => {
+                let project = project.flatten().map(Path::new);
+                Known { apps: self.apps_for(&Scope::Chat { own: &k.apps, project }), claims: vec![], ..k }
+            }
+        }
+    }
+
+    fn list(&mut self, project: Option<PathBuf>) -> &mut Vec<App> {
+        match project {
+            Some(p) => &mut self.projects.entry(p).or_default().apps,
+            None => &mut self.all,
+        }
+    }
+}
+
+// ---------- what is wider ----------
+
+/// A chat with computer use on: its title, and the app's own copy of its switch and list.
+pub struct Chat {
+    pub title: String,
+    pub copy: Value,
+}
+
+fn own_of(copy: &Value) -> Vec<App> {
+    let field = |a: &Value, key: &str| a[key].as_str().unwrap_or("").to_string();
+    copy["apps"].as_array().into_iter().flatten().map(|a| (field(a, "name"), field(a, "id"))).collect()
+}
+
+fn same(a: &App, b: &App) -> bool {
+    a.1.eq_ignore_ascii_case(&b.1)
+}
+
+fn names(apps: &[App]) -> String {
+    apps.iter().map(|a| format!("“{}”", label(&a.0))).collect::<Vec<_>>().join(", ")
+}
+
+fn named(p: &Path) -> String {
+    format!("“{}” ({})", label(&p.file_name().unwrap_or(p.as_os_str()).to_string_lossy()), p.display())
+}
+
+fn wider_nobody(old: &Nobody, new: &Nobody) -> Vec<String> {
+    let had = match old {
+        Nobody::Allow(had) => Some(had),
+        _ => None,
+    };
+    match new {
+        Nobody::Wait if old != new => vec!["When nobody is there, a question waits for you up to 12 hours. A yes still counts then.".into()],
+        Nobody::Skip | Nobody::Wait => vec![],
+        Nobody::Allow(ticks) => {
+            let more: Vec<&str> = ticks.iter().filter(|k| had.is_none_or(|had| !had.contains(k)))
+                .map(|k| match k { Kind::Send => "send", Kind::Delete => "delete", Kind::Pay => "pay" }).collect();
+            match more.is_empty() {
+                false => vec![format!("When nobody is there, an agent may do this without asking you: {}. {TRICK}", more.join(", "))],
+                true if had.is_none() => vec!["When nobody is there, what you tick goes ahead without asking you.".into()],
+                true => vec![],
+            }
+        }
+    }
+}
+
+/// What agents get with `new` that they do not have with `old`, in words for the dialog. Empty: nothing, so nobody is asked.
+pub fn wider(sys: System, old: &Rules, new: &Rules, chats: &[Chat]) -> Vec<String> {
+    let mut out = vec![];
+    let more = |old: &[App], new: &[App]| new.iter().filter(|a| !old.iter().any(|o| same(a, o))).cloned().collect::<Vec<_>>();
+    let mut added = |who: String, old: &[App], new: &[App]| {
+        let more = more(old, new);
+        if !more.is_empty() { out.push(format!("{who}: {}.", names(&more))) }
+        !more.is_empty()
+    };
+    let project = |r: &Rules, p: &Path| r.projects.get(p).cloned().unwrap_or_default();
+    let mut any = added("New on the list for everything".into(), &old.all, &new.all);
+    for (p, now) in &new.projects {
+        any |= added(format!("New on the list of the project {}", named(p)), &project(old, p).apps, &now.apps);
+    }
+    for (n, now) in &new.automations {
+        any |= added(format!("New on the list of the automation “{}”", label(n)), &old.automations.get(n).cloned().unwrap_or_default().apps, &now.apps);
+    }
+    if new.lists != old.lists {
+        for c in chats {
+            let apps = |r: &Rules| r.chat(&c.copy, Known { on: true, apps: own_of(&c.copy), ..Default::default() }).apps;
+            any |= added(format!("The chat “{}” may also use", label(&c.title)), &apps(old), &apps(new));
+        }
+        // the project of an automation is not known here, so any of them counts
+        for (p, now) in &new.projects {
+            let run = Scope::Run { project: p };
+            if now.testers || (new.lists == Lists::Project && !new.automations.is_empty()) {
+                any |= added(format!("Runs and automations of the project {} may also use", named(p)), &old.apps_for(&run), &new.apps_for(&run));
+            }
+        }
+        for (n, a) in new.automations.iter().filter(|_| new.lists == Lists::Own) {
+            let had = if old.lists == Lists::All { old.all.as_slice() } else { &[] };
+            any |= added(format!("The automation “{}” may also use", label(n)), had, &a.apps);
+        }
+    }
+    if any { out.push(EDITOR.into()) }
+    if new.lists > old.lists {
+        out.insert(0, match new.lists {
+            Lists::All => format!("Every chat, automation and run uses one list. On it now: {}.", if new.all.is_empty() { "nothing".into() } else { names(&new.all) }),
+            _ => "The chats and automations of a project use the list of the project.".into(),
+        });
+    }
+    out.extend(wider_nobody(&old.nobody, &new.nobody));
+    for (n, a) in &new.automations {
+        if a.nobody != old.automations.get(n).and_then(|a| a.nobody.clone()) {
+            out.extend(wider_nobody(&old.nobody_for(Some(n)), &new.nobody_for(Some(n))).into_iter().map(|l| format!("The automation “{}”: {l}", label(n))));
+        }
+    }
+    for (p, now) in &new.projects {
+        let was = project(old, p);
+        if now.testers && !was.testers {
+            let apps = new.apps_for(&Scope::Run { project: p });
+            let list = if apps.is_empty() { "The list is empty now".into() } else { format!("On the list now: {}", names(&apps)) };
+            out.push(format!("Testers of the project {} may use apps on this {}. {list}.", named(p), sys.computer()));
+        }
+        if now.windows_programs && !was.windows_programs {
+            out.push(format!("Windows programs that runs of the project {} build may run outside the sandbox. Unchecked code from this project then runs with all your rights.", named(p)));
+        }
+    }
+    if new.voice > old.voice {
+        out.push(match new.voice {
+            Voice::Spoken => "By voice, an agent may do everything, and a spoken yes is enough.".into(),
+            _ => "By voice, an agent may use the listed apps. A risky act needs a click.".into(),
+        });
+    }
+    out
+}
+
+// ---------- projects ----------
+
+/// The project a folder belongs to: the main folder of its git repo, as a real path. A folder is a worktree of another repo only
+/// when that repo lists it: a file in the folder could name any repo. None: in no repo.
+pub fn project_of(dir: &Path) -> Option<PathBuf> {
+    let real = dir.canonicalize().ok()?;
+    let top = real.ancestors().find(|p| p.join(".git").symlink_metadata().is_ok())?;
+    let git = top.join(".git");
+    // the path a small file of git names; it may be relative to the file
+    let names = |f: &Path| {
+        let small = f.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() < 8192);
+        let text = small.then(|| fs::read_to_string(f).ok())??;
+        let path = crate::wsl::from_wsl(text.strip_prefix("gitdir:").unwrap_or(&text).trim());
+        f.parent()?.join(path).canonicalize().ok()
+    };
+    let main = || {
+        let entry = names(&git)?;   // <repo>/.git/worktrees/<name>
+        let (trees, dot_git) = (entry.parent()?, entry.ancestors().nth(2)?);
+        let listed = trees.ends_with(".git/worktrees") && names(&entry.join("gitdir")) == Some(git.clone());
+        listed.then(|| dot_git.parent().map(PathBuf::from))?
+    };
+    Some(main().unwrap_or_else(|| top.into()))
+}
+
+/// The project of a chat, for the app's own copy of its switch: the one it has there already, else the one of its folder; null:
+/// none.
+pub(super) fn project_for(copy: Option<&Value>, cwd: &str) -> Value {
+    copy.and_then(|c| c.get("project").cloned()).unwrap_or_else(|| json!(project_of(Path::new(cwd))))
+}
+
+// ---------- the file ----------
+
+/// One change the user makes on the page. `project` None: the list for everything.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    Lists(Lists),
+    Nobody(Nobody),
+    Voice(Voice),
+    Add { project: Option<String>, app: String },
+    Remove { project: Option<String>, app: String },
+    Testers { project: String, on: bool },
+    WindowsPrograms { project: String, on: bool },
+}
+
+struct Loaded {
+    rules: Rules,
+    /// Why the file does not count: "broken" or "new". It stays as it is until the user changes something.
+    problem: Option<&'static str>,
+}
+
+struct Store {
+    sys: System,
+    file: PathBuf,
+    now: Mutex<Option<Loaded>>,
+}
+
+impl Store {
+    fn new(sys: System, state: &Path) -> Store {
+        Store { sys, file: state.join("desk-rules.json"), now: Mutex::default() }
+    }
+
+    fn read(&self) -> Loaded {
+        let start = |problem| Loaded { rules: Rules::default(), problem };
+        if self.file.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            return start(None);
+        }
+        let Some(mut v) = read_plain(&self.file, META_MAX) else { return start(Some("broken")) };
+        match v.as_object_mut().and_then(|o| o.remove("version")).and_then(|n| n.as_u64()) {
+            Some(VERSION) => {}
+            Some(n) if n > VERSION => return start(Some("new")),
+            _ => return start(Some("broken")),
+        }
+        let Ok(mut rules) = serde_json::from_value::<Rules>(v) else { return start(Some("broken")) };
+        rules.projects.values_mut().for_each(|p| p.windows_programs &= self.sys == System::Windows);
+        Loaded { rules, problem: None }
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut Loaded) -> T) -> T {
+        f(lock(&self.now).get_or_insert_with(|| self.read()))
+    }
+
+    fn rules(&self) -> Rules {
+        self.with(|l| l.rules.clone())
+    }
+
+    fn write(&self, rules: &Rules, problem: bool) -> Result<(), String> {
+        if problem {
+            fs::rename(&self.file, self.file.with_extension("json.bad")).map_err(|e| e.to_string())?;
+        }
+        let mut v = json!(rules);
+        v["version"] = json!(VERSION);
+        crate::permissions::write_json(&self.file, &v)?;
+        #[cfg(unix)]
+        let _ = fs::set_permissions(&self.file, std::os::unix::fs::PermissionsExt::from_mode(0o600));
+        Ok(())
+    }
+
+    fn changed(&self, old: &Rules, change: Change, id: impl Fn(&str) -> String) -> Result<Rules, String> {
+        // a project whose folder is gone can still be changed
+        let key = |p: String| {
+            if old.projects.contains_key(Path::new(&p)) { return Ok(PathBuf::from(p)) }
+            crate::permissions::known(&p)?;
+            project_of(Path::new(&p)).ok_or(format!("{p} is not a git repository"))
+        };
+        let mut new = old.clone();
+        match change {
+            Change::Lists(l) => new.lists = l,
+            Change::Voice(v) => new.voice = v,
+            Change::Nobody(mut n) => {
+                if let Nobody::Allow(ticks) = &mut n {
+                    ticks.sort();
+                    ticks.dedup();
+                }
+                new.nobody = n;
+            }
+            Change::Add { project, app } => {
+                let name = app_name(&app)?;
+                if name.is_empty() { return Err("type the name of an app".into()) }
+                let app = (name.clone(), id(&name));
+                if never(self.sys, &name, &name) || (!app.1.is_empty() && never(self.sys, &name, &app.1)) {
+                    return Err(format!("{name} is on the deny list: the agent never operates it"));
+                }
+                if app.1.is_empty() { return Err(format!("“{name}” was not found on this {}", self.sys.computer())) }
+                let list = new.list(project.map(key).transpose()?);
+                if !list.iter().any(|a| same(a, &app)) {
+                    list.retain(|a| a.0.to_lowercase() != name.to_lowercase());   // the name means another app now
+                    list.push(app);
+                }
+                if list.len() > MAX_APPS { return Err(format!("at most {MAX_APPS} apps")) }
+            }
+            Change::Remove { project, app } => new.list(project.map(key).transpose()?).retain(|a| label(&a.0) != app),   // the page knows it as it is shown
+            Change::Testers { project, on } => new.projects.entry(key(project)?).or_default().testers = on,
+            Change::WindowsPrograms { project, on } => {
+                if on && self.sys != System::Windows { return Err("this switch is there on Windows only".into()) }
+                new.projects.entry(key(project)?).or_default().windows_programs = on;
+            }
+        }
+        new.projects.retain(|_, p| *p != Project::default());
+        Ok(new)
+    }
+
+    /// `ask`: the user's yes to what gets wider, which no page can give. Nothing is locked while it is open.
+    fn set(&self, change: Change, chats: &[Chat], id: impl Fn(&str) -> String, ask: impl FnOnce(&[String]) -> bool) -> Result<(), String> {
+        let old = self.rules();
+        let new = self.changed(&old, change, id)?;
+        if new == old { return Ok(()) }
+        let more = wider(self.sys, &old, &new, chats);
+        if !more.is_empty() && !ask(&more) {
+            return Err("nothing changed: the user did not agree".into());
+        }
+        self.with(|l| {
+            if l.rules != old { return Err("the rules changed in the meantime, so nothing was saved: try again".into()) }
+            if more.is_empty() { l.rules = new.clone() }   // less counts also when the file cannot be written
+            self.write(&new, l.problem.is_some())?;
+            *l = Loaded { rules: new, problem: None };
+            Ok(())
+        })
+    }
+}
+
+static STORE: LazyLock<Store> = LazyLock::new(|| Store::new(System::here(), &crate::state_dir()));
+
+/// Called before any agent runs: from then on the file counts for nothing.
+pub fn load() {
+    STORE.rules();
+}
+
+#[allow(dead_code)] // for chats and jobs
+pub(crate) fn rules() -> Rules {
+    STORE.rules()
+}
+
+/// Whether a chat uses a list that is not its own, and then the project it is the list of (null: the one for everything).
+fn shared(chat: &str) -> Option<Value> {
+    let meta = || crate::chat_dir(&super::APP.root, chat).ok().and_then(|d| read_meta(&d)).unwrap_or_default();
+    match STORE.rules().lists {
+        Lists::Own => None,
+        Lists::All => Some(Value::Null),
+        Lists::Project => Some(project_for(super::APP.confirmed().get(chat), meta()["cwd"].as_str().unwrap_or(""))).filter(|p| !p.is_null()),
+    }
+}
+
+/// The names of a chat's own list, when it does not use that: the window shows the shared one and must not save it as the chat's.
+pub(crate) fn own_list(chat: &str) -> Option<Vec<String>> {
+    shared(chat)?;
+    let own = super::APP.confirmed().get(chat).map(own_of).unwrap_or_default();
+    Some(own.into_iter().map(|a| a.0).filter(|a| !crate::computer::denied(a)).collect())
+}
+
+// ---------- commands ----------
+
+fn view(rules: &Rules, problem: Option<&str>, saved: &[Value]) -> Value {
+    let names = |apps: &[App]| apps.iter().map(|a| label(&a.0)).collect::<Vec<_>>();
+    let mut projects: BTreeMap<PathBuf, (String, Project)> = rules.projects.iter()
+        .map(|(p, set)| (p.clone(), (p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned(), set.clone()))).collect();
+    for s in saved {
+        let Some(p) = s["repo"].as_str().and_then(|r| project_of(Path::new(r))) else { continue };
+        let name = s["name"].as_str().unwrap_or("").to_string();
+        match projects.get_mut(&p) {
+            Some(known) => known.0 = name,
+            None if s["archived"] != true => _ = projects.insert(p, (name, Project::default())),
+            None => {}
+        }
+    }
+    let mut projects: Vec<_> = projects.into_iter().collect();
+    projects.sort_by_key(|p| p.1.0.to_lowercase());
+    json!({
+        "lists": rules.lists, "all": names(&rules.all), "nobody": rules.nobody, "problem": problem,
+        "projects": projects.iter().map(|(repo, (name, p))| json!({
+            "name": label(name), "repo": repo, "apps": names(&p.apps), "testers": p.testers, "windows_programs": p.windows_programs,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// The page's rules, and what works on this system. With `chat`: also whether that chat uses a shared list.
+#[tauri::command(async)]
+pub fn desk_rules(chat: Option<String>) -> Value {
+    let (rules, problem) = STORE.with(|l| (l.rules.clone(), l.problem));
+    let mut v = view(&rules, problem, &crate::projects::load_or_empty(&crate::state_dir()));
+    let sys = System::here();
+    v["system"] = json!({ "name": sys.name(), "windows": sys == System::Windows, "linux": matches!(sys, System::X11 | System::Wayland) });
+    if let Some(a) = super::about() {
+        v["works"] = json!({ "look": a.look, "act": a.act, "mouse": a.mouse, "missing": a.missing });
+    }
+    if let Some(project) = chat.and_then(|c| shared(&c)) {
+        v["shared"] = json!({ "project": project });
+    }
+    v
+}
+
+#[tauri::command(async)]
+pub fn set_desk_rules(app: AppHandle, change: Change) -> Result<Value, String> {
+    let chats: Vec<Chat> = super::APP.confirmed().into_iter().filter(|c| is_on(&c.1)).map(|(id, copy)| Chat { title: super::chat_title(&id), copy }).collect();
+    let id = |name: &str| super::DESK.as_ref().map_or(String::new(), |d| d.id_of(name));
+    STORE.set(change, &chats, id, |more| {
+        const MOST: usize = 12;   // what still fits on a small screen
+        let mut text = more.to_vec();
+        if more.len() > MOST { text.splice(MOST - 2..more.len() - 1, [format!("And {} more like these.", more.len() - MOST + 1)]); }
+        crate::permissions::ask_native(&app, "Give agents more access?", &text.join("\n\n"), "Allow", None) == Some(true)
+    })?;
+    super::APP.changed();
+    Ok(desk_rules(None))
+}

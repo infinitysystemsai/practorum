@@ -1,7 +1,7 @@
 // Background mode: what the chats' agents do in the user's other apps, as the core says it. Read at the start, on each
 // `desk-changed` and when the window gets the focus; every window reads it for itself, so an answer in one shows in all.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react"
-import { invoke, onEvent, type Computer, type DeskKnown, type DeskPicture, type DeskRow, type StopKeys } from "@/lib/tauri"
+import { invoke, onEvent, type Computer, type DeskKnown, type DeskPicture, type DeskRow, type DeskRules, type StopKeys } from "@/lib/tauri"
 import { here, MAC } from "@/lib/platform"
 import { keyOf, keySigns, signsOf, type Shortcut } from "@/lib/shortcuts"
 
@@ -88,6 +88,18 @@ export function useDeskKnown(chat: string, computer: Computer | undefined, want:
     return () => { live = false }
   }, [chat, key, n])
   return key && got?.key === key ? got.known : undefined
+}
+
+/** The rules of Settings › Computer use, and with `chat` whether it uses a shared list. undefined: not read yet; null: it failed. */
+export function useDeskRules(want: boolean, chat?: string): DeskRules | null | undefined {
+  const n = useChange(), [got, setGot] = useState<DeskRules | null | undefined>(undefined)
+  useEffect(() => {
+    if (!want) { setGot(undefined); return }
+    let live = true
+    invoke<DeskRules | null>("desk_rules", { chat: chat ?? null }).then((r) => r || null, () => null).then((r) => { if (live) setGot(r) })
+    return () => { live = false }
+  }, [want, chat, n])
+  return got
 }
 
 const STILL = 500

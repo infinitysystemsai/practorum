@@ -7,14 +7,16 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { t } from "@/lib/i18n"
 import { LivePicture, Said } from "@/components/desk-view"
-import { useArmed, useDeskFailed, useDeskKnown, useDeskPicture, useStopKeys } from "@/lib/desk"
-import { quoteNames } from "@/lib/format"
+import { useArmed, useDeskFailed, useDeskKnown, useDeskPicture, useDeskRules, useStopKeys } from "@/lib/desk"
+import { base, quoteNames } from "@/lib/format"
+import { MAC } from "@/lib/platform"
 import { invoke, onEvent, type Computer, type DeskKnown, type DeskRow } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { toastError, errorText } from "@/lib/errors"
 
-// what an agent never operates, in words (the list in desktop/src-tauri/src/desk/gate.rs decides)
-const NEVER = "Terminal and other terminals, System Settings, Keychain Access, password managers, Script Editor, Automator and Practorum itself"
+// what an agent never operates, in words (the lists in desktop/src-tauri/src/desk/system.rs decide)
+export const NEVER = MAC ? "Terminal and other terminals, System Settings, Keychain Access, password managers, Script Editor, Automator and Practorum itself"
+  : "terminals, the settings of the system, programs that run or install other programs, password managers and Practorum itself"
 
 /** Stop computer use in this chat, or in every chat: its agent does nothing more in other apps, and the switch is off. */
 export async function stopComputer(id?: string) {
@@ -25,7 +27,7 @@ export async function stopComputer(id?: string) {
 const PERMS = [["screen", "Screen Recording", "for pictures of the apps"], ["accessibility", "Accessibility", "to read and use their controls"]] as const
 
 /** The two macOS grants computer use needs, read again when the window comes back (from System Settings). */
-function Permissions({ open }: { open: boolean }) {
+export function Permissions({ open }: { open: boolean }) {
   const [p, setP] = useState<Record<string, boolean> | null>(null)
   useEffect(() => {
     if (!open) return
@@ -36,9 +38,9 @@ function Permissions({ open }: { open: boolean }) {
   return (
     <ul id="computer-perms" className="flex flex-col gap-1.5" aria-label={t("macOS permissions")}>
       {PERMS.map(([id, name, why]) => (
-        <li key={id} data-perm={id} data-granted={!!p[id]} className="flex items-center gap-2">
+        <li key={id} data-perm={id} data-granted={!!p[id]} className="flex flex-wrap items-center gap-2">
           {p[id] ? <CircleCheck className="size-3.5 shrink-0 text-brand" /> : <CircleX className="size-3.5 shrink-0 text-destructive" />}
-          <span><span className="font-medium text-foreground">{t(name)}</span> {t(why)}: {p[id] ? t("granted") : t("missing")}</span>
+          <span className="min-w-0 flex-1 basis-32"><span className="font-medium text-foreground">{t(name)}</span> {t(why)}: {p[id] ? t("granted") : t("missing")}</span>
           {!p[id] && <Button size="xs" variant="outline" className="perm-open ml-auto" onClick={() => invoke("open_privacy_pane", { pane: id }).catch((e) => toastError(e, t("Could not open it")))}>{t("Open Settings")}</Button>}
         </li>
       ))}
@@ -53,7 +55,8 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
   const [app, setApp] = useState(""), [busy, setBusy] = useState(false), on = !!computer?.on
   const known = useDeskKnown(chat, computer, open)
   const yes = known?.apps ?? [], open_ = known?.open ?? [], more = known?.more ?? 0
-  const unconfirmed = !!known && (open_.length > 0 || more > 0 || (on && !known.on)), held = busy || !known || unconfirmed
+  const unconfirmed = !!known && (open_.length > 0 || more > 0 || (on && !known.on)), rules = useDeskRules(open, chat), shared = rules?.shared
+  const held = busy || !known || unconfirmed || rules === undefined
   const { signs } = useStopKeys()
   const top = useRef<HTMLDivElement>(null), box = useRef<HTMLDivElement>(null), { armed, all, now } = useArmed(JSON.stringify([on, known ?? null]), box, open && unconfirmed)
   async function save(next: { on: boolean; apps: string[] }) {
@@ -102,16 +105,23 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
           <p className="text-sm font-medium" id="computer-apps-label">{t("Apps it may operate")}</p>
           <ul id="computer-apps" aria-labelledby="computer-apps-label" className="flex flex-wrap gap-1.5">
             {yes.length + open_.length ? [...yes, ...open_].map((a, i) => (
-              <li key={i + a} className={cn("computer-app flex min-w-0 items-center gap-1 rounded-md border bg-muted/50 py-0.5 pr-0.5 pl-2 text-xs", i >= yes.length && "border-dashed border-warning/60")}>
+              <li key={i + a} className={cn("computer-app flex min-w-0 items-center gap-1 rounded-md border bg-muted/50 py-0.5 pr-0.5 pl-2 text-xs", shared && "pr-2", i >= yes.length && "border-dashed border-warning/60")}>
                 <span className="min-w-0 wrap-anywhere">“<span className="computer-name">{a}</span>”</span>{i >= yes.length && <span className="computer-open shrink-0 text-warning">{t("not confirmed")}</span>}
-                <Button size="icon-xs" variant="ghost" aria-label={t("Remove {name}", { name: a })} disabled={held} onClick={() => save({ on: !!known?.on, apps: yes.filter((x) => x !== a) })}><X /></Button>
+                {!shared && <Button size="icon-xs" variant="ghost" aria-label={t("Remove {name}", { name: a })} disabled={held} onClick={() => save({ on: !!known?.on, apps: yes.filter((x) => x !== a) })}><X /></Button>}
               </li>
-            )) : known && <li className="text-xs text-muted-foreground">{t("None yet: add the apps the task needs, by name (for example Safari or Notes).")}</li>}
+            )) : known && <li className="text-xs text-muted-foreground">{shared ? t("The list is empty.") : t("None yet: add the apps the task needs, by name (for example Safari or Notes).")}</li>}
           </ul>
-          <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); add() }}>
-            <Input id="computer-app" value={app} onChange={(e) => setApp(e.target.value)} placeholder={t("App name")} aria-label={t("App name")} spellCheck={false} className="h-8" disabled={known === null || unconfirmed} />
-            <Button type="submit" size="sm" variant="outline" disabled={held || !app.trim()}><Plus />{t("Add")}</Button>
-          </form>
+          {shared ? (
+            <div id="computer-shared" className="flex items-center justify-between gap-3 text-xs">
+              <p className="min-w-0 wrap-anywhere">{shared.project ? t("This is the list of the project “{name}”. Its chats, automations and runs share it.", { name: base(shared.project) }) : t("Every chat, automation and run uses this list.")}</p>
+              <Button id="computer-settings" size="xs" variant="outline" onClick={() => { onOpenChange(false); dispatchEvent(new CustomEvent("practorum:settings", { detail: "computer" })) }}>{t("Change it in Settings")}</Button>
+            </div>
+          ) : (
+            <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); add() }}>
+              <Input id="computer-app" value={app} onChange={(e) => setApp(e.target.value)} placeholder={t("App name")} aria-label={t("App name")} spellCheck={false} className="h-8" disabled={known === null || unconfirmed} />
+              <Button type="submit" size="sm" variant="outline" disabled={held || !app.trim()}><Plus />{t("Add")}</Button>
+            </form>
+          )}
           <p id="computer-editors" className="text-xs">{t("A code editor has a terminal inside: an agent that may use it can run commands there, outside its sandbox.")}</p>
           <p className="text-xs text-muted-foreground">{t("Never, whatever this list says: {list}.", { list: t(NEVER) })}</p>
         </div>
