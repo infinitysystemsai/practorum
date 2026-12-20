@@ -481,6 +481,7 @@ fn live_a_program_gives_the_system_no_job() {
     assert_eq!((marked, outside), (false, true), "without the sandbox it does start: so the test asks something");
 }
 
+/// Its window shows and it ends; the page in it stays empty in this sandbox (macOS 15 and 26), which is said and not asked for.
 #[test]
 fn live_an_app_with_a_web_page() {
     let Some((w, _alone)) = live() else { return };

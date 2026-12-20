@@ -4,7 +4,7 @@ name: desk
 # each job writes a table with one line for each question. It runs on machines made for it and touches no real desktop.
 on:
   push:
-    branches: ['background-mode-2*', background-mode-3, background-mode-3-built]
+    branches: ['background-mode-2*', background-mode-3]
   workflow_dispatch:
 
 permissions:
