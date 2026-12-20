@@ -249,8 +249,8 @@ fn role(r: &Raw, parent: Option<&Node>) -> &'static str {
         RADIO_BUTTON => "AXRadioButton",
         COMBO_BOX if r.can.write => "AXComboBox",
         COMBO_BOX => "AXPopUpButton",
-        // a column of a file in a list: what it shows, not a field
-        EDIT if !r.can.write && parent.is_some_and(|p| p.role == "AXRow") => "AXStaticText",
+        // a column of a file in a list: what it shows, not a field, though Explorer says its name can be written
+        EDIT if (!r.can.write || r.class == "UIProperty") && parent.is_some_and(|p| p.role == "AXRow") => "AXStaticText",
         // only where it is known for sure: the other field of Explorer starts programs
         EDIT if r.id == "SearchEditBox" || parent.is_some_and(|p| p.raw.id == "FileExplorerSearchBox") => "AXSearchField",
         EDIT => "AXTextField",
@@ -704,8 +704,9 @@ mod tests {
         assert_eq!(field("FileExplorerSearchBox"), "AXSearchField");
         assert_eq!(field("PART_AutoSuggestBox"), "AXTextField", "the address bar, whatever its name is");
         // the columns of a file are what it shows
-        let t = tree(vec![(0, window()), (0, Raw { can: SELECT, ..raw(LIST_ITEM, "beta.txt") }), (1, raw(EDIT, "Name")), (1, Raw { can: WRITE, ..raw(EDIT, "Rename") })]);
-        assert_eq!((t.nodes[2].role, t.nodes[3].role), ("AXStaticText", "AXTextField"));
+        let t = tree(vec![(0, window()), (0, Raw { can: SELECT, ..raw(LIST_ITEM, "beta.txt") }), (1, raw(EDIT, "Name")), (1, Raw { can: WRITE, ..raw(EDIT, "Rename") }),
+                         (1, Raw { can: WRITE, class: "UIProperty".into(), ..raw(EDIT, "Name") })]);
+        assert_eq!([2, 3, 4].map(|i| t.nodes[i].role), ["AXStaticText", "AXTextField", "AXStaticText"]);
     }
 
     #[test]
