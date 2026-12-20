@@ -70,7 +70,7 @@ fn controls() -> Vec<Control> {
     vec![ctl("1-1", "AXButton", "Bold"), ctl("1-2", "AXButton", "Send"), body(), ctl("1-4", "AXButton", "")]
 }
 fn seen(controls: Vec<Control>) -> Seen {
-    Seen { jpeg: vec![1, 2, 3], controls, covered: false, left_out: false, no_page: false }
+    Seen { jpeg: vec![1, 2, 3], controls, covered: false, left_out: false, no_page: false, no_picture: None }
 }
 fn listed() -> Known {
     let apps = ["Notes", "Mail"].map(|n| (n.to_string(), format!("com.apple.{n}"))).to_vec();
@@ -958,6 +958,7 @@ fn every_outcome_says_what_to_do_next() {
         (Ok(Outcome::NoVisibleChange), true, "Nothing visible changed"),
         (Ok(Outcome::AlreadyOpen), true, "It is open already"),
         (Ok(Outcome::NotKnown), true, "before you send or press again"),
+        (Ok(Outcome::NotKnownBecause("the app may not have noticed")), true, "not known if this worked: the app may not have noticed. Look with see"),
         (Err(Fail::LookAgain), false, "Look again"),
         (Err(Fail::NeedsMouse("no press".into())), false, "ask_for_mouse"),
         (Err(Fail::Minimized), false, "minimized"),
@@ -1046,6 +1047,53 @@ fn return_in_a_browser_behind_other_windows_needs_the_mouse_on_windows() {
     assert_eq!(go(System::Windows, &pad, false, false, "key", enter(&pad)), "Answer", "done");
     assert_eq!(go(System::Windows, &edge, false, false, "key", json!({"app": "Edge", "combo": "tab"})), "Answer");
     assert_eq!(go(System::Mac, &edge, true, false, "key", enter(&edge)), "Ask", "as before");
+}
+
+#[test]
+fn where_the_driver_can_not_look_or_act_nobody_is_asked_and_the_reason_is_told() {
+    let acts = [("press", press("1-1")), ("type", json!({"app": "Notes", "text": "a"})), ("open_app", json!({"name": "Notes"})), ("ask_for_mouse", json!({"reason": "x"}))];
+    for (look, act) in [(false, false), (true, false)] {
+        for missing in [vec!["Ask the user to switch accessibility on.".to_string()], vec![]] {
+            let says = missing.first().cloned().unwrap_or("does not work on this computer".into());
+            let r = rig_on(System::Wayland);
+            let seen = r.look("a", "Notes");
+            assert!(seen.ok);
+            let asked = r.d.asked();
+            r.d.set_about(About { look, act, mouse: true, missing });
+            for (tool, args) in acts.clone() {
+                let t = r.done("a", tool, args);
+                assert!(!t.ok && t.text.contains(&says), "{look} {tool}: {}", t.text);
+            }
+            let t = r.done("a", "see", json!({"app": "Notes"}));
+            assert_eq!((t.ok, t.text.contains(&says)), (look, !look), "{}", t.text);
+            assert!(r.d.asked() == asked && r.d.acts().is_empty());
+            // an app nobody may use is refused as that first
+            assert!(r.done("a", "see", json!({"app": "Photos"})).text.contains("not on this chat's app list"));
+        }
+    }
+}
+
+#[test]
+fn a_look_without_a_picture_gives_the_reason_and_the_controls() {
+    let r = rig_on(System::Wayland);
+    let none = |why: &str| Seen { jpeg: vec![], covered: true, no_picture: Some(why.into()), ..seen(controls()) };
+    assert!(r.look("a", "Notes").image.is_some() && r.desk.picture("a").is_some());
+    r.d.set_seen(&notes(), none("the user picked no window\nyet"));
+    let t = r.look("a", "Notes");
+    assert!(t.ok && t.image.is_none() && t.text.contains("There is no picture: the user picked no window yet."), "{}", t.text);
+    assert!(t.text.contains("1-2 button “Send”") && !t.text.contains("A point of the picture") && !t.text.contains("may be old") && !t.text.contains("too large"), "{}", t.text);
+    assert!(r.desk.picture("a").is_none() && r.desk.status()[0]["picture"].is_null(), "the window shows no old one");
+    assert!(r.done("a", "press", press("1-1")).ok);
+}
+
+#[test]
+fn on_wayland_an_act_that_brings_the_app_forward_is_told() {
+    let r = rig_on(System::Wayland);
+    r.d.set_front(None);   // another app: which one is not known
+    r.look("a", "Notes");
+    r.d.on("act", |d| d.set_front(Some(notes())));
+    let t = r.done("a", "press", press("1-1")).text;
+    assert!(t.contains("“Notes” came to the front, and the app of the user could not be put back"), "{t}");
 }
 
 // ---------- what the user sees is what the yes counts for ----------

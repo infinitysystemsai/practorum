@@ -79,7 +79,7 @@ impl System {
     pub fn messenger(self, id: &str) -> bool {
         match self {
             Mac => self.listed(MAC_MESSENGERS, id),
-            _ => has_part(MESSENGERS, &self.plain(id)),
+            _ => has_part(MESSENGERS, &self.plain(id)) || self.listed(MESSENGERS_WHOLE, id),
         }
     }
 
@@ -128,7 +128,7 @@ const MAC_BROWSERS: &[&str] = &[
     "com.brave.browser", "com.operasoftware.", "com.vivaldi.",
 ];
 const WINDOWS_BROWSERS: &[&str] = &["msedge", "chrome", "chromium", "firefox", "mozilla.firefox_", "brave", "opera", "vivaldi", "arc",
-    "thebrowsercompany.arc_", "librewolf", "waterfox", "zen", "iexplore"];
+    "thebrowsercompany.arc_", "librewolf", "waterfox", "zen", "iexplore", "microsoft.microsoftedge.", "microsoft.microsoftedge_"];
 const LINUX_BROWSERS: &[&str] = &["firefox", "firefox-bin", "firefox-esr", "org.mozilla.firefox", "chrome", "google-chrome", "com.google.chrome",
     "chromium", "chromium-browser", "org.chromium.chromium", "msedge", "com.microsoft.edge", "brave", "brave-browser", "com.brave.browser",
     "opera", "com.opera.opera", "vivaldi", "vivaldi-bin", "com.vivaldi.vivaldi", "epiphany", "epiphany-browser", "org.gnome.epiphany",
@@ -140,8 +140,11 @@ const MAC_MESSENGERS: &[&str] = &[
 ];
 // Parts of ids on Windows and Linux, where one app has an id for each way to install it. More of them only ever ask more.
 const MESSENGERS: &[&str] = &["mail", "outlook", "olk", "windowscommunicationsapps", "thunderbird", "evolution", "geary", "teams", "slack",
-    "discord", "telegram", "whatsapp", "signal", "skype", "zoom", "element-desktop", "im.riot.", "fractal", "wechat", "weixin", "viber", "messenger",
-    "mattermost", "rocket", "zulip", "pidgin", "gajim", "dino", "hexchat", "konversation", "neochat", "nheko"];
+    "discord", "telegram", "whatsapp", "signal", "skype", "zoom", "element-desktop", "im.riot.", "fractal", "wechat", "weixin", "wecom", "viber",
+    "messenger", "mattermost", "rocket", "zulip", "pidgin", "gajim", "dino", "hexchat", "konversation", "neochat", "nheko", "betterbird", "kontact",
+    "kakaotalk", "naver.line", "dingtalk", "feishu", "threema", "beeper", "ferdium", "rambox", "webex", "lync", "vesktop", "trillian", "zalo"];
+// Whole ids of the same, too short to look for inside others.
+const MESSENGERS_WHOLE: &[&str] = &["element", "line", "wire", "com.wire.wiredesktop", "qq", "com.qq.qq", "lark", "session", "jami", "caprine", "icq"];
 
 const MAC_EDITORS: &[&str] = &["com.apple.textedit", "com.apple.notes", "com.apple.iwork.", "com.microsoft.word", "com.microsoft.excel"];
 // With the publisher's own part: a package of somebody else may have the same name.
@@ -175,30 +178,41 @@ const MAC_NEVER_IDS: &[&str] = &["com.apple.terminal", "com.googlecode.iterm2", 
 
 // On Windows and Linux: parts of a name or an id ...
 const SECRETS: &[&str] = &["password", "bitwarden", "lastpass", "dashlane", "keepass", "enpass", "nordpass", "protonpass", "proton pass",
-    "roboform", "practorum"];
+    "proton.pass", "proton-pass", "roboform", "keeweb", "qtpass", "secrets", "buttercup", "passbolt", "padloc", "kleopatra", "authenticator", "authy",
+    "practorum"];
 const WINDOWS_NEVER_PARTS: &[&str] = &["terminal", "command prompt", "powershell", "alacritty", "wezterm", "ghostty", "conemu", "autohotkey",
     "power automate", "powerautomate", "remote desktop", "settings", "control panel", "task manager", "registry editor",
-    "windows security", "sechealth", "securityhealth", "smartscreen", "credential", "experiencehost"];
+    "windows security", "sechealth", "securityhealth", "smartscreen", "credential", "experiencehost",
+    // Linux distributions for WSL, as packages and as the programs that start them
+    "ubuntu", "debian", "opensuse", "suselinux", "sles-", "kalilinux", "fedora", "archlinux", "archwsl", "alpinewsl", "almalinux", "oraclelinux", "rockylinux",
+    "pengwin", "whitewaterfoundry"];
 // ... and whole ones. The second block is what starts programs or asks the user something; the frame of a Store app is not
 // the app itself.
-const WINDOWS_NEVER: &[&str] = &["cmd", "pwsh", "wt", "conhost", "openconsole", "wsl", "wslg", "wslhost", "canonicalgrouplimited.", "bash", "sh",
-    "mintty", "git-bash", "git-cmd", "putty", "kitty", "hyper", "tabby", "warp", "mobaxterm", "msrdc", "msrdcw", "mstsc",
+const WINDOWS_NEVER: &[&str] = &["cmd", "pwsh", "wt", "conhost", "openconsole", "wsl", "wslg", "wslhost", "canonicalgrouplimited.", "kali", "arch", "alpine",
+    "ssh", "telnet", "plink", "nu", "nushell", "far", "far manager", "xonsh", "mintty", "git-bash", "git-cmd", "putty", "kitty", "hyper", "tabby", "warp", "mobaxterm", "msrdc", "msrdcw", "mstsc",
     "windows.immersivecontrolpanel_", "control", "mmc", "regedit", "regedt32", "taskmgr", "msconfig",
     "msiexec", "appinstaller", "microsoft.desktopappinstaller_", "consent", "creddialoghost", "microsoft.creddialoghost_", "logonui", "lockapp",
     "microsoft.lockapp_", "microsoft.aad.brokerplugin_", "microsoft.accountscontrol_", "microsoft.windows.apprep.chxapp_",
     "wscript", "cscript", "mshta", "rundll32", "regsvr32", "pad.", "searchhost", "searchapp", "searchui",
     "microsoft.windows.search_", "microsoftwindows.client.cbs_", "powertoys.", "applicationframehost"];
-const LINUX_NEVER_PARTS: &[&str] = &["terminal", "terminator", "terminology", "konsole", "xterm", "rxvt", "ptyxis", "tilix", "guake", "yakuake", "alacritty",
-    "wezterm", "ghostty", "cool-retro-term", "settings", "control-center", "control center", "dconf", "seahorse", "keyring", "kwallet",
-    "pinentry", "askpass", "gcr-prompter", "polkit", "policykit", "xdg-desktop-portal", "gnome-shell", "kwin", "plasmashell",
+const LINUX_NEVER_PARTS: &[&str] = &["terminal", "terminator", "terminology", "konsole", "rxvt", "kitty", "rioterm", "ptyxis", "tilix", "guake", "yakuake", "alacritty",
+    "wezterm", "ghostty", "settings", "control-center", "control center", "dconf", "seahorse", "keyring", "kwallet",
+    "pinentry", "askpass", "gcr-prompter", "polkit", "policykit", "xdg-desktop-portal", "gnome-shell", "kwin", "plasmashell", "kcmshell",
     "gnome-software", "org.gnome.software", "plasma-discover", "org.kde.discover", "snap-store", "software-center", "software center",
     "ubuntu software", "appcenter", "app center", "pamac", "mintinstall", "synaptic", "packagekit", "gdebi", "software-properties"];
-const LINUX_NEVER: &[&str] = &["console", "org.gnome.console", "kgx", "kitty", "foot", "footclient", "st", "hyper", "tabby", "warp", "dev.warp.",
+const LINUX_NEVER: &[&str] = &["console", "org.gnome.console", "kgx", "foot", "footclient", "org.codeberg.dnkl.foot", "st", "stterm", "hyper", "tabby", "org.tabby.tabby", "tilda", "termite", "zutty", "nu", "warp", "dev.warp.",
     "com.raggesilver.blackbox", "blackbox", "contour", "rio", "sakura", "software", "discover", "krunner", "rofi", "wofi", "dmenu", "ulauncher"];
 // Programs that run other programs: one yes would count for all of these. Some have a version in the name.
-const INTERPRETERS: &[&str] = &["python", "java", "wine"];
+const INTERPRETERS: &[&str] = &["python", "java", "wine", "luajit", "autoit3", "mono-"];
 const VERSIONED: &[&str] = &["pypy", "py", "pyw", "node", "nodejs", "bun", "deno", "electron", "gjs", "gjs-console", "perl", "wperl", "ruby", "rubyw", "php", "lua",
     "tclsh", "wish", "mono", "dotnet", "qml", "qmlscene", "sh", "bash", "dash", "zsh", "fish", "busybox", "env", "flatpak", "snap", "bwrap", "xdg-dbus-proxy"];
+
+/// No file name of a program that runs as it is there: a path, one that was replaced while it ran, and a short name of
+/// Windows ("PROGRA~1.EXE"), which hides the real one.
+fn no_name(id: &str) -> bool {
+    let short = || id.split('~').skip(1).any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    id.is_empty() || id.contains(['/', '\\']) || id.ends_with(" (deleted)") || short()
+}
 
 fn interpreter(id: &str) -> bool {
     let name = id.trim_end_matches(|c: char| c.is_ascii_digit() || ".-".contains(c));
@@ -206,7 +220,8 @@ fn interpreter(id: &str) -> bool {
 }
 
 /// An app the agent never uses: by its shown name or its id. An app with no id is refused, since the app list is matched by id
-/// and nothing else could vouch for it. Not on macOS, where a bundle id is none of these: an interpreter and a path are no id.
+/// and nothing else could vouch for it. Not on macOS, where a bundle id is none of these: an interpreter and a path
+/// are no id.
 pub fn never(sys: System, name: &str, id: &str) -> bool {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     let (parts, whole) = match sys {
@@ -218,8 +233,9 @@ pub fn never(sys: System, name: &str, id: &str) -> bool {
         X11 | Wayland => (LINUX_NEVER_PARTS, LINUX_NEVER),
     };
     let plain = sys.plain(id.trim());
-    plain.is_empty() || plain.contains(['/', '\\']) || interpreter(&plain)
-        || [name.as_str(), &plain].iter().any(|s| has_part(SECRETS, s) || has_part(parts, s) || sys.listed(whole, s))
+    no_name(&plain) || interpreter(&plain)
+        // "…term" is what most terminals are called: xterm, mlterm, waveterm, cosmic-term
+        || [name.as_str(), &plain].iter().any(|s| s.ends_with("term") || has_part(SECRETS, s) || has_part(parts, s) || sys.listed(whole, s))
 }
 
 #[cfg(test)]
@@ -272,6 +288,9 @@ mod tests {
             "Microsoft.SecHealthUI_8wekyb3d8bbwe", "smartscreen.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe",
             "AutoHotkey64.exe", "PAD.Console.Host.exe", "Microsoft.PowerAutomateDesktop_8wekyb3d8bbwe", "1Password.exe", "KeePassXC.exe",
             "8bitSolutionsLLC.bitwardendesktop_h4e712dmw3xyy", "practorum.exe", "StartMenuExperienceHost.exe", "SearchHost.exe", "ApplicationFrameHost.exe",
+            "TheDebianProject.DebianGNULinux_76v4gfsz19hv4", "debian.exe", "46932SUSE.openSUSETumbleweed_022rs5jcyhyac", "opensuse-leap-15.6.exe", "SLES-15-SP6.exe",
+            "KaliLinux.54290C8133FEE_ey8k8hqnwqnmg", "kali.exe", "Somebody.Ubuntu24_abc", "ubuntu2204.exe", "fedoraremix.exe", "FedoraLinux-42.exe", "Arch.exe", "archlinux.exe",
+            "WhitewaterFoundryLtd.Co.16571368D6CFF_kd1vv0z0vy70w", "ssh.exe", "nu.exe", "Far.exe", "mlterm.exe",
         ] {
             assert!(never(Windows, "x", id), "{id}");
         }
@@ -293,6 +312,10 @@ mod tests {
             "kwalletd6", "polkit-gnome-authentication-agent-1", "polkit-kde-authentication-agent-1", "xdg-desktop-portal-gnome", "xdg-desktop-portal-gtk",
             "gnome-shell", "kwin_wayland", "kwin_x11", "plasmashell", "dconf-editor", "ca.desrt.dconf-editor", "gnome-software", "plasma-discover", "snap-store",
             "keepassxc", "org.keepassxc.KeePassXC", "1password", "com.bitwarden.desktop", "practorum", "krunner", "bash",
+            "cosmic-term", "com.system76.CosmicTerm", "tilda", "termite", "mlterm", "waveterm", "dev.commandline.waveterm", "foot", "org.wezfurlong.wezterm", "Alacritty",
+            "org.alacritty.Alacritty", "kitty", "net.kovidgoyal.kitty", "hyper", "tabby", "dev.warp.Warp", "warp-terminal", "com.mitchellh.ghostty", "rio", "com.rioterm.Rio", "st", "urxvt",
+            "lxterminal", "mate-terminal", "xfce4-terminal", "com.raggesilver.BlackBox", "contour", "cool-retro-term", "kcmshell5", "kcmshell6",
+            "org.gnome.World.Secrets", "gnome-secrets", "qtpass", "org.qtpass.QtPass", "keeweb", "app.keeweb.KeeWeb", "me.proton.Pass", "com.belmoussaoui.Authenticator",
         ] {
             assert!(LINUX.iter().all(|s| never(*s, "x", id)), "{id}");
         }
@@ -308,35 +331,39 @@ mod tests {
     #[test]
     fn an_interpreter_a_path_and_nothing_are_no_id() {
         for id in ["", " ", "python3.12", "python", "pythonw", "java", "javaw", "node", "node-22", "electron", "electron28", "gjs", "gjs-console", "perl5.36.0", "ruby3.2", "wine64-preloader",
+                   "mono", "mono-sgen", "mono-sgen64", "luajit", "luajit-2.1.0-beta3", "gedit (deleted)", "PROGRA~1.EXE", "editor~2",
                    r"\\wsl.localhost\Ubuntu\usr\bin\gedit", r"\\server\share\app.exe", r"C:\Tools\app.exe", "/usr/bin/gedit"] {
             for sys in [Windows, X11, Wayland] {
                 assert!(never(sys, "Editor", id), "{sys:?} {id}");
             }
         }
-        for id in ["python.exe", "pythonw3.12.exe", "JAVAW.EXE", "node.exe", "electron.exe", "PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0"] {
+        for id in ["python.exe", "pythonw3.12.exe", "JAVAW.EXE", "node.exe", "electron.exe", "AutoIt3_x64.exe", "mono.exe", "PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0"] {
             assert!(never(Windows, "Editor", id), "{id}");
         }
-        assert!(!never(X11, "x", "shotwell") && !never(X11, "x", "electronmail") && !never(X11, "x", "pyrenamer"), "a name that only starts like one");
+        assert!(!never(X11, "x", "shotwell") && !never(X11, "x", "electronmail") && !never(X11, "x", "pyrenamer") && !never(X11, "x", "monosnap") && !never(X11, "x", "notes~") && !never(X11, "x", "beekeeper-studio"), "a name that only starts like one");
     }
 
     #[test]
     fn each_system_knows_its_browsers_messengers_editors_and_files() {
         let all = |f: fn(System, &str) -> bool, sys: System, ids: &[&str]| ids.iter().for_each(|id| assert!(f(sys, id), "{sys:?} {id}"));
         all(System::browser, Mac, &["com.apple.Safari", "com.google.Chrome", "org.mozilla.firefox", "com.microsoft.edgemac"]);
-        all(System::browser, Windows, &["msedge.exe", "chrome.exe", "Firefox.exe", "Mozilla.Firefox_n80bbvh6b1yt2"]);
+        all(System::browser, Windows, &["msedge.exe", "chrome.exe", "Firefox.exe", "Mozilla.Firefox_n80bbvh6b1yt2", "Microsoft.MicrosoftEdge.Stable_8wekyb3d8bbwe"]);
         all(System::messenger, Mac, &["com.apple.mail", "com.microsoft.Outlook", "com.tinyspeck.slackmacgap"]);
         all(System::messenger, Windows, &["OUTLOOK.EXE", "olk.exe", "Microsoft.OutlookForWindows_8wekyb3d8bbwe", "ms-teams.exe", "MSTeams_8wekyb3d8bbwe",
-            "slack.exe", "thunderbird.exe", "microsoft.windowscommunicationsapps_8wekyb3d8bbwe", "Discord.exe"]);
+            "slack.exe", "thunderbird.exe", "microsoft.windowscommunicationsapps_8wekyb3d8bbwe", "Discord.exe",
+            "Element.exe", "LINE.exe", "NAVER.LINEwin8_8ptj331gd3tyt", "KakaoTalk.exe", "betterbird.exe", "Zoom.exe", "WeChat.exe"]);
         all(System::editor, Windows, &["notepad.exe", "Microsoft.WindowsNotepad_8wekyb3d8bbwe", "WINWORD.EXE"]);
         all(System::files, Windows, &["explorer.exe", "Explorer.EXE"]);
         for sys in LINUX {
             all(System::browser, sys, &["firefox", "org.mozilla.firefox", "chrome", "com.google.Chrome", "msedge", "com.microsoft.Edge"]);
-            all(System::messenger, sys, &["thunderbird", "org.mozilla.Thunderbird", "slack", "com.slack.Slack", "teams-for-linux", "org.gnome.Evolution", "org.telegram.desktop"]);
+            all(System::messenger, sys, &["thunderbird", "org.mozilla.Thunderbird", "slack", "com.slack.Slack", "teams-for-linux", "org.gnome.Evolution", "org.telegram.desktop",
+                "element-desktop", "im.riot.Riot", "kontact", "org.kde.kontact", "eu.betterbird.Betterbird"]);
             all(System::editor, sys, &["gnome-text-editor", "org.gnome.TextEditor", "gedit"]);
             all(System::files, sys, &["nautilus", "org.gnome.Nautilus", "dolphin"]);
         }
         assert!(!Windows.editor("Microsoft.WindowsNotepad_somebodyelse") && !Windows.editor("code.exe") && !X11.editor("code"));
         assert!(!Windows.browser("notepad.exe") && !Windows.messenger("notepad.exe") && !X11.files("firefox"));
+        assert!(!X11.messenger("inkscape-outline") && !X11.messenger("io.elementary.code"));
     }
 
     #[test]

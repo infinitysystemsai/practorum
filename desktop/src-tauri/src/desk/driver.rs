@@ -22,6 +22,8 @@ pub struct Seen {
     pub left_out: bool,
     /// The web page in it shows nothing of itself: it loaded while the window was covered.
     pub no_page: bool,
+    /// Why there is no picture, in a few words; `jpeg` is empty then. The controls still work.
+    pub no_picture: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,6 +31,9 @@ pub enum Outcome {
     Done,
     NoVisibleChange,
     NotKnown,
+    /// The same, with what the driver knows about it: "the app may not have noticed".
+    #[cfg_attr(target_os = "macos", allow(dead_code))]   // the driver for macOS has nothing to add
+    NotKnownBecause(&'static str),
     /// Only for `Open`: it has a window already, and nothing was done.
     AlreadyOpen,
 }
@@ -135,25 +140,34 @@ pub fn undisturbed(d: &dyn Driver, app: &AppId, front_mode: bool, left: Option<(
 /// What a driver can do on this computer, as it is now.
 #[derive(Clone, Debug, PartialEq)]
 pub struct About {
+    /// False: nobody is asked and nothing is tried, the agent is told what is `missing`. Without a picture but with controls
+    /// it is true, see `Seen::no_picture`.
     pub look: bool,
+    /// The same for every act.
     pub act: bool,
     /// Whether an agent can get the mouse at all.
     pub mouse: bool,
-    /// What the user must do first, in plain words for the agent.
+    /// What the user must do first, in plain words for the agent, each a whole sentence.
     pub missing: Vec<String>,
 }
 
 pub trait Driver: Send + Sync {
+    /// What has an id is said in system.rs; when it is not sure, the id is "". Names cannot hold back all of it, so on Windows
+    /// the driver must: a window of the class `ConsoleWindowClass` has no id, whatever program it belongs to, and of
+    /// explorer.exe only a window that shows a real folder of files counts (the Control Panel has the same class).
     fn resolve(&self, name: &str) -> Option<AppId>;
     /// The copies of an app that run, by its bundle id, each with the title of its top window on the screen. None: it has no
     /// window there.
     fn copies(&self, id: &str) -> Vec<(AppId, Option<String>)>;
+    /// None: not known. On Wayland nobody tells which app is in front, but an app's own window says whether it is "active": the
+    /// driver gives the agent's app while it says so, or the focus guard would not see that an act brought it forward.
     fn front(&self) -> Option<AppId>;
     /// The ids in it are valid until the next `see` of this app.
     fn see(&self, app: &AppId) -> Result<Seen, Fail>;
     /// What this act would hit now: the control with that id, the control at the point, or the focused control.
     fn target(&self, app: &AppId, act: &Act) -> Result<Target, Fail>;
-    /// Finds the target again first; when it no longer holds, LookAgain, and nothing is done.
+    /// Finds the target again first; when it no longer holds, LookAgain, and nothing is done. A press on a list item (`AXRow`)
+    /// only selects it, so it is judged as harmless; where the app would open it instead, the driver says `NeedsMouse`.
     fn act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail>;
     /// A question waits: nothing may still point at an app.
     fn asks(&self) {}
@@ -169,13 +183,13 @@ pub trait Driver: Send + Sync {
     fn clicked(&self, app: &AppId, before: Option<&AppId>) -> Option<Duration>;
     /// Where the user's pointer is on the screen. None: not known.
     fn pointer(&self) -> Option<(f64, f64)>;
+    /// Not known: true.
     fn locked(&self) -> bool;
+    /// Must be quick: each request asks it, some more than once.
     fn about(&self) -> About;
-    /// The app shows web pages in a window that takes no keys in the background: a browser, or an app built like one. Only
-    /// asked on Windows, and not for the browsers `System` knows.
-    fn is_web(&self, _app: &AppId) -> bool {
-        false
-    }
+    /// The app shows web pages in a window that takes no keys in the background: a browser, or an app built like one. Not
+    /// known: true. Only asked on Windows, and not for the browsers `System` knows.
+    fn is_web(&self, app: &AppId) -> bool;
 }
 
 /// A driver for tests: records the acts, answers from what the test scripted. Touches no real app.
@@ -524,7 +538,7 @@ mod tests {
         assert_eq!(d.act(&a, &Act::Type("x".into()), &none, true), Ok(Outcome::Done));
         assert_eq!(d.acts().len(), 2);
         assert!(d.see(&a).is_err());
-        d.set_seen(&a, Seen { jpeg: vec![1], controls: vec![], covered: false, left_out: false, no_page: false });
+        d.set_seen(&a, Seen { jpeg: vec![1], controls: vec![], covered: false, left_out: false, no_page: false, no_picture: None });
         assert_eq!(d.see(&a).unwrap().jpeg, vec![1]);
         d.set_locked(true);
         assert!(d.locked());
@@ -584,7 +598,7 @@ mod tests {
         let d = FakeDriver::default().with_app(a.clone());
         let press = Act::Press("1-2".into());
         assert_eq!(d.target(&a, &press), Err(Fail::LookAgain), "nothing seen yet");
-        d.set_seen(&a, Seen { jpeg: vec![], controls: vec![send()], covered: false, left_out: false, no_page: false });
+        d.set_seen(&a, Seen { jpeg: vec![], controls: vec![send()], covered: false, left_out: false, no_page: false, no_picture: None });
         let t = d.target(&a, &press).unwrap();
         assert_eq!(t.control, Some(send()));
         d.set_target(Target { dialog: "Delete it?".into(), ..Default::default() });

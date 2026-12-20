@@ -356,7 +356,7 @@ fn came_to(result: &Result<Outcome, Fail>) -> String {
         Ok(Outcome::Done) => "The last act was done.".into(),
         Ok(Outcome::NoVisibleChange) => "The last act changed nothing visible.".into(),
         Ok(Outcome::AlreadyOpen) => "The app was open already.".into(),
-        Ok(Outcome::NotKnown) | Err(Fail::Partly(_, None)) => "It is not known if the last act worked.".into(),
+        Ok(Outcome::NotKnown | Outcome::NotKnownBecause(_)) | Err(Fail::Partly(_, None)) => "It is not known if the last act worked.".into(),
         Err(Fail::Partly(_, Some((n, of)))) => format!("The last act typed {n} of {of} characters."),
         Err(_) => "The last act was not done.".into(),
     }
@@ -428,6 +428,9 @@ impl Session {
             Some(q) => self.seen.iter().find(|l| same(&l.app, &q.app)),
             None => self.seen.last(),
         }?;
+        if look.jpeg.is_empty() {
+            return None;
+        }
         let acts = self.question.as_ref().is_none_or(|q| q.target.is_some());
         Some((look, self.arrow.as_ref().filter(|a| acts && same(&a.0, &look.app)).map(|a| a.1)))
     }
@@ -689,6 +692,11 @@ impl Desk {
         if let Some(Verdict::Refuse(why)) = verdict {
             return Err(self.refused(job, &known, app, &why));
         }
+        let about = self.driver.about();
+        if !about.look || (!about.act && matches!(job.call, Call::Act(..) | Call::AskForMouse(_))) {
+            let why = if about.missing.is_empty() { "This does not work on this computer now.".into() } else { about.missing.join(" ") };
+            return Err(no(why));
+        }
         let name = quoted(&app.name);
         if app.pid == 0 && !open {
             return Err(no(format!("{name} does not run. Open it first with open_app.")));
@@ -931,7 +939,7 @@ impl Desk {
         self.after(job, app)?;
         let seen = seen.map_err(|f| self.failed(app, f))?;
         static N: AtomicU64 = AtomicU64::new(1);
-        let (jpeg, n) = (Arc::new(seen.jpeg), N.fetch_add(1, Ordering::Relaxed));
+        let (jpeg, n) = (Arc::new(if seen.no_picture.is_some() { vec![] } else { seen.jpeg }), N.fetch_add(1, Ordering::Relaxed));
         {
             let mut st = self.lock();
             let s = st.mine(job)?;
@@ -940,8 +948,12 @@ impl Desk {
             s.arrow = None;
         }
         self.world.changed();
-        let mut text = format!("The window of {}. A point of the picture is what click takes.", quoted(&app.name));
-        if seen.covered {
+        let mut text = format!("The window of {}.", quoted(&app.name));
+        match &seen.no_picture {
+            Some(why) => text += &format!(" There is no picture: {}. Work with the controls below.", clean(why, 300)),
+            None => text += " A point of the picture is what click takes.",
+        }
+        if seen.covered && seen.no_picture.is_none() {
             text += " Another window covers it, so the picture may be old.";
         }
         if seen.no_page {
@@ -949,8 +961,8 @@ impl Desk {
                      What helps: ask the user to bring a part of this window into sight for a few seconds, then look again.";
         }
         // as base64, which is what is sent
-        let image = Some(jpeg).filter(|j| j.len().div_ceil(3) * 4 <= PICTURE_MAX);
-        if image.is_none() {
+        let image = Some(jpeg).filter(|j| seen.no_picture.is_none() && j.len().div_ceil(3) * 4 <= PICTURE_MAX);
+        if image.is_none() && seen.no_picture.is_none() {
             text += " The picture is too large to send.";
         }
         const REST: usize = 300;   // for the lines between
@@ -1099,7 +1111,7 @@ impl Desk {
             Ok(Outcome::Done) => format!("{}: done", did(&what)),
             Ok(Outcome::NoVisibleChange) => format!("{}: nothing visible changed", did(&what)),
             Ok(Outcome::AlreadyOpen) => format!("Tried to {what}: it was open already"),
-            Ok(Outcome::NotKnown) => format!("{}: not known if it worked", did(&what)),
+            Ok(Outcome::NotKnown | Outcome::NotKnownBecause(_)) => format!("{}: not known if it worked", did(&what)),
             Err(Fail::Partly(_, Some((n, of)))) => format!("Tried to {what}: stopped after {n} of {of} characters"),
             Err(Fail::Partly(..)) => format!("Tried to {what}: it did not work, or only in part"),
             Err(_) => format!("Tried to {what}: not done"),
@@ -1110,6 +1122,7 @@ impl Desk {
             Ok(Outcome::NoVisibleChange) => yes("Nothing visible changed. Look with see before you try again."),
             Ok(Outcome::AlreadyOpen) => yes("It is open already. Look at it with see."),
             Ok(Outcome::NotKnown) => yes("It is not known if this worked. Look with see before you send or press again."),
+            Ok(Outcome::NotKnownBecause(why)) => yes(format!("It is not known if this worked: {why}. Look with see before you send or press again.")),
             Err(f) => self.failed(&app, f),
         };
         self.world.note(&job.chat, &line);
