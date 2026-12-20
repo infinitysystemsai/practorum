@@ -24,7 +24,8 @@ MCP_SCRIPTS = [PKG / n for n in ("ask_mcp.py", "track_mcp.py", "desk_mcp.py", "b
 CLAUDE_INLINE = {"--mcp-config", "--allowedTools", "--disallowedTools", "--tools", "--permission-prompt-tool",
                  "--max-budget-usd", "--settings"}
 CODEX_INLINE = {"--disable", "--oss", "--local-provider"}
-OTHER_PROGRAMS = {"--exec", "--ask"}   # fd's, which cli_agent._searches reads in a shell command; codex_app.py's own
+# fd's, which cli_agent._searches reads in a shell command; codex_app.py's own; `codex --version`, which every one has
+OTHER_PROGRAMS = {"--exec", "--ask", "--version"}
 BOGUS = "--practorum-no-such-flag"
 IMG = "/tmp/shot.png"
 
@@ -45,8 +46,8 @@ def claude_flags() -> set[str]:
 def codex_flags() -> dict[tuple[str, ...], set[str]]:
     """{codex subcommand: flags given to it}. In a chat that continues a session, the flags after `resume <id>` or
     `fork <id>` go to that subcommand of `exec`."""
-    out = {("exec",): set(CODEX_INLINE), ("exec", "resume"): set(), ("exec", "fork"): set(),
-           ("app-server",): set(codex_app._SERVER_FLAGS.values())}   # codex_app.py hands these to `codex app-server`
+    out = {("exec",): set(CODEX_INLINE), ("sandbox",): {"-c", "-P"},   # cli_agent._codex_closes
+           ("exec", "resume"): set(), ("exec", "fork"): set(), ("app-server",): set(codex_app._SERVER_FLAGS.values())}   # codex_app.py hands these to `codex app-server`
     built = [ca._codex_argv("m", write, stream) for write in (True, False) for stream in (True, False)]
     built += [ca.chat_argv("codex", "m", level, False, resume_id=rid, effort="high", attachments=[IMG], fork=fork)
               for level in ("off", "low", "medium", "high", "full") for rid in ("", "r") for fork in (False, True)]
