@@ -1,5 +1,6 @@
 // What the user said, as a yes or a stop. The app compares the words itself; the model never decides that the user agreed.
-// Only a whole sentence counts (wire.rs, `In::Heard`), and the caller checks that it is one.
+// The caller asks `agrees` only about `In::Settled`, and `is_stop` only about a whole `In::Heard` (wire.rs): a stop may come
+// too early, a yes may not.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -93,25 +94,34 @@ mod tests {
         assert!(many.iter().collect::<std::collections::HashSet<_>>().len() > 150, "all of them come");
     }
 
-    /// Words that arrive in pieces: only the whole sentence may count, for both services.
+    /// Words that arrive in pieces: only the whole sentence may count, for both services, also when a piece comes late.
     #[test]
     fn pieces_of_a_sentence_are_never_a_yes() {
         let gemini = |t: &str| json!({ "serverContent": { "inputTranscription": { "text": t } } });
         let openai = |t: &str| json!({ "type": "conversation.item.input_audio_transcription.delta", "item_id": "u", "delta": t });
         let whole = |said: &str| json!({ "type": "conversation.item.input_audio_transcription.completed", "item_id": "u", "transcript": said });
-        let answer = json!({ "serverContent": { "outputTranscription": { "text": "Ok" } } });
+        let answer = || json!({ "serverContent": { "outputTranscription": { "text": "Ok" } } });
+        let call = || json!({ "toolCall": { "functionCalls": [{ "id": "a", "name": "look", "args": {} }] } });
+        let over = || json!({ "serverContent": { "turnComplete": true } });
         let agreed = |service, messages: Vec<Value>| {
             let mut w = wire(service);
-            messages.iter().flat_map(|m| w.read(m)).any(|i| matches!(i, In::Heard { text, whole: true } if agrees(&text, "river")))
+            messages.iter().flat_map(|m| w.read(m)).any(|i| matches!(i, In::Settled(text) if agrees(&text, "river")))
         };
-        for (pieces, want) in [(["not", " river"], false), (["yes", " river"], true), (["river", " is not what I want"], false), (["do", "n't river"], false)] {
-            let whole = whole(&pieces.concat());
-            assert_eq!(agreed(Service::OpenAi, vec![openai(pieces[0]), openai(pieces[1]), whole]), want, "{pieces:?}");
-            assert!(!agreed(Service::OpenAi, pieces.map(openai).to_vec()) && !agreed(Service::Gemini, pieces.map(gemini).to_vec()), "no end, no yes: {pieces:?}");
-            assert_eq!(agreed(Service::Gemini, vec![gemini(pieces[0]), gemini(pieces[1]), answer.clone()]), want, "{pieces:?}");
-            if !agrees(pieces[0], "river") {
-                assert_eq!(agreed(Service::Gemini, vec![gemini(pieces[0]), answer.clone(), gemini(pieces[1])]), want, "the rest came late: {pieces:?}");
-            }
+        for ([a, b], want) in [(["not", " river"], false), (["yes", " river"], true), (["river", " is not what I want"], false), (["do", "n't river"], false)] {
+            assert_eq!(agreed(Service::OpenAi, vec![openai(a), openai(b), whole(&format!("{a}{b}"))]), want, "{a}{b}");
+            assert!(!agreed(Service::OpenAi, vec![openai(a), openai(b)]) && !agreed(Service::Gemini, vec![gemini(a), gemini(b), answer()]), "no end, no yes: {a}{b}");
+            assert_eq!(agreed(Service::Gemini, vec![gemini(a), gemini(b), answer(), over()]), want, "{a}{b}");
+            assert_eq!(agreed(Service::Gemini, vec![gemini(a), answer(), gemini(b), answer(), over()]), want, "the rest came late: {a}{b}");
+            assert!(!agreed(Service::Gemini, vec![gemini(a), call(), gemini(b), answer(), over()]), "a call came between, so nobody knows: {a}{b}");
+        }
+        // the question comes with a call: the yes to it is a sentence of its own, after the turn of the call or a cut
+        let cut = || json!({ "serverContent": { "interrupted": true } });
+        assert!(agreed(Service::Gemini, vec![gemini("Press it"), call(), over(), gemini("yes river"), answer(), over()]));
+        assert!(agreed(Service::Gemini, vec![gemini("Press it"), call(), cut(), over(), gemini("yes river"), answer(), over()]));
+        assert!(!agreed(Service::Gemini, vec![gemini("yes river"), answer(), cut(), over()]), "cut before it was settled");
+        for before in [vec![answer(), gemini("not")], vec![gemini("not")], vec![gemini("Press it"), call(), gemini("not")]] {
+            let after = vec![cut(), over(), gemini("river"), answer(), over()];
+            assert!(!agreed(Service::Gemini, [before.clone(), after].concat()), "the cut came in the middle of the sentence: {before:?}");
         }
     }
 }

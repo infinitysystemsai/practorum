@@ -204,6 +204,7 @@ impl Wire for OpenAi {
             "conversation.item.input_audio_transcription.completed" => {
                 self.heard = (text(m, "item_id").into(), text(m, "transcript").into());
                 let mut out = self.heard(true);
+                if !out.is_empty() { out.push(In::Settled(self.heard.1.trim().into())) }   // this service says itself that it is all
                 let heard_ms = (m["usage"]["seconds"].as_f64().unwrap_or(0.0) * 1000.0) as u64;
                 if heard_ms > 0 { out.push(In::Used(Used { heard_ms, ..Default::default() })) }
                 out
@@ -450,7 +451,7 @@ mod tests {
         assert_eq!(o.read(&delta("u1", " river")), heard("not river", false));
         assert_eq!(o.read(&delta("u2", "yes")), heard("yes", false), "another sentence");
         let whole = json!({ "type": "conversation.item.input_audio_transcription.completed", "item_id": "u1", "transcript": "Not river.", "usage": { "type": "duration", "seconds": 1.5 } });
-        assert_eq!(o.read(&whole), [heard("Not river.", true), vec![In::Used(Used { heard_ms: 1500, ..Default::default() })]].concat());
+        assert_eq!(o.read(&whole), [heard("Not river.", true), vec![In::Settled("Not river.".into()), In::Used(Used { heard_ms: 1500, ..Default::default() })]].concat());
         assert_eq!(o.read(&json!({ "type": "conversation.item.input_audio_transcription.completed", "item_id": "u3", "transcript": " " })), []);
     }
 

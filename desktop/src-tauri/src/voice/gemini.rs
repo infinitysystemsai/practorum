@@ -16,6 +16,10 @@ pub struct Gemini {
     answered: bool,
     /// The user cut the answer: the end of that turn is not the end of their sentence.
     cut: bool,
+    /// A piece came that no answer followed yet.
+    open: bool,
+    /// A call or a cut came where a sentence may go on: the words after it may be only its rest, so they are never settled.
+    loose: bool,
     /// A note cuts an answer that is being made, so it waits.
     notes: Vec<Value>,
 }
@@ -29,6 +33,7 @@ impl Gemini {
     fn whole(&mut self, out: &mut Vec<In>) {
         if !self.answered && !self.heard.is_empty() {
             out.push(In::Heard { text: self.heard.clone(), whole: true });
+            self.open = false;
         }
         self.answered = true;
     }
@@ -36,6 +41,7 @@ impl Gemini {
     fn forget(&mut self) {
         self.heard.clear();
         self.answered = false;
+        self.open = false;
     }
 
     fn words(&mut self, c: &Value, out: &mut Vec<In>) {
@@ -44,6 +50,7 @@ impl Gemini {
         }
         if let Some(t) = c["inputTranscription"]["text"].as_str().filter(|t| !t.trim().is_empty()) {
             self.heard = self.sentence(t);
+            self.open = true;
             out.push(In::Heard { text: self.heard.clone(), whole: self.answered });
         }
     }
@@ -106,6 +113,7 @@ impl Wire for Gemini {
         out.extend(said);
         if interrupted {
             out.push(In::Interrupted);
+            self.loose = self.open;
             self.forget();
             self.cut = true;
             self.words(c, &mut out);   // the user's words are the new sentence
@@ -113,14 +121,17 @@ impl Wire for Gemini {
         for f in m["toolCall"]["functionCalls"].as_array().into_iter().flatten() {
             let (Some(id), Some(name)) = (f["id"].as_str(), f["name"].as_str()) else { continue };
             self.whole(&mut out);
-            self.forget();   // the next words can be the answer to a question about this call
+            self.forget();   // the next words can be a stop, or the answer to a question about this call
+            self.loose = true;
             out.push(In::Call { id: id.into(), name: name.into(), args: if f["args"].is_null() { json!({}) } else { f["args"].clone() } });
         }
         out.extend(used(&m["usageMetadata"]).map(In::Used));
         if c["turnComplete"] == true {
             if !std::mem::take(&mut self.cut) {
                 self.whole(&mut out);
+                if !self.heard.is_empty() && !self.loose { out.push(In::Settled(self.heard.clone())) }
                 self.forget();
+                self.loose = false;
             }
             out.push(In::TurnOver);
         }
@@ -263,9 +274,9 @@ mod tests {
         assert_eq!(g.read(&answer), [heard("not river", true), In::Said("Ok".into())]);
         assert_eq!(g.read(&answer), [In::Said("Ok".into())], "told once");
         assert_eq!(g.read(&input("please")), [heard("not river please", true)], "a late piece comes with the words before it");
-        assert_eq!(g.read(&over), [In::TurnOver]);
+        assert_eq!(g.read(&over), [In::Settled("not river please".into()), In::TurnOver]);
         assert_eq!(g.read(&input("Stop")), [heard("Stop", false)], "a new sentence");
-        assert_eq!(g.read(&over), [heard("Stop", true), In::TurnOver], "no answer to it");
+        assert_eq!(g.read(&over), [heard("Stop", true), In::Settled("Stop".into()), In::TurnOver], "no answer to it");
         // the turn that was cut ends while the user still talks
         g.read(&content(json!({ "interrupted": true, "inputTranscription": { "text": "not" } })));
         assert_eq!(g.read(&over), [In::TurnOver]);

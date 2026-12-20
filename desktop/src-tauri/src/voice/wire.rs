@@ -27,8 +27,11 @@ pub enum Out {
 pub enum In {
     Ready,
     Sound(Vec<u8>),
-    /// The user's sentence so far; each one replaces the one before. Only a `whole` one may count as a yes or a stop.
+    /// The user's sentence so far; each one replaces the one before. A `whole` one may count as a stop. It is no yes:
+    /// a late piece can still turn it around.
     Heard { text: String, whole: bool },
+    /// The user's sentence, and no piece of it can follow. Only this may count as a yes.
+    Settled(String),
     /// The next words of the agent.
     Said(String),
     Call { id: String, name: String, args: Value },
