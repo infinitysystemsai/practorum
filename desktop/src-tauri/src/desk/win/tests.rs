@@ -178,8 +178,9 @@ fn force_front(h: isize) {
             return;
         }
     }
-    let f = unsafe { GetForegroundWindow() };
-    panic!("the app for the user does not come to the front, where {:?} is", windows::list().iter().find(|w| w.hwnd == f.0 as isize));
+    let f = unsafe { GetForegroundWindow() }.0 as isize;
+    let (_, pid) = thread_and_pid(f);
+    panic!("the app for the user does not come to the front: there is {f:#x} {:?} of {:?}, rights {:?}, session {:?}", windows::class(f), started(pid).and_then(|t| program_of(pid, t)), rights(pid), windows::session());
 }
 
 /// The window in front, the one with the focus there, and the pointer.
@@ -451,7 +452,7 @@ fn it_knows_the_real_apps() {
                 assert!(tell(what, &app, &w).1, "{what}");
                 close(&w);
             }
-            None => say(&format!("    {what}: **did not open here**")),
+            None => say(&format!("    {what}: **did not open here**, only {:?}", windows::list().iter().filter(|w| !old.iter().any(|o| o.hwnd == w.hwnd)).map(|w| (&w.class, w.pid, w.on_screen())).collect::<Vec<_>>())),
         }
     }
 
