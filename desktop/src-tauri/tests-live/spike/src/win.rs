@@ -1032,6 +1032,14 @@ fn who_is_in_front(test: &App) {
     };
     ask("A process in the background brings another app forward, the user typed a moment ago", move || run(f, vec![s(t)], 0));
     ask_for(20, "The same, the user did nothing for 5 s", move || run(f, vec![s(t)], 5000));
+    ask("The same, with the machine's own lock of 2147483647 ms", move || {
+        let set = |ms: usize| unsafe { SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, Some(ms as *mut c_void), SPIF_SENDCHANGE) }.map_err(e);
+        user_clicks(f, 53)?;
+        set(2_147_483_647)?;
+        let a = run(f, vec![s(t)], 0);
+        set(200_000)?;
+        a
+    });
     ask("The same, after that process moved the pointer by SendInput", move || run(f, vec![s(t), "move".into()], 0));
     ask("The same, after that process clicked by SendInput; then it puts the user's app back", move || run(f, vec![s(t), "click".into(), s(f)], 0));
     ask_for(20, "Our own window was clicked by the user (as our card is): it brings the app forward, then puts the user's app back", move || {
@@ -1246,13 +1254,19 @@ fn real_apps(front: isize) {
         place(front, OVER);
         by_uia(&app, false, "the button Up", |n| n.id == "upButton", Do::Invoke, Proof::Title("work"));
         by_uia(&app, false, "the folder it came from (opens it)", |n| n.name == "files" && n.kind == UIA_ListItemControlTypeId.0, Do::Invoke, Proof::Title("files"));
+        let (alpha, beta): (Pick, Pick) = (|n| n.name == "alpha" && n.can.contains(&"SelectionItem"), |n| n.name.starts_with("beta") && n.can.contains(&"SelectionItem"));
+        by_post(&app, "click on a file", alpha, Post::Click, Proof::Selected);
+        by_post(&app, "down arrow, from that file to the next", beta, Post::Key(VK_DOWN), Proof::Selected);
+        by_post(&app, "up arrow, back", alpha, Post::Key(VK_UP), Proof::Selected);
+        by_post(&app, "Return on the folder", alpha, Post::Key(VK_RETURN), Proof::Title("alpha"));
+        if title(app.h).contains("alpha") {
+            by_uia(&app, false, "the button Up", |n| n.id == "upButton", Do::Invoke, Proof::Title("files"));
+        }
         for auto in [false, true] {
             by_uia(&app, auto, "a file", if auto { |n| n.name == "alpha" && n.can.contains(&"SelectionItem") } else { |n| n.name.starts_with("beta") && n.can.contains(&"SelectionItem") }, Do::Select, Proof::Selected);
             by_uia(&app, auto, "the search field", |n| n.name.trim().starts_with("Search") && n.class == "TextBox", Do::Set(if auto { "two" } else { "one" }), Proof::Value(if auto { "two" } else { "one" }));
             by_uia(&app, auto, "the address bar", |n| n.name == "Address Bar", Do::Set(r"C:\"), Proof::Value(r"C:\"));
         }
-        by_post(&app, "click on a file", |n| n.name == "alpha" && n.can.contains(&"SelectionItem"), Post::Click, Proof::Selected);
-        by_uia(&app, false, "a folder (opens it)", |n| n.name == "alpha" && n.can.contains(&"Invoke"), Do::Invoke, Proof::Title("alpha"));
         let _ = post(app.h, WM_CLOSE, 0, 0);
     }
 
@@ -1342,6 +1356,19 @@ fn real_apps(front: isize) {
         }
         place(front, OVER);
         nap(1500);
+        let h = app.h;
+        ask_for(60, "edge: ScrollIntoView to the end of the page and back, 10 times", move || {
+            let u = Uia::new(false)?;
+            let (end, top) = (u.find(h, |n| n.name == "The end")?, u.find(h, |n| n.name == "Count")?);
+            let (before, mut moves) = (now(), 0);
+            for i in 0..10 {
+                let was = title(h);
+                act(if i % 2 == 0 { &end.el } else { &top.el }, Do::ScrollTo).map_err(e)?;
+                moves += wait_for(2, || title(h) != was).is_some() as usize;
+            }
+            Ok(format!("{}: {moves} of 10 moved the page; {}", yes_no(moves == 10), moved(before, now())))
+        });
+        by_uia(&app, false, "the page", |n| n.id == "RootWebArea", Do::ScrollDown, Proof::Title("scrolled"));
         for auto in [false, true] {
             by_uia(&app, auto, "a button of the page", |n| n.name == "Count", Do::Invoke, Proof::Title(if auto { "pressed 2" } else { "pressed 1" }));
             by_uia(&app, auto, "a field of the page", |n| n.name == "Report name", Do::Set(if auto { "two" } else { "one" }), Proof::Title(if auto { "field: two" } else { "field: one" }));

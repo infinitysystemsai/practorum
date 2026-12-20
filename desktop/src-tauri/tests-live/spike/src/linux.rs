@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use x11rb::connection::Connection as _;
@@ -426,6 +426,9 @@ fn act(app: &App, label: &str, pick: Pick, what: Do, proof: &'static str) {
         if let (Do::Set(_), false) = (what, ok) {
             said.push(format!("2 s later the field reads {:?}", bus.call::<_, String>(&n.bus, &n.path, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32))));
         }
+        if a.name == "vscode" {
+            said.push(format!("{} nodes before, {} after", all.len(), a.read(&bus).map(|t| t.len()).unwrap_or(0)));
+        }
         Ok(format!("{}: {}", yes_no(ok), said.join("; ")))
     });
 }
@@ -476,7 +479,7 @@ fn acts(app: &App) {
             save_tree("vscode-later", &all);
             Ok(format!("yes: {} nodes; the tabs at the side: {:?}", all.len(), all.iter().filter(|n| n.role == "page tab").map(|n| format!("{} {:x}", n.name, n.states)).collect::<Vec<_>>()))
         });
-        act(app, "a button above the editor", |n| n.name.starts_with("Split Editor Right"), Do::Press, "Group 2");
+        act(app, "a button above the editor", |n| n.name.starts_with("Split Editor Right"), Do::Press, "group 2");
         act(app, "the search field", |n| n.name.starts_with("Search: Type") && n.kinds.iter().any(|k| k == "EditableText"), Do::Set("one"), "one");
         act(app, "the text in the editor", |n| n.name.contains("code.txt") && n.kinds.iter().any(|k| k == "EditableText"), Do::Set("editor one"), "editor one");
     }
@@ -750,9 +753,9 @@ fn leave_overview() {
             nap(700);
             !on()
         });
-        let keys = if by_call.is_none() { gnome_keys(&[ESCAPE]) } else { Ok(()) };
+        let keys = if by_call.is_none() { gnome_keys(&[ESCAPE]) } else { key(ESCAPE, false) };
         nap(1000);
-        Ok(format!("{}: by its property {}, then by Escape {keys:?}; active now: {}", yes_no(!on()), by_call.is_some(), on()))
+        Ok(format!("{}: by its property {}, the keyboard {keys:?}; active now: {}", yes_no(!on()), by_call.is_some(), on()))
     });
 }
 
@@ -819,41 +822,38 @@ fn gnome() {
     }
 }
 
-/// The user's keyboard under GNOME, by the shell's own service for remote control. For the test only.
-fn gnome_keys(keys: &[u32]) -> Result<(), String> {
+/// The user's keyboard under GNOME, by the shell's own service for remote control. For the test only. It stays there for the
+/// whole run: without any keyboard on the machine no window has the focus.
+static HAND: OnceLock<Result<(Connection, OwnedObjectPath), String>> = OnceLock::new();
+fn key(k: u32, on: bool) -> Result<(), String> {
     let (to, kind) = ("org.gnome.Mutter.RemoteDesktop", "org.gnome.Mutter.RemoteDesktop.Session");
-    let s = session()?;
-    let at: OwnedObjectPath = s.call_method(Some(to), "/org/gnome/Mutter/RemoteDesktop", Some(to), "CreateSession", &()).map_err(e)?.body().deserialize().map_err(e)?;
-    s.call_method(Some(to), &at, Some(kind), "Start", &()).map_err(e)?;
-    nap(200);
-    for k in keys {
-        for on in [true, false] {
-            s.call_method(Some(to), &at, Some(kind), "NotifyKeyboardKeysym", &(*k, on)).map_err(e)?;
-            nap(30);
-        }
-        nap(150);
-    }
-    s.call_method(Some(to), &at, Some(kind), "Stop", &()).map_err(e)?;
-    Ok(())
-}
-/// Alt+Tab, as often as it takes to bring the app with this process in front; `ask` says whether it is.
-fn alt_tab_to(there: impl Fn() -> bool) -> bool {
-    let go = |times: usize| -> Result<(), String> {
-        let (to, kind) = ("org.gnome.Mutter.RemoteDesktop", "org.gnome.Mutter.RemoteDesktop.Session");
+    let (s, at) = HAND.get_or_init(|| {
         let s = session()?;
         let at: OwnedObjectPath = s.call_method(Some(to), "/org/gnome/Mutter/RemoteDesktop", Some(to), "CreateSession", &()).map_err(e)?.body().deserialize().map_err(e)?;
-        let key = |k: u32, on: bool| s.call_method(Some(to), &at, Some(kind), "NotifyKeyboardKeysym", &(k, on)).map(|_| nap(60)).map_err(e);
         s.call_method(Some(to), &at, Some(kind), "Start", &()).map_err(e)?;
-        nap(200);
+        nap(500);
+        Ok((s, at))
+    }).as_ref().map_err(Clone::clone)?;
+    s.call_method(Some(to), at, Some(kind), "NotifyKeyboardKeysym", &(k, on)).map(|_| nap(60)).map_err(e)
+}
+fn gnome_keys(keys: &[u32]) -> Result<(), String> {
+    for k in keys {
+        key(*k, true)?;
+        key(*k, false)?;
+        nap(150);
+    }
+    Ok(())
+}
+/// Alt+Tab, with more and more steps, until `there` says that the wanted window is in front.
+fn alt_tab_to(there: impl Fn() -> bool) -> bool {
+    let go = |times: usize| -> Result<(), String> {
         key(0xffe9, true)?;
         for _ in 0..times {
             key(TAB, true)?;
             key(TAB, false)?;
         }
         nap(300);
-        key(0xffe9, false)?;
-        s.call_method(Some(to), &at, Some(kind), "Stop", &()).map_err(e)?;
-        Ok(())
+        key(0xffe9, false)
     };
     there() || (1..=6).any(|n| {
         let _ = go(n);
