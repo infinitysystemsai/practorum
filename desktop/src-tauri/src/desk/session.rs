@@ -158,11 +158,14 @@ pub struct Job {
     waits: Option<(Duration, Target)>,
     /// Since when it stands in line for its app.
     lined: Option<Duration>,
+    /// A "wait for me" yes, taken from the session by this act: it is good for the next act only, whatever that is.
+    once: Option<Once>,
+    took_once: bool,
 }
 
 impl Job {
     pub fn new(owner: Owner, turn: u64, call: Call, until: Duration) -> Job {
-        Job { owner, turn, call, until, question: None, approved: None, asks: 0, waits: None, lined: None }
+        Job { owner, turn, call, until, question: None, approved: None, asks: 0, waits: None, lined: None, once: None, took_once: false }
     }
 }
 
@@ -431,6 +434,7 @@ const ONCE: &[&str] = &["allow_once", "deny"];
 const UNSURE: &[&str] = &["allow_once", "allow_unnamed", "deny"];
 /// A job's "wait for me" question in the Inbox: do the one act once, or leave it.
 const WAIT_ANSWERS: &[&str] = &["do_it_once", "dont"];
+const WAIT_FIRST: &str = "A question about this job is waiting for the user. Wait for that answer first.";
 
 struct Question {
     id: String,
@@ -495,6 +499,11 @@ impl Vain {
         let thing = |t: &Target| t.control.as_ref().map(|c| (c.role.clone(), c.name.clone(), c.frame));
         act_same(&self.act, act) && same(&self.app, app) && self.front_mode == front_mode && self.target.dialog == target.dialog && thing(&self.target) == thing(target)
     }
+}
+
+/// What a look shows: the picture and the controls, without their ids. `jpeg`: empty when the look had no picture.
+fn look_hash(jpeg: &[u8], controls: &[Control]) -> u64 {
+    hash((jpeg, controls.iter().map(|c| (&c.role, &c.name, c.frame.map(f64::to_bits))).collect::<Vec<_>>()))
 }
 
 /// The text with its first letter as a capital.
@@ -575,6 +584,8 @@ struct Session {
     vain: Vec<Vain>,
     /// Front mode: where the user left the mouse to us. None after each answer, which they gave with it.
     pointer: Option<(f64, f64)>,
+    /// A job's front mode, which a "wait for me" yes gave while the user was there: it ends at this time.
+    front_until: Option<(AppId, Duration)>,
 }
 
 impl Session {
@@ -692,6 +703,12 @@ impl Desk {
         step
     }
 
+    /// A "wait for me" question of this owner waits for the user: its other requests are refused at once, not kept in line behind it.
+    pub fn waits_for_user(&self, owner: &Owner) -> bool {
+        let (now, wall) = (self.world.now(), self.world.wall());
+        self.lock().sessions.get(owner).and_then(|s| s.question.as_ref()).is_some_and(|q| q.answers == WAIT_ANSWERS && q.open(now, wall))
+    }
+
     /// What time ends: the holds of a turn that is over and of one that asked for nothing for a while.
     pub fn tidy(&self) {
         let (now, turns) = (self.world.now(), self.world.turns());
@@ -765,6 +782,24 @@ impl Desk {
             return Ok(Step::Ask);
         }
         self.in_time(job)?;
+        if matches!(job.owner, Owner::Job(_)) {
+            let (now, wall) = (self.world.now(), self.world.wall());
+            let mut st = self.lock();
+            if let Some(s) = st.sessions.get_mut(&job.owner).filter(|s| s.turn == job.turn) {
+                if let Some((app, _)) = s.front_until.take_if(|(_, until)| now >= *until) {
+                    s.gate.end_front_mode(&app);   // the user was there for the yes, not for the hours after
+                }
+                // nothing else of this job while its question waits: the app stays free, the picture on the card stays true, and
+                // the clocks stand still only while the agent waits
+                if job.call != Call::Release && s.question.as_ref().is_some_and(|q| q.answers == WAIT_ANSWERS && q.open(now, wall)) {
+                    return Err(no(WAIT_FIRST));
+                }
+                // a yes is good for the very next act only: an act in between (other text, another message) takes it away
+                if matches!(job.call, Call::Act(..) | Call::AskForMouse(_)) && !std::mem::replace(&mut job.took_once, true) {
+                    job.once = s.once.take();
+                }
+            }
+        }
         let known = self.world.known(&job.owner);
         let call = job.call.clone();
         match call {
@@ -1195,7 +1230,7 @@ impl Desk {
                 // a field for a secret may be in the rest
                 .or_else(|| seen.left_out.then(|| "not all of the window could be read".into()))
         };
-        let shows = hash((&jpeg, seen.controls.iter().map(|c| (&c.role, &c.name, c.frame.map(f64::to_bits))).collect::<Vec<_>>()));
+        let shows = look_hash(&jpeg, &seen.controls);
         let pictured = !jpeg.is_empty() && jpeg.len().div_ceil(3) * 4 <= PICTURE_MAX;
         {
             let mut st = self.lock();
@@ -1322,10 +1357,16 @@ impl Desk {
         // a "wait for me" yes lets this one act on this one target through once; a restart, other act or text, a changed window
         // or a new kind of risk does not match
         let now_kinds = match risk { Risk::Risky(_, k) => k, _ => Kinds::default() };
-        let once_hit = {
-            let at = self.world.now();
-            self.lock().mine(job)?.once.as_ref().is_some_and(|o| o.covers(&app, act, &target, now_kinds, front_mode, at))
-        };
+        let at = self.world.now();
+        let mut once_hit = job.once.as_ref().is_some_and(|o| o.covers(&app, act, &target, now_kinds, front_mode, at));
+        if once_hit {
+            // the window as the user saw it on the card, at the act and not only at a look: a change in the body, the recipients or
+            // the selected item since then is something they did not see
+            let fresh = self.driver.see(&app);
+            self.after(job, &app)?;
+            let shows = fresh.ok().map(|f| look_hash(if f.no_picture.is_some() { &[] } else { &f.jpeg }, &f.controls));
+            once_hit = shows.is_some() && job.once.as_ref().is_some_and(|o| o.shows == shows);
+        }
         let approved = once_hit || job.approved.as_ref().is_some_and(|(a, t)| same(a, &app) && t.holds(&target));
         // read again: the target took time, and the user may have come, stopped or switched off since
         let (known, now) = self.now(job, &app, approved);
@@ -1349,7 +1390,7 @@ impl Desk {
             Verdict::Go if front_mode && !self.settled(job)? => self.wait(job, &app, target),
             Verdict::Go => {
                 if once_hit {
-                    self.lock().mine(job)?.once = None;   // one use
+                    job.once = None;   // one use
                 }
                 self.perform(job, app, act, &target, effect, front_mode).map(Step::Answer)
             }
@@ -1424,7 +1465,7 @@ impl Desk {
     fn wait_for_user(&self, job: &mut Job, app: AppId, what: Option<(Act, Target, Effect, bool)>, kinds: Kinds, why: &str) -> Result<Step, Reply> {
         // one question at a time: a second request of the same job waits for the first answer
         if self.lock().mine(job)?.question.is_some() {
-            return Err(no("A question about this job is already waiting for the user. Wait for that answer first."));
+            return Err(no(WAIT_FIRST));
         }
         let (now, wall) = (self.world.now(), self.world.wall());
         let kept_what = first_up(&match &what {
@@ -1472,12 +1513,23 @@ impl Desk {
         if q.answer == Some("do_it_once") {
             match &q.target {
                 Some(t) => {
+                    let until = self.world.now() + ONCE_GOOD;
                     let mut st = self.lock();
                     let s = st.mine(job)?;
                     let shows = s.seen.iter().find(|l| same(&l.app, &q.app)).map(|l| l.shows);
-                    s.once = Some(Once { app: q.app.clone(), act: Vain::bare(&act), target: t.clone(), kinds: q.kinds, front_mode, shows, until: self.world.now() + ONCE_GOOD });
+                    s.once = Some(Once { app: q.app.clone(), act: Vain::bare(&act), target: t.clone(), kinds: q.kinds, front_mode, shows, until });
+                    if front_mode {   // asked in front mode, which the question ended: the user is there now
+                        s.gate.use_front_mode(&q.app);
+                        s.front_until = Some((q.app.clone(), until));
+                    }
                 }
-                None => self.lock().mine(job)?.gate.use_front_mode(&q.app),   // the mouse, at once: the user is there now
+                None => {   // the mouse, at once: the user is there now
+                    let until = self.world.now() + ONCE_GOOD;
+                    let mut st = self.lock();
+                    let s = st.mine(job)?;
+                    s.gate.use_front_mode(&q.app);
+                    s.front_until = Some((q.app.clone(), until));
+                }
             }
             self.world.note(&job.owner, &format!("{} You said yes.", q.kept));
             self.world.changed();

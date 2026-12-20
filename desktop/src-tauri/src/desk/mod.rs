@@ -496,7 +496,8 @@ struct Request {
 fn work(desk: &Arc<Desk>, app: &App, open: &mut Vec<Request>) {
     let mut seen = HashSet::new();
     open.retain_mut(|r| {
-        if !seen.insert(r.job.owner.clone()) {
+        // one request of an owner at a time, but nothing waits in line behind a question to the user that may take hours
+        if !seen.insert(r.job.owner.clone()) && !desk.waits_for_user(&r.job.owner) {
             return true;
         }
         let step = catch_unwind(AssertUnwindSafe(|| desk.step(&mut r.job))).unwrap_or_else(|_| {

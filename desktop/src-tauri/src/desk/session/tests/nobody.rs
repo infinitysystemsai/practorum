@@ -376,7 +376,7 @@ fn a_job_has_one_waiting_question_at_a_time() {
     assert_eq!(r.desk.step(&mut first), Step::Ask);
     // a second request of the same job, in parallel, waits for the first answer
     let second = r.says("j", "press", json!({ "id": "1-2" }));
-    assert!(second.text.contains("already waiting"), "{}", second.text);
+    assert!(second.text.contains("is waiting for the user"), "{}", second.text);
 }
 
 #[test]
@@ -552,4 +552,85 @@ fn the_end_of_a_job_closes_its_question_everywhere() {
     assert!(r.w.waiting.lock().unwrap().is_empty(), "the clocks run again");
     assert!(r.desk.answer(&id, "do_it_once").is_err());
     assert!(r.d.acts().is_empty());
+}
+
+#[test]
+fn a_once_yes_does_not_cover_a_text_typed_after_it() {
+    let r = rig_jobs(Nobody::Wait);
+    r.d.set_seen(&notes(), seen(vec![ctl("1-2", "AXButton", "Send"), body()]));
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut press = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    r.jsay("j", "do_it_once").unwrap();
+    assert!(r.reply(&mut press).ok);
+    // the yes was for the message the user saw: another body, then Send, is a message they never saw
+    assert!(r.says("j", "set_text", json!({ "id": "1-3", "text": "something else" })).ok);
+    assert_eq!(r.step_job("j", "press", json!({ "id": "1-2" })), Step::Ask);
+    assert_eq!(r.d.acts().len(), 1, "only the text");
+}
+
+#[test]
+fn a_once_yes_does_not_cover_a_window_that_changed_without_a_look() {
+    let r = rig_jobs(Nobody::Wait);
+    once_click(&r);
+    // the agent does not look again, but the window is compared at the act
+    r.d.set_seen(&notes(), seen(vec![ctl("1-2", "AXButton", "Send"), ctl("1-9", "AXStaticText", "To: everyone@example.com")]));
+    assert_eq!(r.step_job("j", "click", click()), Step::Ask);
+    assert!(r.d.acts().is_empty());
+}
+
+#[test]
+fn while_a_question_waits_the_job_does_nothing_else_and_the_yes_is_for_one_act() {
+    let r = rig_jobs(Nobody::Wait);
+    r.d.set_seen(&notes(), seen(vec![ctl("1-2", "AXButton", "Send"), body()]));
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut press = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    // other calls of the job, in parallel: no look, no text, no other act, while the user has not answered
+    for (tool, args) in [("see", json!({ "app": "Notes" })), ("set_text", json!({ "id": "1-3", "text": "x" })), ("press", json!({ "id": "1-2" }))] {
+        let t = r.says("j", tool, args).text;
+        assert!(t.contains("is waiting for the user"), "{tool}: {t}");
+    }
+    assert!(r.d.acts().is_empty());
+    r.jsay("j", "do_it_once").unwrap();
+    assert!(r.reply(&mut press).ok);
+    assert!(r.says("j", "press", json!({ "id": "1-2" })).ok);
+    assert_eq!(r.d.acts().len(), 1);
+    // used: the same act asks again
+    assert_eq!(r.step_job("j", "press", json!({ "id": "1-2" })), Step::Ask);
+    assert_eq!(r.d.acts().len(), 1);
+}
+
+#[test]
+fn a_yes_to_an_act_asked_in_front_mode_lets_it_go_in_front_mode() {
+    let r = rig_jobs(Nobody::Wait);
+    r.d.set_seen(&notes(), seen(vec![ctl("1-2", "AXButton", "Send"), body()]));
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut m = r.ask("j", "ask_for_mouse", json!({ "reason": "the list does not scroll" }));
+    assert_eq!(r.desk.step(&mut m), Step::Ask);
+    r.jsay("j", "do_it_once").unwrap();
+    assert!(r.reply(&mut m).ok);
+    let mut press = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    r.jsay("j", "do_it_once").unwrap();
+    assert!(r.reply(&mut press).ok);
+    assert!(r.says("j", "press", json!({ "id": "1-2" })).ok);
+    assert_eq!(r.d.acts().len(), 1);
+}
+
+#[test]
+fn front_mode_from_a_yes_ends_after_ten_minutes() {
+    let r = rig_jobs(Nobody::Wait);
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut m = r.ask("j", "ask_for_mouse", json!({ "reason": "the list does not scroll" }));
+    assert_eq!(r.desk.step(&mut m), Step::Ask);
+    r.jsay("j", "do_it_once").unwrap();
+    assert!(r.reply(&mut m).ok);
+    assert!(r.says("j", "ask_for_mouse", json!({ "reason": "again" })).text.contains("You may use the mouse in"));
+    // the user was there for the yes, not for the hours after it
+    for _ in 0..7 {
+        r.later(Duration::from_secs(90));
+        r.says("j", "app_state", json!({ "app": "Notes" }));
+    }
+    assert_eq!(r.step_job("j", "ask_for_mouse", json!({ "reason": "again" })), Step::Ask);
 }

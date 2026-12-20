@@ -293,6 +293,22 @@ fn a_question_open_when_practorum_quits_is_skipped_at_the_next_start_and_the_clo
 }
 
 #[test]
+fn while_a_question_waits_the_other_calls_of_the_job_are_refused_at_once() {
+    let p = place();
+    let mut open = p.asking();
+    p.ask(ID, 3, "see", json!({"app": "Notes"}));
+    p.ask(ID, 4, "set_text", json!({"id": "1-3", "text": "x"}));
+    open.extend(p.app.take());
+    work(&p.desk, &p.app, &mut open);
+    assert_eq!(open.len(), 1, "only the question waits");
+    for n in [3, 4] {
+        let a = p.answer(ID, n).unwrap_or_else(|| panic!("no answer to {n}"));
+        assert!(a["ok"] == false && text(&a).contains("is waiting for the user"), "{a}");
+    }
+    assert!(p.answer(ID, 2).is_none());
+}
+
+#[test]
 fn stop_and_pause_close_a_question_and_the_clock_runs_again() {
     // Stop
     let p = place();
