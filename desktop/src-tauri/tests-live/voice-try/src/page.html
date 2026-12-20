@@ -38,6 +38,18 @@
     await soon(new Promise((r) => { node.onended = r }), 60000)
     return sound.duration.toFixed(1)
   }
+  async function tail() {
+    // closed mode (ui/src/lib/voice-sound.ts): how long the microphone still carries the agent's voice after it ended
+    hush(); const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } })
+    const source = ctx.createMediaStreamSource(stream), node = new AudioWorkletNode(ctx, "voice-pieces"); let last = 0
+    node.port.onmessage = (e) => { if (new Int16Array(e.data).some((v) => Math.abs(v) > 3)) last = performance.now() }
+    source.connect(node).connect(ctx.destination)
+    const sound = await ctx.decodeAudioData(await (await fetch("/speech.wav")).arrayBuffer()), play = ctx.createBufferSource()
+    play.buffer = sound; play.connect(ctx.destination); play.start()
+    await soon(new Promise((r) => { play.onended = r }), 60000); const ended = performance.now()
+    await new Promise((r) => setTimeout(r, 1500)); source.disconnect(); node.disconnect(); stream.getTracks().forEach((t) => t.stop())
+    return Math.round(last - ended) + " ms"
+  }
   let clock
   function show(now, what, seconds) {
     document.getElementById("now").textContent = now; document.getElementById("what").textContent = what

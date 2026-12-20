@@ -222,6 +222,8 @@ impl Try {
         let speech = self.out.join("speech.wav");
         let other = self.record("other-app", |_| play_outside(&speech));
         self.row("Level of the same speech from another program, echo removal on", &other.as_ref().map(Level::text).map_err(Clone::clone));
+        // closed mode (ui/src/lib/voice-sound.ts): the real leak past the gate, so its tail can be set from a measured number
+        if cfg!(target_os = "linux") { let leak = self.ask("tail()", 40); self.row("closed: the room carries the voice past its end by", &leak) }
     }
 
     fn long(&mut self) {
