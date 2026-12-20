@@ -53,8 +53,12 @@ impl Meter {
 
     /// The dollars for a talk the service tells nothing about; ask now and then.
     pub fn quiet(&mut self, talked: Duration) -> f64 {
+        if talked.saturating_sub(self.told) < QUIET { 0.0 } else { self.end(talked) }
+    }
+
+    /// The dollars for the last part of a talk that ends: what the service did not tell, also when it is short.
+    pub fn end(&mut self, talked: Duration) -> f64 {
         let gap = talked.saturating_sub(self.told);
-        if gap < QUIET { return 0.0 }
         self.told = talked;
         gap.as_secs_f64() / 60.0 * self.price.talk_minute
     }
@@ -62,25 +66,33 @@ impl Meter {
 
 fn file(state: &Path) -> PathBuf { state.join("voice").join("spent.json") }
 
-/// What voice cost on `day` (as 2026-12-20, by the user's clock), in every session.
-pub fn spent(state: &Path, day: &str) -> Result<f64, String> {
+/// The sum that counts for `day`. One of a newer day counts too: the clock can go back, and a talk can keep its first day.
+/// shortcut: after a clock that was far ahead the sum grows until that day; keep one sum for each day if that happens.
+fn saved(state: &Path, day: &str) -> Result<(String, f64), String> {
     let bad = |e: String| format!("the sum of today's voice cost (voice/spent.json) cannot be read: {e}");
     let text = match std::fs::read_to_string(file(state)) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0.0),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((day.into(), 0.0)),
         t => t.map_err(|e| bad(e.to_string()))?,
     };
     let v: Value = serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
     match (v["day"].as_str(), v["usd"].as_f64()) {
-        (Some(d), Some(usd)) => Ok(if d == day { usd } else { 0.0 }),
-        _ => Err(bad("it is not complete".into())),
+        (Some(d), Some(usd)) if usd.is_finite() && usd >= 0.0 => Ok(if d >= day { (d.into(), usd) } else { (day.into(), 0.0) }),
+        _ => Err(bad("it is not complete, or no sum".into())),
     }
 }
 
+/// What voice cost on `day` (as 2026-12-20, by the user's clock), in every session.
+pub fn spent(state: &Path, day: &str) -> Result<f64, String> {
+    saved(state, day).map(|(_, usd)| usd)
+}
+
 /// Adds to the sum of `day`, and gives it.
+/// shortcut: the lock is inside one app, so two apps on one state folder can lose a part; lock the file if that is allowed.
 pub fn spend(state: &Path, day: &str, usd: f64) -> Result<f64, String> {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-    let sum = spent(state, day)? + usd.max(0.0);
+    let (day, sum) = saved(state, day)?;
+    let sum = sum + usd.max(0.0);
     crate::permissions::write_json(&file(state), &json!({ "day": day, "usd": sum }))?;
     Ok(sum)
 }
@@ -131,6 +143,10 @@ mod tests {
         m.used(&some, MIN * 3);
         near(m.quiet(MIN * 4), 0.0);
         near(m.quiet(MIN * 8), 5.0 * 0.023);   // the app slept: all of it
+        // the end of the talk counts what is left, also a short rest
+        m.used(&some, MIN * 9);
+        near(m.end(MIN * 9 + MIN / 2), 0.0115);
+        near(m.end(MIN * 9 + MIN / 2), 0.0);
         // the price of the words alone does not stand for the answers
         let mut m = Meter::new("gpt-realtime-2.1").unwrap();
         m.used(&Used { heard_ms: 1000, ..Default::default() }, MIN);
@@ -150,8 +166,12 @@ mod tests {
         near(spent(&d, "2026-12-21").unwrap(), 0.0);
         near(spend(&d, "2026-12-21", 1.0).unwrap(), 1.0);
         near(spend(&d, "2026-12-21", -5.0).unwrap(), 1.0);
+        // the clock goes back over midnight, or a talk keeps its first day: the limit of the newer day still counts all
+        near(spend(&d, "2026-12-20", 0.1).unwrap(), 1.1);
+        near(spent(&d, "2026-12-20").unwrap(), 1.1);
+        near(spent(&d, "2026-12-21").unwrap(), 1.1);
         // a sum that cannot be read is not zero
-        for bad in ["", "{}", "{\"day\":\"2026-12-21\"}", "{\"day\":\"2026-12-21\",\"usd\":\"1\"}"] {
+        for bad in ["{\"day\":\"2026-12-21\",\"usd\":-100}", "{\"day\":\"2026-12-21\",\"usd\":1e999}", "{\"day\":\"2026-12-21\",\"usd\":null}", "", "{}", "{\"day\":\"2026-12-21\"}", "{\"day\":\"2026-12-21\",\"usd\":\"1\"}"] {
             std::fs::write(d.join("voice").join("spent.json"), bad).unwrap();
             assert!(spent(&d, "2026-12-21").is_err() && spend(&d, "2026-12-21", 1.0).is_err(), "{bad}");
         }
