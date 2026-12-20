@@ -96,6 +96,17 @@ fn run(d: &LinuxDriver, app: &AppId, name: &str, act: impl Fn(String) -> Act) ->
     r
 }
 
+/// What the bus says about an app, some levels deep: for the log of a test that fails.
+fn dump(d: &LinuxDriver, pid: i32, deep: usize) {
+    let clock = Clock::new(Duration::from_secs(5), &NEVER);
+    let mut level: Vec<Obj> = d.bus.apps(&clock).unwrap_or_default().into_iter().filter(|a| a.1 == pid).map(|a| a.0).collect();
+    for _ in 0..deep {
+        let said = d.bus.ask(&level, Kit::Firefox, &clock).unwrap_or_default();
+        level.iter().zip(&said).for_each(|(o, s)| println!("  {o:?} {:?}", s.as_ref().map(|s| (&s.role, &s.name, format!("{:x}", s.states), &s.place, s.kids.len()))));
+        level = said.into_iter().flatten().flat_map(|s| s.kids).collect();
+    }
+}
+
 fn set(text: &str) -> impl Fn(String) -> Act {
     move |id| Act::SetText(id, text.into())
 }
@@ -227,6 +238,8 @@ fn it_works_in_firefox() {
     let r = run(&d, &app, "Report name", set("hello there")).unwrap();
     println!("  its title after that: {}", title());
     assert_eq!(r == Outcome::Done, title().starts_with("field: hello there"), "{r:?}");
+    println!("  {:?}", seen.controls.iter().filter(|c| ["Count", "Rows", "Load again"].contains(&c.name.as_str())).collect::<Vec<_>>());
+    dump(&d, app.pid, 2);
     let below = run(&d, &app, "Rows", |id| Act::Scroll(Some(id), crate::desk::driver::Dir::Down, 1));
     assert_eq!(below, Ok(Outcome::Done));
     wait("the title", || title().starts_with("scrolled to").then_some(()));
@@ -252,7 +265,11 @@ fn chrome_says_what_it_needs_and_works_with_it() {
                 r => panic!("{r:?}"),
             }
         } else {
-            let seen = d.see(&app).unwrap();
+            let seen = d.see(&app);
+            if seen.is_err() {
+                dump(&d, app.pid, 5);
+            }
+            let seen = seen.unwrap();
             println!("  {} controls", seen.controls.len());
             assert!(!format!("{seen:?}").contains(SECRET) && seen.controls.iter().any(|c| c.name == "Password" && c.secure));
             let front = App::start(&["python3", &file("desk-app-gtk.py"), "3", "front"]);
