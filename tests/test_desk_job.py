@@ -504,6 +504,19 @@ class WaitTest(JobCase):
             self.now.t += 60
             self.assertAlmostEqual(b.remaining()["seconds"], 1800 - 600 - 30 - 60 - 30, delta=31)
 
+    def test_the_twelve_hours_are_for_all_calls_of_a_job_together(self):
+        job = desk_job.Job({})
+        self.say(True)
+        first = desk_job.Clock(1800, self.app_json, job=job, now=self.now)
+        first.left()
+        self.go(first, 8 * 3600)
+        first.close()
+        second = desk_job.Clock(1800, self.app_json, job=job, now=self.now)
+        second.left()
+        self.go(second, 4 * 3600 + 60)
+        self.assertFalse(second.waiting(), "eight hours stood still in the first call")
+        self.assertAlmostEqual(second.left(), 1800 - 60, delta=31)
+
     def test_the_runs_time_does_not_run_out_while_it_is_held(self):
         b = budget.Budget(max_seconds=1800, max_steps=100)
         with mock.patch.object(budget.time, "monotonic", self.now):
@@ -525,7 +538,7 @@ class WaitTest(JobCase):
             self.say(waiting)
         else:
             self.app_json.write_text(said)
-        job = mock.Mock(app_json=self.app_json, run=None)
+        job = mock.Mock(app_json=self.app_json, run=None, stood=0.0)
         code = "import time; print('a', flush=True); time.sleep(1.5); print('b')"
         with mock.patch.object(cli_agent, "_CLOCK_SLICE", 0.1):
             return cli_agent._call([sys.executable, "-c", code], ".", None, 0.5, None, job=job)
@@ -541,7 +554,7 @@ class WaitTest(JobCase):
         argv = lambda model: [sys.executable, "-c", code]
         eng = cli_agent.CliAgentEngine(cli_agent.Backend(name="stub", read_argv=argv, write_argv=argv, stream_argv=argv,
                                                          stream_kind="text", prompt_via="arg", parse=lambda out: out), build_timeout=0.5)
-        job = mock.Mock(app_json=self.app_json, run=None, wait=630.0)
+        job = mock.Mock(app_json=self.app_json, run=None, wait=630.0, stood=0.0)
         eng.computer = {"dir": str(self.tmp), "job": job}
         with mock.patch.object(cli_agent, "_CLOCK_SLICE", 0.1):
             self.say(True)
