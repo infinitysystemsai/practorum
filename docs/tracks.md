@@ -15,10 +15,11 @@ pull requests of its runs, **Files** the files its work changed, **Activity** ev
   Settings (off by default, with a warning when on) skips that card. An approved request starts with the same calls as
   New run and a new chat: the folder's trust, the project's defaults and Settings (sandbox, permission rules,
   readiness), and **Ask before building** from the track (on by default; a warning shows while it is off), so
-  each plan still waits in the Inbox. A request holds only the brief or prompt. Its chats start with your default
+  each plan still waits in the Inbox. **Ask before a merge** is the track's own too (From Settings until you pick one): its
+  runs then wait for your yes before they merge, and the lead agent sees `merge_waiting` but cannot answer. A request holds only the brief or prompt. Its chats start with your default
   access for chats, at most **Edit files** (on Codex **Sandbox + ask**: it works inside its sandbox and asks before anything more). With the app closed, nothing starts (the tool says so).
 - Limits per track: how many of its runs and chats may work at once (a run that runs, pauses or waits for
-  approval; a chat whose turn runs; default 2) and how many may start a day (default 6). Requests taken and not yet
+  approval or a merge; a chat whose turn runs; default 2) and how many may start a day (default 6). Requests taken and not yet
   answered (waiting for you included) count as both. The tool refuses past them, and so does the app when it takes a
   request (the lead agent gets the reason), so the limits hold even if the tool's check is skipped. A request file
   that is a symbolic link is removed and refused.

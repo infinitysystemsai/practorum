@@ -2,6 +2,10 @@
 
 ## Settings and help
 
+- **Ask me before a merge** (Settings → General → Safety, off at first): when a run waits for your yes before it merges a
+  feature. **Off**: never. **Risky changes**: only when the [risk](safety.md#ask-before-merge) is high. **Always**: each
+  time. It is the default for New run, for tracks and for new automations, which can each have their own. An agent
+  cannot change it or propose to.
 - **Plugins** (Settings → Plugins) drives the `claude` CLI (checked with 2.1.345): `claude plugin marketplace list --json`
   and `claude plugin list --json --available` fill the page; add, update and remove a marketplace
   (`claude plugin marketplace add <owner/repo | https URL | folder>`, `update [name]`, `remove <name>`); install,
@@ -25,8 +29,8 @@
   the plan, Upgrade (Stripe Checkout in the browser), Manage billing (the Customer Portal) and, for a team owner, the
   seats. The plan comes from a signed entitlement token, checked in the app against the key in `account.rs`
   (`ENTITLEMENT_KEY`, set at release from the server's `npm run keygen`); it only shows or hides paid parts. With the
-  `relay` entitlement the app keeps a WebSocket to the server, sends run states and plans that wait, and applies an
-  approve, change or reject answered from a phone or the web through the same commands as its own buttons.
+  `relay` entitlement the app keeps a WebSocket to the server, sends run states and the plans and merges that wait, and applies an
+  answer from a phone or the web (approve, change or reject; merge or send back) through the same commands as its own buttons.
   **Usage data**, off unless turned on, sends once a week exactly `{install_id, os, app_version, week, runs,
   green_merges}`; the page shows the report as it would go out. For a local server: `PRACTORUM_API=http://localhost:8787`
   and, in a debug build, `PRACTORUM_ENTITLEMENT_KEY=<its public key>`.

@@ -59,6 +59,10 @@ Python (engines and their helpers) is stopped and waited for, so none reads a ha
   with the checks that prove each (the planner's `preconditions`, `expected` and a check's `proves`).
   Each feature shows its builder's full transcript (messages, commands, output, edits).
   A **Changes** tab shows the run's diff; line comments start a follow-up run.
+  A run with **Ask me before a merge** on shows a card for each feature that waits: why the risk is high, how many files
+  and lines, **Read the change**, the checks, **Merge** and **Send back** (with a note for the builder). The core writes
+  the answer (`desktop/src-tauri/src/merges.rs`) with the commit the card showed. Until the run takes it, one line says what
+  you answered; when it did not count, the card comes back and says why. The rules: [Ask before merge](safety.md#ask-before-merge).
 - **Live updates**: the core watches the open run, the run list and the open chat (file sizes and
   times, four times a second) and tells the window when one changed; the window then reads only the
   new records. A slow poll (5 s) covers a missed event. Long logs and threads render only new rows.
@@ -233,7 +237,7 @@ Python (engines and their helpers) is stopped and waited for, so none reads a ha
   used on top), ⌘B hide or show the list, ⌘[ / ⌘] back and forward through the views you opened, ⌘+ / ⌘- / ⌘0
   zoom (50 to 200%, remembered), ⌘N new run or chat, ⌘1 / ⌘2 / ⌘3 Runs, Chat and
   Automations, ⌘, Settings, ⌥↑ / ⌥↓ previous or next item in the list, ⌘↵ approve the plan
-  on screen, Esc stop what is on screen, ⌘J / ⌘⇧E / ⌘⇧B side panels, the Inbox keys (above); in a chat
+  or the first merge on screen, Esc stop what is on screen, ⌘J / ⌘⇧E / ⌘⇧B side panels, the Inbox keys (above); in a chat
   ⇧Tab, ⌘⇧P and ⌘⇧M (above); ⌘. stops computer use in every chat (always on), and
   Control+Option+. does so from any app, while a chat has computer use on. ⌘/ shows them all. ⌘; starts keyboard navigation: R, S, M and P jump to the rail, the
   list, the main view and the side panel (badges show them; announced for screen readers), J / K move, H / L change

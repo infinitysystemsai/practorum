@@ -22,8 +22,8 @@ What protects you is the **approval step** and, after it, a **sandbox** for file
   automation has **Ask before building** on: its run stops at the plan, you get a
   notification, and the plan waits in the Inbox. Automations saved before the switch, and
   ones you turn it off for, build at once. Use those on repos and briefs you trust.
-- **A merge can wait for you too.** With `--merge-approval high` or `always` a run asks before it merges a feature
-  (off by default). See [Ask before merge](#ask-before-merge).
+- **A merge can wait for you too.** With **Ask me before a merge** (Settings → General, off by default; `--merge-approval
+  high` or `always`) a run asks before it merges a feature. See [Ask before merge](#ask-before-merge).
 - **Chat levels are enforced by the agent CLI.** Each engine has its own levels, from read-only to Full
   access, and the menu says what each one allows. They map to the CLI's own permission and sandbox
   options. Codex gets Full access (no sandbox) only after you confirm a warning.
@@ -361,7 +361,10 @@ What stays open:
 ### Ask before merge
 
 `run --merge-approval` says when a feature that passed its checks waits for your yes before it is merged: `off` (the
-default), `always`, or `high`, only when the change is risky. The run shows what waits with `prac merge --space <run>`
+default), `always`, or `high`, only when the change is risky. In the app it is **Ask me before a merge** (Off, Risky
+changes, Always): the default in Settings → General, and a choice of its own for each run, track and automation. What
+waits shows as a card in the run and in the Inbox, with the reasons, the size, the change itself and the checks, and
+**Merge** and **Send back**. `prac merge --space <run>` shows it in a terminal
 (see [Command line](command-line.md#ask-before-merge)). A **yes** merges it. A **no** builds it again: the builder is told
 your note, and it counts as a failed attempt.
 
@@ -382,7 +385,7 @@ emptied but not deleted. Use `always` when that is not enough. The words are in 
 - Other features go on building. Features that depend on it, and later stages, wait too. An answer takes effect once the
   builds in progress have ended. Waiting uses no steps and no time budget.
 - Your answer counts only for the commit you were shown. One for another commit, or a damaged file, is ignored, and the run
-  log says so.
+  log says so. In the app the card then comes back with the reason.
 - When the branch moved before your yes, the merge gate runs again. When the code to merge is then no longer the same (the
   same files, from the same to the same content), the run asks again.
 - After a stop, a crash or another end, the finished work stays. A resume waits again without a new build. When the work is
@@ -397,6 +400,10 @@ when the run starts. It is also kept in `~/.practorum/own-runs.txt`, so a change
 A commit cannot bring an answer either. A feature that changes files in a run folder (any `.practorum` but its `qa.md`)
 counts as failed and is not merged, whatever the setting says. An answer file that git tracks, or that is behind a link, is ignored.
 A run that asks does not start when its run folder goes through a link in the repo.
+The app writes an answer only for a run it started itself in a folder you trust, only while that change waits, and only
+once. With the Pro or Team relay your phone can answer too. A merge has an id of its own there, so a late answer never
+counts for another change. The phone gets the feature's description, the reasons without the file names, and the size; the
+change itself stays on this computer.
 Practorum cannot promise this:
 
 - With the sandbox off, or on a system without one: every command of the run can write the answer, or merge by itself.

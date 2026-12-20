@@ -132,6 +132,12 @@ export default ({ runA, axeScan, axeResult, startNew, DIFF, option, AUTOS, toAut
     pick.click(); ${option("Risky changes")} const sent = __calls.filter((x) => x.cmd === "update_track").pop().args.patch;
     return { ok: first.startsWith("From Settings") && why.includes("Settings") && JSON.stringify(sent) === '{"merge_approval":"high"}', detail: JSON.stringify({ first, why, sent }) };` },
 
+  { name: "a run that a track starts asks as the track says, also Off over Settings, else as Settings say", cfg: { settings: { mergeApproval: "high" },
+      wsRequests: ["always", "off", null].map((mergeApproval, i) => ({ ws: "w1", id: `r-00000000003${i}`, tool: "start_run", text: `Add ${i}`, title: "Add", repo: "/demo", name: "W", approvePlan: true, mergeApproval })) }, body: `
+    await __until(() => __count("start_run") === 3, 8000);
+    const sent = __calls.filter((x) => x.cmd === "start_run").map((x) => [x.args.brief, x.args.options.mergeApproval]).sort().join(";");
+    return { ok: sent === "Add 0,always;Add 1,off;Add 2,high", detail: sent };` },
+
   ...["light", "dark"].flatMap((theme) => [
     { name: `no serious accessibility problem on the merge cards (${theme})`, cfg: run([merge("session", C1, { warning: "an answer to the merge of session is ignored: it is behind a link" }), low("profile", C2), { ...low("export", C2), answered: true }],
         { axe: true, diff: DIFF, settings: { theme }, inbox: [inboxItem("session", C1)] }), body: axeScan + `
