@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { SegPill } from "@/components/ui/seg-pill"
-import { AlarmClock, Megaphone, Check, CheckCheck, CircleCheck, CircleHelp, CirclePause, CircleX, ClipboardCheck, GitMerge, GitPullRequest, HeartPulse, Inbox, Wand2, MessagesSquare, PanelRight, Play, ShieldQuestion, Undo2, Wrench } from "lucide-react"
+import { AlarmClock, AppWindow, Megaphone, Check, CheckCheck, CircleCheck, CircleHelp, CirclePause, CircleX, ClipboardCheck, GitMerge, GitPullRequest, HeartPulse, Inbox, Wand2, MessagesSquare, PanelRight, Play, ShieldQuestion, Undo2, Wrench } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -12,6 +12,7 @@ import { invoke, type InboxItem, type Target } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { locale, t, tn } from "@/lib/i18n"
 import { MergeCard } from "@/components/merge-card"
+import { SkippedActs } from "@/components/skipped-acts"
 import { PageHeader } from "@/components/page-header"
 import { toastError } from "@/lib/errors"
 
@@ -23,6 +24,7 @@ const KIND: Record<InboxItem["kind"], [typeof Inbox, string]> = {
   done: [CircleCheck, "Run finished"],
   chat: [MessagesSquare, "Chat turn finished"],
   question: [CircleHelp, "Agent question"],
+  desk: [AppWindow, "Skipped in other apps"],
   review: [GitPullRequest, "Review comments"],
   automation: [HeartPulse, "Automation failing"],
   proposal: [Wand2, "Automation changes proposed"],
@@ -31,7 +33,7 @@ const KIND: Record<InboxItem["kind"], [typeof Inbox, string]> = {
 
 // type chips: what each one shows
 const TYPES: [string, string, InboxItem["kind"][]][] = [
-  ["all", "All", []], ["plan", "Plans", ["plan"]], ["merge", "Merges", ["merge"]], ["question", "Questions", ["question"]], ["review", "Reviews", ["review"]],
+  ["all", "All", []], ["plan", "Plans", ["plan"]], ["merge", "Merges", ["merge"]], ["question", "Questions", ["question"]], ["desk", "Skipped", ["desk"]], ["review", "Reviews", ["review"]],
   ["paused", "Paused", ["paused"]], ["failed", "Failed", ["failed", "automation"]], ["finished", "Finished", ["done", "chat"]],
 ]
 const POPUP = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'
@@ -109,7 +111,8 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
   // every shown item at once (⇧E, Mark all done): said, with an Undo that brings them back
   const allDone = async (ids: string[]) => {
     if (!(await done(ids))) return
-    toast(tn(ids.length, "Marked {n} item done", "Marked {n} items done"), { id: "inbox-all-done",
+    const gone = shown.some((i) => i.kind === "desk" && ids.includes(i.id))
+    toast(tn(ids.length, "Marked {n} item done", "Marked {n} items done"), { id: "inbox-all-done", description: gone ? t("What was skipped in other apps is deleted, also its pictures.") : undefined,
       action: { label: t("Undo"), onClick: () => { call("mark_inbox", { ids, done: false, restore: true }, "") } } })
   }
   const restore = (it: InboxItem) => call("mark_inbox", { ids: [it.id], done: false, restore: true }, "")
@@ -226,6 +229,7 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
                     if (said) { toast.success(said); setSelId(shown[i + 1]?.id ?? shown[i - 1]?.id ?? null) }   // the item goes: its keys and the focus move on
                     await onChanged()
                   }} /></div>}
+                  {it.acts && <SkippedActs job={it.job!} acts={it.acts} />}
                 </div>
                 <div className="-my-0.5 flex shrink-0 items-center gap-1.5">
                   {it.done ? <Button size="xs" variant="outline" className="inbox-restore" title={t("Restore (E)")} onClick={() => restore(it)}><Undo2 />{t("Restore")}</Button> : <>
@@ -233,7 +237,7 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
                   {it.kind === "paused" && <Button size="xs" className="inbox-wake" onClick={() => call("wake_run", { space: it.space }, t("Going on now"))}><Play />{t("Resume")}</Button>}
                   {it.kind === "review" && <Button size="xs" className="inbox-fix" title={it.count == null ? t("Start a fix chat for the new comments; you push") : tn(it.count, "Start a fix chat for {n} new comment; you push", "Start a fix chat for {n} new comments; you push")}
                     onClick={() => dispatchEvent(new CustomEvent("practorum:autofix-take", { detail: { repo: it.repo, number: it.number, done: onChanged } }))}><Wrench />{t("Fix")}</Button>}
-                  <Button size="xs" variant="outline" className="inbox-open" onClick={() => onOpen(targetOf(it))}>{t("Open")}</Button>
+                  {(it.kind !== "desk" || it.space || it.automation) && <Button size="xs" variant="outline" className="inbox-open" onClick={() => onOpen(targetOf(it))}>{t("Open")}</Button>}
                   <DropdownMenu>
                     <DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" className="inbox-snooze" aria-label={t("Snooze")} title={t("Snooze")}><AlarmClock /></Button>} />
                     <DropdownMenuContent align="end" className="w-52">

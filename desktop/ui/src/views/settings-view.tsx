@@ -787,6 +787,7 @@ const INBOX_ROWS: [InboxKind, string, string][] = [
   ["plan", "Plans waiting for approval", ""],
   ["merge", "Merges waiting for your yes", "Changes of a run that asks before a merge."],
   ["question", "Agent questions", "Questions and permission requests with no answer yet."],
+  ["desk", "Skipped in other apps", "What a run or an automation did not do in your apps, since it needs your yes."],
   ["review", "Review comments", "New comments on a pull request with auto-fix on; their fix chat starts when you click Fix."],
   ["automation", "Failing automations", "Marked as failing after failed runs in a row, or paused after more."],
   ["proposal", "Automation proposals", "Changes an agent proposed after an automation's last runs."],

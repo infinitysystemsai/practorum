@@ -76,8 +76,11 @@ fn skipped_items(state: &Path, projects: &[Value]) -> Vec<Value> {
         let project = projects.iter().find(|p| p["repo"].is_string() && p["repo"] == last["repo"]).and_then(|p| p["name"].as_str()).unwrap_or("");
         let mut i = json!({ "id": format!("desk:{job}:{}", last["n"]), "kind": "desk", "project": project, "title": last["title"],
                             "time": last["at"].as_f64().unwrap_or(0.0) as u64, "acts": acts, "job": job });
-        if last["kind"] == "run" {
-            i["space"] = last["space"].clone();
+        // what Open shows; a QA pass is in neither
+        match last["kind"].as_str() {
+            Some("run") => i["space"] = last["space"].clone(),
+            Some("task") => i["automation"] = last["title"].clone(),
+            _ => {}
         }
         i
     }).collect()
@@ -444,7 +447,7 @@ mod tests {
         let of = |job: &str| items.iter().find(|i| i["job"] == job).unwrap();
         assert_eq!((&of(a)["kind"], &of(a)["title"], &of(a)["project"], &of(a)["space"], of(a)["acts"].as_array().unwrap().len(), &of(a)["time"]),
                    (&json!("desk"), &json!("Add sign in"), &json!("web"), &json!(space), 2, &json!(1002)));
-        assert_eq!((&of(b)["title"], of(b).get("space"), &of(b)["project"]), (&json!("Morning mail"), None, &json!("")));
+        assert_eq!((&of(b)["title"], &of(b)["automation"], of(b).get("space"), &of(b)["project"]), (&json!("Morning mail"), &json!("Morning mail"), None, &json!("")));
         assert_eq!(list_in(&state, &chats, Some(&["desk".into()]), false).len(), 2);
         // seen takes nothing away; done takes the files, but not those of an act that came after
         let id = format!("desk:{a}:2");

@@ -290,6 +290,11 @@ class EngineTest(JobCase):
             self.assertIn(text, said[False])
         for text in ("the apps on the user's list, in", "Open an app on the user's list that", "the app's name as in the user's list, or"):
             self.assertIn(text, said[True])
+        # nobody is there: no tool asks, and the agent learns what "skipped" means
+        self.assertIn("and may ask the user", said[False])
+        self.assertNotIn("and may ask the user", said[True])
+        self.assertIn("name it in your report", said[True])
+        self.assertNotIn("name it in your report", said[False])
         self.assertNotIn("chat", said[True] + json.dumps([desk_mcp.STOPPED, desk_mcp.NOT_OPEN, desk_mcp.BUSY, desk_mcp.NOT_KNOWN]))
 
 

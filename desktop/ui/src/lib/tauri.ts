@@ -245,10 +245,12 @@ export type ConnectorTest = { ok: boolean; tools: string[]; error: string; stder
 export type ImportSource = { source: string; label: string; path: string; servers: { name: string; server: McpServer }[] }
 // A project: a repo and the run defaults saved for it (missing keys fall back to Settings).
 export type Project = { name: string; repo: string; defaults?: Record<string, string | number | boolean | null>; archived?: boolean }
-export type InboxItem = { id: string; kind: "plan" | "merge" | "paused" | "failed" | "done" | "chat" | "question" | "review" | "automation" | "proposal" | "track_message"; project: string; title: string
+export type SkippedAct = { n: number; app: string; what: string; says: string; why: string; no_picture: string | null }
+export type InboxItem = { id: string; kind: "plan" | "merge" | "paused" | "failed" | "done" | "chat" | "question" | "review" | "automation" | "proposal" | "track_message" | "desk"; project: string; title: string
                           merge?: MergeWait
                           time: number; seen: boolean; done?: boolean; space?: string; chat?: string; automation?: string
                           track?: string; text?: string   // track_message: what its orchestrator told the user
+                          job?: string; acts?: SkippedAct[]   // desk: what an agent skipped in other apps while nobody was there
                           repo?: string; number?: number; count?: number   // review: new comments on a PR waiting for a fix
                           question?: { id: string; text: string; options: string[]; permission: boolean; in_chat?: boolean } }   // in_chat: answered only in its chat
 // list_sessions: one row of the All runs and chats page (updated in unix ms; costUsd null when nothing was priced)
