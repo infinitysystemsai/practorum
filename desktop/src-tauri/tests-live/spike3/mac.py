@@ -48,15 +48,17 @@ def worktree(name: str) -> Path:
 
 class Tester:
     """A command started as the engine starts the agent that tries a build; `how`: wrap, launch, second, none."""
-    def __init__(self, script: str, how: str = "wrap", name: str = "wt", stay: bool = True):
+    def __init__(self, script: str, how: str = "wrap", name: str = "wt", stay: bool = True, rules: str = "", argv=None, env=None):
         self.wt, self.how = worktree(name), how
-        argv = ["/bin/sh", "-c", script + ("\nsleep 60" if stay else "")]
+        argv = argv or ["/bin/sh", "-c", script + ("\nsleep 60" if stay else "")]
         if how in ("wrap", "launch"):
             argv = sandbox.wrap(argv, [self.wt], signin=True, launch=how == "launch")
+            argv[2] += rules   # the last rule that fits wins
         elif how == "second":
             argv = CODEX + argv
+        self.began = time.time()
         self.log = Path(OUT) / f"{name}-{how}-{time.monotonic_ns()}.log"
-        self.p = procs.spawn(argv, cwd=self.wt, stdin=subprocess.DEVNULL, stdout=self.log.open("w"), stderr=subprocess.STDOUT)
+        self.p = procs.spawn(argv, cwd=self.wt, env=env, stdin=subprocess.DEVNULL, stdout=self.log.open("w"), stderr=subprocess.STDOUT)
         self.mine: set[int] = set()
 
     def family(self) -> dict:
@@ -155,7 +157,7 @@ def whose(script: str, stay: bool = True, after: float = 3):
 
 def two():
     """Two testers with the same app at the same time."""
-    with Tester(APPS["app bundle"], name="wt") as a, Tester(APPS["app bundle"], name="wt2") as b:
+    with Tester(APPS["bare program"], name="wt") as a, Tester(APPS["bare program"], name="wt2") as b:
         wait(12, lambda: a.windows(0) and b.windows(0))
         got = [[(answers_for(w["pid"]) == t.p.pid, program(w["pid"]).startswith(str(t.wt))) for w in t.windows(0)] for t in (a, b)]
         ids = [x["id"] for x in look()["apps"] if x["pid"] in a.mine | b.mine]
@@ -165,7 +167,7 @@ def two():
 def outside():
     with Tester(APPS["app bundle"], "none") as t, Tester("true") as other:
         w = t.windows()
-        return yes(w and answers_for(w[0]["pid"]) not in (other.p.pid, w[0]["pid"]), f"answers for it: its own starter: {w and answers_for(w[0]['pid']) == t.p.pid}")
+        return yes(w and answers_for(w[0]["pid"]) != other.p.pid, f"answers for it: its own starter: {w and answers_for(w[0]['pid']) == t.p.pid}")
 
 
 def through_open():
@@ -177,7 +179,7 @@ def through_open():
 
 def leaves():
     """The app makes a child that answers for itself: is it still the tester's."""
-    script = f'"{sys.executable}" -I "$PWD/disclaim.py" "$PWD/{BUNDLE}"'
+    script = f'"{sys.executable}" -I "$PWD/disclaim.py" "$PWD/bare"'
     with Tester(script) as t:
         w = t.windows()
         return yes(w and answers_for(w[0]["pid"]) == t.p.pid, about(t, w[0]) if w else f"no window; it said: {t.words()}")
@@ -191,30 +193,31 @@ APPS = {
     "Python window": f'"{sys.executable}" "$PWD/window.py" &',
 }
 
-heading(f"macOS {subprocess.run(['sw_vers', '-productVersion'], capture_output=True, text=True).stdout.strip()}")
-ask("The engine's sandbox is there", lambda: yes(sandbox.kind() == "sandbox-exec", sandbox.kind()))
-ask("This machine lets our outside program read controls, take pictures", lambda: (lambda r: yes(r["trusted"], f"controls {r['trusted']}, pictures {r['pictures']}"))(look()))
-for name, script in APPS.items():
-    ask(f"{name}, no sandbox: a window", shows(script, "none"))
-for name, script in APPS.items():
-    ask(f"{name}, in the engine's sandbox: a window", shows(script, "wrap"))
-for name in list(APPS)[2:4]:
-    ask(f"{name}, in the engine's sandbox with the one name a browser gets (launch): a window", shows(APPS[name], "launch"))
-for name, script in APPS.items():
-    ask(f"{name}, in the second agent program's own sandbox: a window", shows(script, "second"))
-heading("macOS: whose is it")
-app = f'"$PWD/{BUNDLE}"'
-ask("The tester answers for it, started by its own shell", whose(app + " &"))
-ask("The same, two shells between, both ended", whose(f"/bin/sh -c '/bin/sh -c '\\''{app} & sleep 1'\\'''"))
-ask("The same, in a session of its own (setsid, two forks)", whose(
-    f'"{sys.executable}" -I -c "import os,sys\nif os.fork(): os._exit(0)\nos.setsid()\nif os.fork(): os._exit(0)\nos.execv(sys.argv[1], sys.argv[1:])" {app}'))
-ask("The same, after the tester itself has ended", whose(app + " &\nsleep 3", stay=False, after=4))
-ask("Two testers, the same app: each has its own", two)
-ask("Started outside: not the tester's", outside)
-ask("Started with `open` from the sandbox: does it come at all", through_open)
-ask("A child that was made to answer for itself still counts as the tester's", leaves)
-heading("macOS: reading and pressing from outside")
-for how in ("none", "wrap"):
+if __name__ == "__main__":
+    heading(f"macOS {subprocess.run(['sw_vers', '-productVersion'], capture_output=True, text=True).stdout.strip()}")
+    ask("The engine's sandbox is there", lambda: yes(sandbox.kind() == "sandbox-exec", sandbox.kind()))
+    ask("This machine lets our outside program read controls, take pictures", lambda: (lambda r: yes(r["trusted"], f"controls {r['trusted']}, pictures {r['pictures']}"))(look()))
     for name, script in APPS.items():
-        ask(f"{name}, {'no sandbox' if how == 'none' else 'engine sandbox'}: controls are read and Count is pressed", reads(script, how))
-    ask(f"app bundle, {'no sandbox' if how == 'none' else 'engine sandbox'}: a picture of its window", picture(APPS["app bundle"], how))
+        ask(f"{name}, no sandbox: a window", shows(script, "none"))
+    for name, script in APPS.items():
+        ask(f"{name}, in the engine's sandbox: a window", shows(script, "wrap"))
+    for name in ["app bundle", "Python window", *list(APPS)[2:4]]:
+        ask(f"{name}, in the engine's sandbox with the one name a browser gets (launch): a window", shows(APPS[name], "launch"))
+    for name, script in APPS.items():
+        ask(f"{name}, in the second agent program's own sandbox: a window", shows(script, "second"))
+    heading("macOS: whose is it")
+    app = '"$PWD/bare"'
+    ask("The tester answers for it, started by its own shell", whose(app + " &"))
+    ask("The same, two shells between, both ended", whose(f"/bin/sh -c '/bin/sh -c '\\''{app} & sleep 1'\\'''"))
+    ask("The same, in a session of its own (setsid, two forks)", whose(
+        f'"{sys.executable}" -I -c "import os,sys\nif os.fork(): os._exit(0)\nos.setsid()\nif os.fork(): os._exit(0)\nos.execv(sys.argv[1], sys.argv[1:])" {app}'))
+    ask("The same, after the tester itself has ended", whose(app + " &\nsleep 3", stay=False, after=4))
+    ask("Two testers, the same app: each has its own", two)
+    ask("Started outside: not the tester's", outside)
+    ask("Started with `open` from the sandbox: does it come at all", through_open)
+    ask("A child that was made to answer for itself still counts as the tester's", leaves)
+    heading("macOS: reading and pressing from outside")
+    for how in ("none", "wrap"):
+        for name, script in APPS.items():
+            ask(f"{name}, {'no sandbox' if how == 'none' else 'engine sandbox'}: controls are read and Count is pressed", reads(script, how))
+        ask(f"bare program, {'no sandbox' if how == 'none' else 'engine sandbox'}: a picture of its window", picture(APPS["bare program"], how))

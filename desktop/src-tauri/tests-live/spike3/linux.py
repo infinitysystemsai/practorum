@@ -153,19 +153,20 @@ def controls(name: str, how: str):
     return f
 
 
-heading(f"Linux X11: {subprocess.run(['lsb_release', '-ds'], capture_output=True, text=True).stdout.strip()}")
-ask("The engine's sandbox is there", lambda: yes(sandbox.kind() == "bwrap", sandbox.kind()))
-ask("Where the desktop's sockets are here", lambda: yes(True, ", ".join(f"{k}={os.environ.get(k)}" for k in (
-    "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"))))
-ask("Accessibility is switched on", lambda: yes(subprocess.run(
-    ["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus", "--method", "org.freedesktop.DBus.Properties.Set",
-     "org.a11y.Status", "IsEnabled", "<true>"], capture_output=True, timeout=10).returncode == 0))
-for how, words in HOWS.items():
-    heading(f"Linux X11, {words}")
-    for name in APPS:
-        ask(f"{name}: a window, and whose", window(name, how))
-        ask(f"{name}: on the accessibility bus", controls(name, how))
-heading("Linux X11: whose is it")
-APP = f'{sys.executable} "$PWD/desk-app-gtk.py" 3'
-ask("Two shells between, both ended, the engine's sandbox", window("GTK3", "wrap", f"/bin/sh -c '/bin/sh -c '\\''{APP} & sleep 1'\\'''"))
-ask("In a session of its own, the engine's sandbox", window("GTK3", "wrap", f"setsid -f {APP}"))
+if __name__ == "__main__":
+    heading(f"Linux X11: {subprocess.run(['lsb_release', '-ds'], capture_output=True, text=True).stdout.strip()}")
+    ask("The engine's sandbox is there", lambda: yes(sandbox.kind() == "bwrap", sandbox.kind()))
+    ask("Where the desktop's sockets are here", lambda: yes(True, ", ".join(f"{k}={os.environ.get(k)}" for k in (
+        "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"))))
+    ask("Accessibility is switched on", lambda: yes(subprocess.run(
+        ["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus", "--method", "org.freedesktop.DBus.Properties.Set",
+         "org.a11y.Status", "IsEnabled", "<true>"], capture_output=True, timeout=10).returncode == 0))
+    for how, words in HOWS.items():
+        heading(f"Linux X11, {words}")
+        for name in APPS:
+            ask(f"{name}: a window, and whose", window(name, how))
+            ask(f"{name}: on the accessibility bus", controls(name, how))
+    heading("Linux X11: whose is it")
+    APP = f'{sys.executable} "$PWD/desk-app-gtk.py" 3'
+    ask("Two shells between, both ended, the engine's sandbox", window("GTK3", "wrap", f"/bin/sh -c '/bin/sh -c '\\''{APP} & sleep 1'\\'''"))
+    ask("In a session of its own, the engine's sandbox", window("GTK3", "wrap", f"setsid -f {APP}"))

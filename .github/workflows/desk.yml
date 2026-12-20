@@ -242,9 +242,9 @@ jobs:
       - name: Build the test apps
         run: |
           mkdir -p "$RUNNER_TEMP/work" "$RUNNER_TEMP/out"
-          $SPIKE3/built_mac.sh "$RUNNER_TEMP/work"
+          $SPIKE3/built_mac.sh "$RUNNER_TEMP/work" "$(which python3)"
           (cd "$RUNNER_TEMP/work/built" && npm install --no-audit --no-fund electron@45.8.2)
-          npm install -g @openai/codex@0.178.0
+          npm install -g @openai/codex@0.178.0 @anthropic-ai/claude-code@2.1.352
       - name: Ask
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -252,6 +252,7 @@ jobs:
           export OUT=$RUNNER_TEMP/out WORK=$RUNNER_TEMP/work PRACTORUM_STATE=$RUNNER_TEMP/state
           mkdir -p "$PRACTORUM_STATE"
           python3 -B $SPIKE3/mac.py
+          python3 -B $SPIKE3/mac2.py
       - name: The table
         if: always()
         run: cat "$RUNNER_TEMP/out/results.md" >> "$GITHUB_STEP_SUMMARY"
@@ -278,10 +279,11 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends bubblewrap xvfb openbox wmctrl at-spi2-core dbus dbus-x11 dbus-user-session libglib2.0-bin \
-            python3-gi gir1.2-gtk-3.0 gir1.2-gtk-4.0 gir1.2-atspi-2.0 python3-gi-cairo python3-pyqt5 python3-xlib gsettings-desktop-schemas >/dev/null
+            python3-gi gir1.2-gtk-3.0 gir1.2-gtk-4.0 gir1.2-atspi-2.0 python3-gi-cairo python3-pyqt5 python3-pip x11-xserver-utils gsettings-desktop-schemas >/dev/null
           sudo apt-get install -y -qq --no-install-recommends python3-pyqt6 >/dev/null || true   # 22.04 has none
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true   # the installed app has a profile for its bwrap instead
-          sudo npm install -g @openai/codex@0.178.0
+          sudo npm install -g @openai/codex@0.178.0 @anthropic-ai/claude-code@2.1.352
+          pip3 install --user --break-system-packages python-xlib==0.33 || pip3 install --user python-xlib==0.33   # the packaged one of 22.04 lacks XRes
       - name: Ask
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -292,7 +294,7 @@ jobs:
           export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
           mkdir -p "$OUT" "$WORK" "$PRACTORUM_STATE"
           for _ in $(seq 20); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.5; done
-          xvfb-run -a -f "$XDG_RUNTIME_DIR/xauth" -s "-screen 0 1280x800x24 -nolisten tcp" sh -c "openbox & sleep 1; /usr/bin/python3 -B $SPIKE3/linux.py"
+          xvfb-run -a -f "$XDG_RUNTIME_DIR/xauth" -s "-screen 0 1280x800x24 -nolisten tcp" sh -c "openbox & sleep 1; /usr/bin/python3 -B $SPIKE3/linux.py; /usr/bin/python3 -B $SPIKE3/linux2.py"
       - name: The table
         if: always()
         run: cat "$RUNNER_TEMP/out/results.md" >> "$GITHUB_STEP_SUMMARY"

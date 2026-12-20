@@ -1,15 +1,34 @@
 #!/bin/sh
-# Makes the programs mac.py starts, in "$1/built", as a build would leave them in a worktree; and the program that looks, in "$1".
+# $1 folder, $2 python. Makes the programs mac.py and mac2.py start, in "$1/built", as a build would leave them in a worktree; and the program that looks, in "$1".
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); b="$1/built"; app="$b/Desk Test.app/Contents"
 mkdir -p "$app/MacOS"
 swiftc -o "$1/look" "$here/look.swift"
+swiftc -o "$1/probe" "$here/probe.swift"
+cp "$1/probe" "$b/probe"
 swiftc -o "$b/bare" "$here/../desk-app.swift"
 cp "$b/bare" "$app/MacOS/desk-app"
 cat > "$app/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.desk.built</string>
 <key>CFBundleName</key><string>Desk Test</string><key>CFBundleExecutable</key><string>desk-app</string>
 <key>CFBundlePackageType</key><string>APPL</string></dict></plist>
+P
+kids="$b/Kids.app/Contents"
+mkdir -p "$kids/MacOS"
+swiftc -o "$kids/MacOS/kids" "$here/kids.swift"
+sed -e 's/test.desk.built/test.desk.kids/' -e 's/Desk Test/Kids/' -e 's/desk-app/kids/' "$app/Info.plist" > "$kids/Info.plist"
+for k in child session orphan own; do cp "$b/bare" "$b/k-$k"; done
+# four ways from a tester to a program
+cat > "$b/start.sh" <<P
+"$2" -I -c 'import os,sys
+if os.fork(): os._exit(0)
+os.setsid()
+if os.fork(): os._exit(0)
+os.execv(sys.argv[1], sys.argv[1:])' "\$PWD/k-session"
+"\$PWD/k-child" &
+/bin/sh -c '/bin/sh -c "\$PWD/k-orphan & sleep 1"'
+"$2" -I "\$PWD/disclaim.py" "\$PWD/k-own" >/dev/null
+sleep 60
 P
 cat > "$b/window.py" <<P
 import tkinter
