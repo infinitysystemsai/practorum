@@ -27,8 +27,9 @@ fn the_arrow_is_only_a_sign() {
     let d = WinDriver::new();
     let test = TestApp::start("arrow", &[]);
     let app = test.app();
-    let user_ = User::over(ASIDE);
     let w = window_of(&app);
+    force_front(w);   // over the windows of the test machine itself
+    let user_ = User::over(ASIDE);
     let (before, press) = (user(), Act::Press(id(&d, &app, "Count")));
     let seen = std::thread::scope(|s| {
         let look = s.spawn(|| {

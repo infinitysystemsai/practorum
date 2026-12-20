@@ -522,10 +522,10 @@ mod tests {
         let _ = std::fs::remove_file(&f);
         let default = Choice { on: true, keys: DEFAULT.into() };
         assert_eq!(load(&f), default);
-        choose(&f, false, Some("meta+shift+k".into())).unwrap();
-        assert_eq!(load(&f), Choice { on: false, keys: "meta+shift+k".into() });
+        choose(&f, false, Some("ctrl+alt+shift+k".into())).unwrap();
+        assert_eq!(load(&f), Choice { on: false, keys: "ctrl+alt+shift+k".into() });
         assert!(choose(&f, true, Some("shift+k".into())).is_err(), "checked here too, whatever the window sent");
-        assert_eq!(load(&f).keys, "meta+shift+k", "a refused one changes nothing");
+        assert_eq!(load(&f).keys, "ctrl+alt+shift+k", "a refused one changes nothing");
         choose(&f, true, None).unwrap();
         assert_eq!(load(&f), default);
         for bad in ["{", "[]", r#"{"on": 1, "keys": 5}"#, r#"{"keys": "k"}"#] {
