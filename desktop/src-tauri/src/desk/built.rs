@@ -29,6 +29,9 @@ pub struct Plan {
     pub script: Option<PathBuf>,
     pub folder: PathBuf,
     pub args: Vec<String>,
+    /// The app bundle that the program is in, as `plan` found it (Mac): it starts only from a checked copy of that, never from the
+    /// worktree. None: no bundle.
+    pub bundle: Option<PathBuf>,
 }
 
 /// The disk, as `plan` asks it.
@@ -46,15 +49,15 @@ pub trait Files {
     fn which(&self, name: &str) -> Option<PathBuf>;
     /// The real path of the user's own Library, which a started program may not read; None: there is none.
     fn library(&self) -> Option<PathBuf>;
-    /// What in the app bundle around `program` (a program file in `wt`) the system would keep and could start after the test, outside
-    /// it: an extension, a login item, a URL scheme. None: nothing, or no bundle. What cannot be read in full counts as such.
-    fn kept(&self, program: &Path, wt: &Path) -> Option<String>;
+    /// The app bundle around `program` (a program file in `wt`); None: there is none. Err: what in it the system would keep and could
+    /// start after the test, outside it (an extension, a login item, a URL scheme); what cannot be read in full counts as such.
+    fn bundle(&self, program: &Path, wt: &Path) -> Result<Option<PathBuf>, String>;
 }
 
 /// Programs that run the file named first in their arguments, without the endings and versions a name may have.
 const RUN_A_FILE: &[&str] = &["python", "pythonw", "pypy", "node", "nodejs", "bun", "ruby", "perl", "lua", "luajit", "wish", "dotnet", "mono", "java", "electron"];
 
-fn plain(program: &Path) -> String {
+pub fn plain(program: &Path) -> String {
     let name = program.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
     name.strip_suffix(".exe").unwrap_or(&name).trim_end_matches(|c: char| c.is_ascii_digit() || ".-".contains(c)).into()
 }
@@ -106,10 +109,8 @@ pub fn plan(sys: System, a: &Ask, worktree: &Path, f: &dyn Files) -> Result<Plan
         if !f.can_run(&program) {
             return Err(format!("{} is not a file that can be run.", a.program));
         }
-        if let Some(what) = (sys == System::Mac).then(|| f.kept(&program, &wt)).flatten() {
-            return Err(kept_why(&a.program, &what));
-        }
-        return Ok(Plan { program, script: None, folder, args: a.args.clone() });
+        let bundle = if sys == System::Mac { f.bundle(&program, &wt).map_err(|what| kept_why(&a.program, &what))? } else { None };
+        return Ok(Plan { program, script: None, folder, args: a.args.clone(), bundle });
     }
     if sys == System::Mac && f.library().is_some_and(|l| real.starts_with(l)) {
         return Err(format!("{} is in your Library folder ({}), which a program started for the tester may not read. Use one from outside it, such as the system's or Homebrew's.", a.program, real.display()));
@@ -130,7 +131,7 @@ pub fn plan(sys: System, a: &Ask, worktree: &Path, f: &dyn Files) -> Result<Plan
     }
     let mut args = a.args.clone();
     args[at] = script.to_str().ok_or("The path of this file is not plain text.")?.into();
-    Ok(Plan { program, script: Some(script), folder, args })
+    Ok(Plan { program, script: Some(script), folder, args, bundle: None })
 }
 
 /// The program file of an `.app` folder. `app`: its real path.
@@ -170,6 +171,10 @@ pub enum End {
 pub trait Started: Send {
     fn pid(&self) -> i32;
     fn started(&self) -> u64;
+    /// The program file that runs, where it is not the one of the plan: a copy of it (mac/built.rs).
+    fn program(&self) -> Option<PathBuf> {
+        None
+    }
     /// Whether a process is this program or something that it started, as the system tells it. Not sure: no.
     fn mine(&self, pid: i32) -> bool;
     /// Ends every process of it, children too. Where not all is gone, it is tried again at the latest when the app starts.
@@ -187,6 +192,8 @@ struct Run {
     /// The id in its app folder, read before it started and when it ran. Never read again: an agent can write there at any time.
     ids: [Option<String>; 2],
     is: Box<dyn Started>,
+    /// The program file that runs: `plan.program`, or a copy of it.
+    ran: PathBuf,
 }
 
 #[derive(Default)]
@@ -251,10 +258,11 @@ impl Runs {
         if full {
             return Err(format!("At most {MOST} programs run at once. Start one of them again to end the one that runs."));
         }
-        let id = || app_of(&plan.program).and_then(|a| f.id_of(a));
-        let before = id();
+        let before = app_of(&plan.program).and_then(|a| f.id_of(a));
         let is = go(&plan)?;
-        let new = Run { is, ids: [before, id()], plan };
+        let ran = is.program().unwrap_or_else(|| plan.program.clone());
+        let after = app_of(&ran).and_then(|a| f.id_of(a));   // of what runs: a copy, which no agent can write
+        let new = Run { is, ids: [before, after], plan, ran };
         let is = (new.is.pid(), new.is.started());
         let mut new = Some(new);
         self.with(job, |j| if !j.over { j.runs.extend(new.take()) });
@@ -274,7 +282,7 @@ impl Runs {
     /// process that went over to another program.
     pub fn ids(&self, job: &str, p: &Proc, told: &str) -> Ids {
         let jobs = super::lock(&self.jobs);
-        let run = jobs.get(job).and_then(|j| j.runs.iter().find(|r| (r.is.pid(), r.is.started(), Some(&r.plan.program)) == (p.pid, p.started, p.program.as_ref())));
+        let run = jobs.get(job).and_then(|j| j.runs.iter().find(|r| (r.is.pid(), r.is.started(), Some(&r.ran)) == (p.pid, p.started, p.program.as_ref())));
         Ids::new(run.map(|r| &r.ids), told)
     }
 

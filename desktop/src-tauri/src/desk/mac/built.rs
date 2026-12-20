@@ -122,42 +122,48 @@ pub struct For<'a> {
     pub log: File,
 }
 
-/// Starts what `plan` checked. It returns when the program runs, after some tenths of a second; at most 30 s.
-pub fn start(f: For, plan: &Plan) -> Result<Box<dyn Started>, String> {
-    // again, as late as this app can: the agent may have added such a part since `plan` (the race left is in fix3 report item 9)
-    let wt = f.worktree.canonicalize().map_err(|_| "The worktree of this run is not there.")?;
-    if let Some(what) = kept(&plan.program, &wt) {
-        return Err(crate::desk::built::kept_why(&plan.program.display().to_string(), &what));
-    }
-    launch(f, plan)
+/// The copies that the app bundles of a job start from, one folder for each start, named by its mark (as its note is). No sandboxed
+/// command may write there (sandbox.py `desk_built_root`), so what was checked in a copy is what runs.
+pub fn copies(state: &Path, job: &str) -> PathBuf {
+    notes(state).join(job)
 }
 
-/// `start` without the look at the bundle: for the live test of the sandbox behind it.
-fn launch(f: For, plan: &Plan) -> Result<Box<dyn Started>, String> {
+/// Starts what `plan` checked. A program in an app bundle starts from a copy of the bundle, which is checked again (`kept`): the
+/// agent can write the worktree at any time, also after `plan`, and the system keeps what it finds in a bundle that ran. It returns
+/// when the program runs, after some tenths of a second; at most 30 s.
+pub fn start(f: For, plan: &Plan) -> Result<Box<dyn Started>, String> {
+    from(f, plan, true)
+}
+
+/// `copied`: false only for the live test of the sandbox behind the check, which starts a bundle the check refuses from the worktree.
+fn from(f: For, plan: &Plan, copied: bool) -> Result<Box<dyn Started>, String> {
     crate::still_there(f.worktree)?;
+    let wt = f.worktree.canonicalize().map_err(|_| "The worktree of this run is not there.")?;
     let hidden = match f.hides { Some(false) => "no", Some(true) => "yes", None => "unknown" };
     let mark = new_mark(f.job)?;
     let home = home(f.state, f.job).map_err(|e| format!("The folder for the program's data could not be made, so it was not started: {e}"))?;
     let note = notes(f.state).join(&mark);
     let me = std::process::id() as i32;
-    // first: without it nobody could end the program after a crash
+    // first: without it nobody could end the program after a crash; and a copy without its note is taken away (`drop_copies`)
     fs::DirBuilder::new().recursive(true).mode(0o700).create(notes(f.state)).and_then(|_| fs::write(&note, format!("{me} {}", ax::started(me).unwrap_or(0))))
         .map_err(|e| format!("The note on the program could not be written, so it was not started: {e}"))?;
+    drop_copies(f.state);
+    let copy = copies(f.state, f.job).join(&mark);
+    let gone = |why: String| {
+        let _ = fs::remove_dir_all(&copy);
+        let _ = fs::remove_file(&note);
+        why
+    };
+    let mut head = if copied { what_runs(plan, &wt, &copy, f.state).map_err(gone)? } else { vec![plan.program.clone()] };
     let mut cmd = helper(f.state);
     cmd.arg("--worktree").arg(f.worktree).arg("--folder").arg(&plan.folder).args(["--mark", &mark, "--hidden", hidden, "--home"]).arg(home);
     for (name, port) in f.ports {
         cmd.arg("--port").arg(format!("{name}={port}"));
     }
-    cmd.arg("--").arg(&plan.program).args(&plan.args).stdin(Stdio::piped()).stderr(f.log);
-    let mut child = match cmd.no_grants().spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = fs::remove_file(&note);
-            return Err(format!("The helper that starts the program did not start: {e}"));
-        }
-    };
+    cmd.arg("--").args(&head).args(&plan.args).stdin(Stdio::piped()).stderr(f.log);
+    let mut child = cmd.no_grants().spawn().map_err(|e| gone(format!("The helper that starts the program did not start: {e}")))?;
     let said = lines(&mut child);
-    let mut p = Program { child, said, state: f.state.into(), mark, pid: 0, started: 0, gone: false };
+    let mut p = Program { child, said, state: f.state.into(), mark, copy, program: head.swap_remove(0), pid: 0, started: 0, gone: false };
     let said = p.said.recv_timeout(STARTS).unwrap_or_default();
     if let (Some(pid), Some(started)) = (said["pid"].as_i64().and_then(|p| i32::try_from(p).ok()), said["started"].as_u64()) {
         (p.pid, p.started) = (pid, started);
@@ -166,6 +172,183 @@ fn launch(f: For, plan: &Plan) -> Result<Box<dyn Started>, String> {
     let why = said["error"].as_str().unwrap_or("The helper that starts the program gave no answer.").to_string();
     p.settle(&said);
     Err(why)   // dropping `p` ends what there may be
+}
+
+/// What the helper starts, looked at again now, as the worktree may have changed since `plan`: the arguments before the program's own.
+/// A program planned in a bundle runs from a checked copy of the bundle and a native program from a checked copy of its file, both
+/// in `copy`; a script by the interpreter its #! line names, which only reads it; an interpreter's script only from the worktree and
+/// outside any bundle. What no longer agrees with the plan is refused. An interpreter only from where no sandboxed command writes.
+fn what_runs(plan: &Plan, wt: &Path, copy: &Path, state: &Path) -> Result<Vec<PathBuf>, String> {
+    let changed = || format!("{} has changed since it was checked: start it again.", plan.program.display());
+    let real = |p: &Path| p.canonicalize().ok();
+    let plain = |p: &Path| real(p).as_deref() == Some(p);   // no link on the way to it
+    if let Some(script) = &plan.script {
+        let ok = real(&plan.program).is_some_and(|r| !r.starts_with(wt)) && plain(script) && script.starts_with(wt) && bundle_root(script, wt).is_none();
+        if !ok {
+            return Err(changed());
+        }
+        // run by the path plan saw, a venv's link: that link leads where the check below looked
+        let it = real(&plan.program).ok_or_else(changed)?;
+        return match interpreter_refused(&it, &writable(state, wt)?) {
+            None => Ok(vec![plan.program.clone()]),
+            Some(why) => Err(format!("{} ({}) {why}", plan.program.display(), it.display())),
+        };
+    }
+    match (&plan.bundle, bundle_root(&plan.program, wt)) {
+        (Some(app), Some(now)) if app == now => {
+            let inside = plan.program.strip_prefix(app).map_err(|_| changed())?;
+            let to = copy_into(app, copy)?;
+            checked_copy(&to, inside, copy).map(|p| vec![p]).map_err(|kept| match kept {
+                Some(what) => crate::desk::built::kept_why(&plan.program.display().to_string(), &what),
+                None => changed(),
+            })
+        }
+        (None, None) if plain(&plan.program) && plan.program.starts_with(wt) => {
+            if mach_o(&plan.program) {
+                let to = copy_into(&plan.program, copy)?;
+                let inside = real(copy).is_some_and(|c| to.starts_with(c));
+                return if inside && plain(&to) && fs::symlink_metadata(&to).is_ok_and(|m| m.is_file()) && mach_o(&to) { Ok(vec![to]) } else { Err(changed()) };
+            }
+            let words = shebang(&plan.program).ok_or_else(|| format!(
+                "{} is neither a program nor a script whose first line names its interpreter (#!).", plan.program.display()))?;
+            let mut head = interpreter(&words, &writable(state, wt)?).map_err(|why| format!("The #! line of {}: {why}", plan.program.display()))?;
+            head.push(plan.program.clone());
+            Ok(head)
+        }
+        _ => Err(changed()),
+    }
+}
+
+/// Where `/usr/bin/env NAME` on a #! line may find NAME: the system's folders and Homebrew's, never the PATH a tester or agent set.
+const ENV_PATH: [&str; 4] = ["/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin"];
+
+/// The options an interpreter may have on a #! line: none that runs something other than the script (`-c`, `-m`, `-S` of env).
+fn options_of(interpreter: &str) -> &'static [&'static str] {
+    if interpreter == "python" { &["-u", "-E", "-s", "-I"] } else { &[] }
+}
+
+/// What starts a script whose #! line has `words`: the interpreter's real path and its options, all checked. Err: why not.
+fn interpreter(words: &[PathBuf], writable: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let (first, rest) = words.split_first().ok_or("it names no interpreter.")?;
+    let real = |p: &Path| p.canonicalize().ok().filter(|r| fs::metadata(r).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0));
+    let mut it = real(first).filter(|_| first.is_absolute()).ok_or(format!("{} is not a program that is there.", first.display()))?;
+    let mut options = rest;
+    if it == Path::new("/usr/bin/env") {
+        let [name] = rest else { return Err("/usr/bin/env may only be given the bare name of an interpreter.".into()) };
+        let n = name.to_str().filter(|n| !n.starts_with('-') && !n.contains(['/', '='])).ok_or("/usr/bin/env may only be given the bare name of an interpreter.")?;
+        it = ENV_PATH.iter().find_map(|d| real(&Path::new(d).join(n))).ok_or(format!("{n} is in none of {}.", ENV_PATH.join(", ")))?;
+        options = &[];
+    }
+    if let Some(why) = interpreter_refused(&it, writable) {
+        return Err(format!("{} {why}", it.display()));
+    }
+    let allowed = options_of(&crate::desk::built::plain(&it));
+    if let Some(o) = options.iter().find(|o| !o.to_str().is_some_and(|o| allowed.contains(&o))) {
+        return Err(format!("{} is not an option that {} may be given there.", o.display(), it.display()));
+    }
+    Ok([&[it][..], options].concat())
+}
+
+/// Why `interpreter`, a real path, may not run a script: in a folder a sandboxed command may write (`writable`, a run's folder) it
+/// could be anything an agent made, and in an app bundle the system would keep what the bundle holds. Asked of the disk, so that
+/// no spelling of a path gets past it.
+fn interpreter_refused(interpreter: &Path, writable: &[PathBuf]) -> Option<String> {
+    let id = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    let roots: Vec<_> = writable.iter().filter_map(|r| id(r)).collect();
+    let runs = interpreter.iter().any(|c| c.eq_ignore_ascii_case(".practorum"));
+    if runs || interpreter.ancestors().skip(1).any(|a| id(a).is_some_and(|a| roots.contains(&a))) {
+        return Some("is in a folder that a sandboxed command may write, so it could be anything an agent made.".into());
+    }
+    bundle_root(interpreter, Path::new("/")).is_some().then(|| "is in an app bundle: start it as one.".into())
+}
+
+/// The folders that a sandboxed command may write (sandbox.py `_defaults` and `settings`), besides the folders of runs. Err: the
+/// user's sandbox settings are not valid, so what they allow is not known.
+fn writable(state: &Path, wt: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut roots: Vec<PathBuf> = [wt, state, Path::new("/tmp"), Path::new("/private/tmp"), Path::new("/private/var/folders")].map(PathBuf::from).into();
+    roots.extend(std::env::var_os("TMPDIR").map(PathBuf::from));
+    for home in [account_home(), std::env::var_os("HOME").map(PathBuf::from)].into_iter().flatten() {
+        roots.extend([".cache", "Library/Caches", ".npm", ".cargo/registry", ".cargo/git"].map(|d| home.join(d)));
+    }
+    let file = state.join("sandbox.json");
+    let bad = |e: String| format!("{} is not valid ({e}), so where a sandboxed command may write is not known.", file.display());
+    match fs::read(&file) {
+        Ok(text) => {
+            let v: Value = serde_json::from_slice(&text).map_err(|e| bad(e.to_string()))?;
+            match &v["writable"] {
+                Value::Null => {}
+                Value::Array(a) => roots.extend(a.iter().map(|f| f.as_str().map(PathBuf::from).ok_or_else(|| bad("a folder that is not text".into()))).collect::<Result<Vec<_>, _>>()?),
+                _ => return Err(bad("writable is not a list".into())),
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(bad(e.to_string())),
+    }
+    Ok(roots)
+}
+
+/// The interpreter and its arguments on the #! line of a script, split as macOS splits them. None: no such line.
+fn shebang(script: &Path) -> Option<Vec<PathBuf>> {
+    let mut b = [0u8; 512];
+    let n = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(script).and_then(|mut f| f.read(&mut b)).ok()?;
+    let line = b[..n].strip_prefix(b"#!")?.split(|c| *c == b'\n').next()?;
+    let words: Vec<PathBuf> = line.split(|c| matches!(c, b' ' | b'\t')).filter(|w| !w.is_empty()).map(|w| std::ffi::OsStr::from_bytes(w).into()).collect();
+    (!words.is_empty()).then_some(words)
+}
+
+/// The app bundle that `program` (its real path) is in: the outermost folder in `wt` whose next step towards it is its Contents
+/// folder, as the disk finds that.
+fn bundle_root<'a>(program: &'a Path, wt: &Path) -> Option<&'a Path> {
+    let next_is_contents = |d: &Path| match (program.strip_prefix(d).ok().and_then(|r| r.iter().next()), contents(d)) {
+        (Some(next), Some(c)) => same(&d.join(next), &c),
+        _ => false,
+    };
+    program.ancestors().skip(1).take_while(|d| d.starts_with(wt)).filter(|d| next_is_contents(d)).last()
+}
+
+/// Copies `app`, a bundle or a file, into the new folder `into`: APFS clones it at once, else it is copied, links as links. Its path.
+fn copy_into(app: &Path, into: &Path) -> Result<PathBuf, String> {
+    const CLONE_NOFOLLOW: u32 = 1;
+    let failed = |e: std::io::Error| format!("The app could not be copied to start it from there: {e}");
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(into.parent().unwrap_or(into)).map_err(failed)?;
+    fs::DirBuilder::new().mode(0o700).create(into).map_err(failed)?;
+    let to = into.join(app.file_name().unwrap_or_default());
+    let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(|_| "A path of the app holds a null character.".to_string());
+    // SAFETY: two paths that live for the call
+    if unsafe { libc::clonefile(c(app)?.as_ptr(), c(&to)?.as_ptr(), CLONE_NOFOLLOW) } == 0 {
+        return Ok(to);
+    }
+    let e = std::io::Error::last_os_error();
+    if !matches!(e.raw_os_error(), Some(libc::EXDEV | libc::ENOTSUP)) {
+        return Err(failed(e));
+    }
+    let ok = Command::new("/bin/cp").arg("-RP").arg(app).arg(&to).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).no_grants().status();
+    ok.map_err(failed)?.success().then_some(to).ok_or_else(|| "The app could not be copied to start it from there.".into())
+}
+
+/// The program in the copy `to` of a bundle (in the folder `copy`), at `inside` it, once the copy is seen to be that bundle: the disk
+/// finds the bundle there again, no link is on the way from the copy to the program, and nothing in it is kept. Err(Some): what
+/// is kept; Err(None): it is not that bundle.
+fn checked_copy(to: &Path, inside: &Path, copy: &Path) -> Result<PathBuf, Option<String>> {
+    let (Ok(copy), Ok(to)) = (copy.canonicalize(), to.canonicalize()) else { return Err(None) };
+    let program = to.join(inside);
+    if program.canonicalize().ok().as_ref() != Some(&program) || !program.starts_with(&copy) || bundle_root(&program, &copy) != Some(&to) {
+        return Err(None);
+    }
+    kept(&program, &copy).map_or(Ok(program), |what| Err(Some(what)))
+}
+
+/// Takes away the copies that no start holds any more: their note is gone, as their app was killed or ended them.
+fn drop_copies(state: &Path) {
+    let dirs = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect::<Vec<_>>();
+    for job in dirs(&notes(state)) {
+        for copy in dirs(&job) {
+            if copy.file_name().is_none_or(|m| !notes(state).join(m).is_file()) {
+                let _ = fs::remove_dir_all(&copy);
+            }
+        }
+        let _ = fs::remove_dir(&job);   // only when it is empty
+    }
 }
 
 /// Each line of a helper, as it comes.
@@ -186,18 +369,25 @@ struct Program {
     said: Receiver<Value>,
     state: PathBuf,
     mark: String,
+    /// The folder of its copy; there may be none.
+    copy: PathBuf,
+    /// What runs: the program in the copy, or in the worktree.
+    program: PathBuf,
     pid: i32,
     started: u64,
     gone: bool,
 }
 
 impl Program {
-    /// Takes what the helper said of the end. Only then is the note done with.
+    /// Takes what the helper said of the end. Only then are its copy and then its note done with.
     fn settle(&mut self, said: &Value) -> End {
         let end = end_in(said, &self.mark);
         if end == End::Gone {
             self.gone = true;
-            let _ = fs::remove_file(notes(&self.state).join(&self.mark));
+            if fs::remove_dir_all(&self.copy).is_ok() || !self.copy.exists() {
+                let _ = self.copy.parent().map(fs::remove_dir);   // the job's folder, when it is empty
+                let _ = fs::remove_file(notes(&self.state).join(&self.mark));
+            }
         }
         end
     }
@@ -219,6 +409,9 @@ impl Started for Program {
     }
     fn started(&self) -> u64 {
         self.started
+    }
+    fn program(&self) -> Option<PathBuf> {
+        Some(self.program.clone())
     }
     fn mine(&self, pid: i32) -> bool {
         marked(pid, &self.mark)
@@ -262,7 +455,8 @@ fn end_marks(state: &Path, marks: &[String]) -> Value {
 /// runs now has started is not touched. A note goes only when all of it is surely gone, and then the data of its job too.
 pub fn sweep(state: &Path) {
     let dir = notes(state);
-    let marks: Vec<String> = fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok()).filter(|m| is_mark(m)).filter(|m| {
+    let notes = fs::read_dir(&dir).into_iter().flatten().flatten().filter(|f| f.file_type().is_ok_and(|t| t.is_file()));
+    let marks: Vec<String> = notes.filter_map(|f| f.file_name().into_string().ok()).filter(|m| is_mark(m)).filter(|m| {
         let who = fs::read_to_string(dir.join(m)).unwrap_or_default();
         let app = who.split_once(' ').and_then(|(pid, at)| Some((pid.parse::<i32>().ok()?, at.parse::<u64>().ok()?)));
         app.is_none_or(|(pid, at)| pid == std::process::id() as i32 || ax::started(pid) != Some(at))
@@ -271,6 +465,7 @@ pub fn sweep(state: &Path) {
     for m in marks.iter().filter(|m| end_in(&said, m) == End::Gone) {
         let _ = fs::remove_file(dir.join(m));
     }
+    drop_copies(state);
     let names = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok()).collect::<Vec<_>>();
     let in_use = names(&dir);
     for job in names(&homes(state)).iter().filter(|j| !in_use.iter().any(|m| mark_of_job(m, j))) {
@@ -384,15 +579,23 @@ impl Files for Disk {
     fn library(&self) -> Option<PathBuf> {
         account_home()?.join("Library").canonicalize().ok()
     }
-    fn kept(&self, program: &Path, wt: &Path) -> Option<String> {
-        kept(program, wt)
+    fn bundle(&self, program: &Path, wt: &Path) -> Result<Option<PathBuf>, String> {
+        match kept(program, wt) {
+            Some(what) => Err(what),
+            None => Ok(bundle_root(program, wt).map(Into::into)),
+        }
     }
 }
 
-/// Folders of a bundle that the system finds and keeps on its own once the app has run: app extensions and plug-ins, Quick Look and
-/// Spotlight plug-ins, login items, launchd jobs, privileged helpers, system extensions. In the Contents folder of any bundle in it.
-const KEPT: &[&str] = &["PlugIns", "Extensions", "Library/QuickLook", "Library/Spotlight", "Library/LoginItems", "Library/SystemExtensions",
-                        "Library/LaunchAgents", "Library/LaunchDaemons", "Library/LaunchServices"];
+/// Folders of a bundle that the system finds and keeps on its own once the app has run: Quick Look and Spotlight plug-ins, login
+/// items, launchd jobs, privileged helpers, system extensions. In the Contents folder of any bundle in it.
+const KEPT: &[&str] = &["Library/QuickLook", "Library/Spotlight", "Library/LoginItems", "Library/SystemExtensions", "Library/LaunchAgents",
+                        "Library/LaunchDaemons", "Library/LaunchServices"];
+/// Where the system looks for app extensions. An app may keep its own libraries there too (Qt does), so these may hold folders and
+/// plain Mach-O libraries only: no bundle, nothing else.
+const PLUG_INS: &[&str] = &["PlugIns", "Extensions"];
+/// What a bundle in such a folder is called.
+const BUNDLE_KINDS: &[&str] = &["appex", "bundle", "plugin", "app", "xpc"];
 /// Bundles of that kind wherever they are in it.
 const KEPT_KINDS: &[&str] = &["appex", "qlgenerator", "mdimporter", "systemextension", "dext", "kext"];
 /// What an Info.plist declares that lets the system open the app or a part of it later: a URL scheme, a document or file type, a
@@ -413,6 +616,35 @@ fn contents(d: &Path) -> Option<PathBuf> {
     fs::symlink_metadata(&c).is_ok_and(|m| m.is_dir()).then_some(c)
 }
 
+/// What in a plug-in folder is more than folders and plain Mach-O libraries, or cannot be read.
+fn not_plain(folder: &Path) -> Option<PathBuf> {
+    let (mut todo, mut files) = (vec![folder.to_path_buf()], 0);
+    while let Some(dir) = todo.pop() {
+        let Some(entries) = fs::read_dir(&dir).ok().and_then(|d| d.collect::<Result<Vec<_>, _>>().ok()) else { return Some(dir) };
+        for e in entries {
+            files += 1;
+            let p = e.path();
+            let m = fs::symlink_metadata(&p);
+            let kind = |ks: &[&str]| p.extension().is_some_and(|x| ks.iter().any(|k| x.eq_ignore_ascii_case(k)));
+            let plain_dir = m.as_ref().is_ok_and(|m| m.is_dir()) && !kind(BUNDLE_KINDS) && fs::symlink_metadata(p.join("Contents")).is_err();
+            if files > MOST_FILES || !(plain_dir || m.as_ref().is_ok_and(|m| m.is_file()) && kind(&["dylib", "so"]) && mach_o(&p)) {
+                return Some(p);
+            }
+            if plain_dir {
+                todo.push(p);
+            }
+        }
+    }
+    None
+}
+
+/// Whether a file begins as a Mach-O file does, thin or fat, of either byte order.
+fn mach_o(file: &Path) -> bool {
+    let mut b = [0u8; 4];
+    fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(file).and_then(|mut f| f.read_exact(&mut b)).is_ok()
+        && [0xfeed_face, 0xfeed_facf, 0xcefa_edfe, 0xcffa_edfe, 0xcafe_babe, 0xbeba_feca, 0xcafe_babf, 0xbfba_feca].contains(&u32::from_be_bytes(b))
+}
+
 /// One of a framework's own links: `Versions/Current` to a version beside it, or one at its top into `Versions/Current`. What it
 /// leads to is in the bundle, and looked through there.
 fn frameworks_own(link: &Path) -> bool {
@@ -429,12 +661,7 @@ fn frameworks_own(link: &Path) -> bool {
 /// as another plain one, what cannot be read and too many files count as such a part. Whether a kept folder is there is asked of
 /// the disk, which folds case by its own rules. None: nothing, or no bundle.
 pub fn kept(program: &Path, wt: &Path) -> Option<String> {
-    // the outermost folder in the worktree whose next step towards the program is its Contents folder
-    let next_is_contents = |d: &Path| match (program.strip_prefix(d).ok().and_then(|r| r.iter().next()), contents(d)) {
-        (Some(next), Some(c)) => same(&d.join(next), &c),
-        _ => false,
-    };
-    let root = program.ancestors().skip(1).take_while(|d| d.starts_with(wt)).filter(|d| next_is_contents(d)).last()?;
+    let root = bundle_root(program, wt)?;
     let name = |p: &Path| p.strip_prefix(wt).unwrap_or(p).display().to_string();
     let folds = |c: char| !c.is_ascii() && c.to_lowercase().chain(c.to_uppercase()).any(|u| u.is_ascii());
     let (mut todo, mut files) = (vec![root.to_path_buf()], 0);
@@ -442,6 +669,9 @@ pub fn kept(program: &Path, wt: &Path) -> Option<String> {
         if let Some(c) = contents(&dir) {
             if let Some(k) = KEPT.iter().map(|k| c.join(k)).find(|k| fs::symlink_metadata(k).is_ok()) {
                 return Some(name(&k));
+            }
+            if let Some(p) = PLUG_INS.iter().map(|k| c.join(k)).filter(|k| fs::symlink_metadata(k).is_ok()).find_map(|k| not_plain(&k)) {
+                return Some(format!("{}, in a plug-in folder, which may hold only plain libraries (.dylib, .so) here", name(&p)));
             }
         }
         let Some(entries) = fs::read_dir(&dir).ok().and_then(|d| d.collect::<Result<Vec<_>, _>>().ok()) else {
@@ -513,15 +743,17 @@ pub fn told_id(pid: i32) -> String {
     ax::running(pid).and_then(|a| a.bundleIdentifier()).map(|b| ax::string(&b)).unwrap_or_default()
 }
 
-/// Whether the user has an app with this id: one that is not in this worktree nor in a folder where runs build.
-pub fn installed(id: &str, worktree: &Path) -> bool {
+/// Whether the user has an app with this id: one that is not in this worktree, nor in a folder where runs build, nor a copy that
+/// the app started a built one from (`state`: the app's state folder).
+pub fn installed(id: &str, worktree: &Path, state: &Path) -> bool {
     let all = NSWorkspace::sharedWorkspace().URLsForApplicationsWithBundleIdentifier(&NSString::from_str(id));
-    all.iter().filter_map(|u| u.path()).any(|p| elsewhere(Path::new(&ax::string(&p)), worktree))
+    all.iter().filter_map(|u| u.path()).any(|p| elsewhere(Path::new(&ax::string(&p)), worktree, state))
 }
 
-fn elsewhere(app: &Path, worktree: &Path) -> bool {
+fn elsewhere(app: &Path, worktree: &Path, state: &Path) -> bool {
     let app = app.canonicalize().unwrap_or_else(|_| app.into());
-    !app.starts_with(worktree) && !app.components().any(|c| c.as_os_str() == ".practorum")
+    let copies = notes(state).canonicalize().unwrap_or_else(|_| notes(state));
+    !app.starts_with(worktree) && !app.starts_with(copies) && !app.components().any(|c| c.as_os_str() == ".practorum")
 }
 
 #[cfg(test)]

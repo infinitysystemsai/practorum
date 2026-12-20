@@ -59,8 +59,9 @@ fn the_arguments_of_a_process_are_read_without_its_name() {
 #[test]
 fn an_app_of_this_run_or_of_another_one_is_not_an_installed_one() {
     let wt = Path::new("/r/.practorum/run-1/wt");
-    for (p, is) in [("/Applications/My.app", true), ("/r/build/My.app", true), ("/r/.practorum/run-1/wt/My.app", false), ("/r/.practorum/run-2/wt/My.app", false), ("/r/wt/My.app", true)] {
-        assert_eq!(elsewhere(Path::new(p), wt), is, "{p}");
+    for (p, is) in [("/Applications/My.app", true), ("/r/build/My.app", true), ("/r/.practorum/run-1/wt/My.app", false), ("/r/.practorum/run-2/wt/My.app", false), ("/r/wt/My.app", true),
+                    ("/s/desk-built/0a1b/0a1b-aabbccddeeff/My.app", false), ("/s/desk-built-home/My.app", true)] {
+        assert_eq!(elsewhere(Path::new(p), wt, Path::new("/s")), is, "{p}");
     }
 }
 
@@ -113,8 +114,13 @@ impl Work {
     fn log(&self) -> String {
         fs::read_to_string(self.dir.join("log")).unwrap_or_default()
     }
+    /// The notes on marks in use: files, beside the folders of the copies.
     fn notes(&self) -> usize {
-        fs::read_dir(notes(&self.state)).map_or(0, |d| d.count())
+        fs::read_dir(notes(&self.state)).map_or(0, |d| d.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())).count())
+    }
+    /// The copies of a job's app bundles.
+    fn copies(&self, job: &str) -> Vec<PathBuf> {
+        fs::read_dir(self.state.join("desk-built").join(job)).into_iter().flatten().flatten().map(|e| e.path()).collect()
     }
 }
 
@@ -145,15 +151,16 @@ fn what_the_app_started_is_own_and_the_same_program_started_by_somebody_else_is_
     let pid = w.start(&runs, "0a1b", "waits", &[]);
     let other = w.start(&runs, "0a1c", "waits", &[]);   // another job's, from the same worktree
     let mut outside = Command::new(&file).spawn().unwrap();
-    let says = |job: &str, pid: i32| own(&proc_of(pid, &|p| runs.mine(job, p)).unwrap(), &w.wt, &Ids::new(None, "com.example.my"), &none);
+    let says = |job: &str, pid: i32| own(&proc_of(pid, &|p| runs.mine(job, p)).unwrap(), &w.wt, &copies(&w.state, job), &Ids::new(None, "com.example.my"), &none);
     assert_eq!((says("0a1b", pid), says("0a1b", other), says("0a1c", other)), (Own::Yes, Own::No, Own::Yes));
     assert_eq!(says("0a1b", outside.id() as i32), Own::No);
-    assert_eq!(proc_of(pid, &|_| true).unwrap().program.as_deref(), Some(file.as_path()));
-    // replaced while it runs: another file is at its path
+    // it runs from its copy; replaced while it runs (only this app could, as no sandbox may write there): another file is at its path
+    let copy = w.copies("0a1b")[0].join("waits");
+    assert_eq!(proc_of(pid, &|_| true).unwrap().program.as_deref(), Some(copy.as_path()));
     w.waits("new");
-    fs::rename(w.wt.join("new"), &file).unwrap();
+    fs::rename(w.wt.join("new"), &copy).unwrap();
     assert_eq!(says("0a1b", pid), Own::No);
-    fs::remove_file(&file).unwrap();
+    fs::remove_file(&copy).unwrap();
     assert_eq!(says("0a1b", pid), Own::No);
     assert_eq!(w.notes(), 2);
     assert_eq!(runs.end("0a1b"), End::Gone);
@@ -182,7 +189,7 @@ fn an_id_changed_after_the_start_changes_nothing() {
         let pid = w.start(&runs, "0a1b", "My.app", &[]);
         let says = || {
             let p = proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap();
-            own(&p, &w.wt, &runs.ids("0a1b", &p, &told_id(pid)), &|id| id == "com.example.used")
+            own(&p, &w.wt, &copies(&w.state, "0a1b"), &runs.ids("0a1b", &p, &told_id(pid)), &|id| id == "com.example.used")
         };
         assert_eq!(says(), is, "{first:?}");
         say(then);
@@ -228,7 +235,11 @@ fn bundle(w: &Work, contents: &str, extra: &str) -> PathBuf {
     let app = w.wt.join("B.app");
     let _ = fs::remove_dir_all(&app);
     fs::create_dir_all(app.join(contents).join("MacOS")).unwrap();
-    fs::copy(w.waits("waits"), app.join(contents).join("MacOS/b")).unwrap();
+    let waits = w.dir.join("waits");   // made once for all the bundles of a test
+    if !waits.exists() {
+        fs::rename(w.waits("waits"), &waits).unwrap();
+    }
+    fs::copy(&waits, app.join(contents).join("MacOS/b")).unwrap();
     fs::write(app.join(contents).join("Info.plist"), plist("b", extra)).unwrap();
     app
 }
@@ -251,16 +262,46 @@ fn a_part_the_system_keeps_is_found_however_its_folders_are_spelled() {
         let app = bundle(&w, contents, "");
         assert!(w.plan("B.app", &[]).is_ok(), "{contents}: a plain app plans");
         fs::create_dir_all(app.join(contents).join(part)).unwrap();
+        fs::write(app.join(contents).join(part).join("readme"), "").unwrap();   // a plug-in folder may hold plain libraries only
         kept_refused(&w, &format!("Contents/{}", if part.ends_with("PlugIns") || part == "plugins" { "PlugIns" } else { "Library/LoginItems" }));
     }
+}
+
+#[test]
+fn a_plug_in_folder_of_plain_libraries_as_qt_has_is_no_such_part() {
+    let w = Work::new();
+    // macdeployqt: Contents/PlugIns/<kind>/<lib>.dylib, which only the app itself loads
+    let qt = |extra: &str| {
+        let app = bundle(&w, "Contents", "");
+        let platforms = app.join("Contents/PlugIns/platforms");
+        fs::create_dir_all(&platforms).unwrap();
+        fs::copy(w.dir.join("waits"), platforms.join("libqcocoa.dylib")).unwrap();   // a Mach-O file
+        fs::copy(w.dir.join("waits"), app.join("Contents/PlugIns/libpy.so")).unwrap();
+        if !extra.is_empty() {
+            let at = app.join("Contents/PlugIns").join(extra);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            if extra.ends_with(".dylib") { fs::write(&at, "not a library").unwrap() } else { fs::create_dir_all(&at).unwrap() }
+        }
+    };
+    qt("");
+    assert!(w.plan("B.app", &[]).is_ok(), "{:?}", w.plan("B.app", &[]));
+    // the same with a bundle in it, of any kind, or a file that is no library
+    for extra in ["X.appex", "platforms/x.bundle", "styles/s.plugin", "H.app", "H.xpc", "platforms/fake.dylib", "styles/odd/Contents"] {
+        qt(extra);
+        kept_refused(&w, "Contents/PlugIns");
+    }
+    let app = bundle(&w, "Contents", "");
+    fs::create_dir_all(app.join("Contents/Extensions")).unwrap();
+    fs::write(app.join("Contents/Extensions/readme.txt"), "").unwrap();
+    kept_refused(&w, "Contents/Extensions");
 }
 
 #[test]
 fn a_part_the_system_keeps_is_found_at_any_depth_and_in_what_each_info_plist_declares() {
     let w = Work::new();
     // a folder of that kind in a bundle inside, an extension anywhere, a link that leads out of the bundle
-    for part in ["Contents/Frameworks/H.app/Contents/Library/LoginItems", "Contents/Frameworks/K.framework/Versions/A/Contents/PlugIns",
-                 "Contents/Resources/X.appex", "Contents/Resources/q.qlgenerator", "Contents/Library/Spotlight", "Contents/Extensions"] {
+    for part in ["Contents/Frameworks/H.app/Contents/Library/LoginItems", "Contents/Frameworks/K.framework/Versions/A/Contents/PlugIns/x.bundle",
+                 "Contents/Resources/X.appex", "Contents/Resources/q.qlgenerator", "Contents/Library/Spotlight", "Contents/Extensions/E.plugin"] {
         let app = bundle(&w, "Contents", "");
         fs::create_dir_all(app.join(part)).unwrap();
         kept_refused(&w, part.rsplit('/').next().unwrap());
@@ -331,7 +372,7 @@ fn a_link_in_a_bundle_is_refused_but_for_a_frameworks_own() {
 fn a_name_the_disk_folds_to_another_is_no_way_around() {
     let w = Work::new();
     // APFS folds case by Unicode: ſ (U+017F) is s, K (U+212A) is k
-    for (part, said) in [("Contents/Exten\u{17f}ions", "Contents/Extensions"), ("Contents/Library/LoginItem\u{17f}", "Contents/Library/LoginItems"),
+    for (part, said) in [("Contents/Exten\u{17f}ions/E.xpc", "Contents/Extensions"), ("Contents/Library/LoginItem\u{17f}", "Contents/Library/LoginItems"),
                          ("Contents/Resources/X.\u{212a}ext", "X.\u{212a}ext")] {
         let app = bundle(&w, "Contents", "");
         fs::create_dir_all(app.join(part)).unwrap();
@@ -343,6 +384,237 @@ fn a_name_the_disk_folds_to_another_is_no_way_around() {
 }
 
 #[test]
+fn an_app_bundle_runs_from_a_checked_copy_that_goes_with_its_end() {
+    let w = Work::new();
+    let app = bundle(&w, "Contents", "");
+    let runs = Runs::default();
+    let pid = w.start(&runs, "0a1b", "B.app", &[]);
+    let copies = w.copies("0a1b");
+    assert_eq!(copies.len(), 1, "one copy, named by the start's mark: {copies:?}");
+    let ran = proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap().program.unwrap();
+    assert_eq!(ran, copies[0].join("B.app/Contents/MacOS/b"), "the copy runs, not the worktree's bundle");
+    // what the agent adds to the worktree now is not in what runs
+    fs::create_dir_all(app.join("Contents/PlugIns/X.appex")).unwrap();
+    assert!(!copies[0].join("B.app/Contents/PlugIns").exists());
+    assert_eq!(runs.end("0a1b"), End::Gone);
+    assert!(w.copies("0a1b").is_empty() && w.notes() == 0, "{:?}", w.copies("0a1b"));
+
+}
+
+#[test]
+fn a_program_planned_in_a_bundle_never_runs_from_the_worktree() {
+    let w = Work::new();
+    let app = bundle(&w, "Contents", "");
+    let p = w.plan("B.app", &[]).unwrap();
+    // after the check the agent makes Contents a link to a folder of the same shape: the disk finds no bundle there any more
+    fs::rename(app.join("Contents"), w.wt.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(w.wt.join("elsewhere"), app.join("Contents")).unwrap();
+    let runs = Runs::default();
+    let e = runs.start("0a1b", p, &Disk, |p| start(w.job("0a1b"), p)).err().expect("it ran from the worktree");
+    assert!(e.contains("changed since it was checked"), "{e}");
+    assert!(w.copies("0a1b").is_empty() && w.notes() == 0);
+}
+
+#[test]
+fn a_start_runs_what_plan_saw_or_nothing() {
+    let w = Work::new();
+    bundle(&w, "Contents", "");
+    let runs = Runs::default();
+    let p = w.plan("B.app", &[]).unwrap();
+    assert_eq!(p.bundle, Some(w.wt.join("B.app")));
+    // a plan that names another bundle, or none where there is one
+    for p in [Plan { bundle: Some(w.wt.clone()), ..p.clone() }, Plan { bundle: Some(w.dir.join("B.app")), ..p.clone() }, Plan { bundle: None, ..p }] {
+        let e = runs.start("0a1b", p, &Disk, |p| start(w.job("0a1b"), p)).err().expect("it started");
+        assert!(e.contains("changed since it was checked"), "{e}");
+    }
+    assert!(w.copies("0a1b").is_empty() && w.notes() == 0);
+}
+
+#[test]
+fn a_copy_counts_only_when_the_disk_finds_the_same_bundle_in_it_with_no_link_on_the_way() {
+    let w = Work::new();
+    let copy = w.dir.join("copy");
+    let fresh = |f: &dyn Fn(&Path)| {
+        let _ = fs::remove_dir_all(&copy);
+        fs::create_dir(&copy).unwrap();
+        assert!(Command::new("/bin/cp").arg("-R").arg(bundle(&w, "Contents", "")).arg(&copy).status().unwrap().success());
+        f(&copy.join("B.app"));
+        checked_copy(&copy.join("B.app"), Path::new("Contents/MacOS/b"), &copy)
+    };
+    assert_eq!(fresh(&|_| ()), Ok(copy.join("B.app/Contents/MacOS/b")));
+    // a link on the way to the program: Contents, or MacOS, is a link to a folder in the copy
+    for step in ["Contents", "Contents/MacOS"] {
+        assert_eq!(fresh(&|app| {
+            fs::rename(app.join(step), copy.join("moved")).unwrap();
+            std::os::unix::fs::symlink(copy.join("moved"), app.join(step)).unwrap();
+        }), Err(None), "{step}");
+        let _ = fs::remove_dir_all(copy.join("moved"));
+    }
+    assert_eq!(fresh(&|app| fs::rename(app.join("Contents"), app.join("Other")).unwrap()), Err(None), "no bundle in the copy");
+    assert_eq!(fresh(&|app| fs::create_dir_all(app.join("Contents/Library/LoginItems")).unwrap()), Err(Some("B.app/Contents/Library/LoginItems".into())));
+    assert_eq!(checked_copy(&copy.join("B.app"), Path::new("../../waits"), &copy), Err(None), "a path out of the copy");
+}
+
+#[test]
+fn a_program_or_script_swapped_for_a_way_into_a_bundle_after_plan_does_not_start() {
+    let w = Work::new();
+    let app = bundle(&w, "Contents", "");
+    fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+    fs::write(app.join("Contents/Resources/a.py"), "import time\ntime.sleep(60)\n").unwrap();
+    fs::create_dir(w.wt.join("bin")).unwrap();
+    fs::copy(w.dir.join("waits"), w.wt.join("bin/b")).unwrap();
+    fs::write(w.wt.join("run.sh"), "#!/bin/sh\nsleep 60\n").unwrap();
+    fs::set_permissions(w.wt.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(w.wt.join("a.py"), "import time\ntime.sleep(60)\n").unwrap();
+    let runs = Runs::default();
+    let swapped = |program: &str, args: &[&str], at: &str, to: PathBuf| {
+        let p = w.plan(program, args).unwrap();
+        let at = w.wt.join(at);
+        if at.is_dir() { fs::remove_dir_all(&at).unwrap() } else { fs::remove_file(&at).unwrap() }
+        std::os::unix::fs::symlink(to, &at).unwrap();
+        let e = runs.start("0a1b", p, &Disk, |p| start(w.job("0a1b"), p)).err().unwrap_or_else(|| panic!("{program}: it started"));
+        assert!(e.contains("changed since it was checked"), "{program}: {e}");
+        fs::remove_file(&at).unwrap();
+    };
+    // the program file, and a folder on its way, now lead into the bundle's Contents/MacOS
+    swapped("bin/b", &[], "bin/b", app.join("Contents/MacOS/b"));
+    fs::copy(w.dir.join("waits"), w.wt.join("bin/b")).unwrap();
+    swapped("bin/b", &[], "bin", app.join("Contents/MacOS"));
+    // a script that runs by its #! line
+    swapped("run.sh", &[], "run.sh", app.join("Contents/MacOS/b"));
+    // what an interpreter runs now lies in the bundle
+    swapped("python3", &["a.py"], "a.py", app.join("Contents/Resources/a.py"));
+    assert!(w.copies("0a1b").is_empty() && w.notes() == 0);
+}
+
+#[test]
+fn a_native_program_runs_from_a_copy_and_a_script_by_its_interpreter() {
+    let w = Work::new();
+    fs::write(w.wt.join("run.sh"), "#!/bin/sh\nsleep 60\n").unwrap();
+    fs::set_permissions(w.wt.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    w.waits("bare");
+    let runs = Runs::default();
+    let pid = w.start(&runs, "0a1b", "bare", &[]);
+    let copies = w.copies("0a1b");
+    assert_eq!(proc_of(pid, &|_| true).unwrap().program, Some(copies[0].join("bare")));
+    let pid = w.start(&runs, "0a1c", "run.sh", &[]);
+    let shell = proc_of(pid, &|_| true).unwrap().program.unwrap();
+    assert!(!shell.starts_with(&w.wt) && !shell.starts_with(&w.state), "its interpreter runs, from where it is: {shell:?}");
+    assert!(w.copies("0a1c").is_empty(), "a script is read where it is");
+    fs::write(w.wt.join("text"), "plain text\n").unwrap();
+    fs::set_permissions(w.wt.join("text"), fs::Permissions::from_mode(0o755)).unwrap();
+    let e = runs.start("0a1d", w.plan("text", &[]).unwrap(), &Disk, |p| start(w.job("0a1d"), p)).err().expect("it started");
+    assert!(e.contains("names its interpreter"), "{e}");
+    fs::write(w.wt.join("text"), format!("#!{}\n", w.wt.join("bare").display())).unwrap();
+    let e = runs.start("0a1d", w.plan("text", &[]).unwrap(), &Disk, |p| start(w.job("0a1d"), p)).err().expect("it started");
+    assert!(e.contains("may write"), "an interpreter of the worktree: {e}");
+    assert_eq!(runs.end_every(), End::Gone);
+    assert!(w.copies("0a1b").is_empty());
+}
+
+#[test]
+fn a_script_starts_only_by_a_checked_interpreter_with_no_more_than_its_plain_options() {
+    let w = Work::new();
+    let tmp = Path::new("/private/tmp").join(format!("practorum-test-{}", std::process::id()));
+    fs::create_dir_all(&tmp).unwrap();
+    fs::copy("/bin/sh", tmp.join("sh")).unwrap();
+    struct Gone(PathBuf);
+    impl Drop for Gone { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+    let _gone = Gone(tmp.clone());
+    fs::copy("/bin/sh", w.state.join("sh")).unwrap_or_else(|_| { fs::create_dir_all(&w.state).unwrap(); fs::copy("/bin/sh", w.state.join("sh")).unwrap() });
+    let script = |line: &str| -> Result<(), String> {
+        let runs = Runs::default();
+        fs::write(w.wt.join("s"), format!("#!{line}\nsleep 60\n")).unwrap();
+        fs::set_permissions(w.wt.join("s"), fs::Permissions::from_mode(0o755)).unwrap();
+        let r = runs.start("0a1b", w.plan("s", &[]).unwrap(), &Disk, |p| start(w.job("0a1b"), p)).map(|_| ());
+        runs.end("0a1b");
+        r
+    };
+    // what the arguments of an interpreter could start
+    for line in ["/usr/bin/env /bin/sh", "/usr/bin/env -S sh -c id", "/usr/bin/env FOO=1 sh", "/usr/bin/env sh x", "/bin/sh -c id",
+                 "/usr/bin/python3 -c print(1)", "/usr/bin/env"] {
+        let e = script(line).expect_err(line);
+        assert!(e.contains("#!"), "{line}: {e}");
+    }
+    // an interpreter where a sandboxed command may write: a temp folder, the app's state
+    for at in [tmp.join("sh"), w.state.join("sh")] {
+        let e = script(&at.display().to_string()).expect_err(&at.display().to_string());
+        assert!(e.contains("may write"), "{at:?}: {e}");
+    }
+    // and one in a folder that the user's sandbox settings let commands write; settings not valid refuse all
+    let theirs = w.dir.join("theirs");
+    fs::create_dir_all(&theirs).unwrap();
+    fs::copy("/bin/sh", theirs.join("sh")).unwrap();
+    let line = theirs.join("sh").display().to_string();
+    fs::write(w.state.join("sandbox.json"), serde_json::json!({"writable": [theirs]}).to_string()).unwrap();
+    assert!(script(&line).unwrap_err().contains("may write"));
+    fs::write(w.state.join("sandbox.json"), "{").unwrap();
+    assert!(script("/bin/sh").unwrap_err().contains("not valid"));
+    fs::remove_file(w.state.join("sandbox.json")).unwrap();
+    for line in ["/bin/sh", "/usr/bin/env sh", "/bin/sh"] {
+        script(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+    }
+    // python ends at once on this script; what counts is that the line was taken
+    if let Err(e) = script("/usr/bin/python3 -I -u") {
+        assert!(!e.contains("#!") && !e.contains("may write"), "{e}");
+    }
+}
+
+#[test]
+fn an_interpreter_counts_only_from_where_no_sandboxed_command_writes_and_not_from_a_bundle() {
+    let w = Work::new();
+    let app = w.dir.join("I.app/Contents/MacOS");
+    fs::create_dir_all(&app).unwrap();
+    fs::copy("/bin/sh", app.join("sh")).unwrap();
+    let run = w.dir.join("repo/.practorum/run-1");
+    fs::create_dir_all(&run).unwrap();
+    fs::copy("/bin/sh", run.join("sh")).unwrap();
+    let roots = writable(&w.state, &w.wt).unwrap();
+    // the bundle and the other run's folder are where no root is: refused for what they are
+    assert!(interpreter_refused(&app.join("sh").canonicalize().unwrap(), &[]).unwrap().contains("bundle"));
+    assert!(interpreter_refused(&run.join("sh").canonicalize().unwrap(), &[]).unwrap().contains("may write"));
+    // each root of the sandbox, also by another spelling of it
+    for p in [w.wt.join("x"), w.state.join("x"), "/private/var/folders/x".into(), "/tmp/x".into(), "/PRIVATE/TMP/x".into()] {
+        assert!(interpreter_refused(&p, &roots).is_some_and(|why| why.contains("may write")), "{p:?}");
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap();
+    for d in [".cache", "Library/Caches", ".npm", ".cargo/registry", ".cargo/git"] {
+        assert!(roots.contains(&home.join(d)), "{d}");
+    }
+    let mut fine = vec![PathBuf::from("/usr/bin/python3"), "/bin/sh".into()];
+    fine.extend(fs::read_dir("/opt/homebrew/bin").into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.ends_with("python3") || p.ends_with("node")));
+    for p in fine {
+        let p = p.canonicalize().unwrap();
+        assert_eq!(interpreter_refused(&p, &roots), None, "{p:?}");
+    }
+}
+
+#[test]
+fn the_folders_an_interpreter_may_not_be_in_are_those_the_sandbox_lets_commands_write() {
+    let py = include_str!("../../../../../../practorum/sandbox.py");
+    assert!(py.contains(r#"[os.environ.get("TMPDIR") or "/tmp", "/tmp", "/private/tmp", "/private/var/folders"]"#));
+    assert!(py.contains(r#"home / ".cache", home / "Library/Caches", home / ".npm", home / ".cargo/registry", home / ".cargo/git"]"#));
+    assert!(py.contains(r#"p = state_dir() / "sandbox.json""#) && py.contains(r#""writable": [f for f in map(_as_saved, data.get("writable") or []) if f]"#));
+}
+
+#[test]
+fn copies_that_no_start_holds_any_more_go_at_the_next_start() {
+    let w = Work::new();
+    bundle(&w, "Contents", "");
+    let left = w.state.join("desk-built/0a1z/0a1z-aabbccddeeff/X.app");   // its app was killed: no note
+    fs::create_dir_all(&left).unwrap();
+    let runs = Runs::default();
+    w.start(&runs, "0a1b", "B.app", &[]);
+    assert!(!left.exists() && !w.state.join("desk-built/0a1z").exists());
+    let held = w.copies("0a1b");
+    assert_eq!(held.len(), 1);
+    w.start(&runs, "0a1c", "B.app", &[]);
+    assert!(held[0].exists(), "one that a start holds stays");
+    assert_eq!(runs.end_every(), End::Gone);
+    assert!(w.copies("0a1b").is_empty() && w.copies("0a1c").is_empty());
+}
+
+#[test]
 fn a_part_added_after_plan_is_refused_at_the_start() {
     let w = Work::new();
     let app = bundle(&w, "Contents", "");
@@ -351,6 +623,7 @@ fn a_part_added_after_plan_is_refused_at_the_start() {
     let runs = Runs::default();
     let e = runs.start("0a1b", p, &Disk, |p| start(w.job("0a1b"), p)).err().expect("it started");
     assert!(e.contains("Contents/PlugIns") && e.contains("which the system would keep"), "{e}");
+    assert!(w.copies("0a1b").is_empty() && w.notes() == 0, "a refused copy leaves nothing: {:?}", w.copies("0a1b"));
 }
 
 #[test]
@@ -370,7 +643,7 @@ fn an_interpreter_is_own_by_the_script_it_runs() {
     let is = || proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap();
     until(5.0, "the interpreter runs", || is().script.is_some());   // it may become another program first
     assert_eq!(is().script, Some(w.wt.join("a.py")));
-    assert_eq!(own(&is(), &w.wt, &Ids::new(None, "org.python.python"), &|_| false), Own::IdNotKnown);
+    assert_eq!(own(&is(), &w.wt, &copies(&w.state, "0a1b"), &Ids::new(None, "org.python.python"), &|_| false), Own::IdNotKnown);
     assert_eq!(runs.end("0a1b"), End::Gone);
 }
 
@@ -396,7 +669,7 @@ fn after_a_killed_helper_all_still_ends_by_the_job_or_at_the_next_start_of_the_a
     std::mem::forget(p);
     kill(&w.plan("waits", &[]).unwrap());
     assert!(runs_now(pid));
-    let note = fs::read_dir(notes(&w.state)).unwrap().next().unwrap().unwrap().path();
+    let note = fs::read_dir(notes(&w.state)).unwrap().flatten().find(|e| e.file_type().is_ok_and(|t| t.is_file())).unwrap().path();
     let me = fs::read_to_string(&note).unwrap();
     fs::write(&note, format!("{} {}", 1, ax::started(1).unwrap_or(0))).unwrap();   // another app that runs: not touched
     sweep(&w.state);
@@ -565,7 +838,7 @@ fn live_each_kind_of_program_shows_a_window_of_its_own_behind_the_app_in_front()
         let p = proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap();
         let ids = runs.ids("0a1b", &p, &told_id(pid));
         println!("{name}: {ids:?}, {:?}, {} processes", p.program.as_ref().and_then(|p| p.file_name()), ours(&runs, "0a1b").len());
-        assert_eq!(own(&p, &w.wt, &ids, &|id| installed(id, &w.wt)), is, "{name}: {p:?}");
+        assert_eq!(own(&p, &w.wt, &copies(&w.state, "0a1b"), &ids, &|id| installed(id, &w.wt, &w.state)), is, "{name}: {p:?}");
         assert_eq!(ax::front_pid(), front, "{name}: the app in front stays");
         all_end(&runs, "0a1b", name);
     }
@@ -579,7 +852,7 @@ fn live_the_same_program_started_outside_is_not_own() {
     let mut other = Command::new(w.wt.join("bare")).spawn().unwrap();
     let pid = window_of(15.0, |p| p == other.id() as i32).expect("a window");
     let p = proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap();
-    let is = own(&p, &w.wt, &Ids::new(None, ""), &|_| false);
+    let is = own(&p, &w.wt, &copies(&w.state, "0a1b"), &Ids::new(None, ""), &|_| false);
     all_end(&runs, "0a1b", "beside one from outside");
     let lives = runs_now(pid);
     other.kill().unwrap();
@@ -596,8 +869,8 @@ fn live_all_that_a_program_starts_is_own_and_ends_with_it() {
     until(20.0, "its programs start", || ["k-child", "k-session", "k-orphan", "k-own"].iter().all(|k| names().contains(*k)));
     println!("they are {:?}", names());
     all_end(&runs, "0a1b", "one with children");
-    let here = ax::pids().into_iter().filter_map(program_of).filter(|p| p.starts_with(&w.wt)).collect::<Vec<_>>();
-    assert!(here.is_empty(), "{here:?}");
+    let here = ax::pids().into_iter().filter_map(program_of).filter(|p| p.starts_with(&w.wt) || p.starts_with(&w.state)).collect::<Vec<_>>();
+    assert!(here.is_empty() && w.copies("0a1b").is_empty(), "{here:?} {:?}", w.copies("0a1b"));
 }
 
 #[test]
@@ -645,8 +918,8 @@ fn live_a_program_gives_the_system_no_job() {
 /// (SMAppService), nor a login item of the older call (SMLoginItemSetEnabled). In the marked sandbox each is refused and nothing
 /// is in launchd, during the job or after it. The same program without the sandbox does register each, so the test asks something;
 /// then all it made is taken away again, and seen to be gone.
-/// `plan` refuses such an app (its Contents/Library holds LaunchAgents and LoginItems), so this starts its program past `plan`: the
-/// sandbox is the second wall. The smd deny alone likely refuses both calls; that each deny line holds on its own (loginitemregisterd,
+/// `plan` refuses such an app (its Contents/Library holds LaunchAgents and LoginItems), so this starts its program past `plan` and
+/// past the check of the copy, from the worktree: the sandbox is the second wall. The smd deny alone likely refuses both calls; that each deny line holds on its own (loginitemregisterd,
 /// Background Task Management) is shown by the lookup test in tests/test_sandbox.py, not here.
 #[test]
 fn live_a_program_cannot_leave_a_background_item_behind() {
@@ -687,8 +960,8 @@ fn live_a_program_cannot_leave_a_background_item_behind() {
     for (how, name, job, ours) in &cases {
         let _ = fs::remove_file(&said);
         assert!(w.plan("SM.app", &[]).unwrap_err().contains("which the system would keep"));
-        let p = Plan { program: sm.clone(), script: None, folder: w.wt.clone(), args: vec![how.to_string(), name.clone(), said_s.clone()] };
-        runs.start(ours, p, &Disk, |p| launch(w.job(ours), p)).unwrap_or_else(|e| panic!("{how}: {e}; it said: {}", w.log()));
+        let p = Plan { program: sm.clone(), script: None, folder: w.wt.clone(), args: vec![how.to_string(), name.clone(), said_s.clone()], bundle: None };
+        runs.start(ours, p, &Disk, |p| from(w.job(ours), p, false)).unwrap_or_else(|e| panic!("{how}: {e}; it said: {}", w.log()));
         until(15.0, "it tries to register", || said.exists());
         let marked = fs::read_to_string(&said).unwrap_or_default();
         let while_job = registered(job);

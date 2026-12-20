@@ -61,7 +61,7 @@ impl Files for Disk {
         ["python3", "java", "node", "open"].contains(&name).then(|| Path::new("/usr/bin").join(name))
     }
     fn library(&self) -> Option<PathBuf> { Some("/u/Library".into()) }
-    fn kept(&self, _: &Path, _: &Path) -> Option<String> { None }
+    fn bundle(&self, _: &Path, _: &Path) -> Result<Option<PathBuf>, String> { Ok(None) }
 }
 
 fn ask(program: &str, folder: &str, args: &[&str]) -> Result<Plan, String> {
@@ -109,9 +109,9 @@ impl Files for Keeps {
     fn id_of(&self, app: &Path) -> Option<String> { self.0.id_of(app) }
     fn which(&self, name: &str) -> Option<PathBuf> { self.0.which(name) }
     fn library(&self) -> Option<PathBuf> { self.0.library() }
-    fn kept(&self, program: &Path, wt: &Path) -> Option<String> {
+    fn bundle(&self, program: &Path, wt: &Path) -> Result<Option<PathBuf>, String> {
         assert_eq!(wt, Path::new(WT));
-        program.starts_with(Path::new(WT).join("My.app")).then(|| "My.app/Contents/PlugIns".into())
+        if program.starts_with(Path::new(WT).join("My.app")) { Err("My.app/Contents/PlugIns".into()) } else { Ok(None) }
     }
 }
 
@@ -232,7 +232,7 @@ impl Drop for Fake {
 }
 
 fn a_plan(name: &str) -> Plan {
-    Plan { program: name.into(), script: None, folder: "/w".into(), args: vec![] }
+    Plan { program: name.into(), script: None, folder: "/w".into(), args: vec![], bundle: None }
 }
 
 fn go(pid: i32, ends: &Arc<AtomicUsize>, says: End) -> impl FnOnce(&Plan) -> Result<Box<dyn Started>, String> {
@@ -323,7 +323,7 @@ impl Files for Says {
     }
     fn which(&self, _: &str) -> Option<PathBuf> { None }
     fn library(&self) -> Option<PathBuf> { None }
-    fn kept(&self, _: &Path, _: &Path) -> Option<String> { None }
+    fn bundle(&self, _: &Path, _: &Path) -> Result<Option<PathBuf>, String> { Ok(None) }
 }
 
 #[test]
@@ -334,7 +334,7 @@ fn the_id_is_read_twice_for_a_start_and_kept_for_that_process_only() {
     for (said, is) in [([my, my], Own::Yes), ([used, used], Own::SameIdInstalled), ([used, my], Own::IdNotKnown), ([my, used], Own::IdNotKnown), ([None, my], Own::IdNotKnown), ([my, None], Own::IdNotKnown)] {
         let runs = Runs::default();
         runs.start("j", a_plan(MY), &Says(Mutex::new(said.into())), go(10, &n, End::Gone)).unwrap();
-        let own = |job: &str, p: &Proc, told: &str| own(p, Path::new("/w"), &runs.ids(job, p, told), &|id| id == "com.example.used");
+        let own = |job: &str, p: &Proc, told: &str| own(p, Path::new("/w"), Path::new("/s/desk-built/j"), &runs.ids(job, p, told), &|id| id == "com.example.used");
         for _ in 0..2 {
             assert_eq!(own("j", &at(10, 5, MY), ""), is, "{said:?}");
         }

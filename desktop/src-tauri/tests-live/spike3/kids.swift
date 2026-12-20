@@ -1,7 +1,10 @@
 // A built app that starts others in five ways, to see what still leads back to it and what ends with it.
 import AppKit
 
-let here = Bundle.main.bundleURL.deletingLastPathComponent().path
+// its programs are in the worktree: the folder it was started in, as the app starts it from a copy of its bundle elsewhere
+// (desk/mac/built.rs `start`); else the folder of its bundle, as when the system opens it
+let cwd = FileManager.default.currentDirectoryPath
+let here = FileManager.default.fileExists(atPath: cwd + "/k-child") ? cwd : Bundle.main.bundleURL.deletingLastPathComponent().path
 let w = NSWindow(contentRect: NSRect(x: 300, y: 300, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
 NSApplication.shared.setActivationPolicy(.regular)
 w.title = "Kids"
