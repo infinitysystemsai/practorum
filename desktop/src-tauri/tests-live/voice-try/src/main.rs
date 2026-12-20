@@ -5,6 +5,7 @@
 use std::{
     borrow::Cow,
     fs,
+    io::Read,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, mpsc},
@@ -74,6 +75,7 @@ fn main() {
     thread::spawn(move || {
         let mut t = Try { out, minutes, fake, page: rx, to: proxy, shared, rows: vec![], notes: vec![], id: 0 };
         t.all();
+        while let Ok(m) = t.page.try_recv() { if let Some(n) = m.strip_prefix("note\t") { t.notes.push(n.into()) } }
         t.write();
         let _ = t.to.send_event(Do::Quit);
     });
@@ -143,8 +145,9 @@ fn media_settings(_view: &WebView) {
     }
 }
 
-/// The window of another app that lies over ours: this program once more. It ends when it is killed.
+/// The window of another app that lies over ours: this program once more. It ends when it is killed or we are gone.
 fn cover(full: bool) {
+    thread::spawn(|| { let _ = std::io::stdin().read_to_end(&mut vec![]); std::process::exit(0) });
     let events = EventLoop::new();
     let w = WindowBuilder::new().with_title("Another app").with_maximized(true).with_always_on_top(!full).build(&events).unwrap();
     if full { w.set_fullscreen(Some(Fullscreen::Borderless(None))) }
@@ -173,7 +176,7 @@ impl Try {
         }
         let sound = self.ask("start()", 20);
         self.row("Sound starts without a click; the engine", &sound);
-        let off = self.ask("listen(false)", 20);
+        let off = self.ask("listen(false)", 120);   // a Mac asks the user first
         self.row("The microphone opens, echo removal off", &off);
         let asked = *self.shared.asked.lock().unwrap();
         self.row("The app was asked for the microphone", &Ok(format!("{asked} times")));
@@ -225,7 +228,7 @@ impl Try {
         self.show("6 of 6. Leave the computer alone.", "Other windows cover this one. It ends by itself.", (self.minutes * 60.0) as u64);
         let _ = self.to.send_event(Do::MinimizeMain);
         for (how, what) in [("", "covered by a window of another app"), ("full", "another app is full screen")] {
-            let mut cover = std::env::current_exe().and_then(|me| Command::new(me).args(["cover", how]).spawn());
+            let mut cover = std::env::current_exe().and_then(|me| Command::new(me).args(["cover", how]).stdin(Stdio::piped()).spawn());
             thread::sleep(Duration::from_secs(1));
             self.shared.ears.lock().unwrap().begin();
             let end = Instant::now() + half;
@@ -327,7 +330,6 @@ impl Try {
         self.write();
     }
     fn write(&mut self) {
-        while let Ok(m) = self.page.try_recv() { if let Some(n) = m.strip_prefix("note\t") { self.notes.push(n.into()) } }
         let mut s = String::from("| Question | Answer |\n|---|---|\n");
         for (q, a) in &self.rows { s += &format!("| {q} | {a} |\n") }
         if !self.notes.is_empty() { s += &format!("\nThe page said: {}\n", self.notes.join("; ")) }
