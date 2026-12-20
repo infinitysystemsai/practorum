@@ -402,6 +402,8 @@ struct Look {
     jpeg: Arc<Vec<u8>>,
     /// The agent got that picture: there was one, and it was not too large.
     pictured: bool,
+    /// As in `Seen`.
+    scale: f64,
     /// Another one for each look.
     n: u64,
 }
@@ -953,7 +955,7 @@ impl Desk {
             let mut st = self.lock();
             let s = st.mine(job)?;
             s.seen.retain(|l| !same(&l.app, app));
-            s.seen.push(Look { app: app.clone(), ids: seen.controls.iter().map(|c| c.id.clone()).collect(), jpeg: jpeg.clone(), pictured, n });
+            s.seen.push(Look { app: app.clone(), ids: seen.controls.iter().map(|c| c.id.clone()).collect(), jpeg: jpeg.clone(), pictured, scale: seen.scale, n });
             s.arrow = None;
         }
         self.world.changed();
@@ -1027,10 +1029,13 @@ impl Desk {
         if !front_mode && self.sys == System::Windows && returns(act) && (self.sys.browser(&app.id) || self.driver.is_web(&app)) {
             return Err(no(self.needs_mouse(&app, "its window takes no Return there, so an address cannot be opened this way")));
         }
+        let (pictured, scale) = self.lock().mine(job)?.seen.iter().find(|l| same(&l.app, &app)).map_or((false, 1.0), |l| (l.pictured, l.scale));
         // else it would be a point of no picture, or of an older one
-        if matches!(act, Act::Click(..)) && !self.lock().mine(job)?.seen.iter().any(|l| same(&l.app, &app) && l.pictured) {
+        if matches!(act, Act::Click(..)) && !pictured {
             return Err(no(NO_POINT));
         }
+        // from here on a point is one of the window
+        let act = &if let Act::Click(x, y) = act { Act::Click(x / scale, y / scale) } else { act.clone() };
         let target = self.driver.target(&app, act);
         self.after(job, &app)?;
         let target = target.map_err(|f| self.failed(&app, f))?;
@@ -1048,7 +1053,7 @@ impl Desk {
             (_, Some(c)) => Some([c.frame[0] + c.frame[2] / 2.0, c.frame[1] + c.frame[3] / 2.0]),
             _ => None,
         };
-        let arrow = arrow.map(|at| (app.clone(), at));
+        let arrow = arrow.map(|at| (app.clone(), at.map(|n| n * scale)));
         if std::mem::replace(&mut self.lock().mine(job)?.arrow, arrow.clone()) != arrow {
             self.world.changed();
         }
