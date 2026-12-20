@@ -444,17 +444,17 @@ fn no_window(file: &str, id: &str) -> String {
 /// heard is gone.
 #[test]
 fn the_keyboard_is_heard_only_while_it_types() {
-    use ::windows::Win32::UI::Input::KeyboardAndMouse::VK_F24;
     if !normal() {
         return;
     }
-    // a key that no app takes
-    let key = || unsafe {
-        keybd_event(VK_F24.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
-        keybd_event(VK_F24.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+    // where the keys go: an app of normal rights, as Windows tells no listener of keys that go to an app of the administrator
+    let _user = User::over(ASIDE);
+    // a key that no app takes, from another program, as the user's keys come
+    let key = || {
+        user_does("key 135");
         sleep(Duration::from_millis(100));
     };
-    for slow in [0, 800] {
+    let bad: Vec<u64> = [0, 800].into_iter().filter(|&slow| {
         user::SLOW.store(slow, Relaxed);
         let t = Instant::now();
         let heard = user::hearing_keys(|| { key(); user::KEY.load(Relaxed) != 0 });
@@ -463,10 +463,11 @@ fn the_keyboard_is_heard_only_while_it_types() {
         let cleared = user::KEY.load(Relaxed) == 0;
         key();
         let off = user::KEY.load(Relaxed) == 0;
-        say(&format!("    the listener {slow} ms slow: heard {heard}, in {took:?}; after: what it heard is gone {cleared}, it hears nothing more {off}"));
-        assert!(heard && cleared && off, "{slow}");
-    }
+        say(&format!("    the listener {slow} ms slow: heard {heard}, in {took:?}, Windows refused it {}; after: what it heard is gone {cleared}, it hears nothing more {off}", user::unheard()));
+        !(heard && cleared && off)
+    }).collect();
     user::SLOW.store(0, Relaxed);
+    assert!(bad.is_empty(), "slow by {bad:?} ms");
 }
 
 /// What Windows goes by when it lets a program bring a window to the front, for the report.
