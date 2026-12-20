@@ -63,8 +63,10 @@ pub fn hwnd(h: isize) -> HWND {
     HWND(h as *mut c_void)
 }
 
-fn frame(r: RECT) -> Frame {
-    [r.left, r.top, r.right - r.left, r.bottom - r.top].map(f64::from)
+/// Another app says its own numbers, also ones whose difference is too large for an i32.
+pub fn frame(r: RECT) -> Frame {
+    let [left, top, right, bottom] = [r.left, r.top, r.right, r.bottom].map(f64::from);
+    [left, top, right - left, bottom - top]
 }
 
 fn utf16(b: &[u16]) -> String {
@@ -202,7 +204,8 @@ fn store_name(p: &Held) -> Option<String> {
 fn description(path: &str) -> Option<String> {
     unsafe {
         let path = HSTRING::from(path);
-        let size = GetFileVersionInfoSizeW(&path, None);
+        // a file says itself how much that is; what cannot be had ends the program
+        let size = Some(GetFileVersionInfoSizeW(&path, None)).filter(|n| *n < 1 << 20)?;
         let mut b = vec![0u8; size as usize];
         GetFileVersionInfoW(&path, None, size, b.as_mut_ptr().cast()).ok()?;
         // where it begins in the block, and the length the file says it has

@@ -44,7 +44,7 @@ fn draw(h: isize, shown: Frame) -> Result<Shot, &'static str> {
     const NONE: &str = "Windows gave no picture of the window";
     let mut r = RECT::default();
     unsafe { GetWindowRect(hwnd(h), &mut r) }.map_err(|_| NONE)?;
-    let (w, hh) = (r.right - r.left, r.bottom - r.top);
+    let (w, hh) = (r.right.saturating_sub(r.left), r.bottom.saturating_sub(r.top));
     if w <= 0 || hh <= 0 {
         return Err(NONE);
     }

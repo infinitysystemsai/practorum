@@ -13,7 +13,7 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::STATE_SYSTEM_DEFAULT;
 
 use super::rules::{Can, Node, Raw, Tree};
-use super::windows::{hwnd, CALL};
+use super::windows::{frame, hwnd, CALL};
 use super::Clock;
 use crate::desk::driver::Fail;
 
@@ -103,7 +103,7 @@ impl Uia {
                     write: is(UIA_IsValuePatternAvailablePropertyId) == Some(true) && is(UIA_ValueIsReadOnlyPropertyId) == Some(false),
                     default,
                 },
-                frame: [r.left, r.top, r.right - r.left, r.bottom - r.top].map(f64::from),
+                frame: frame(r),
             }
         }
     }
@@ -138,8 +138,10 @@ pub fn read(root: isize, max: usize, clock: &Clock, mine: impl Fn(i32) -> bool) 
         clock.stopped()?;
         if t.nodes.len() >= max || clock.left().is_zero() {
             t.partial = true;
-            t.nodes[up].cut = true;
-            queue.iter().for_each(|(_, up, _)| t.nodes[*up].cut = true);
+            for up in queue.iter().map(|q| q.1).chain([up]) {
+                // there is none when the time is over with the first answer
+                if let Some(n) = t.nodes.get_mut(up) { n.cut = true }
+            }
             break;
         }
         let mut raw = u.raw(&el);

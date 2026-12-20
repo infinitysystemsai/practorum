@@ -418,6 +418,15 @@ fn it_stops_between_two_questions() {
 }
 
 #[test]
+fn a_reading_whose_time_is_over_with_the_first_answer_says_so() {
+    let r = apart(WHOLE, || {
+        let (app, off) = (AppId { name: "Slow".into(), id: String::new(), pid: 0, started: 0 }, AtomicBool::new(false));
+        uia::read(unsafe { GetDesktopWindow() }.0 as isize, MAX_NODES, &Clock { app: &app, ended: &off, until: Instant::now() }, |_| true).map(|_| ())
+    });
+    assert_eq!(r, Some(Err(Fail::Other("Slow does not answer".into()))));
+}
+
+#[test]
 fn it_fits_the_picture_to_an_app_that_windows_stretches() {
     if !normal() {
         return;

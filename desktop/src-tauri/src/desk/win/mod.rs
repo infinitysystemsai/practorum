@@ -15,7 +15,7 @@ use super::driver::{About, Act, AppId, Driver, Fail, Outcome, Seen, Target};
 use super::look::covered;
 use super::risk::returns;
 use super::session::PICTURE_MAX;
-use rules::{above, is_named, locked, pick, same_rights, windows_of, Looked, Tree, View, Win};
+use rules::{above, again, is_named, locked, pick, same_rights, windows_of, Looked, Tree, View, Win};
 use windows::{answers, app_of, apart, bounds, draws_for, folders_of, has_stranger, owner_of, rights, screens, started};
 
 mod picture;
@@ -141,23 +141,28 @@ impl Inner {
         // nobody else's controls count
         let known = RefCell::new(HashMap::from([(app.pid, true)]));
         let ours = |pid: i32| *known.borrow_mut().entry(pid).or_insert_with(|| draws_for(app, pid));
-        // a window may change between two questions about it
-        let read = || match uia::read(win.root, MAX_NODES, &clock, ours)? {
-            (t, _) if t.unread && !clock.left().is_zero() => uia::read(win.root, MAX_NODES, &clock, ours),
-            r => Ok(r),
+        let read = || {
+            let t = Instant::now();
+            uia::read(win.root, MAX_NODES, &clock, ours).map(|(tree, els)| (tree, els, t.elapsed()))
         };
-        let (mut tree, mut els) = read()?;
+        let mut r = read()?;
+        // a window may change between two questions about it
+        if r.0.unread {
+            r = again(r, clock.left(), read);
+        }
         if web && !self.note(app, ended, |n| n.woke)? {
             let until = Instant::now() + WAKE;
-            while tree.wakes() && Instant::now() < until && clock.left() > Duration::from_secs(1) {
+            while r.0.wakes() && Instant::now() < until && clock.left() > r.2 {
                 sleep(Duration::from_millis(300));
                 clock.stopped()?;
-                (tree, els) = read()?;
+                r = again(r, clock.left(), read);
             }
-            self.note(app, ended, |n| n.woke = tree.has_page())?;
+            self.note(app, ended, |n| n.woke = r.0.has_page())?;
         }
+        clock.stopped()?;
+        let (mut tree, els, _) = r;
         // Windows may have given the number of the window to another one meanwhile
-        if owner_of(win.hwnd, &windows::class(win.hwnd)) != (app.pid, win.root) || tree.nodes[0].raw.pid != app.pid {
+        if owner_of(win.hwnd, &windows::class(win.hwnd)) != (app.pid, win.root) || tree.nodes.first().is_none_or(|n| n.raw.pid != app.pid) {
             return Err(Fail::LookAgain);
         }
         // a page that shows nothing of itself was not read

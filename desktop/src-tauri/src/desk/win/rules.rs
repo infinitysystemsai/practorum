@@ -448,6 +448,18 @@ pub struct Tree {
     pub view: View,
 }
 
+/// One more reading where the first one may have missed something: only when there is time for it, going by how long that one
+/// took. What was read is kept when the new one fails, or was cut short and has not more. It comes with the time it took.
+pub fn again<T>(first: (Tree, T, Duration), left: Duration, read: impl FnOnce() -> Result<(Tree, T, Duration), Fail>) -> (Tree, T, Duration) {
+    if left <= first.2 {
+        return first;
+    }
+    match read() {
+        Ok(new) if !new.0.partial || new.0.nodes.len() > first.0.nodes.len() => new,
+        _ => first,
+    }
+}
+
 impl Tree {
     /// Something of a web page was read, and not only the frames it stands in: those are there before it.
     pub fn has_page(&self) -> bool {
@@ -1062,6 +1074,21 @@ mod tests {
         assert!(matches!(t.find(&Act::Key("enter".into()), &[]), Err(Fail::Other(_))));
         t.focus = None;
         assert_eq!(t.find(&Act::Scroll(None, Dir::Down, 1), &[]).unwrap().1.control, None);
+    }
+
+    #[test]
+    fn another_reading_never_loses_what_the_first_one_had() {
+        let s = Duration::from_secs;
+        let of = |n: usize, partial: bool| Tree { partial, ..tree((0..n).map(|i| (0, raw(BUTTON, &i.to_string()))).collect()) };
+        let first = || (of(3, true), 1, s(2));
+        let pick = |left: u64, r: Result<(Tree, i32, Duration), Fail>| again(first(), s(left), || r).1;
+        assert_eq!(pick(5, Ok((of(2, false), 2, s(1)))), 2, "read whole");
+        assert_eq!(pick(5, Ok((of(9, true), 2, s(1)))), 2, "cut, with more");
+        assert_eq!(pick(5, Ok((of(3, true), 2, s(1)))), 1, "cut, with no more");
+        assert_eq!(pick(5, Err(Fail::Other("does not answer".into()))), 1);
+        for left in [0, 2] {
+            assert_eq!(again(first(), s(left), || panic!("no time for it")).1, 1);
+        }
     }
 
     #[test]
