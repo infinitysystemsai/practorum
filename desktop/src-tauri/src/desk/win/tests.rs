@@ -73,6 +73,13 @@ fn live() {
         return;
     }
     say(&format!("### The driver for Windows looks\n\nThis process has the rights {:#x?}.\n", rights(std::process::id() as i32)));
+    std::thread::spawn(|| loop {
+        sleep(Duration::from_millis(100));
+        if let Some(h) = std::fs::read_to_string(out().join("front")).ok().and_then(|h| h.parse().ok()) {
+            click_to_front(h);
+            let _ = std::fs::remove_file(out().join("front"));
+        }
+    });
     let high = TestApp::start("high", &[]);
     let mut bad = vec![];
     let mut go = |test: &str, seconds| match as_normal_app(test, seconds) {
@@ -164,24 +171,31 @@ fn place(h: isize, [x, y, w, h_]: [i32; 4]) {
     sleep(Duration::from_millis(400));
 }
 
-/// For the tests only, as a user does it: Escape closes what Windows 11 has over all windows, then a click on the title, which is
-/// over everything else for that moment.
+/// Brings a window forward as a user does: Escape closes what Windows 11 has over all windows, then a click on the title, which is
+/// over everything else for that moment. Only with the rights of the administrator: while one of their apps is in front, Windows
+/// takes no click from a normal one.
+fn click_to_front(h: isize) {
+    unsafe {
+        keybd_event(VK_ESCAPE.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
+        keybd_event(VK_ESCAPE.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+        sleep(Duration::from_millis(300));
+        let [x, y, ..] = bounds(h).map(|n| n as i32);
+        let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let _ = SetCursorPos(x + 200, y + 12);
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+        sleep(Duration::from_millis(600));   // two fast ones would make it large
+        let _ = SetWindowPos(hwnd(h), Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+/// Asks `live` for that, by a file with the number of the window.
 fn force_front(h: isize) {
     for _ in 0..5 {
-        let [x, y, ..] = bounds(h).map(|n| n as i32);
-        unsafe {
-            keybd_event(VK_ESCAPE.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
-            keybd_event(VK_ESCAPE.0 as u8, 0, KEYEVENTF_KEYUP, 0);
-            sleep(Duration::from_millis(400));
-            let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            let _ = SetCursorPos(x + 200, y + 12);
-            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
-            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
-            sleep(Duration::from_millis(600));   // two fast ones would make it large
-            let _ = SetWindowPos(hwnd(h), Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            if GetForegroundWindow() == hwnd(h) {
-                return;
-            }
+        std::fs::write(out().join("front"), h.to_string()).unwrap();
+        wait(10, || (!out().join("front").exists()).then_some(()));
+        if unsafe { GetForegroundWindow() } == hwnd(h) {
+            return;
         }
     }
     let f = unsafe { GetForegroundWindow() }.0 as isize;
