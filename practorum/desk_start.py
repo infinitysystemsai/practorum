@@ -2,11 +2,15 @@
 
 Run by the app (desktop/src-tauri/src/desk/mac/built.rs), outside the sandbox, once for each program:
 
-  python3 -I -B practorum/desk_start.py --worktree W --folder F --mark ID [--port PRACTORUM_PORT_WEB=4100 ...] -- program args
+  python3 -I -B practorum/desk_start.py --worktree W --folder F --mark ID --hidden no [--port PRACTORUM_PORT_WEB=4100 ...] -- program args
 
 It says {"pid", "started"} or {"error"} on one line and then waits. When its stdin closes (the app ended the job, quit or was
-killed) it ends every process with the mark, says {"left": {ID: [pids it could not end]}} and ends itself. What the program prints
-goes to the helper's stderr. `--end ID ...` only does the last part, for a helper that was killed.
+killed) it ends every process with the mark, says {"left": {ID: [pids it could not end]}} and ends itself; null in place of the list:
+it is not sure that all are gone, so the app keeps the mark and tries again. What the program prints goes to the helper's stderr.
+`--end ID ...` only does the last part, for a helper that was killed.
+
+`--hidden`: whether the run hides a secret, from the app's own notes. Its commands run in a narrower sandbox, which this process
+knows nothing of (runsecrets.HIDING is the engine's): so with anything but "no" nothing starts.
 
 The sandbox is that of a check, with the one name that lets a program show a window, and with the mark (sandbox.wrap). The checks of
 the program's path are the app's; the sandbox holds whatever is at that path by then. Stdlib only.
@@ -30,7 +34,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # run by path wit
 from practorum import desk_job, gitutil, procs, sandbox  # noqa: E402
 
 START = 10.0   # seconds until the program runs in its sandbox
+AT_ONCE = 0.3  # seconds in which a program that ends is one that did not start
 LIMIT = 5.0    # seconds to end all that has the mark
+HIDDEN = "This run hides a secret, so the app it built is not started."
+HIDDEN_UNKNOWN = "It is not known whether this run hides a secret, so the app it built is not started."
 NO_MARK = "This version of macOS does not tell Practorum which windows belong to this run."
 # what a program gets of the app's environment: nothing that could hold a secret, and nothing of the engine's
 _ENV = re.compile(r"PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|LANG|LC_[A-Z]+|__CF_USER_TEXT_ENCODING|(?:HTTPS?|ALL|NO)_PROXY|(?:https?|all|no)_proxy")
@@ -70,29 +77,34 @@ def pids() -> list[int]:
     return list(buf[:max(0, _system()[0].proc_listallpids(buf, ctypes.sizeof(buf)))])
 
 
-def end(mark: str, limit: float = LIMIT, reap=lambda: None) -> list[int]:
-    """End every process with the mark until two rounds find none; what is left after `limit` seconds. A round counts only when each
-    new process could be asked: one that was gone by then may have started another."""
-    stop, quiet, known, late = time.monotonic() + limit, 0, set(), []
+def end(mark: str, limit: float = LIMIT, reap=lambda: None) -> list[int] | None:
+    """End every process with the mark until two rounds find none: []. After `limit` seconds what is left, or None: not sure that
+    nothing is. A round counts only when each new process could be asked: one that was gone by then may have started another."""
+    stop, quiet, known = time.monotonic() + limit, 0, set()
     while True:
         here = pids()
         found, unsure = [], False
         for p in here:
             ours = marked(p, mark)
             if ours:
-                with suppress(OSError):   # gone meanwhile, or not ours to end: the next round sees it
-                    os.kill(p, signal.SIGKILL)
+                _signal(p, signal.SIGSTOP)   # all stand still before the first one ends: none can start another in its place
                 found.append(p)
             unsure |= ours is None and p not in known
+        for p in found:
+            _signal(p, signal.SIGKILL)
         reap()
-        known, now = set(here), time.monotonic()
+        known = set(here)
         quiet = 0 if found or unsure else quiet + 1
         if quiet == 2:
             return []
-        late += found if now > stop - limit / 5 else []
-        if now > stop:
-            return sorted(set(late))
+        if time.monotonic() > stop:
+            return sorted(p for p in found if marked(p, mark)) or None
         time.sleep(0.01)
+
+
+def _signal(pid: int, s: int) -> None:
+    with suppress(OSError):   # gone meanwhile, or not ours to end: the next round sees it
+        os.kill(pid, s)
 
 
 # ---------- the start ----------
@@ -157,11 +169,11 @@ def start(program: list[str], worktree: str, folder: str, mark: str, ports: dict
     p = _spawn(program, wt, mark, cwd=cwd, env=env_for(ports), stdin=subprocess.DEVNULL, stdout=2, stderr=2)
     before = (sandbox.SANDBOX_EXEC, "/usr/bin/env")   # what becomes the program, in the same process
     try:
-        if not _until(p, lambda: marked(p.pid, mark) and _program(p.pid) not in before, START):
-            if p.poll() is None:
-                raise RuntimeError("The program did not start in time.")
-            if not any(marked(x, mark) for x in pids()):   # else it only started another and ended
-                raise RuntimeError(f"The program ended at once, with code {p.returncode}. See what it printed.")
+        if not _until(p, lambda: marked(p.pid, mark) and _program(p.pid) not in before, START) and p.poll() is None:
+            raise RuntimeError("The program did not start in time.")
+        _until(p, lambda: False, AT_ONCE)
+        if p.poll() is not None and not any(marked(x, mark) for x in pids()):   # else it only started another and ended
+            raise RuntimeError(f"The program ended at once, with code {p.returncode}. See what it printed.")
     except BaseException:
         if p.poll() is None:   # it may not have the mark yet, by which `end` finds the rest
             procs._kill(p.pid)
@@ -190,6 +202,7 @@ def main(argv: list[str]) -> int:
     a.add_argument("--worktree")
     a.add_argument("--folder")
     a.add_argument("--mark")
+    a.add_argument("--hidden")
     a.add_argument("--port", type=port, action="append", default=[])
     a.add_argument("--end", nargs="+")
     o = a.parse_args(own)
@@ -198,6 +211,10 @@ def main(argv: list[str]) -> int:
         return 0
     if not (program and o.worktree and o.folder and o.mark):
         a.error("a program, --worktree, --folder and --mark")
+
+    if o.hidden != "no":
+        _say({"error": HIDDEN if o.hidden == "yes" else HIDDEN_UNKNOWN, "left": {o.mark: []}})   # nothing was started
+        return 0
 
     def stopped(*_):
         raise SystemExit(0)
@@ -216,8 +233,8 @@ def main(argv: list[str]) -> int:
     finally:
         for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(s, signal.SIG_IGN)
-        left = []
-        with suppress(AttributeError, ValueError):   # no mark can be read, so nothing was started; or it is no mark
+        left = [] if p is None else None
+        with suppress(AttributeError, ValueError):   # no mark can be read; or it is no mark, and nothing was started
             left = end(o.mark, reap=lambda: p and p.poll())
         if p:
             procs.untrack(p.pid)

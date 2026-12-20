@@ -37,9 +37,10 @@ class MarkTest(unittest.TestCase):
 
 class Table:
     """Processes made up: pid -> whether it is ours. `born` is called before each list is read."""
-    def __init__(self, ours, others=(1, 2), stays=(), born=lambda t: None):
+    def __init__(self, ours, others=(1, 2), stays=(), born=lambda t: None, respawn=False):
+        self.respawn = respawn
         self.now = {**{p: True for p in ours}, **{p: False for p in others}}
-        self.stays, self.born, self.killed = set(stays), born, []
+        self.stays, self.born, self.killed, self.stopped = set(stays), born, [], set()
 
     def pids(self):
         self.born(self)
@@ -49,12 +50,16 @@ class Table:
         return self.now.get(pid)
 
     def kill(self, pid, sig):
-        self.killed.append(pid)
-        assert sig == signal.SIGKILL
         if self.now.get(pid) is False:
             raise AssertionError("somebody else's process")
         if pid not in self.now:
             raise ProcessLookupError
+        if sig == signal.SIGSTOP:
+            return self.stopped.add(pid)
+        assert sig == signal.SIGKILL
+        self.killed.append(pid)
+        if self.respawn and pid in self.now and set(p for p, ours in self.now.items() if ours) - self.stopped:
+            self.now[max(self.now) + 1] = True   # another that still runs starts one in its place
         if pid not in self.stays:
             del self.now[pid]
 
@@ -92,6 +97,30 @@ class EndTest(unittest.TestCase):
         began = time.monotonic()
         self.assertEqual(t.end(limit=0.3), [11])
         self.assertLess(time.monotonic() - began, 2)
+
+
+    def test_those_that_replace_each_other_stand_still_before_the_first_one_ends(self):
+        t = Table([10, 11, 12], respawn=True)
+        self.assertEqual(t.end(), [])
+        self.assertEqual(sorted(t.killed), [10, 11, 12])
+
+    def test_when_it_is_not_sure_that_all_are_gone_it_does_not_say_so(self):
+        n = iter(range(100, 10 ** 9))
+
+        def born(t):   # one after the other, each gone before it could be asked
+            t.now = {k: v for k, v in t.now.items() if v is not None}
+            t.now[next(n)] = None
+        self.assertIsNone(Table([10], born=born).end(limit=0.2))
+
+
+class HiddenTest(unittest.TestCase):
+    def test_a_run_that_hides_a_secret_or_does_not_say_so_gets_no_start(self):
+        for given, why in ((["--hidden", "yes"], "hides a secret"), ([], "not known"), (["--hidden", ""], "not known"), (["--hidden", "NO"], "not known")):
+            r = subprocess.run([*HELPER, "--worktree", "/", "--folder", "/", "--mark", "a-1", *given, "--", "/usr/bin/true"],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+            said = json.loads(r.stdout)
+            self.assertIn(why, said["error"], given)
+            self.assertNotIn("pid", said)
 
 
 class EnvTest(unittest.TestCase):
@@ -152,7 +181,7 @@ class RealTest(unittest.TestCase):
 
     def start(self, *program, more=()):
         with self.log.open("ab") as log:
-            p = subprocess.Popen([*HELPER, "--worktree", self.wt, "--folder", self.wt, "--mark", self.mark, *more, "--", *program],
+            p = subprocess.Popen([*HELPER, "--worktree", self.wt, "--folder", self.wt, "--mark", self.mark, "--hidden", "no", *more, "--", *program],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, env=self.env, start_new_session=True)
         self.addCleanup(lambda: (p.kill(), p.wait(), p.stdin.close(), p.stdout.close()))
         return p, json.loads(p.stdout.readline())
@@ -230,9 +259,19 @@ class RealTest(unittest.TestCase):
         self.assertEqual(p.wait(10), 0)
         (self.wt / "link").symlink_to(self.tmp)
         for folder in (self.tmp, self.wt / "link"):
-            r = subprocess.run([*HELPER, "--worktree", self.wt, "--folder", folder, "--mark", self.mark, "--", "/usr/bin/true"],
+            r = subprocess.run([*HELPER, "--worktree", self.wt, "--folder", folder, "--mark", self.mark, "--hidden", "no", "--", "/usr/bin/true"],
                                stdin=subprocess.DEVNULL, capture_output=True, text=True, env=self.env, timeout=20)
             self.assertIn("not in the worktree", json.loads(r.stdout)["error"])
+
+    def test_it_writes_nowhere_else_and_takes_on_no_other_sandbox(self):
+        place = Path.home() / "Library" / "Application Support" / f"practorum-test-{self.mark}"
+        self.addCleanup(shutil.rmtree, place, True)
+        p, said = self.start("/bin/sh", "-c", f"mkdir '{place}'; /usr/bin/sandbox-exec -p '(version 1)(allow default)' /bin/echo another; echo; sleep 60")
+        self.assertIn("pid", said)
+        end = time.monotonic() + 10
+        while (got := self.log.read_text()).count("not permitted") < 2 and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertEqual((got.count("not permitted"), "another" in got, place.exists()), (2, False, False), got)
 
     def test_without_the_answer_of_the_system_nothing_starts(self):
         for broken in ({"_refused": mock.Mock(side_effect=AttributeError("no such call"))}, {"_refused": lambda pid, name: 0}, {"_refused": lambda pid, name: 1}):

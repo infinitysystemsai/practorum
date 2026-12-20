@@ -574,8 +574,8 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
             fixed: list[str] = (), noexec: list[str] = (), launch: bool = False, private: list[str] = (), sockets: list[str] = (),
             doors: list[str] = (), mark: str = "") -> str:
     """A sandbox-exec profile: everything allowed, file writes only under `folders` and `prefixes`,
-    never to `protect`; no reads under `hide`; no starting apps through LaunchServices and no Apple events (both run
-    outside). `limited`: outbound connections only to localhost:`ports` and the unix sockets under `own`: no other local
+    never to `protect`; no reads under `hide`; no starting apps through LaunchServices, no jobs of launchd and no Apple events
+    (all run outside). `limited`: outbound connections only to localhost:`ports` and the unix sockets under `own`: no other local
     program (a docker socket, ssh-agent, a local proxy) and no name lookup, which could carry data out.
     `git_under`: folders in which no `.git` and no `.practorum` (a run's settings and overrides, read outside) may be
     written, at any depth; `own`, the command's own roots, stay writable inside a `.practorum` (a build's worktree).
@@ -627,7 +627,7 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
     return ("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write*\n  " + "\n  ".join(allow) + ")\n"
             + deny + '(deny mach-lookup (global-name-prefix "com.apple.coreservices.") (global-name-prefix "com.apple.lsd."))\n'
             + ('(allow mach-lookup (global-name "com.apple.coreservices.launchservicesd"))\n' if launch else "")
-            + '(deny appleevent-send)\n' + (_marked(mark) if mark else ""))
+            + '(deny appleevent-send)\n(deny job-creation)\n' + (_marked(mark) if mark else ""))
 
 
 SECURITY = "/usr/bin/security"

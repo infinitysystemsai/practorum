@@ -75,6 +75,7 @@ class ProfileTest(unittest.TestCase):
         p = sandbox.profile(["/w"], launch=True)
         self.assertLess(p.index(closed), p.index(lsd))   # the last matching rule wins
         self.assertIn("(deny appleevent-send)", p)
+        self.assertIn("(deny job-creation)", p)
         with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             self.assertNotIn(lsd, sandbox.wrap(["x"], ["/w"])[2])
             self.assertIn(lsd, sandbox.wrap(["x"], ["/w"], launch=True)[2])
