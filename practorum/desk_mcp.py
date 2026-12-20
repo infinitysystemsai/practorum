@@ -63,8 +63,8 @@ TOOLS = [{"name": name, "description": about, "inputSchema": {"type": "object", 
     ("set_text", "Put text into a text field by its id from see, in place of what it holds. The best way to write.", ["id", "text"],
      {**_ID, "text": _str("the whole new text; empty clears the field", 2000, 0), **_EFFECT}),
     ("click", "Click at a point of the newest picture of an app. Use it only for what has no id; else use press.", ["app", "x", "y"],
-     {**_APP, "x": {"type": "number", "minimum": 0, "maximum": 99999, "description": "points from the left of the picture"},
-      "y": {"type": "number", "minimum": 0, "maximum": 99999, "description": "points from the top of the picture"}, **_EFFECT}),
+     {**_APP, "x": {"type": "number", "minimum": 0, "maximum": 99999, "description": "pixels from the left of the picture"},
+      "y": {"type": "number", "minimum": 0, "maximum": 99999, "description": "pixels from the top of the picture"}, **_EFFECT}),
     ("type", "Type text where the app's cursor is. Use it only when set_text does not work. A line break is the Return key and may "
      "send a message.", ["app", "text"], {**_APP, "text": _str("the text", 2000), **_EFFECT}),
     ("key", "Press a key in an app: a plain key (no F keys), shift+key, cmd+c/v/x/z/shift+z/a/s/f/w/t/n/l/r, or an arrow with cmd, alt or "

@@ -16,6 +16,9 @@ pub struct AppId {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seen {
     pub jpeg: Vec<u8>,
+    /// How many pixels of the picture one point of the window is; 1 when it was not made smaller (`picture_width`). The driver
+    /// gives and takes all places in points of the window: only the session counts in the picture.
+    pub scale: f64,
     pub controls: Vec<Control>,
     pub covered: bool,
     /// Not every control of the window is listed here: there are too many, or not all of it could be read.
@@ -25,6 +28,20 @@ pub struct Seen {
     /// Why there is no picture, in a few words; `jpeg` is empty then. The controls still work; a click at a
     /// point is refused until a look has a picture again.
     pub no_picture: Option<String>,
+}
+
+/// The longest side of a picture, and how many squares of 28 by 28 pixels it has at most. A larger one is made smaller on its
+/// way to some models and nobody tells them, so the points they name would be other places. These are the smallest limits of
+/// the agent programs and the services behind them, as of December 2026.
+const LONG_SIDE: u32 = 1568;
+const SQUARES: u32 = 1568;
+
+/// How many pixels wide the picture of a window of this size is: as wide as the window, or as much smaller as it must be. The
+/// height goes with it, rounded either way.
+pub fn picture_width(w: f64, h: f64) -> u32 {
+    let tall = |n: u32| (h * f64::from(n) / w).ceil() as u32;
+    let fits = |n: u32| tall(n) <= LONG_SIDE && n.div_ceil(28) * tall(n).div_ceil(28) <= SQUARES;
+    (1..=(w as u32).min(LONG_SIDE)).rev().find(|n| fits(*n)).unwrap_or(1)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -408,7 +425,7 @@ pub struct Control {
     pub name: String,
     pub secure: bool,
     pub can_press: bool,
-    /// x, y, width, height in points of the window's picture.
+    /// x, y, width, height in points, from the corner of the window.
     pub frame: [f64; 4],
 }
 
@@ -422,7 +439,7 @@ impl Control {
 pub enum Act {
     Press(String),
     SetText(String, String),
-    /// A point of the newest picture.
+    /// A point of the window; what the agent names is one of the newest picture, see `Seen::scale`.
     Click(f64, f64),
     Type(String),
     Key(String),
@@ -524,6 +541,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_picture_is_as_wide_as_its_window_until_it_would_be_made_smaller_on_the_way() {
+        for (w, h) in [(1.0, 1.0), (800.0, 600.0), (1440.0, 840.0), (1456.0, 819.0), (1568.0, 784.0), (784.0, 1568.0), (1092.0, 1092.0)] {
+            assert_eq!(picture_width(w, h), w as u32, "{w} {h}");
+        }
+        // what a service makes of these by itself, from its own description
+        for (w, h, n) in [(1920.0, 1080.0, 1456), (2560.0, 1440.0, 1456), (3840.0, 2160.0, 1456), (2000.0, 1500.0, 1269), (1075.0, 1520.0, 924)] {
+            assert_eq!(picture_width(w, h), n, "{w} {h}");
+        }
+        assert_eq!((picture_width(5120.0, 100.0), picture_width(0.0, 0.0)), (1568, 1));
+    }
+
+    #[test]
+    fn a_point_of_a_smaller_picture_is_one_of_the_window() {
+        for w in (101..4000).step_by(97) {
+            for h in (53..3000).step_by(89) {
+                let (w, h) = (f64::from(w) + 0.5, f64::from(h));
+                let n = picture_width(w, h);
+                let scale = f64::from(n) / w;
+                let tall = (h * scale).ceil() as u32;
+                assert!(n.max(tall) <= 1568 && n.div_ceil(28) * tall.div_ceil(28) <= 1568, "{w} {h}: {n} {tall}");
+                // the last pixel, whichever way the height was rounded, and the middle of each pixel there and back
+                let (x, y) = (f64::from(n - 1), (h * scale).round().max(1.0) - 1.0);
+                assert!(x / scale < w && y / scale < h, "{w} {h}");
+                assert!((x / scale * scale - x).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
     fn the_fake_records_acts_and_answers_what_was_scripted() {
         let a = AppId { name: "Notes".into(), id: "com.apple.Notes".into(), pid: 1, started: 2 };
         let d = FakeDriver::default().with_app(a.clone());
@@ -540,7 +586,7 @@ mod tests {
         assert_eq!(d.act(&a, &Act::Type("x".into()), &none, true), Ok(Outcome::Done));
         assert_eq!(d.acts().len(), 2);
         assert!(d.see(&a).is_err());
-        d.set_seen(&a, Seen { jpeg: vec![1], controls: vec![], covered: false, left_out: false, no_page: false, no_picture: None });
+        d.set_seen(&a, Seen { jpeg: vec![1], scale: 1.0, controls: vec![], covered: false, left_out: false, no_page: false, no_picture: None });
         assert_eq!(d.see(&a).unwrap().jpeg, vec![1]);
         d.set_locked(true);
         assert!(d.locked());
@@ -600,7 +646,7 @@ mod tests {
         let d = FakeDriver::default().with_app(a.clone());
         let press = Act::Press("1-2".into());
         assert_eq!(d.target(&a, &press), Err(Fail::LookAgain), "nothing seen yet");
-        d.set_seen(&a, Seen { jpeg: vec![], controls: vec![send()], covered: false, left_out: false, no_page: false, no_picture: None });
+        d.set_seen(&a, Seen { jpeg: vec![], scale: 1.0, controls: vec![send()], covered: false, left_out: false, no_page: false, no_picture: None });
         let t = d.target(&a, &press).unwrap();
         assert_eq!(t.control, Some(send()));
         d.set_target(Target { dialog: "Delete it?".into(), ..Default::default() });
