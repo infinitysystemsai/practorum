@@ -198,7 +198,6 @@ impl Windows {
         let token = if self.has(id) { None } else { self.tokens().get(id).and_then(|t| t.as_str().map(String::from)) };
         let mut r = self.ask(chat, id, token.as_deref(), most, &tops, &over);
         if token.is_some() && matches!(r, Err(No::Other(_))) && !over.load(Relaxed) {
-            self.keep(id, None);
             r = self.ask(chat, id, None, most, &tops, &over);
         }
         r.map_err(|no| match no {
