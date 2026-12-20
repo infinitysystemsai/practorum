@@ -779,7 +779,8 @@ fn it_works_by_hand_after_a_yes() {
 fn open_menu(d: &LinuxDriver, app: &AppId, name: &str) {
     let clock = Clock::new(READ, &NEVER);
     let s = d.read(&d.enter(app, true).unwrap(), true).unwrap();
-    let el = s.nodes.iter().find(|n| n.press && n.name == name).unwrap_or_else(|| panic!("no {name}")).obj.clone();
+    // Qt calls it "ShowMenu", which is no press
+    let el = s.nodes.iter().find(|n| n.name == name && (n.press || n.role.ends_with("Button"))).unwrap_or_else(|| panic!("no {name}: {:?}", s.nodes)).obj.clone();
     d.bus.press(&el, 0, &clock).ok();
     wait("the menu", || menu_open(d).then_some(()));
     sleep(Duration::from_millis(300));
