@@ -3304,6 +3304,10 @@ pub(crate) mod tests {
         assert_eq!(res.get("../../practorum/*.json").and_then(Value::as_str), Some("engine/practorum/"), "the secret rules and templates ship");
     }
 
+    /// Held by the test of the closed-app tick and by those that wait for the app to reap a chat's engine: the tick's switch is one
+    /// for the whole process, and a chat started while it is on is not reaped.
+    static TICK: Mutex<()> = Mutex::new(());
+
     pub(crate) fn tmp(name: &str) -> PathBuf {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("practorum-test-{name}-{}-{nanos}", std::process::id()));
@@ -3368,6 +3372,7 @@ pub(crate) mod tests {
         let mut cmd = Command::new("sh");
         cmd.current_dir(&dir).arg("-c").arg("sleep 0.3; cat > got.txt; sleep 3");
         let t = std::time::Instant::now();
+        let _tick = TICK.lock().unwrap_or_else(|e| e.into_inner());
         with_closed_engines(|| spawn_engine_with(cmd, &dir, "x.pid", Some("the prompt".into()), Some(mcp.clone())).unwrap());
         assert!(t.elapsed() < Duration::from_secs(2), "the helper does not wait for the engine's turn: {:?}", t.elapsed());
         assert!(mcp.exists(), "the engine still runs with it");
@@ -4407,6 +4412,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
 
     #[test]
     fn a_chat_engine_that_dies_leaves_a_log_and_a_died_turn() {
+        let _tick = TICK.lock().unwrap_or_else(|e| e.into_inner());
         if !has("python3") {
             return;
         }
@@ -4425,6 +4431,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
 
     #[test]
     fn the_app_knows_a_turn_from_its_start_to_the_end_of_its_engine() {
+        let _tick = TICK.lock().unwrap_or_else(|e| e.into_inner());
         let root = tmp("chat-turn");
         let dir = root.join("de5c01");
         fs::create_dir_all(&dir).unwrap();

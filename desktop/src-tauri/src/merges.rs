@@ -133,7 +133,7 @@ pub fn answer_merge(space: String, feature: String, commit: String, ok: bool, no
     answer_in(&state_dir(), &space, &feature, &commit, ok, note.as_deref().unwrap_or(""))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::run_state;
