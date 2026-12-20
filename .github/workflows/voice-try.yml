@@ -97,7 +97,15 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory C:\voice-out | Out-Null
-          $shots = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', 'Add-Type -AssemblyName System.Windows.Forms, System.Drawing; while (1) { Start-Sleep 60; $b = [Windows.Forms.SystemInformation]::VirtualScreen; $p = New-Object Drawing.Bitmap $b.Width, $b.Height; [Drawing.Graphics]::FromImage($p).CopyFromScreen(0, 0, 0, 0, $p.Size); $p.Save("C:\voice-out\screen-$(Get-Date -Format HHmmss).png") }'
+          Set-Content C:\shots.ps1 @'
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          while (1) {
+            Start-Sleep 60
+            $b = [Windows.Forms.SystemInformation]::VirtualScreen; $p = New-Object Drawing.Bitmap $b.Width, $b.Height
+            [Drawing.Graphics]::FromImage($p).CopyFromScreen(0, 0, 0, 0, $p.Size); $p.Save("C:\voice-out\screen-$(Get-Date -Format HHmmss).png")
+          }
+          '@
+          $shots = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', 'C:\shots.ps1'
           & "$env:TRY/target/debug/voice-try.exe" C:\voice-out 10 fake | Out-Host
           Stop-Process $shots
       - name: The table
