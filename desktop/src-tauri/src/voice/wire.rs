@@ -32,6 +32,8 @@ pub enum In {
     Heard { text: String, whole: bool },
     /// The user's sentence, as far as the service can tell that it is over. Only this may become a yes, through `yes::Ear`.
     Settled(String),
+    /// The user said something, and the service has no words for it.
+    Unread,
     /// The next words of the agent.
     Said(String),
     Call { id: String, name: String, args: Value },

@@ -77,6 +77,7 @@ impl Ear {
                 self.yes = None;
                 if !only_yes(&words(text), self.word) { self.other = now }
             }
+            In::Unread => (self.yes, self.other) = (None, now),
             In::Interrupted => self.yes = None,   // they talk on
             _ => {}
         }
@@ -190,6 +191,8 @@ mod tests {
             ("in order", [vec![says("a", "not")], b.to_vec(), vec![says("b", "river")]].concat()),
             ("the second first", [b.to_vec(), vec![says("b", "river"), says("a", "not")]].concat()),
             ("the first is unreadable", [vec![fails("a")], b.to_vec(), vec![says("b", "river")]].concat()),
+            ("the first gets unreadable late", [vec![done("completed")], b.to_vec(), vec![fails("a"), says("b", "river")]].concat()),
+            ("the first has no words", [vec![done("completed")], b.to_vec(), vec![says("a", " "), says("b", "river")]].concat()),
             ("the answer between was cut", [vec![says("a", "not"), starts("b"), done("cancelled"), stops("b"), says("b", "river")]].concat()),
             ("the first is still unread after its answer", [vec![done("completed")], b.to_vec(), vec![says("b", "river"), says("a", "not")]].concat()),
         ] {
@@ -218,10 +221,10 @@ mod tests {
         assert!(agreed(&[(9, part("ri")), (9, part("river")), (9, whole("river")), (9, In::Settled("river".into())), (9, In::TurnOver)], QUIET));
         assert!(!agreed(&[(9, yes())], QUIET - Duration::from_millis(1)), "too early to know");
         assert!(!agreed(&[(9, whole("yes river"))], QUIET), "not settled");
-        for late in [part("is"), whole("is not what I want"), In::Settled("no".into()), In::Interrupted] {
+        for late in [part("is"), whole("is not what I want"), In::Settled("no".into()), In::Unread, In::Interrupted] {
             assert!(!agreed(&[(9, yes()), (10, late)], QUIET), "more came after it");
         }
-        for before in [whole("not"), In::Settled("not".into())] {
+        for before in [whole("not"), In::Settled("not".into()), In::Unread] {
             assert!(!agreed(&[(8, before.clone()), (9, yes())], QUIET), "other words just before it");
             assert!(agreed(&[(8, before), (12, yes())], QUIET), "a sentence of its own");
         }

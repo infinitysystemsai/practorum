@@ -58,6 +58,14 @@ impl OpenAi {
         self.cut.is_some() && self.cut.as_deref() == m["response_id"].as_str()
     }
 
+    /// Nobody knows what it was, so all that waits can be the rest of it.
+    fn no_words(&mut self, m: &Value) -> Vec<In> {
+        self.unread.remove(text(m, "item_id"));
+        self.unread.values_mut().for_each(|rest| *rest = true);
+        self.unanswered = true;
+        vec![In::Unread]
+    }
+
     fn heard(&self, whole: bool) -> Vec<In> {
         let text = self.heard.1.trim();
         if text.is_empty() { vec![] } else { vec![In::Heard { text: text.into(), whole }] }
@@ -208,16 +216,13 @@ impl Wire for OpenAi {
                 self.heard.1 += text(m, "delta");
                 self.heard(false)
             }
-            "conversation.item.input_audio_transcription.failed" => {
-                self.unread.remove(text(m, "item_id"));
-                self.unanswered = true;   // nobody knows what it was
-                vec![]
-            }
+            "conversation.item.input_audio_transcription.failed" => self.no_words(m),
             "conversation.item.input_audio_transcription.completed" => {
                 self.heard = (text(m, "item_id").into(), text(m, "transcript").into());
                 let mut out = self.heard(true);
+                if out.is_empty() { out = self.no_words(m) }
                 let alone = self.unread.remove(&self.heard.0) == Some(false) && self.unread.is_empty();
-                if alone && !out.is_empty() { out.push(In::Settled(self.heard.1.trim().into())) }
+                if alone { out.push(In::Settled(self.heard.1.trim().into())) }
                 let heard_ms = (m["usage"]["seconds"].as_f64().unwrap_or(0.0) * 1000.0) as u64;
                 if heard_ms > 0 { out.push(In::Used(Used { heard_ms, ..Default::default() })) }
                 out
@@ -341,11 +346,12 @@ mod tests {
     #[test]
     fn broken_messages_give_nothing() {
         for m in [json!(null), json!([]), json!("x"), json!({ "type": 4 }), json!({ "type": "response.output_audio.delta" }), json!({ "type": "response.output_audio.delta", "delta": "%" }),
-                  json!({ "type": "response.output_audio.delta", "delta": base64(&[1]) }), json!({ "type": "conversation.item.input_audio_transcription.completed", "transcript": 4 }),
+                  json!({ "type": "response.output_audio.delta", "delta": base64(&[1]) }),
                   json!({ "type": "response.created" }), json!({ "type": "conversation.item.added" })] {
             assert_eq!(ready().read(&m), [], "{m}");
         }
         assert_eq!(ready().read(&json!({ "type": "response.done", "response": 4 })), [In::TurnOver]);
+        assert_eq!(ready().read(&json!({ "type": "conversation.item.input_audio_transcription.completed", "transcript": 4 })), [In::Unread]);
         let mut bad = call("a", "completed");
         bad["arguments"] = json!("{\"n\":");
         assert_eq!(ready().read(&done("r", "completed", json!([bad])))[0], In::Call { id: "a".into(), name: "look".into(), args: json!("{\"n\":") }, "the gate refuses these, in words");
@@ -466,7 +472,8 @@ mod tests {
         assert_eq!(o.read(&delta("u2", "yes")), heard("yes", false), "another sentence");
         let whole = json!({ "type": "conversation.item.input_audio_transcription.completed", "item_id": "u1", "transcript": "Not river.", "usage": { "type": "duration", "seconds": 1.5 } });
         assert_eq!(o.read(&whole), [heard("Not river.", true), vec![In::Settled("Not river.".into()), In::Used(Used { heard_ms: 1500, ..Default::default() })]].concat());
-        assert_eq!(o.read(&json!({ "type": "conversation.item.input_audio_transcription.completed", "item_id": "u3", "transcript": " " })), []);
+        assert_eq!(o.read(&json!({ "type": "conversation.item.input_audio_transcription.completed", "item_id": "u3", "transcript": " " })), [In::Unread]);
+        assert_eq!(o.read(&json!({ "type": "conversation.item.input_audio_transcription.failed", "item_id": "u4", "error": {} })), [In::Unread]);
     }
 
     #[test]
