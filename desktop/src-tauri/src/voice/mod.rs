@@ -4,6 +4,7 @@
 // nothing starts a talk yet: the session (talk.rs), which comes next, uses all of it
 #![allow(dead_code)]
 
+mod cost;
 mod gemini;
 mod openai;
 mod wire;
