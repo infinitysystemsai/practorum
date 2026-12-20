@@ -30,15 +30,16 @@ pub(crate) fn app_name(a: &str) -> Result<String, String> {
 }
 
 /// Turn computer use on or off for a chat and set the apps it may operate. Any change ends every yes the user gave.
+/// `shared`: as `desk_confirmed` gave it, when the window showed a list that is not the chat's own; on counts only for that one.
 #[tauri::command(async)]
-pub fn set_chat_computer(id: String, on: bool, apps: Vec<String>) -> Result<Value, String> {
+pub fn set_chat_computer(id: String, on: bool, apps: Vec<String>, shared: Option<Value>) -> Result<Value, String> {
     let offs = desk::offs();
     // off counts first, whatever happens to the chat's file; on counts only once that file took it
     let off = if on { Ok(()) } else { desk::switched_off(&id, false) };
-    let apps = desk::rules::own_list(&id).unwrap_or(apps);
+    let apps = desk::rules::own_list(&id, shared.as_ref()).unwrap_or(apps);
     let c = set_in(&chats_root(), &state_dir(), &id, on, apps)?;
     let names: Vec<String> = c["apps"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect();
-    desk::saved(&id, on, &names, offs)?;
+    desk::saved(&id, on, &names, offs, shared.as_ref())?;
     off.map(|()| c)
 }
 

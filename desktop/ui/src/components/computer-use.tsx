@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { t } from "@/lib/i18n"
 import { LivePicture, Said } from "@/components/desk-view"
-import { useArmed, useDeskFailed, useDeskKnown, useDeskPicture, useDeskRules, useStopKeys } from "@/lib/desk"
+import { useArmed, useDeskFailed, useDeskKnown, useDeskPicture, useStopKeys } from "@/lib/desk"
 import { base, quoteNames } from "@/lib/format"
 import { MAC } from "@/lib/platform"
 import { invoke, onEvent, type Computer, type DeskKnown, type DeskRow } from "@/lib/tauri"
@@ -55,15 +55,15 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
   const [app, setApp] = useState(""), [busy, setBusy] = useState(false), on = !!computer?.on
   const known = useDeskKnown(chat, computer, open)
   const yes = known?.apps ?? [], open_ = known?.open ?? [], more = known?.more ?? 0
-  const unconfirmed = !!known && (open_.length > 0 || more > 0 || (on && !known.on)), rules = useDeskRules(open, chat), shared = rules?.shared
-  const held = busy || !known || unconfirmed || rules === undefined
+  const unconfirmed = !!known && (open_.length > 0 || more > 0 || (on && !known.on)), shared = known?.shared
+  const held = busy || !known || unconfirmed
   const { signs } = useStopKeys()
-  const top = useRef<HTMLDivElement>(null), box = useRef<HTMLDivElement>(null), { armed, all, now } = useArmed(JSON.stringify([on, known ?? null, shared ?? null]), box, open && unconfirmed)
+  const top = useRef<HTMLDivElement>(null), box = useRef<HTMLDivElement>(null), { armed, all, now } = useArmed(JSON.stringify([on, known ?? null]), box, open && unconfirmed)
   async function save(next: { on: boolean; apps: string[] }) {
     setBusy(true)
-    try { await invoke("set_chat_computer", { id: chat, ...next }); onChanged(); return true }
+    try { await invoke("set_chat_computer", { id: chat, ...next, shared: shared ?? null }); return true }   // a yes counts only for the list this window showed
     catch (e) { toastError(e, t("Could not save it")); return false }
-    finally { setBusy(false) }
+    finally { setBusy(false); onChanged() }
   }
   async function add() {
     const a = app.trim()

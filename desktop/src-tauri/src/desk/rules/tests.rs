@@ -134,26 +134,26 @@ fn a_damaged_file_closes_each_chat_until_it_is_confirmed_again_or_the_page_is_sa
     fs::write(&s.file, "{").unwrap();
     let mut copy = json!({"on": true, "apps": [{"name": "Notes", "id": "com.apple.Notes"}], "project": null});
     let k = || Known { on: true, apps: vec![app("Notes")], claims: vec!["Mail".into()], ..Default::default() };
-    let got = s.rules().chat(&copy, "", k());
+    let got = s.rules().chat(&copy, &Value::Null, k());
     assert!(!got.on && got.claims_on && got.apps.is_empty() && got.claims == ["Notes", "Mail"], "the window shows what a yes would confirm");
-    assert!(!s.rules().chat(&copy, "", Known { on: false, ..k() }).claims_on);
+    assert!(!s.rules().chat(&copy, &Value::Null, Known { on: false, ..k() }).claims_on);
     // the user confirms it again: this chat only, and also after the next start
-    let beside = s.rules().beside(Some(&copy), "");
+    let beside = s.rules().beside(&Value::Null);
     copy["closed"] = beside["closed"].clone();
     let next = Store::new(MAC, s.file.parent().unwrap());
     for r in [s.rules(), next.rules()] {
-        let got = r.chat(&copy, "", k());
+        let got = r.chat(&copy, &Value::Null, k());
         assert!(got.on && got.apps == [app("Notes")]);
-        assert!(!r.chat(&json!({"on": true, "apps": []}), "", k()).on, "another chat");
+        assert!(!r.chat(&json!({"on": true, "apps": []}), &Value::Null, k()).on, "another chat");
     }
     // a file damaged another time
-    assert!(!Rules { closed: Some(7), ..Default::default() }.chat(&copy, "", k()).on);
+    assert!(!Rules { closed: Some(7), ..Default::default() }.chat(&copy, &Value::Null, k()).on);
     // the page is saved, also with the same choice: what the chats get back is asked
     let chats = [Chat { id: "ab12".into(), title: "One".into(), copy: json!({"on": true, "apps": [{"name": "Notes", "id": "com.apple.Notes"}]}) }];
     let seen = RefCell::new(vec![]);
     s.set(Change::Lists(Lists::Own), || chats.to_vec(), find, keep, |more| { *seen.borrow_mut() = more.to_vec(); true }).unwrap();
     assert_eq!(seen.borrow()[0], "The chat “One” may also use: “Notes” (com.apple.Notes).");
-    assert!(s.rules().chat(&chats[0].copy, "", k()).on);
+    assert!(s.rules().chat(&chats[0].copy, &Value::Null, k()).on);
     assert_eq!(s.rules().voice, Voice::Practorum, "more needs a choice of the user");
 }
 
@@ -270,41 +270,52 @@ fn a_chat_keeps_its_own_list_but_uses_the_one_of_the_mode() {
     let copy = |project: Value| json!({"on": true, "apps": [{"name": "Notes", "id": "com.apple.Notes"}], "project": project});
     let (at_p, free, old) = (copy(json!("/p")), copy(Value::Null), json!({"on": true, "apps": []}));
     for c in [&at_p, &free, &old] {
-        let got = r.chat(c, "", k());
+        let got = r.chat(c, &Value::Null, k());
         assert!(got.on && got.apps == [app("Notes")] && got.claims == ["Evil"], "own list: as today");
     }
     r.lists = Lists::Project;
-    let got = r.chat(&at_p, "", k());
+    let got = r.chat(&at_p, &json!("/p"), k());
     assert!(got.on && got.trusted && got.title == "T" && got.apps == [app("Mail")] && got.claims.is_empty());
-    assert_eq!(r.chat(&free, "", k()).apps, [app("Notes")]);
+    assert_eq!(r.chat(&free, &Value::Null, k()).apps, [app("Notes")]);
     // not confirmed with its project: the window shows the apps that a yes would give
     let here = repo("shows");
     r.projects.insert(here.clone(), Project { apps: vec![app("Code")], ..Default::default() });
-    let got = r.chat(&old, &text(&here), k());
+    let got = r.chat(&old, &json!(here), k());
     assert!(!got.on && got.claims_on && got.apps == [app("Code")] && got.claims.is_empty());
-    let got = r.chat(&old, "", k());
+    let got = r.chat(&old, &Value::Null, k());
     assert!(!got.on && got.claims_on && got.apps == [app("Notes")], "in no project: its own");
     let never = Known { on: false, claims_on: true, apps: vec![], claims: vec!["Evil".into()], ..Default::default() };
-    let got = r.chat(&Value::Null, &text(&here), never.clone());
+    let got = r.chat(&Value::Null, &json!(here), never.clone());
     assert!(!got.on && got.claims_on && got.apps == [app("Code")] && got.claims.is_empty());
-    assert!(!r.chat(&at_p, "", Known { on: false, ..k() }).on, "a shared list turns nothing on");
+    assert!(!r.chat(&at_p, &json!("/p"), Known { on: false, ..k() }).on, "a shared list turns nothing on");
     r.lists = Lists::All;
     for c in [&at_p, &free, &old] {
-        assert_eq!(r.chat(c, "", k()).apps, [app("Safari")]);
+        assert_eq!(r.chat(c, &Value::Null, k()).apps, [app("Safari")]);
     }
-    let got = r.chat(&Value::Null, "", never);
+    let got = r.chat(&Value::Null, &Value::Null, never);
     assert!(!got.on && got.claims_on && got.apps == [app("Safari")]);
 }
 
 #[test]
-fn the_project_of_a_chat_is_the_one_it_was_confirmed_in() {
-    let (a, b) = (repo("for-a"), repo("for-b"));
-    assert_eq!(project_for(None, &text(&a)), json!(a));
-    assert_eq!(project_for(Some(&json!({"on": true, "project": a})), &text(&b)), json!(a), "the chat's file names another folder now");
-    assert_eq!(project_for(Some(&json!({"on": true, "project": null})), &text(&b)), Value::Null);
-    assert_eq!(project_for(Some(&json!({"on": true})), &text(&b)), json!(b), "an older copy does not say");
-    assert_eq!(project_for(Some(&json!({"on": false, "project": a})), &text(&b)), json!(b), "it was off, so the user confirms it anew");
-    assert_eq!(project_for(None, ""), Value::Null);
+fn a_chat_that_works_in_another_project_than_the_confirmed_one_is_off_and_shows_that_ones_list() {
+    let mut r = Rules { lists: Lists::Project, ..Default::default() };
+    for (p, a) in [("/a", "Mail"), ("/b", "Safari")] { r.projects.insert(p.into(), Project { apps: vec![app(a)], ..Default::default() }); }
+    let k = || Known { on: true, apps: vec![app("Notes")], ..Default::default() };
+    let free = Value::Null;
+    for (confirmed, here, on, apps) in [(json!("/a"), json!("/a"), true, "Mail"), (json!("/a"), json!("/b"), false, "Safari"), (json!("/a"), free.clone(), false, "Notes"),
+                                        (free.clone(), json!("/b"), false, "Safari"), (free.clone(), free.clone(), true, "Notes")] {
+        let got = r.chat(&json!({"on": true, "project": confirmed}), &here, k());
+        assert_eq!((got.on, got.claims_on, got.apps), (on, !on, vec![app(apps)]), "{confirmed} {here}");
+        assert_eq!(r.shared(&here), (!here.is_null()).then(|| json!({"project": here})));
+    }
+    let a = repo("for-a");
+    assert_eq!((project_at(&text(&a)), project_at("")), (json!(a), Value::Null));
+}
+
+#[test]
+fn names_of_a_shared_list_never_become_a_chats_own() {
+    assert_eq!(own_list("no such chat", None), None, "its own list was shown, and it uses that: the names of the window count");
+    assert_eq!(own_list("no such chat", Some(&json!({"project": "/p"}))), Some(vec![]), "also when it uses its own again by now");
 }
 
 #[test]

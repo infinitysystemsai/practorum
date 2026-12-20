@@ -15,7 +15,7 @@ use tauri::AppHandle;
 
 use super::session::{label, whole, Known, World as _};
 use super::system::{never, System};
-use super::{is_on, lock, read_meta, read_plain, META_MAX};
+use super::{is_on, lock, read_plain, META_MAX};
 use crate::computer::{app_name, MAX_APPS};
 
 #[cfg(test)]
@@ -149,8 +149,8 @@ impl Rules {
     }
 
     /// What a chat may use. `k`: by its own switch and list. `copy`: the app's own copy of them, with what `beside` gave when the
-    /// user saved it. `cwd`: the folder in the chat's file; an agent can write it, so it only shows what a yes would give.
-    pub fn chat(&self, copy: &Value, cwd: &str, k: Known) -> Known {
+    /// user saved it. `here`: the project the chat works in now; when the user confirmed another one, it only shows what a yes would give.
+    pub fn chat(&self, copy: &Value, here: &Value, k: Known) -> Known {
         let off = |k: Known| Known { on: false, claims_on: k.on || k.claims_on, ..k };
         if self.closed.is_some_and(|c| copy["closed"] != c) {
             let claims = k.apps.iter().map(|a| a.0.clone()).chain(k.claims.iter().cloned()).collect();   // to confirm again
@@ -160,9 +160,9 @@ impl Rules {
             Lists::Own => k,
             Lists::All => Known { apps: self.all.clone(), claims: vec![], ..k },
             Lists::Project => {
-                // saved by an older version: the user confirms it once more, and then its project is known
-                let k = if copy.get("project").is_some() { k } else { off(k) };
-                match project_for(Some(copy), cwd).as_str().map(Path::new) {
+                // a copy of an older version names none: the user confirms it once more
+                let k = if copy.get("project") == Some(here) { k } else { off(k) };
+                match here.as_str().map(Path::new) {
                     Some(p) => Known { apps: self.apps_for(&Scope::Chat { own: &k.apps, project: Some(p) }), claims: vec![], ..k },
                     None => k,
                 }
@@ -170,9 +170,18 @@ impl Rules {
         }
     }
 
-    /// What the app's own copy of a chat holds beside the switch and the list, when the user saves these. `old`: the copy until now.
-    pub(super) fn beside(&self, old: Option<&Value>, cwd: &str) -> Value {
-        json!({ "project": project_for(old, cwd), "closed": self.closed })
+    /// What the app's own copy of a chat that works `here` holds beside the switch and the list, when the user saves these.
+    pub(super) fn beside(&self, here: &Value) -> Value {
+        json!({ "project": here, "closed": self.closed })
+    }
+
+    /// Whose list a chat that works `here` uses, when not its own: `{project}`, null for the list for everything.
+    pub(super) fn shared(&self, here: &Value) -> Option<Value> {
+        match self.lists {
+            Lists::Own => None,
+            Lists::All => Some(json!({ "project": null })),
+            Lists::Project => (!here.is_null()).then(|| json!({ "project": here })),
+        }
     }
 
     /// The app's own name, when the user knows it by another one.
@@ -226,7 +235,7 @@ impl Chat {
     fn gains(&self, old: &Rules, new: &Rules) -> Vec<App> {
         if new.lists == old.lists && new.closed == old.closed { return vec![] }
         let apps = |r: &Rules| {
-            let k = r.chat(&self.copy, "", Known { on: true, apps: own_of(&self.copy), ..Default::default() });
+            let k = r.chat(&self.copy, &self.copy["project"], Known { on: true, apps: own_of(&self.copy), ..Default::default() });
             if k.on { k.apps } else { vec![] }
         };
         gains(&apps(old), &apps(new))
@@ -385,10 +394,9 @@ pub fn project_of(dir: &Path) -> Option<PathBuf> {
     Some(main().unwrap_or_else(|| top.into()))
 }
 
-/// The project of a chat, for the app's own copy of its switch: the one it has there, or when that is off or has none, the one of
-/// its folder now; null: none.
-fn project_for(copy: Option<&Value>, cwd: &str) -> Value {
-    copy.filter(|c| is_on(c)).and_then(|c| c.get("project").cloned()).unwrap_or_else(|| json!(project_of(Path::new(cwd))))
+/// The project of a chat's folder, as the app's own copy of its switch names it; null: none.
+pub(super) fn project_at(cwd: &str) -> Value {
+    json!(project_of(Path::new(cwd)).and_then(|p| p.to_str().map(String::from)))
 }
 
 // ---------- the file ----------
@@ -578,19 +586,10 @@ pub fn load() {
     super::APP.rules.start();
 }
 
-/// Whether a chat uses a list that is not its own, and then the project it is the list of (null: the one for everything).
-fn shared(chat: &str) -> Option<Value> {
-    let meta = || crate::chat_dir(&super::APP.root, chat).ok().and_then(|d| read_meta(&d)).unwrap_or_default();
-    match super::APP.rules.rules().lists {
-        Lists::Own => None,
-        Lists::All => Some(Value::Null),
-        Lists::Project => Some(project_for(super::APP.confirmed().get(chat), meta()["cwd"].as_str().unwrap_or(""))).filter(|p| !p.is_null()),
-    }
-}
-
-/// The names of a chat's own list, when it does not use that: the window shows the shared one and must not save it as the chat's.
-pub(crate) fn own_list(chat: &str) -> Option<Vec<String>> {
-    shared(chat)?;
+/// The names of a chat's own list, when the window showed another one or the chat uses another one now: that must not become
+/// the chat's own.
+pub(crate) fn own_list(chat: &str, shown: Option<&Value>) -> Option<Vec<String>> {
+    if shown.is_none() { super::APP.chat_now(chat).1?; }
     let own = super::APP.confirmed().get(chat).map(own_of).unwrap_or_default();
     Some(own.into_iter().map(|a| a.0).filter(|a| !crate::computer::denied(a)).collect())
 }
@@ -621,18 +620,15 @@ fn view(rules: &Rules, problem: Option<&str>, saved: &[Value]) -> Value {
     })
 }
 
-/// The page's rules, and what works on this system. With `chat`: also whether that chat uses a shared list.
+/// The page's rules, and what works on this system.
 #[tauri::command(async)]
-pub fn desk_rules(chat: Option<String>) -> Value {
+pub fn desk_rules() -> Value {
     let (rules, problem) = super::APP.rules.with(|l| (l.rules.clone(), l.problem));
     let mut v = view(&rules, problem, &crate::projects::load_or_empty(&crate::state_dir()));
     let sys = System::here();
     v["system"] = json!({ "name": sys.name(), "windows": sys == System::Windows, "linux": matches!(sys, System::X11 | System::Wayland) });
     if let Some(a) = super::about() {
         v["works"] = json!({ "look": a.look, "act": a.act, "mouse": a.mouse, "missing": a.missing });
-    }
-    if let Some(project) = chat.and_then(|c| shared(&c)) {
-        v["shared"] = json!({ "project": project });
     }
     v
 }
@@ -647,5 +643,5 @@ pub fn set_desk_rules(app: AppHandle, change: Change) -> Result<Value, String> {
     // also when it failed: less counts already, and a chat may be off
     if let Some(desk) = super::DESK.as_ref() { desk.lists_changed() }
     super::APP.changed();
-    saved.map(|()| desk_rules(None))
+    saved.map(|()| desk_rules())
 }

@@ -90,15 +90,15 @@ export function useDeskKnown(chat: string, computer: Computer | undefined, want:
   return key && got?.key === key ? got.known : undefined
 }
 
-/** The rules of Settings › Computer use, and with `chat` whether it uses a shared list. undefined: not read yet; null: it failed. */
-export function useDeskRules(want: boolean, chat?: string): DeskRules | null | undefined {
+/** The rules of Settings › Computer use. undefined: not read yet; null: it failed. */
+export function useDeskRules(want: boolean): DeskRules | null | undefined {
   const n = useChange(), [got, setGot] = useState<DeskRules | null | undefined>(undefined)
   useEffect(() => {
     if (!want) { setGot(undefined); return }
     let live = true
-    invoke<DeskRules | null>("desk_rules", { chat: chat ?? null }).then((r) => r || null, () => null).then((r) => { if (live) setGot(r) })
+    invoke<DeskRules | null>("desk_rules").then((r) => r || null, () => null).then((r) => { if (live) setGot(r) })
     return () => { live = false }
-  }, [want, chat, n])
+  }, [want, n])
   return got
 }
 

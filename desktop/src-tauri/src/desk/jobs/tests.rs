@@ -494,7 +494,7 @@ fn a_job_whose_check_hangs_holds_up_no_chat() {
     let chat = p.app.root.join("ab12");
     fs::create_dir_all(chat.join("desk/requests")).unwrap();
     fs::write(chat.join("meta.json"), json!({"cwd": "", "computer": {"on": true, "apps": ["Notes"]}}).to_string()).unwrap();
-    p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], 0).unwrap();
+    p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], 0, None).unwrap();
     p.app.turn_starts("ab12", false, &json!({"cwd": ""}));
     let (says, hangs) = channel();
     let (go, wait) = channel();

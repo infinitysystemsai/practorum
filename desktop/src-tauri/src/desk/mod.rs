@@ -70,6 +70,8 @@ struct Turn {
     read_only: bool,
     untrusted: bool,
     cwd: String,
+    /// The project of that folder when the turn started; null: none.
+    project: Value,
 }
 
 /// What the app knows, and the files.
@@ -169,6 +171,7 @@ impl App {
             read_only: read_only || is_track(meta),
             untrusted: meta["untrusted"] == true || !meta.is_object(),
             cwd: meta["cwd"].as_str().unwrap_or("").into(),
+            project: rules::project_at(meta["cwd"].as_str().unwrap_or("")),
         };
         let n = turn.n;
         lock(&self.turns).insert(chat.into(), turn);
@@ -205,10 +208,14 @@ impl App {
     }
 
     /// The user saved the switch and these apps for a chat: the name as typed, and the id. `offs`: the count when the
-    /// user did that; a Stop since then wins over on.
-    fn allow(&self, chat: &str, on: bool, apps: &[(String, String)], offs: u64) -> Result<(), String> {
-        let meta = crate::chat_dir(&self.root, chat).ok().and_then(|d| read_meta(&d)).unwrap_or_default();
-        let mut copy = self.rules.rules().beside(self.confirmed().get(chat), meta["cwd"].as_str().unwrap_or(""));
+    /// user did that; a Stop since then wins over on. `shown`: the shared list the window showed, as `list` gave it.
+    fn allow(&self, chat: &str, on: bool, apps: &[(String, String)], offs: u64, shown: Option<&Value>) -> Result<(), String> {
+        let (rules, here) = (self.rules.rules(), self.project_now(chat, &self.meta_of(chat)));
+        // an agent can write the folder in the chat's file: a yes counts only for what the user saw
+        if on && rules.shared(&here).as_ref() != shown {
+            return Err("this chat uses another list now than the one you saw, so nothing was confirmed: look at it and try again".into());
+        }
+        let mut copy = rules.beside(&here);
         self.with_confirmed(|file, all| {
             if on && self.offs.load(Ordering::Relaxed) != offs {
                 return Err("computer use was switched off in the meantime".into());
@@ -219,6 +226,16 @@ impl App {
             let saved = crate::permissions::write_json(file, &Value::Object(all.clone()));
             saved.inspect_err(|_| _ = all.remove(chat))
         })
+    }
+
+    fn meta_of(&self, chat: &str) -> Value {
+        crate::chat_dir(&self.root, chat).ok().and_then(|d| read_meta(&d)).unwrap_or_default()
+    }
+
+    /// The project a chat works in: the one its turn started in, or when none runs, the one of the folder in its file.
+    fn project_now(&self, chat: &str, meta: &Value) -> Value {
+        let turn = lock(&self.turns).get(chat).map(|t| t.project.clone());
+        turn.unwrap_or_else(|| rules::project_at(meta["cwd"].as_str().unwrap_or("")))
     }
 
     /// Off for one chat or all (None); the names stay, unless `forget`. It counts also when the file cannot be written.
@@ -302,13 +319,31 @@ impl App {
     }
 
     /// For the window: the apps that count, and those only the chat's file names (an older version or an agent wrote them).
-    /// `more`: how many of these are left out.
+    /// `more`: how many of these are left out. `shared`: whose list it is, when it is not the chat's own; from the same look.
     fn list(&self, chat: &str) -> Value {
         const MOST: usize = 20;   // as many as a list may have
-        let k = self.known(&Owner::Chat(chat.into()));
+        let (k, shared) = self.chat_now(chat);
         let open: Vec<String> = k.claims.iter().take(MOST).map(|c| label(c)).collect();
         let apps: Vec<String> = k.apps.iter().map(|a| label(&a.0)).collect();
-        json!({ "on": k.on, "apps": apps, "open": open, "more": k.claims.len() - open.len() })
+        json!({ "on": k.on, "apps": apps, "open": open, "more": k.claims.len() - open.len(), "shared": shared })
+    }
+
+    /// What a chat may use now, and the shared list it has that from.
+    fn chat_now(&self, chat: &str) -> (Known, Option<Value>) {
+        let turn = lock(&self.turns).get(chat).cloned();
+        let meta = self.meta_of(chat);
+        let confirmed = self.with_confirmed(|_, all| all.get(chat).cloned());
+        let rules = self.rules.rules();
+        let here = if rules.lists == rules::Lists::Project { self.project_now(chat, &meta) } else { Value::Null };
+        let own = compare(confirmed.as_ref(), &meta);
+        let trusted = |t: &Turn| !t.untrusted && crate::permissions::chat_untrusted_in(&self.state, &t.cwd, false) == Ok(false);
+        let k = Known {
+            title: meta["title"].as_str().unwrap_or("").into(),
+            read_only: turn.as_ref().is_none_or(|t| t.read_only) || is_track(&meta),
+            trusted: turn.as_ref().is_some_and(trusted) && meta["untrusted"] != true,
+            ..rules.chat(confirmed.as_ref().unwrap_or(&Value::Null), &here, own)
+        };
+        (k, rules.shared(&here))
     }
 
     fn forget(&self, owner: &Owner, id: &str) {
@@ -375,20 +410,9 @@ impl World for App {
         all
     }
     fn known(&self, owner: &Owner) -> Known {
-        let chat = match owner {
-            Owner::Chat(id) => id,
-            Owner::Job(id) => return self.job_known(id),
-        };
-        let turn = lock(&self.turns).get(chat).cloned();
-        let meta = crate::chat_dir(&self.root, chat).ok().and_then(|d| read_meta(&d)).unwrap_or_default();
-        let confirmed = self.with_confirmed(|_, all| all.get(chat).cloned());
-        let own = compare(confirmed.as_ref(), &meta);
-        let trusted = |t: &Turn| !t.untrusted && crate::permissions::chat_untrusted_in(&self.state, &t.cwd, false) == Ok(false);
-        Known {
-            title: meta["title"].as_str().unwrap_or("").into(),
-            read_only: turn.as_ref().is_none_or(|t| t.read_only) || is_track(&meta),
-            trusted: turn.as_ref().is_some_and(trusted) && meta["untrusted"] != true,
-            ..self.rules.rules().chat(confirmed.as_ref().unwrap_or(&Value::Null), meta["cwd"].as_str().unwrap_or(""), own)
+        match owner {
+            Owner::Chat(id) => self.chat_now(id).0,
+            Owner::Job(id) => self.job_known(id),
         }
     }
     fn note(&self, owner: &Owner, text: &str) {
@@ -567,11 +591,11 @@ fn with_ids(desk: &Desk, had: &[(String, String)], names: &[String]) -> Vec<(Str
 }
 
 /// The user saved the switch and these apps for a chat, in the app. Every yes of the old list ends.
-pub(crate) fn saved(chat: &str, on: bool, names: &[String], offs: u64) -> Result<(), String> {
+pub(crate) fn saved(chat: &str, on: bool, names: &[String], offs: u64, shown: Option<&Value>) -> Result<(), String> {
     let Some(desk) = DESK.as_ref() else { return Ok(()) };
     let had = APP.confirmed().get(chat).map(rules::own_of).unwrap_or_default();
     let apps = with_ids(desk, &had, names);
-    let saved = APP.allow(chat, on, &apps, offs);
+    let saved = APP.allow(chat, on, &apps, offs, shown);
     desk.reset(Some(&Owner::Chat(chat.into())));
     saved
 }
@@ -649,7 +673,8 @@ pub fn desk_status() -> Vec<Value> {
     DESK.as_ref().map(|d| d.status()).unwrap_or_default()
 }
 
-/// What of a chat's switch and app list the user confirmed in the app: `{on, apps, open, more}`; `open` waits for a confirmation.
+/// What of a chat's switch and app list the user confirmed in the app: `{on, apps, open, more, shared}`; `open` waits for a confirmation;
+/// `shared`: null, or `{project}`, whose list it is (null: the one for everything).
 #[tauri::command(async)]
 pub fn desk_confirmed(chat: String) -> Value {
     APP.list(&chat)

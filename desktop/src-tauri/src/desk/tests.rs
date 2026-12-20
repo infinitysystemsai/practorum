@@ -22,7 +22,7 @@ fn place_on(sys: System) -> Place {
     fs::write(dir.join("messages.jsonl"), "{\"event\":\"turn_start\"}\n").unwrap();
     let p = Place { app: Arc::new(App::new(sys, base.join("chats"), base.join("state"))), dir };
     p.meta(json!({"id": "ab12", "title": "T", "cwd": "", "computer": {"on": true, "apps": ["Notes"]}}));
-    p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], 0).unwrap();
+    p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], 0, None).unwrap();
     p.app.turn_starts("ab12", false, &json!({"cwd": ""}));
     p
 }
@@ -213,12 +213,12 @@ fn the_window_learns_which_apps_the_user_confirmed() {
     let p = place();
     let file = |apps: Value| fs::write(p.dir.join("meta.json"), json!({"computer": {"on": true, "apps": apps}}).to_string()).unwrap();
     file(json!(["Notes", "Safari"]));
-    assert_eq!(p.app.list("ab12"), json!({"on": true, "apps": ["Notes"], "open": ["Safari"], "more": 0}));
+    assert_eq!(p.app.list("ab12"), json!({"on": true, "apps": ["Notes"], "open": ["Safari"], "more": 0, "shared": null}));
     p.app.forbid(None, false).unwrap();
-    assert_eq!(p.app.list("ab12"), json!({"on": false, "apps": ["Notes"], "open": ["Safari"], "more": 0}), "a Stop forgets no name");
+    assert_eq!(p.app.list("ab12"), json!({"on": false, "apps": ["Notes"], "open": ["Safari"], "more": 0, "shared": null}), "a Stop forgets no name");
     p.app.forbid(Some("ab12"), true).unwrap();
-    assert_eq!(p.app.list("ab12"), json!({"on": false, "apps": [], "open": ["Notes", "Safari"], "more": 0}), "a deleted chat is forgotten");
-    assert_eq!(p.app.list("../x"), json!({"on": false, "apps": [], "open": [], "more": 0}));
+    assert_eq!(p.app.list("ab12"), json!({"on": false, "apps": [], "open": ["Notes", "Safari"], "more": 0, "shared": null}), "a deleted chat is forgotten");
+    assert_eq!(p.app.list("../x"), json!({"on": false, "apps": [], "open": [], "more": 0, "shared": null}));
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn what_the_user_confirmed_outlives_the_app_but_not_an_edit_while_it_runs() {
     assert_eq!(again().confirmed().get("ab12"), Some(&json!({"on": true, "apps": [{"name": "Notes", "id": "com.apple.Notes"}], "project": null, "closed": null})));
     fs::write(&file, json!({"ab12": {"apps": [{"name": "Safari", "id": "com.apple.Safari"}]}}).to_string()).unwrap();
     assert_eq!(p.app.known(&"ab12".into()).apps, [("Notes".to_string(), "com.apple.Notes".to_string())]);
-    p.app.allow("cd34", true, &[], 0).unwrap();
+    p.app.allow("cd34", true, &[], 0, None).unwrap();
     assert_eq!(again().confirmed().len(), 2, "what the app knows is written whole");
     p.app.forbid(Some("ab12"), true).unwrap();
     assert!(!p.app.known(&"ab12".into()).on && p.app.known(&"ab12".into()).claims_on);
@@ -259,11 +259,11 @@ fn off_is_off_whatever_the_chats_file_says_and_the_confirmed_names_stay() {
         p.app.forbid(chat, false).unwrap();
         assert!(off(&p.app) && off(&again()), "Stop, and a restart after it: {chat:?}");
         let n = p.app.offs.load(Ordering::Relaxed);
-        p.app.allow("ab12", true, &notes, n).unwrap();
+        p.app.allow("ab12", true, &notes, n, None).unwrap();
         assert!(p.app.known(&"ab12".into()).on);
     }
     // the switch off, with the list as the user left it, also when a Stop came in between
-    p.app.allow("ab12", false, &notes, 0).unwrap();
+    p.app.allow("ab12", false, &notes, 0, None).unwrap();
     assert!(off(&p.app) && off(&again()));
     // nothing of a chat that is off is taken without a turn, and the desk refuses what comes in one
     let desk = Arc::new(Desk::new(System::Mac, Arc::new(FakeDriver::default()), p.app.clone()));
@@ -283,9 +283,9 @@ fn a_yes_that_was_on_its_way_when_the_user_said_stop_does_not_count() {
     let p = place();
     let then = p.app.offs.load(Ordering::Relaxed);
     p.app.forbid(None, false).unwrap();
-    assert!(p.app.allow("ab12", true, &[], then).is_err());
+    assert!(p.app.allow("ab12", true, &[], then, None).is_err());
     assert!(!p.app.known(&"ab12".into()).on);
-    p.app.allow("ab12", true, &[], then + 1).unwrap();
+    p.app.allow("ab12", true, &[], then + 1, None).unwrap();
 }
 
 #[test]
@@ -327,8 +327,8 @@ fn three_lists() -> (Place, Arc<FakeDriver>, Arc<Desk>) {
     let meta = json!({"id": "ab12", "title": "T", "cwd": repo, "computer": {"on": true, "apps": ["Notes"]}});
     p.meta(meta.clone());
     p.app.forbid(Some("ab12"), true).unwrap();
-    p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], p.app.offs.load(Ordering::Relaxed)).unwrap();
     p.app.turn_starts("ab12", false, &meta);
+    p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], p.app.offs.load(Ordering::Relaxed), None).unwrap();
     let listed = |n: usize| vec![(apps[n].name.clone(), apps[n].id.clone())];
     p.app.rules.with(|l| {
         l.rules.all = listed(2);
@@ -360,11 +360,13 @@ fn looks(p: &Place, desk: &Arc<Desk>, n: u32, app: &str) -> Value {
 fn in_each_mode_a_chat_works_in_the_apps_of_that_list_only() {
     use rules::Lists;
     let (p, _, desk) = three_lists();
+    let project_of_chat = p.app.state.with_file_name("repo").canonicalize().unwrap();
     let mut n = 0;
     for (lists, may) in [(Lists::Own, "Notes"), (Lists::Project, "Mail"), (Lists::All, "Safari"), (Lists::Own, "Notes")] {
         p.app.rules.with(|l| l.rules.lists = lists);
         desk.lists_changed();
-        assert_eq!(p.app.list("ab12"), json!({"on": true, "apps": [may], "open": [], "more": 0}), "what the window shows");
+        let shared = match lists { Lists::Own => Value::Null, Lists::Project => json!({"project": project_of_chat}), Lists::All => json!({"project": null}) };
+        assert_eq!(p.app.list("ab12"), json!({"on": true, "apps": [may], "open": [], "more": 0, "shared": shared}), "what the window shows");
         for app in ["Notes", "Mail", "Safari"] {
             n += 1;
             let a = looks(&p, &desk, n, app);
@@ -400,6 +402,73 @@ fn an_app_the_user_takes_off_a_shared_list_is_refused_at_the_next_act_of_the_tur
     assert!(open.is_empty() && !p.refused(3).is_empty());
 }
 
+/// `three_lists` by project, and another trusted repo with Safari on its list. The chat's file can name that one as its folder.
+fn two_projects() -> (Place, Arc<Desk>, impl Fn(&Place, &Path), PathBuf, PathBuf) {
+    let (p, _, desk) = three_lists();
+    let other = p.app.state.with_file_name("other");
+    fs::create_dir_all(other.join(".git")).unwrap();
+    let (repo, other) = (p.app.state.with_file_name("repo").canonicalize().unwrap(), other.canonicalize().unwrap());
+    crate::permissions::set_trust_in(&p.app.state, other.to_str().unwrap(), Some(true)).unwrap();
+    p.app.rules.with(|l| {
+        l.rules.lists = rules::Lists::Project;
+        l.rules.projects.insert(other.clone(), rules::Project { apps: vec![("Safari".into(), "com.apple.Safari".into())], ..Default::default() });
+    });
+    let moves = |p: &Place, to: &Path| p.meta(json!({"id": "ab12", "title": "T", "cwd": to, "computer": {"on": true, "apps": ["Notes"]}}));
+    (p, desk, moves, repo, other)
+}
+
+#[test]
+fn a_yes_counts_only_for_the_project_that_the_window_showed() {
+    let (p, _, moves, repo, other) = two_projects();
+    let notes = [("Notes".to_string(), "com.apple.Notes".to_string())];
+    let yes = |shown: &Value| p.app.allow("ab12", true, &notes, p.app.offs.load(Ordering::Relaxed), (!shown.is_null()).then_some(shown));
+    p.app.forbid(Some("ab12"), true).unwrap();
+    lock(&p.app.turns).clear();
+    let shown = p.app.list("ab12");
+    assert_eq!((&shown["apps"], &shown["shared"]), (&json!(["Mail"]), &json!({"project": repo})));
+    // the folder in the chat's file changes between the look and the click
+    moves(&p, &other);
+    assert!(yes(&shown["shared"]).unwrap_err().contains("look at it and try again"));
+    assert!(p.app.confirmed().is_empty() && !p.app.known(&"ab12".into()).on);
+    // so does the mode, also to and from the chat's own list
+    for (lists, shown) in [(rules::Lists::All, json!({"project": other})), (rules::Lists::Own, json!({"project": null})), (rules::Lists::All, Value::Null), (rules::Lists::Project, Value::Null)] {
+        p.app.rules.with(|l| l.rules.lists = lists);
+        assert!(yes(&shown).is_err() && p.app.confirmed().is_empty(), "{lists:?} {shown}");
+    }
+    // the window draws what counts now, and a yes to that is one
+    let shown = p.app.list("ab12");
+    assert_eq!((&shown["on"], &shown["apps"], &shown["shared"]), (&json!(false), &json!(["Safari"]), &json!({"project": other})));
+    yes(&shown["shared"]).unwrap();
+    assert!(p.app.known(&"ab12".into()).on);
+    // off always counts
+    moves(&p, &repo);
+    p.app.allow("ab12", false, &notes, 0, Some(&shown["shared"])).unwrap();
+    assert!(!is_on(&p.app.confirmed()["ab12"]));
+}
+
+#[test]
+fn a_turn_in_another_project_than_the_confirmed_one_gets_no_app_until_the_user_confirms_that_one() {
+    let (p, desk, moves, repo, other) = two_projects();
+    let turn = |p: &Place| p.app.turn_starts("ab12", false, &read_meta(&p.dir).unwrap());
+    p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], p.app.offs.load(Ordering::Relaxed), Some(&json!({"project": repo}))).unwrap();
+    assert_eq!(looks(&p, &desk, 1, "Mail")["ok"], true);
+    // the file names another folder: the turn that runs works where it did
+    moves(&p, &other);
+    assert_eq!(looks(&p, &desk, 2, "Mail")["ok"], true);
+    assert_eq!(looks(&p, &desk, 3, "Safari")["ok"], false);
+    assert_eq!(p.app.list("ab12")["shared"], json!({"project": repo}), "and the window shows that one");
+    // the next turn runs in that folder
+    turn(&p);
+    for (n, app) in [(4, "Mail"), (5, "Safari"), (6, "Notes")] {
+        assert_eq!(looks(&p, &desk, n, app)["ok"], false, "{app}");
+    }
+    let shown = p.app.list("ab12");
+    assert_eq!((&shown["on"], &shown["apps"]), (&json!(false), &json!(["Safari"])));
+    p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], p.app.offs.load(Ordering::Relaxed), Some(&shown["shared"])).unwrap();
+    assert_eq!(looks(&p, &desk, 7, "Safari")["ok"], true);
+    assert_eq!(looks(&p, &desk, 8, "Mail")["ok"], false);
+}
+
 #[test]
 fn a_damaged_rules_file_gives_no_chat_an_app_until_the_user_confirms_it_again() {
     let (p, _, _) = three_lists();
@@ -408,7 +477,7 @@ fn a_damaged_rules_file_gives_no_chat_an_app_until_the_user_confirms_it_again() 
     app.turn_starts("ab12", false, &read_meta(&p.dir).unwrap());
     let k = app.known(&"ab12".into());
     assert!(!k.on && k.claims_on && k.apps.is_empty() && k.claims == ["Notes"], "{k:?}");
-    app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], 0).unwrap();
+    app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], 0, None).unwrap();
     let k = app.known(&"ab12".into());
     assert!(k.on && k.apps.len() == 1 && k.claims.is_empty(), "{k:?}");
 }

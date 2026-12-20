@@ -4595,7 +4595,7 @@ const CHECKS = [
     await __until(() => !conf().disabled); __desk.known = { on: true, apps: ["Notes"], open: ["Safari", "Mail"] }; file({ on: true, apps: ["Notes", "Safari", "Mail"] });   // an agent writes while the dialog is open
     await __until(() => chips() === "Notes,Safari?,Mail?"); const t0 = performance.now(); conf().click(); r.early = conf().disabled && sets().length === 0;
     await __until(() => !conf().disabled); r.wait = performance.now() - t0 > 400; __q("#computer-remove").click(); await __until(() => sets().length === 1);
-    r.remove = JSON.stringify(sets()[0]) === JSON.stringify({ id: "c1", on: true, apps: ["Notes"] }); r.free = await __until(() => !conf() && chips() === "Notes" && !held());
+    r.remove = JSON.stringify(sets()[0]) === JSON.stringify({ id: "c1", on: true, apps: ["Notes"], shared: null }); r.free = await __until(() => !conf() && chips() === "Notes" && !held());
     __set(__q("#computer-app"), "Photos"); __q("#computer-app").form.requestSubmit(); await __until(() => sets().length === 2); r.add = sets()[1].apps.join() === "Notes,Photos";
     await __until(() => chips() === "Notes,Photos"); __desk.known = { on: true, apps: ["Notes", "Photos"], open: ["Evil"] }; __desk.fail = {}; file({ on: true, apps: ["Notes", "Photos", "Evil"] }); await __until(() => conf() && !conf().disabled);
     conf().click(); await __until(() => sets().length === 3); r.confirm = sets()[2].on === true && sets()[2].apps.join() === "Notes,Photos,Evil";
