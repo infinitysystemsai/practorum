@@ -32,7 +32,8 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --unshare-user true
       - name: Job and sandbox tests
-        run: python3 -m unittest -v tests.test_desk_job tests.test_sandbox tests.test_desk_mcp
+        # with Codex, whose own sandbox must close the folder too; no model is called
+        run: npm install --global @openai/codex@0.178.0 && python3 -m unittest -v tests.test_desk_job tests.test_sandbox tests.test_desk_mcp
       - name: Engine tests
         if: always()
         run: python3 -m unittest
