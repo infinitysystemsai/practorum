@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{LoadKeyboardLayoutW, RegisterHotKey, UnloadKeyboardLayout, UnregisterHotKey, KLF_NOTELLSHELL, MOD_ALT, MOD_CONTROL, VK_F9};
 use serde_json::json;
 
+use super::windows::CALL;
 use super::acts::{act, id, lines, User};
 use super::front::{user_does, work, Chat, ASIDE};
 use super::*;
@@ -30,6 +31,28 @@ fn the_arrow_is_only_a_sign() {
     let user_ = User::over(ASIDE);
     let w = window_of(&app);
     let (before, press) = (user(), Act::Press(id(&d, &app, "Count")));
+    let b = bounds(w);
+    let here = (b[0] + 20.0, b[1] + 40.0);
+    let made = apart(CALL, move || match arrow::Arrow::new(here) {
+        Err(e) => format!("{e:?}"),
+        Ok(a) => format!("{:?}", windows::list().into_iter().find(|w| w.hwnd == a.0.0 as isize)),
+    });
+    say(&format!("    an arrow: {made:?}; at that point is {:?} of {w:#x}", windows::at(here).first()));
+    for style in [WS_EX_LAYERED, WS_EX_LAYERED | WS_EX_TRANSPARENT, WS_EX_TRANSPARENT, WINDOW_EX_STYLE(0)] {
+        for late in [false, true] {
+            let r = apart(CALL, move || unsafe {
+                let h = CreateWindowExW(style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, ::windows::core::w!("STATIC"), None, WS_POPUP, 0, 0, 24, 24, None, None, None, None).unwrap();
+                if late {
+                    let _ = SetLayeredWindowAttributes(h, Default::default(), 200, LWA_ALPHA);
+                    let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+                }
+                let r = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+                let _ = DestroyWindow(h);
+                r.err()
+            });
+            say(&format!("    out of pictures with {:#x}, after it is shown {late}: {r:?}", style.0));
+        }
+    }
     let seen = std::thread::scope(|s| {
         let look = s.spawn(|| {
             let a = wait(10, arrow_now)?;

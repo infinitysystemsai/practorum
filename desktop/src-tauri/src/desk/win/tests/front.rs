@@ -234,7 +234,11 @@ fn the_user_takes_over() {
     assert_eq!(real(&d, &app, &Act::Click(f[0] + 20.0, f[1] + 20.0)), Ok(Outcome::Done));
     let long = "y".repeat(200);
     let r = std::thread::scope(|s| {
-        s.spawn(|| { wait(10, || test.log().contains("char 121").then_some(())); user_does("key 66") });
+        s.spawn(|| {
+            wait(10, || test.log().contains("char 121").then_some(()));
+            // Windows tells only of the newest input, so one key of the user in the same 16 ms as one of ours is not seen
+            (0..5).for_each(|_| user_does("key 66"));
+        });
         real(&d, &app, &Act::Type(long.clone()))
     });
     say(&format!("    a key of the user while it types: {r:?}"));
@@ -337,9 +341,10 @@ fn it_opens_an_app_from_the_start_menu() {
         let (r, _) = Chat::with(&app).asks("open_app", json!({ "name": name }));
         say(&format!("    open {name} ({}): {}; the user has the front: {}", app.id, r.text, windows::front_window() == user.window));
         assert!(r.text.starts_with("Done."), "{name}");
+        let refused = r.text.contains("could not be put back");   // Windows may, and then the agent hears that
         for w in windows::list().iter().filter(|w| !old.iter().any(|o| o.hwnd == w.hwnd) && w.pid != std::process::id() as i32) {
             unsafe { let _ = PostMessageW(Some(hwnd(w.hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)); }
         }
-        assert!(!r.ok || wait(3, || (windows::front_window() == user.window).then_some(())).is_some(), "{name}");
+        assert!(refused || wait(3, || (windows::front_window() == user.window).then_some(())).is_some(), "{name}");
     }
 }
