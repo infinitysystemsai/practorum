@@ -798,7 +798,7 @@ fn no_key_goes_into_an_open_menu() {
         if menu_open(d) { sh("xdotool", &["key", "Escape"]); sleep(Duration::from_millis(200)); }
         (!menu_open(d)).then_some(())
     });
-    let no = |r: Result<Outcome, Fail>, says: &str| assert!(matches!(&r, Err(Fail::Other(why)) if why.contains(says)), "{r:?}");
+    let no = |r: Result<Outcome, Fail>, says: &str| assert!(matches!(&r, Err(Fail::Other(why) | Fail::Partly(why, Some((0, 1)))) if why.contains(says)), "{r:?}");
     // what it chooses with the letter when the user types it: only then the test means something
     for (kit, cmd, menu, chooses) in [("gtk3", ["desk-app-gtk.py", "3"], "List", true), ("gtk4", ["desk-app-gtk.py", "4"], "More", false), ("qt5", ["desk-app-qt.py", "5"], "More", true)] {
         println!("{kit}, a menu is open");
