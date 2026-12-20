@@ -194,6 +194,17 @@ export type DeskRow = { chat: string; app: string; mode: "background" | "front";
   picture?: unknown }   // another value for each picture and place of the arrow; null: there is no picture
 export type DeskPicture = { jpeg_base64: string; arrow: [number, number] | null; app: string }   // arrow: a pixel of the picture
 export type DeskKnown = { on: boolean; apps: string[]; open: string[]; more: number }   // open: apps in the chat's list that the user did not confirm; more: how many of them are not named
+// desk_rules (desk/rules.rs): the app lists, what happens when nobody is there, and what works on this system
+export type DeskLists = "own" | "project" | "all"
+export type DeskKind = "send" | "delete" | "pay"
+export type DeskNobody = "skip" | "wait" | { allow: DeskKind[] }
+export type DeskApp = { name: string; id: string; real?: string | null }   // real: its own name, when the user typed another one
+export type DeskProject = { name: string; repo: string; apps: DeskApp[]; testers: boolean; windows_programs: boolean; gone?: boolean }
+export type DeskRules = { lists: DeskLists; all: DeskApp[]; nobody: DeskNobody; projects: DeskProject[]; problem: "broken" | "new" | null
+  system: { name: string; windows: boolean; linux: boolean }; works?: { look: boolean; act: boolean; mouse: boolean; missing: string[] }
+  shared?: { project: string | null } }   // asked for a chat: it uses the list of this project, or (null) the one for everything
+export type DeskChange = { lists: DeskLists } | { nobody: DeskNobody } | { add: { project?: string; app: string } } | { remove: { project?: string; app: string } }
+  | { testers: { project: string; on: boolean } } | { windows_programs: { project: string; on: boolean } } | { forget: { project: string } }
 // stop_keys (desk/hotkey.rs): the keys as they are pressed on this keyboard, and the choice they stand for; idle: not registered now
 export type StopKeys = { keys: string; now: "idle" | "works" | "taken" | "failed"; choice?: string }
 export type ChatLoop = { prompt: string; every: number; max: number; until?: string; runs: number; next: number; pending?: boolean

@@ -477,3 +477,15 @@ fn a_stop_needs_no_folder() {
         assert_eq!(stop_with(&desk, &p.app, chat), Ok(0), "nothing was on any more");
     }
 }
+
+#[test]
+fn a_saved_list_keeps_the_app_of_a_name_that_was_confirmed_before() {
+    let app = |id: &str| AppId { name: "Tool".into(), id: id.into(), pid: 0, started: 0 };
+    let p = place();
+    let d = FakeDriver::default().with_app(app("com.example.installed")).with_app(app("com.example.first"));
+    let desk = Desk::new(System::Mac, Arc::new(d), p.app.clone());
+    let names = ["Tool".to_string(), "Nowhere".to_string()];
+    let ids = |had: &[(String, String)]| with_ids(&desk, had, &names).into_iter().map(|a| a.1).collect::<Vec<_>>();
+    assert_eq!(ids(&[("tool".into(), "com.example.first".into())]), ["com.example.first", ""]);
+    assert_eq!(ids(&[]), ["com.example.installed", ""]);
+}
