@@ -753,6 +753,91 @@ fn what_is_not_known_is_no_proof_that_an_agent_is_stuck() {
 }
 
 #[test]
+fn a_window_that_looks_different_ends_the_count() {
+    let picture = |n: usize| Seen { jpeg: vec![n as u8 + 10], ..seen(controls()) };
+    let moved = |n: usize| {
+        let mut c = controls();
+        c[3].frame[1] += n as f64 + 1.0;
+        Seen { jpeg: vec![], no_picture: Some("no window".into()), ..seen(c) }
+    };
+    let looks: [&dyn Fn(usize) -> Seen; 2] = [&picture, &moved];
+    for look in looks {
+        let r = rig();
+        r.look("a", "Notes");
+        for n in 0..6 {
+            // a map or a drawing: its controls say nothing about it
+            r.d.push_result(Ok(Outcome::NoVisibleChange));
+            assert!(r.done("a", "scroll", json!({"app": "Notes", "direction": "down"})).ok, "{n}");
+            r.d.set_seen(&notes(), look(n));
+            r.look("a", "Notes");
+        }
+    }
+}
+
+#[test]
+fn an_act_that_may_have_worked_ends_the_count() {
+    for may in [Ok(Outcome::NotKnown), Ok(Outcome::NotKnownBecause("x")), Err(Fail::Partly("x".into(), None))] {
+        let r = rig();
+        r.look("a", "Notes");
+        r.d.set_target(Target { control: Some(body()), ..Default::default() });
+        for _ in 0..5 {
+            r.d.push_result(may.clone());
+            r.done("a", "type", json!({"app": "Notes", "text": "more"}));
+            r.d.push_result(Ok(Outcome::NoVisibleChange));
+            assert!(r.done("a", "key", json!({"app": "Notes", "combo": "down"})).ok);
+        }
+    }
+}
+
+#[test]
+fn nobody_is_asked_about_an_act_that_is_not_done_again() {
+    let r = rig();
+    r.look("a", "Notes");
+    for _ in 0..3 {
+        let mut j = r.job("a", "press", press("1-2"));
+        assert_eq!(r.desk.step(&mut j), Step::Ask);
+        r.say("a", "allow_once").unwrap();
+        r.d.push_result(Ok(Outcome::NoVisibleChange));
+        assert!(r.reply(&mut j).ok);
+    }
+    assert!(r.done("a", "press", press("1-2")).text.contains("3 times"));
+}
+
+#[test]
+fn another_point_direction_dialog_and_app_are_no_repetition() {
+    let r = rig();
+    r.look("a", "Notes");
+    r.look("a", "Mail");
+    let click = |x: f64| json!({"app": "Notes", "x": x, "y": 25});
+    let scroll = |app: &str, to: &str| json!({"app": app, "direction": to});
+    r.d.set_target(Target { control: Some(body()), ..Default::default() });
+    in_vain(&r, "click", |n| click(15.0 + n as f64));
+    in_vain(&r, "scroll", |_| scroll("Notes", "down"));
+    for (tool, args, ok) in [("click", click(16.0), false), ("click", click(40.0), true), ("scroll", scroll("Notes", "up"), true),
+        ("scroll", scroll("Mail", "down"), true), ("scroll", scroll("Notes", "down"), false)] {
+        if ok {
+            r.d.push_result(Ok(Outcome::NoVisibleChange));
+        }
+        let t = r.done("a", tool, args.clone());
+        assert_eq!(t.ok, ok, "{args}: {}", t.text);
+        assert_eq!(t.text.contains("3 times"), !ok, "{}", t.text);
+    }
+    r.d.set_target(Target { control: Some(body()), dialog: "Pick a colour".into(), ..Default::default() });
+    r.d.push_result(Ok(Outcome::NoVisibleChange));
+    assert!(r.done("a", "scroll", scroll("Notes", "down")).ok, "a dialog opened");
+}
+
+#[test]
+fn the_count_keeps_no_text() {
+    let r = rig();
+    r.look("a", "Notes");
+    in_vain(&r, "set_text", |_| json!({"id": "1-3", "text": "hunter2"}));
+    let st = r.desk.lock();
+    let kept: Vec<String> = st.sessions["a"].vain.iter().map(|v| format!("{:?}", v.act)).collect();
+    assert!(kept.len() == 1 && !kept[0].contains("hunter2"), "{kept:?}");
+}
+
+#[test]
 fn another_control_another_text_and_a_new_turn_are_no_repetition() {
     let r = rig();
     let mut c = controls();
