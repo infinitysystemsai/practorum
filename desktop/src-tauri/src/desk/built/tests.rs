@@ -91,7 +91,9 @@ fn an_app_with_parts_the_system_keeps_and_starts_later_is_refused_with_why() {
         let e = plan(System::Mac, &a, Path::new(WT), &Keeps(disk())).expect_err(program);
         assert_eq!(e, kept_why(program, "My.app/Contents/PlugIns"));
         assert!(e.contains("which the system would keep") && e.contains("Build it without"), "{e}");
-        assert!(plan(System::Windows, &a, Path::new(WT), &Keeps(disk())).is_ok(), "{program}: a Mac matter");
+        // a Mac matter: Windows starts only an .exe (Task 8), and never asks the disk about a bundle
+        let e = plan(System::Windows, &a, Path::new(WT), &Keeps(disk())).unwrap_err();
+        assert!(!e.contains("which the system would keep"), "{program}: {e}");
         assert!(ask(program, "", &[]).is_ok(), "a plain app still starts");
     }
 }

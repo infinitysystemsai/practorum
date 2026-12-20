@@ -269,6 +269,9 @@ impl Files for Disk {
     fn library(&self) -> Option<PathBuf> {
         None
     }
+    fn kept(&self, _: &Path, _: &Path) -> Option<String> {
+        None
+    }
 }
 
 #[cfg(test)]
