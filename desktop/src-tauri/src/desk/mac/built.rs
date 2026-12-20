@@ -335,27 +335,33 @@ impl Files for Disk {
         p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     }
     fn main_of(&self, app: &Path) -> Option<String> {
-        const MAX: u64 = 1 << 20;
-        // an agent may have put it there: it must not keep the app waiting
-        let f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(app.join("Contents/Info.plist")).ok()?;
-        f.metadata().ok().filter(|m| m.is_file() && m.len() <= MAX)?;
-        let mut b = vec![];
-        f.take(MAX).read_to_end(&mut b).ok()?;
-        program_in(&b)
+        in_plist(app, "CFBundleExecutable")
     }
     fn which(&self, name: &str) -> Option<PathBuf> {
         std::env::split_paths(&crate::grants::child_path()?).filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|p| self.can_run(p))
     }
 }
 
-/// `CFBundleExecutable` of an `Info.plist`, as XML or in its binary form.
-fn program_in(plist: &[u8]) -> Option<String> {
-    let data = NSData::with_bytes(plist);
-    let none = std::ptr::null_mut::<*mut AnyObject>();
+/// A text in the `Info.plist` of an `.app` folder. An agent may have put it there: it must not keep the app waiting.
+fn in_plist(app: &Path, key: &str) -> Option<String> {
+    const MAX: u64 = 1 << 20;
+    let f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(app.join("Contents/Info.plist")).ok()?;
+    f.metadata().ok().filter(|m| m.is_file() && m.len() <= MAX)?;
+    let mut b = vec![];
+    f.take(MAX).read_to_end(&mut b).ok()?;
+    let (data, none) = (NSData::with_bytes(&b), std::ptr::null_mut::<*mut AnyObject>());
     // SAFETY: the documented call; every object it gives is checked for its kind before use
     let all: Option<Retained<AnyObject>> = unsafe { msg_send![class!(NSPropertyListSerialization), propertyListWithData: &*data, options: 0usize, format: std::ptr::null_mut::<usize>(), error: none] };
-    let name = all?.downcast::<NSDictionary>().ok()?.objectForKey(&NSString::from_str("CFBundleExecutable"))?;
-    name.downcast::<NSString>().ok().map(|s| ax::string(&s))
+    let text = all?.downcast::<NSDictionary>().ok()?.objectForKey(&NSString::from_str(key))?;
+    text.downcast::<NSString>().ok().map(|s| ax::string(&s))
+}
+
+/// The id of an app that a run built, for `own` and for the never list: as the system knows it, else as its own folder says it.
+/// The system knows none for a program in this sandbox (macOS 15 and 26), and "" is an id that is not known.
+pub fn id_of(p: &Proc) -> String {
+    let told = ax::running(p.pid).and_then(|a| a.bundleIdentifier()).map(|b| ax::string(&b)).filter(|id| !id.is_empty());
+    let app = || p.program.as_deref()?.parent().filter(|d| d.ends_with("Contents/MacOS"))?.ancestors().nth(2);
+    told.or_else(|| in_plist(app()?, "CFBundleIdentifier")).unwrap_or_default()
 }
 
 /// Whether the user has an app with this id: one that is not in this worktree nor in a folder where runs build.

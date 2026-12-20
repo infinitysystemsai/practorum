@@ -243,6 +243,11 @@ fn the_disk_reads_an_app_folder_in_both_forms_and_waits_for_nobody() {
     assert_eq!(real(), Ok(app.join("MacOS/my")));
     assert!(Command::new("/usr/bin/plutil").args(["-convert", "binary1"]).arg(&plist).status().unwrap().success());
     assert_eq!(real(), Ok(app.join("MacOS/my")));
+    let me = Proc { pid: -1, started: 0, program: Some(app.join("MacOS/my")), script: None, mine: true };
+    assert_eq!(id_of(&me), "");
+    fs::write(&plist, "<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.example.my</string></dict></plist>").unwrap();
+    assert_eq!(id_of(&me), "com.example.my");
+    assert_eq!(id_of(&Proc { program: Some(w.wt.join("my")), ..me }), "");
     for bad in ["", "not a plist", "<plist version=\"1.0\"><array/></plist>", "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><array/></dict></plist>"] {
         fs::write(&plist, bad).unwrap();
         assert!(real().unwrap_err().contains("names no program file"), "{bad}");
@@ -317,10 +322,6 @@ fn window_of(limit: f64, is: impl Fn(i32) -> bool) -> Option<i32> {
     }
 }
 
-fn id_of(pid: i32) -> String {
-    ax::running(pid).and_then(|a| a.bundleIdentifier()).map(|b| ax::string(&b)).unwrap_or_default()
-}
-
 fn ours(runs: &Runs, job: &str) -> Vec<i32> {
     ax::pids().into_iter().filter(|p| runs.mine(job, *p)).collect()
 }
@@ -352,8 +353,8 @@ fn live_each_kind_of_program_shows_a_window_of_its_own_behind_the_app_in_front()
         let pid = window_of(20.0, |p| runs.mine("0a1b", p)).unwrap_or_else(|| panic!("{name}: no window; it said {}", w.log()));
         sleep(Duration::from_secs(1));
         let p = proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap();
-        println!("{name}: id {:?}, {:?}, {} processes", id_of(pid), p.program.as_ref().and_then(|p| p.file_name()), ours(&runs, "0a1b").len());
-        assert_eq!(own(&p, &w.wt, &id_of(pid), &|id| installed(id, &w.wt)), is, "{name}: {p:?}");
+        println!("{name}: id {:?}, {:?}, {} processes", id_of(&p), p.program.as_ref().and_then(|p| p.file_name()), ours(&runs, "0a1b").len());
+        assert_eq!(own(&p, &w.wt, &id_of(&p), &|id| installed(id, &w.wt)), is, "{name}: {p:?}");
         assert_eq!(ax::front_pid(), front, "{name}: the app in front stays");
         all_end(&runs, "0a1b", name);
     }
