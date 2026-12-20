@@ -151,14 +151,14 @@ fn run(d: &LinuxDriver, app: &AppId, name: &str, act: impl Fn(String) -> Act) ->
     r
 }
 
-/// What the bus says about an app, some levels deep: for the log of a test that fails.
-fn dump(d: &LinuxDriver, pid: i32, deep: usize) {
+/// All the bus says about an app: for the log of a test that fails.
+fn dump(d: &LinuxDriver, pid: i32) {
     let clock = Clock::new(Duration::from_secs(5), &NEVER);
-    let mut level: Vec<Obj> = d.bus.apps(&clock).unwrap_or_default().into_iter().filter(|a| a.1 == pid).map(|a| a.0).collect();
-    for _ in 0..deep {
-        let said = d.bus.ask(&level, Kit::Firefox, &clock).unwrap_or_default();
-        level.iter().zip(&said).for_each(|(o, s)| println!("  {o:?} {:?}", s.as_ref().map(|s| (&s.role, &s.name, format!("{:x}", s.states), &s.place, s.kids.len()))));
-        level = said.into_iter().flatten().flat_map(|s| s.kids).collect();
+    let mut open: Vec<(usize, Obj)> = d.bus.apps(&clock).unwrap_or_default().into_iter().filter(|a| a.1 == pid).map(|a| (0, a.0)).collect();
+    while let Some((deep, o)) = open.pop() {
+        let Some(s) = d.bus.ask(&[o], Kit::Firefox, &clock).ok().and_then(|mut s| s.pop().flatten()) else { continue };
+        println!("{:1$}{2:?} {3:?} {4:x} {5:?} {6:?}", "", 2 + 2 * deep, s.role, s.name, s.states, s.actions, s.place.0);
+        open.extend(s.kids.into_iter().rev().filter(|_| deep < 12).map(|k| (deep + 1, k)));
     }
 }
 
@@ -298,6 +298,7 @@ fn opens_menus(kit: &str, cmd: &[&str]) {
     let pressable: Vec<Control> = d.see(&app).unwrap().controls.into_iter().filter(|c| c.can_press).collect();
     let alone: Vec<String> = pressable.into_iter().filter(|c| matches!(d.target(&app, &Act::Press(c.id.clone())), Err(Fail::NeedsMouse(_)))).map(|c| format!("{} {:?}", c.role, c.name)).collect();
     println!("  left alone: {alone:?}");
+    dump(&d, app.pid);
     assert!(!alone.is_empty());
     assert!(run(&d, &app, "Count", Act::Press).is_ok());
     typist.all_arrived();
@@ -438,7 +439,7 @@ fn chrome_says_what_it_needs_and_works_with_it() {
     let typist = Typist::start(&front);
     let seen = d.see(&app);
     if seen.is_err() {
-        dump(&d, app.pid, 5);
+        dump(&d, app.pid);
     }
     let seen = seen.unwrap();
     println!("  {} controls, left out: {}", seen.controls.len(), seen.left_out);
