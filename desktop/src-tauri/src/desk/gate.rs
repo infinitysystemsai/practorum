@@ -20,6 +20,8 @@ pub enum Verdict {
 /// The world right now, as the caller read it.
 #[derive(Clone, Debug, Default)]
 pub struct Now {
+    /// For the agent of a run, a QA pass or an app task, not of a chat.
+    pub job: bool,
     pub stopped: bool,
     pub on: bool,
     pub trusted: bool,
@@ -107,14 +109,15 @@ impl Session {
 /// Steps 1 to 4: whether the agent may use this app at all. None: it may. Looking uses this too.
 pub fn access(sys: System, s: &Session, app: &AppId, now: &Now) -> Option<Verdict> {
     let no = |t: &str| Some(Verdict::Refuse(t.into()));
+    let whose = if now.job { "job" } else { "chat" };
     if now.stopped {
         return no("The user pressed Stop");
     }
     if !now.on {
-        return no("Computer use is off for this chat");
+        return no(&format!("Computer use is off for this {whose}"));
     }
     if !now.trusted {
-        return no("This chat's folder is not trusted");
+        return no(&format!("This {whose}'s folder is not trusted"));
     }
     if now.read_only {
         return no("This turn is read-only");
@@ -126,9 +129,10 @@ pub fn access(sys: System, s: &Session, app: &AppId, now: &Now) -> Option<Verdic
         return no(&format!("{} is never used by an agent", app.name));
     }
     if !s.listed(app) {
-        return no(&format!("{} is not on this chat's app list", app.name));
+        return no(&format!("{} is not on this {whose}'s app list", app.name));
     }
-    if !s.allowed(app) {
+    // the list of a job is the one the user confirmed for it: that was the first yes
+    if !s.allowed(app) && !now.job {
         return Some(Verdict::AskApp);
     }
     None
@@ -189,6 +193,20 @@ mod tests {
     fn a_plain_act_in_a_listed_app_after_a_yes_goes() {
         assert_eq!(go(&session(), &notes(), Risk::Plain, &ok_now()), Verdict::Go);
         assert_eq!(access(System::Mac, &session(), &notes(), &ok_now()), None);
+    }
+
+    #[test]
+    fn a_job_needs_no_first_yes_but_everything_else_and_is_not_called_a_chat() {
+        let s = Session::new(vec!["com.apple.notes".into()]);
+        let job = |f: fn(&mut Now)| { let mut n = Now { job: true, ..ok_now() }; f(&mut n); n };
+        assert_eq!(go(&s, &notes(), Risk::Plain, &job(|_| {})), Verdict::Go);
+        assert_eq!(go(&s, &notes(), Risk::Plain, &ok_now()), Verdict::AskApp);
+        assert!(matches!(go(&s, &notes(), Risk::Risky("it sends"), &job(|_| {})), Verdict::AskAct(_)));
+        assert!(refused(go(&s, &app("Terminal", "com.apple.Terminal"), Risk::Plain, &job(|_| {}))).contains("never"));
+        for n in [job(|n| n.on = false), job(|n| n.trusted = false), job(|n| n.locked = true), job(|n| n.stopped = true)] {
+            assert!(!refused(go(&s, &notes(), Risk::Plain, &n)).contains("chat"));
+        }
+        assert_eq!(refused(go(&s, &app("Mail", "com.apple.mail"), Risk::Plain, &job(|_| {}))), "Mail is not on this job's app list");
     }
 
     #[test]

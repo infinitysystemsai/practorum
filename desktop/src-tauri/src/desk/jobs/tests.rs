@@ -1,0 +1,754 @@
+use std::cell::{Cell, RefCell};
+
+use super::*;
+use crate::desk::driver::fake::FakeDriver;
+use crate::desk::driver::{AppId, Control, Seen};
+
+const ID: &str = "00000000000a";
+const OTHER: &str = "00000000000b";
+
+/// A world in which the job `record` may begin.
+struct World_ {
+    repo: PathBuf,
+    alive: Cell<bool>,
+    own: RefCell<Option<Own>>,
+    state: Cell<&'static str>,
+    trusted: Cell<bool>,
+    locked: Cell<bool>,
+    about: RefCell<Option<About>>,
+}
+
+impl Default for World_ {
+    fn default() -> Self {
+        let about = RefCell::new(Some(About { look: true, act: true, mouse: true, missing: vec![] }));
+        World_ { repo: "/r".into(), alive: true.into(), own: RefCell::new(Some(own("/r"))), state: "running".into(), trusted: true.into(), locked: false.into(), about }
+    }
+}
+
+fn own(repo: &str) -> Own {
+    Own { repo: repo.into(), sandbox: true, outside: false, stopped: false }
+}
+
+impl Facts for World_ {
+    fn alive(&self, pid: i32, started: u64) -> bool {
+        self.alive.get() && (pid, started) == (4242, 77)
+    }
+    fn own(&self, _: &JobFile) -> Option<Own> {
+        self.own.borrow().clone()
+    }
+    fn run_state(&self, _: &str) -> &'static str {
+        self.state.get()
+    }
+    fn trusted(&self, repo: &Path) -> bool {
+        self.trusted.get() && repo == self.repo
+    }
+    fn locked(&self) -> bool {
+        self.locked.get()
+    }
+    fn about(&self) -> Option<About> {
+        self.about.borrow().clone()
+    }
+}
+
+fn record(id: &str) -> Value {
+    json!({ "id": id, "kind": "run", "space": "/r/.practorum/run-1", "repo": "/r", "worktree": "/r/wt", "automation": null, "outside": false,
+            "sandbox": true, "brief_sha": "", "engine_pid": 4242, "engine_started": 77, "tester": null })
+}
+
+fn notes() -> AppId {
+    AppId { name: "Notes".into(), id: "com.apple.Notes".into(), pid: 100, started: 7 }
+}
+
+fn rules(repo: &Path) -> Rules {
+    Rules { projects: [(repo.to_path_buf(), vec![("Notes".to_string(), "com.apple.Notes".to_string())])].into() }
+}
+
+struct Place {
+    app: Arc<App>,
+    d: Arc<FakeDriver>,
+    desk: Arc<Desk>,
+    jobs: PathBuf,
+    w: World_,
+}
+
+/// The app with Notes on the list of a trusted project, and no job yet.
+fn place() -> Place {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let base = std::env::temp_dir().join(format!("practorum-jobs-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let _ = fs::remove_dir_all(&base);
+    let jobs = base.join("state/desk-jobs");
+    fs::create_dir_all(&jobs).unwrap();
+    fs::create_dir_all(base.join("chats")).unwrap();
+    fs::create_dir_all(base.join("repo")).unwrap();
+    let repo = base.join("repo").canonicalize().unwrap();
+    crate::permissions::set_trust_in(&base.join("state"), repo.to_str().unwrap(), Some(true)).unwrap();
+    let app = Arc::new(App::new(System::Mac, base.join("chats"), base.join("state")));
+    *lock(&app.rules) = rules(&repo);
+    let d = Arc::new(FakeDriver::default().with_app(notes()).with_app(AppId { name: "Mail".into(), id: "com.apple.mail".into(), pid: 101, started: 7 }));
+    let bold = Control { id: "1-1".into(), role: "AXButton".into(), name: "Bold".into(), secure: false, can_press: true, frame: [0.0, 0.0, 9.0, 9.0] };
+    d.set_seen(&notes(), Seen { jpeg: vec![1, 2, 3], controls: vec![bold], covered: false, left_out: false, no_page: false, no_picture: None });
+    let desk = Arc::new(Desk::new(System::Mac, d.clone(), app.clone()));
+    Place { app, d, desk, jobs, w: World_ { own: RefCell::new(Some(own(repo.to_str().unwrap()))), repo, ..Default::default() } }
+}
+
+impl Place {
+    fn file(&self, id: &str, v: &Value) {
+        fs::write(self.jobs.join(format!("{id}.json")), v.to_string()).unwrap();
+    }
+    fn job(&self, id: &str) {
+        self.file(id, &record(id));
+        fs::create_dir_all(self.jobs.join(id).join("desk/requests")).unwrap();
+        fs::create_dir_all(self.jobs.join(id).join("desk/responses")).unwrap();
+    }
+    /// One round of the app, in which each open job is judged again.
+    fn round(&self) {
+        lock(&self.app.jobs).values_mut().for_each(|o| o.next = Duration::ZERO);
+        self.app.jobs_round(&self.w).into_iter().for_each(|n| self.desk.turn_ended(n));
+    }
+    fn says(&self, id: &str) -> Value {
+        read_plain(&self.jobs.join(format!("{id}.app.json")), 1 << 20).unwrap_or_default()
+    }
+    fn ask(&self, id: &str, n: u32, tool: &str, args: Value) {
+        let r = json!({ "tool": tool, "args": args, "at": seconds() });
+        fs::write(self.jobs.join(id).join(format!("desk/requests/d-{n:012x}.json")), r.to_string()).unwrap();
+    }
+    /// The app takes the requests and runs them as far as they go.
+    fn work(&self) -> Vec<Request> {
+        let mut open = self.app.take();
+        work(&self.desk, &self.app, &mut open);
+        open
+    }
+    fn answer(&self, id: &str, n: u32) -> Option<Value> {
+        read_plain(&self.jobs.join(id).join(format!("desk/responses/d-{n:012x}.json")), 4 << 20)
+    }
+    fn done(&self, id: &str, n: u32, tool: &str, args: Value) -> Value {
+        self.ask(id, n, tool, args);
+        assert!(self.work().is_empty(), "it waits for nobody");
+        self.answer(id, n).unwrap_or_else(|| panic!("no answer to {n}"))
+    }
+    fn log(&self, id: &str) -> Vec<(String, String)> {
+        let all = fs::read_to_string(self.jobs.join(format!("{id}.log.jsonl"))).unwrap_or_default();
+        all.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).map(|v| (v["kind"].as_str().unwrap().into(), v["text"].as_str().unwrap().into())).collect()
+    }
+}
+
+fn text(v: &Value) -> &str {
+    v["text"].as_str().unwrap()
+}
+
+#[test]
+fn each_thing_that_must_be_so_refuses_with_its_own_words() {
+    let file = |f: fn(&mut Value)| { let mut v = record(ID); f(&mut v); serde_json::from_value::<JobFile>(v).unwrap() };
+    let judge = |j: &JobFile, w: &World_| check(j, &rules(Path::new("/r")), w);
+    for kind in ["run", "qa", "task"] {
+        let mut j = file(|_| {});
+        j.kind = kind.into();
+        assert_eq!(judge(&j, &World_::default()), Ok("/r".into()), "{kind}");
+    }
+    let mut texts = vec![];
+    let records: [(&str, fn(&mut Value)); 4] = [
+        ("kind", |v| v["kind"] = json!("chat")), ("sandbox", |v| v["sandbox"] = json!(false)), ("outside", |v| v["outside"] = json!(true)),
+        ("over", |v| v["engine_started"] = json!(78)),
+    ];
+    for (why, f) in records {
+        let e = judge(&file(f), &World_::default()).unwrap_err();
+        assert!(e.contains(why), "{why}: {e}");
+        texts.push(e);
+    }
+    let worlds: [(&str, fn(&World_)); 14] = [
+        ("over", |w| w.alive.set(false)), ("did not start this run", |w| *w.own.borrow_mut() = None), ("pressed Stop", |w| w.own.borrow_mut().as_mut().unwrap().stopped = true),
+        // the record says yes to both; what the app noted itself counts
+        ("sandbox", |w| w.own.borrow_mut().as_mut().unwrap().sandbox = false), ("outside", |w| w.own.borrow_mut().as_mut().unwrap().outside = true), ("not trusted", |w| w.trusted.set(false)), ("locked", |w| w.locked.set(true)),
+        ("paused", |w| w.state.set("paused")), ("approval", |w| w.state.set("awaiting")), ("was over", |w| w.state.set("done")), ("was over", |w| w.state.set("stopped")),
+        ("cannot use", |w| *w.about.borrow_mut() = None),
+        ("Allow it. Then restart.", |w| *w.about.borrow_mut() = Some(About { look: false, act: false, mouse: false, missing: vec!["Allow it.".into(), "Then restart.".into()] })),
+        ("does not work", |w| *w.about.borrow_mut() = Some(About { look: false, act: false, mouse: false, missing: vec![] })),
+    ];
+    for (why, f) in worlds {
+        let w = World_::default();
+        f(&w);
+        let e = judge(&file(|_| {}), &w).unwrap_err();
+        assert!(e.contains(why), "{why}: {e}");
+        texts.push(e);
+    }
+    texts.sort();
+    texts.dedup();
+    assert_eq!(texts.len(), 14, "each its own, but for those that mean the same: {texts:#?}");
+    // the repo is the one the app noted
+    let w = World_ { repo: "/r".into(), ..Default::default() };
+    assert_eq!(judge(&file(|v| v["repo"] = json!("/mine")), &w), Ok("/r".into()));
+    // one part of a run waits for a yes to its merge while the engine works on; looking works where acting does not
+    let w = World_::default();
+    w.state.set("merge_waiting");
+    *w.about.borrow_mut() = Some(About { look: true, act: false, mouse: false, missing: vec!["x".into()] });
+    assert!(judge(&file(|_| {}), &w).is_ok());
+    // without a word in the rules nobody may do anything: this is what the app starts with
+    assert!(check(&file(|_| {}), &Rules::default(), &World_::default()).unwrap_err().contains("in this project"));
+}
+
+#[test]
+fn the_engine_gets_an_answer_and_what_the_record_asks_for_counts_for_nothing() {
+    let p = place();
+    let mut v = record(ID);
+    (v["apps"], v["nobody"], v["trusted"]) = (json!(["Mail"]), json!("allow"), json!(true));
+    p.file(ID, &v);
+    v["id"] = json!(OTHER);
+    v["kind"] = json!("chat");
+    p.file(OTHER, &v);
+    p.round();
+    assert_eq!(p.says(ID), json!({ "ok": true, "why": "", "apps": ["Notes"] }));
+    assert_eq!(p.says(OTHER)["ok"], false);
+    assert_eq!(p.app.turns().iter().map(|t| t.0.clone()).collect::<Vec<_>>(), [Owner::Job(ID.into())]);
+    let k = p.app.known(&Owner::Job(ID.into()));
+    assert_eq!((k.on, k.apps, k.title.as_str()), (true, vec![("Notes".into(), "com.apple.Notes".into())], "run"));
+    let none = p.app.known(&Owner::Job(OTHER.into()));
+    assert!(!none.on && !none.trusted && none.apps.is_empty());
+}
+
+#[test]
+fn a_record_that_is_no_plain_small_file_of_this_job_is_refused() {
+    let p = place();
+    p.file(ID, &json!({ "id": ID, "x": "y".repeat(70_000) }));
+    p.file(OTHER, &record(ID));   // another job's words under this name
+    fs::write(p.jobs.join("00000000000c.json"), "{").unwrap();
+    #[cfg_attr(windows, allow(unused_mut))]   // the link below is for the other systems
+    let mut ids = vec![ID, OTHER, "00000000000c"];
+    #[cfg(unix)]
+    {
+        let out = p.jobs.with_file_name("out.json");
+        fs::write(&out, record("00000000000d").to_string()).unwrap();
+        std::os::unix::fs::symlink(&out, p.jobs.join("00000000000d.json")).unwrap();
+        ids.push("00000000000d");
+    }
+    for odd in ["x.json", "0000000000AA.json", "00000000000a.app.json", "..json"] {
+        fs::write(p.jobs.join(odd), record("x").to_string()).unwrap();
+    }
+    p.round();
+    for id in ids {
+        assert_eq!(p.says(id)["why"], UNREADABLE, "{id}");
+    }
+    assert!(p.app.turns().is_empty() && lock(&p.app.jobs).len() <= 4);
+}
+
+#[test]
+fn the_agent_of_a_job_works_in_its_listed_app_and_the_log_tells_it() {
+    let p = place();
+    p.job(ID);
+    p.round();
+    let a = p.done(ID, 1, "see", json!({"app": "Notes"}));
+    assert!(a["ok"] == true && a["image"].is_string(), "the list was the first yes: {a}");
+    assert_eq!(p.done(ID, 2, "press", json!({"id": "1-1"}))["ok"], true);
+    assert_eq!(p.d.acts().len(), 1);
+    let a = p.done(ID, 3, "see", json!({"app": "Mail"}));
+    assert!(text(&a).contains("not on this job's app list"), "{a}");
+    assert!(text(&p.done(ID, 4, "eval", json!({}))).contains("no such tool"));
+    let log = p.log(ID);
+    assert_eq!(log.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["act", "refused", "refused"]);
+    assert_eq!(log[0].1, "Pressed “Bold” in “Notes”: done");
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(p.jobs.join(format!("{ID}.log.jsonl"))).unwrap().permissions()) & 0o777, 0o600);
+    assert_eq!(p.desk.status()[0]["job"], ID);
+    assert!(p.desk.status()[0]["chat"].is_null());
+    assert!(p.desk.picture(&Owner::Job(ID.into())).is_some() && p.desk.picture(&Owner::Chat(ID.into())).is_none(), "a chat with the same id is another");
+    // no refusal in a job speaks of a chat
+    p.job(OTHER);
+    p.round();
+    let busy = p.done(OTHER, 1, "see", json!({"app": "Notes"}));
+    assert!(text(&busy).starts_with("The job “run” uses “Notes” now."), "{busy}");
+    *lock(&p.app.rules) = Rules::default();
+    for (n, tool) in [(2, "setup"), (3, "see")] {
+        let a = p.done(OTHER, n, tool, if tool == "see" { json!({"app": "Notes"}) } else { json!({}) });
+        assert!(text(&a).contains("is off") && !text(&a).contains("chat"), "{a}");
+    }
+}
+
+#[test]
+fn a_flood_of_refusals_does_not_fill_the_disk_nor_hide_an_act() {
+    let p = place();
+    p.job(ID);
+    p.app.job_log(ID, "refused", &"x".repeat(LOG_MAX as usize));
+    p.app.job_log(ID, "refused", "one more");
+    p.app.job_log(ID, "act", "Pressed");
+    let log = p.log(ID);
+    assert_eq!((log.len(), log[1].1.as_str()), (2, "Pressed"));
+}
+
+#[test]
+fn when_the_engine_closes_the_job_all_of_it_ends() {
+    let p = place();
+    p.job(ID);
+    p.round();
+    p.ask(ID, 1, "see", json!({"app": "Notes"}));
+    assert!(p.work().is_empty() && p.answer(ID, 1).unwrap()["image"].is_string(), "nobody fetches this one");
+    p.ask(ID, 2, "press", json!({"id": "1-1"}));
+    let mut taken = p.app.take();
+    p.ask(ID, 3, "setup", json!({}));
+    fs::remove_file(p.jobs.join(format!("{ID}.json"))).unwrap();
+    p.round();
+    assert!(p.app.turns().is_empty() && p.desk.status().is_empty() && p.desk.picture(&Owner::Job(ID.into())).is_none());
+    assert!(p.answer(ID, 1).is_none(), "no picture stays");
+    work(&p.desk, &p.app, &mut taken);
+    assert!(p.work().is_empty() && p.d.acts().is_empty());
+    for n in [2, 3] {
+        assert_eq!(p.answer(ID, n).unwrap(), json!({"ok": false, "text": "This job is over."}), "{n}");
+    }
+    assert!(!p.jobs.join(format!("{ID}.log.jsonl")).exists(), "the engine removed it, and it does not come back");
+    // once the engine removed the folder it is forgotten, and only then
+    assert_eq!(lock(&p.app.jobs).len(), 1);
+    fs::remove_dir_all(p.jobs.join(ID)).unwrap();
+    p.round();
+    assert!(lock(&p.app.jobs).is_empty());
+}
+
+#[test]
+fn an_open_job_is_judged_again_each_second() {
+    let cases: [(&str, fn(&Place)); 6] = [
+        ("over", |p| p.w.alive.set(false)), ("paused", |p| p.w.state.set("paused")), ("not trusted", |p| p.w.trusted.set(false)),
+        ("in this project", |p| *lock(&p.app.rules) = Rules::default()),
+        ("could not read", |p| { let mut v = record(ID); v["repo"] = json!("/other"); p.file(ID, &v) }),
+        ("could not read", |p| fs::write(p.jobs.join(format!("{ID}.json")), "{").unwrap()),
+    ];
+    for (why, f) in cases {
+        let p = place();
+        p.job(ID);
+        p.round();
+        assert_eq!(p.done(ID, 1, "see", json!({"app": "Notes"}))["ok"], true);
+        // the engine adds the agent's process, and a lock of the screen is the gate's matter
+        let mut v = record(ID);
+        v["tester"] = json!([5, 6]);
+        p.file(ID, &v);
+        p.w.locked.set(true);
+        p.round();
+        assert_eq!(p.app.turns().len(), 1);
+        f(&p);
+        p.app.jobs_round(&p.w);
+        assert_eq!(p.app.turns().len(), 1, "{why}: not asked again before its second is over");
+        p.round();
+        assert!(p.app.turns().is_empty() && p.desk.status().is_empty(), "{why}");
+        // its agent may still run: it is told why, and an answer on its way stays; when the engine is gone nobody waits
+        let gone = !p.w.alive.get();
+        assert_eq!(p.answer(ID, 1).is_none(), gone, "{why}");
+        assert!(text(&p.done(ID, 2, "setup", json!({}))).contains(why), "{why}");
+        assert_eq!(p.says(ID)["ok"], gone, "{why}: the engine learns it too");
+        // it never comes back
+        (p.w.alive.set(true), p.w.state.set("running"), p.w.trusted.set(true));
+        *lock(&p.app.rules) = rules(&p.w.repo);
+        p.file(ID, &record(ID));
+        p.round();
+        assert!(p.app.turns().is_empty(), "{why}");
+    }
+}
+
+#[test]
+fn the_users_stop_stops_the_jobs_too() {
+    let p = place();
+    p.job(ID);
+    p.round();
+    assert_eq!(p.done(ID, 1, "see", json!({"app": "Notes"}))["ok"], true);
+    assert_eq!(stop_with(&p.desk, &p.app, Some("ab12")), Ok(0), "another one's Stop is not its");
+    assert_eq!(p.done(ID, 2, "see", json!({"app": "Notes"}))["ok"], true);
+    p.ask(ID, 3, "see", json!({"app": "Notes"}));
+    let mut on_its_way = p.app.take();
+    assert_eq!(stop_with(&p.desk, &p.app, None), Ok(1));
+    assert_eq!((p.says(ID)["ok"].clone(), p.says(ID)["why"].clone()), (json!(false), json!(STOPPED)), "the engine learns it at once");
+    assert!(p.app.turns().is_empty() && p.desk.status().is_empty() && p.desk.picture(&Owner::Job(ID.into())).is_none());
+    work(&p.desk, &p.app, &mut on_its_way);
+    p.round();
+    for (n, a) in [(3, p.answer(ID, 3).unwrap()), (4, p.done(ID, 4, "see", json!({"app": "Notes"})))] {
+        assert!(a["stop"] == true && text(&a).contains("pressed Stop"), "{n}: {a}");
+    }
+    assert_eq!(stop_with(&p.desk, &p.app, None), Ok(0));
+    // its engine ends without a word: an answer nobody fetched may hold a picture
+    assert!(p.answer(ID, 4).is_some());
+    p.w.alive.set(false);
+    p.round();
+    assert!(p.answer(ID, 4).is_none());
+}
+
+#[test]
+fn a_stop_ends_what_agents_do_before_it_looks_at_any_job() {
+    let p = place();
+    for id in [ID, OTHER] {
+        p.job(id);
+    }
+    p.round();
+    assert_eq!(p.done(ID, 1, "see", json!({"app": "Notes"}))["ok"], true);
+    let slow = p.app.stops.lock().unwrap();   // what the app notes of the jobs takes its time
+    let (app, desk) = (p.app.clone(), p.desk.clone());
+    let stop = std::thread::spawn(move || stop_with(&desk, &app, None));
+    let end = Instant::now() + Duration::from_secs(20);
+    while !p.desk.status().is_empty() {
+        assert!(Instant::now() < end, "it waits for the jobs");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(p.app.turns().len(), 2, "the jobs are not looked at yet");
+    for id in [ID, OTHER] {
+        let a = p.done(id, 2, "see", json!({"app": "Notes"}));
+        assert!(a["stop"] == true && text(&a).contains("pressed Stop"), "{a}");
+    }
+    drop(slow);
+    assert_eq!(stop.join().unwrap(), Ok(2));
+    assert!(p.app.turns().is_empty());
+}
+
+#[test]
+fn a_job_whose_check_hangs_holds_up_no_chat() {
+    /// Asked whose job it is, it says that it was asked, and then waits.
+    struct Hangs(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+    impl Facts for Hangs {
+        fn alive(&self, _: i32, _: u64) -> bool { true }
+        fn own(&self, _: &JobFile) -> Option<Own> {
+            let _ = self.0.send(());
+            let _ = self.1.recv();
+            None
+        }
+        fn run_state(&self, _: &str) -> &'static str { "failed" }
+        fn trusted(&self, _: &Path) -> bool { false }
+        fn about(&self) -> Option<About> { None }
+        fn locked(&self) -> bool { false }
+    }
+    let p = place();
+    let chat = p.app.root.join("ab12");
+    fs::create_dir_all(chat.join("desk/requests")).unwrap();
+    fs::write(chat.join("meta.json"), json!({"cwd": "", "computer": {"on": true, "apps": ["Notes"]}}).to_string()).unwrap();
+    p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], 0).unwrap();
+    p.app.turn_starts("ab12", false, &json!({"cwd": ""}));
+    let (says, hangs) = channel();
+    let (go, wait) = channel();
+    p.job(ID);
+    // the threads run until the tests end
+    let (app, desk): (&'static Arc<App>, &'static Arc<Desk>) = (Box::leak(Box::new(p.app.clone())), Box::leak(Box::new(p.desk.clone())));
+    super::super::threads(app, Some(desk), Hangs(says, wait));
+    hangs.recv_timeout(Duration::from_secs(20)).unwrap();
+    let r = json!({ "tool": "see", "args": {"app": "Notes"}, "at": seconds() });
+    fs::write(chat.join("desk/requests/d-000000000001.json"), r.to_string()).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while !chat.join("desk/responses/d-000000000001.json").exists() && p.desk.status().is_empty() {
+        assert!(Instant::now() < end, "nobody took the request of the chat");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(p.says(ID).is_null(), "the job still waits");
+    assert_eq!(stop_with(&p.desk, &p.app, None), Ok(1), "nor does it hold up the Stop");
+    drop(go);
+    while p.says(ID).is_null() {
+        assert!(Instant::now() < end + Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_job_that_opens_while_the_user_stops_everything_does_not_go_on() {
+    /// The Stop comes while the job is judged, after the app asked whether there was one.
+    struct Late<'a>(&'a Place);
+    impl Facts for Late<'_> {
+        fn alive(&self, pid: i32, started: u64) -> bool { self.0.w.alive(pid, started) }
+        fn own(&self, j: &JobFile) -> Option<Own> { self.0.w.own(j) }
+        fn run_state(&self, space: &str) -> &'static str { self.0.w.run_state(space) }
+        fn trusted(&self, repo: &Path) -> bool { self.0.w.trusted(repo) }
+        fn about(&self) -> Option<About> { self.0.w.about() }
+        fn locked(&self) -> bool {
+            stop_with(&self.0.desk, &self.0.app, None).unwrap();
+            false
+        }
+    }
+    let p = place();
+    p.job(ID);
+    p.app.jobs_round(&Late(&p));
+    assert_eq!((p.says(ID)["ok"].clone(), p.says(ID)["why"].clone()), (json!(false), json!(STOPPED)));
+    assert!(p.app.turns().is_empty());
+    p.round();
+    assert!(p.app.turns().is_empty(), "nor later");
+}
+
+#[test]
+fn a_job_that_opens_while_a_stop_reads_the_notes_is_ended() {
+    /// Something happens while the job is judged.
+    struct Meanwhile<'a>(&'a Place, &'a dyn Fn());
+    impl Facts for Meanwhile<'_> {
+        fn alive(&self, pid: i32, started: u64) -> bool { self.0.w.alive(pid, started) }
+        fn own(&self, j: &JobFile) -> Option<Own> { self.0.w.own(j) }
+        fn run_state(&self, space: &str) -> &'static str { self.0.w.run_state(space) }
+        fn trusted(&self, repo: &Path) -> bool { self.0.w.trusted(repo) }
+        fn about(&self) -> Option<About> { self.0.w.about() }
+        fn locked(&self) -> bool {
+            (self.1)();
+            false
+        }
+    }
+    let p = place();
+    p.app.pass_starts("t", &p.w.repo, false);
+    p.job(ID);
+    let notes = p.app.stops.lock().unwrap();
+    let stop = Cell::new(None);
+    p.app.jobs_round(&Meanwhile(&p, &|| {
+        let (app, desk) = (p.app.clone(), p.desk.clone());
+        stop.set(Some(std::thread::spawn(move || stop_with(&desk, &app, None))));
+        let end = Instant::now() + Duration::from_secs(20);
+        while p.app.halts.load(Ordering::Relaxed) == 0 {
+            assert!(Instant::now() < end, "the notes come first");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }));
+    assert_eq!(p.says(ID)["why"], STOPPED, "judged before it, so it does not open");
+    assert!(lock(&p.app.passes)["t"].own.stopped);
+    // judged without the notes, in the middle of it
+    p.job(OTHER);
+    p.app.jobs_round(&p.w);
+    assert_eq!(p.says(OTHER)["ok"], true);
+    // and one whose judging ends after it
+    let third = "00000000000c";
+    p.job(third);
+    let notes = Cell::new(Some(notes));
+    p.app.jobs_round(&Meanwhile(&p, &|| {
+        drop(notes.take());
+        assert_eq!(stop.take().unwrap().join().unwrap(), Ok(1));
+    }));
+    assert_eq!((p.says(OTHER)["why"].clone(), p.says(third)["why"].clone()), (json!(STOPPED), json!(STOPPED)));
+    assert!(p.app.turns().is_empty());
+}
+
+/// A run of this app with a live engine, as its own notes say it. Gives its folder and the record of a job it opens.
+#[cfg(unix)]
+fn real_run(p: &Place, name: &str, id: &str, settings: &str) -> (PathBuf, JobFile) {
+    let space = p.w.repo.join(".practorum").join(name);
+    fs::create_dir_all(&space).unwrap();
+    fs::write(space.join("run.pid"), "4242").unwrap();
+    let notes = p.app.state.join("own-runs.txt");
+    let had = fs::read_to_string(&notes).unwrap_or_default();
+    fs::write(notes, format!("{had}{}\t{settings}\n", space.display())).unwrap();
+    let mut v = record(id);
+    v["space"] = json!(space);
+    (space, serde_json::from_value(v).unwrap())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_holds_for_each_run_until_the_user_allows_it_again() {
+    let p = place();
+    let sandboxed = r#"{"sandbox": true, "automation": null}"#;
+    let (one, j1) = real_run(&p, "run-1", ID, sandboxed);
+    let (_, j2) = real_run(&p, "run-2", ID, sandboxed);
+    let stopped = |app: &App, j: &JobFile| Here(app, Some(&p.desk)).own(j).unwrap().stopped;
+    assert!(!stopped(&p.app, &j1) && !p.app.run_stopped(one.to_str().unwrap()));
+    assert_eq!(stop_with(&p.desk, &p.app, None), Ok(0), "between two tries of the run there is no job");
+    let (_, j3) = real_run(&p, "run-3", ID, sandboxed);
+    assert!(stopped(&p.app, &j1) && stopped(&p.app, &j2) && !stopped(&p.app, &j3), "a run started later is not stopped");
+    // the app starts again
+    let again = App::new(System::Mac, p.app.root.clone(), p.app.state.clone());
+    assert!(stopped(&again, &j1) && stopped(&again, &j2) && !stopped(&again, &j3));
+    again.run_allowed(one.to_str().unwrap()).unwrap();
+    assert!(!stopped(&again, &j1) && stopped(&again, &j2), "only the one the user allowed");
+    assert!(again.run_allowed("/elsewhere/.practorum/run-1").is_err() && again.run_allowed(p.w.repo.to_str().unwrap()).is_err());
+    let again = App::new(System::Mac, p.app.root.clone(), p.app.state.clone());
+    assert!(!stopped(&again, &j1) && stopped(&again, &j2));
+    // runs that cannot be listed at a Stop: all are held, those held before too, also after a start, until they can be
+    let notes = p.app.state.join("own-runs.txt");
+    let had = fs::read(&notes).unwrap();
+    fs::write(&notes, [0xff]).unwrap();
+    stop_with(&p.desk, &again, None).unwrap();
+    let next = App::new(System::Mac, p.app.root.clone(), p.app.state.clone());
+    for app in [&again, &next] {
+        assert!(app.run_stopped(one.to_str().unwrap()) && lock(&app.stops).as_ref().unwrap().unread);
+    }
+    assert!(!lock(&again.stops).as_ref().unwrap().runs.is_empty(), "nothing is let go");
+    fs::write(&notes, had).unwrap();
+    assert!(stopped(&next, &j1) && stopped(&next, &j2) && stopped(&next, &j3));
+    next.run_allowed(one.to_str().unwrap()).unwrap();
+    assert!(!stopped(&next, &j1) && stopped(&next, &j2) && stopped(&next, &j3));
+    // a file that cannot be read holds all of them
+    fs::write(p.app.state.join("desk-stopped.json"), "{").unwrap();
+    let again = App::new(System::Mac, p.app.root.clone(), p.app.state.clone());
+    assert!(stopped(&again, &j1) && stopped(&again, &j3));
+    // and a stop of one chat is none of theirs
+    let q = place();
+    let (_, j) = real_run(&q, "run-1", ID, sandboxed);
+    stop_with(&q.desk, &q.app, Some("ab12")).unwrap();
+    assert!(!Here(&q.app, Some(&q.desk)).own(&j).unwrap().stopped);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_run_is_the_app_takes_from_its_own_notes() {
+    let p = place();
+    let own = |j: &JobFile| Here(&p.app, Some(&p.desk)).own(j);
+    let (space, j) = real_run(&p, "run-1", ID, r#"{"sandbox": true, "automation": {"name": "a", "outside": false}}"#);
+    assert_eq!(own(&j), Some(super::tests::own(p.w.repo.to_str().unwrap())));
+    assert_eq!(own(&JobFile { repo: "/mine".into(), ..j.clone() }).unwrap().repo, p.w.repo, "whatever the record says");
+    assert_eq!(own(&JobFile { engine_pid: 4243, ..j.clone() }), None, "another engine");
+    fs::remove_file(space.join("run.pid")).unwrap();
+    assert_eq!(own(&j), None);
+    for (settings, sandbox, outside) in [(r#"{"sandbox": false}"#, false, false), ("", false, false), ("{", false, false), (r#"{"sandbox": "true"}"#, false, false),
+                                         (r#"{"sandbox": true, "automation": {"name": "a", "outside": true}}"#, true, true)] {
+        let (_, j) = real_run(&p, "run-1", ID, settings);   // the last note counts
+        let got = own(&j).unwrap();
+        assert_eq!((got.sandbox, got.outside), (sandbox, outside), "{settings}");
+        assert!(check(&j, &rules(&p.w.repo), &World_ { own: RefCell::new(Some(got)), repo: p.w.repo.clone(), ..Default::default() }).is_err());
+    }
+    // a folder that this app did not make, and what is no run
+    let theirs = p.w.repo.join(".practorum/run-2");
+    fs::create_dir_all(&theirs).unwrap();
+    fs::write(theirs.join("run.pid"), "4242").unwrap();
+    for no in [theirs.to_str().unwrap(), p.w.repo.to_str().unwrap(), "", "/nowhere/.practorum/run-1"] {
+        assert_eq!(own(&JobFile { space: no.into(), ..j.clone() }), None, "{no}");
+    }
+}
+
+#[test]
+fn a_qa_pass_is_known_by_the_token_this_app_gave_it_and_only_for_one_job() {
+    let p = place();
+    let here = Here(&p.app, Some(&p.desk));
+    let file = |id: &str, token: &str| { let mut v = record(id); (v["kind"], v["token"]) = (json!("qa"), json!(token)); serde_json::from_value::<JobFile>(v).unwrap() };
+    p.app.pass_starts("t1", Path::new("/r"), false);
+    p.app.pass_starts("t2", Path::new("/r"), true);
+    for no in ["", "t3", "T1"] {
+        assert_eq!(here.own(&file(ID, no)), None, "{no}");
+    }
+    assert_eq!(here.own(&file(ID, "t1")), Some(own("/r")));
+    assert_eq!(here.own(&file(OTHER, "t1")), None, "another job shows it again");
+    assert_eq!(here.own(&file(ID, "t1")), Some(own("/r")), "the same job is judged each second");
+    assert!(here.own(&file(OTHER, "t2")).unwrap().outside, "a fork, whatever the record says");
+    stop_with(&p.desk, &p.app, None).unwrap();
+    assert!(here.own(&file(ID, "t1")).unwrap().stopped);
+    // the token ends with the pass
+    let guard = qa_starts(&p.w.repo, false).unwrap();
+    let token = guard.0.clone();
+    assert!(token.len() >= 43 && lock(&APP.passes).contains_key(&token));
+    drop(guard);
+    assert!(!lock(&APP.passes).contains_key(&token));
+}
+
+#[test]
+fn an_app_task_is_known_by_the_saved_automation_and_the_process_that_works_for_it() {
+    let p = place();
+    let here = Here(&p.app, Some(&p.desk));
+    let repo = p.w.repo.to_str().unwrap();
+    let saved = |v: Value| fs::write(p.app.state.join("automations.json"), json!({ "a": v }).to_string()).unwrap();
+    let file = |name: Value| { let mut v = record(ID); (v["kind"], v["automation"], v["repo"]) = (json!("task"), name, json!("/mine")); serde_json::from_value::<JobFile>(v).unwrap() };
+    let mine = file(json!("a"));
+    fs::create_dir_all(p.app.state.join("automations")).unwrap();
+    let lock_file = p.app.state.join("automations/a.lock");
+    saved(json!({ "kind": "cron", "repo": repo, "does": "app-task" }));
+    assert_eq!(here.own(&mine), None, "it does not work now");
+    fs::write(&lock_file, "4242").unwrap();
+    assert_eq!(here.own(&mine), Some(own(repo)), "the repo is the saved one");
+    for no in [Value::Null, json!("b"), json!("../a"), json!("")] {
+        assert_eq!(here.own(&file(no.clone())), None, "{no}");
+    }
+    fs::write(&lock_file, "4243").unwrap();
+    assert_eq!(here.own(&mine), None, "another process works for it");
+    fs::write(&lock_file, "4242").unwrap();
+    for (kind, outside) in [("webhook", true), ("github", true), ("slack", true), ("later", true), ("watch", false), ("git-hook", false), ("after", true)] {
+        saved(json!({ "kind": kind, "repo": repo, "does": "app-task" }));
+        assert_eq!(here.own(&mine).unwrap().outside, outside, "{kind}");
+    }
+    // one that follows others has the text of the first
+    let chain = |of: &[(&str, &str, &str)]| {
+        let all: Map<String, Value> = of.iter().map(|(n, kind, after)| (n.to_string(), json!({ "kind": kind, "after": after, "repo": repo, "does": "app-task" }))).collect();
+        fs::write(p.app.state.join("automations.json"), Value::Object(all).to_string()).unwrap();
+        here.own(&mine).unwrap().outside
+    };
+    let (a, b) = (("a", "after", "b"), ("b", "after", "c"));
+    assert!(!chain(&[a, ("b", "cron", "")]) && !chain(&[a, b, ("c", "watch", "")]));
+    assert!(chain(&[a, ("b", "webhook", "")]) && chain(&[a, b, ("c", "github", "")]));
+    assert!(chain(&[a]) && chain(&[a, b]) && chain(&[a, b, ("c", "after", "a")]), "one that is gone, and a ring");
+    saved(json!({ "kind": "cron", "repo": repo }));
+    assert_eq!(here.own(&mine), None, "an automation that builds");
+    // a Stop holds what works now, and not the next time it starts
+    saved(json!({ "kind": "cron", "repo": repo, "does": "app-task" }));
+    std::thread::sleep(Duration::from_millis(20));
+    stop_with(&p.desk, &p.app, None).unwrap();
+    assert!(here.own(&mine).unwrap().stopped);
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(&lock_file, "4242").unwrap();
+    assert!(!here.own(&mine).unwrap().stopped);
+}
+
+#[test]
+fn nothing_of_a_job_stays_in_memory() {
+    let sessions = |p: &Place| p.desk.sessions();
+    for ends in [|p: &Place| p.w.state.set("done"), |p: &Place| { lock(&p.app.jobs).clear(); p.desk.tidy() }] {
+        let p = place();
+        p.job(ID);
+        p.round();
+        assert_eq!(p.done(ID, 1, "see", json!({"app": "Notes"}))["ok"], true);
+        assert_eq!(sessions(&p), 1);
+        ends(&p);
+        p.round();
+        assert_eq!(sessions(&p), 0);
+    }
+}
+
+#[test]
+fn when_the_app_starts_dead_jobs_go_and_live_ones_go_on() {
+    let p = place();
+    let dead = "00000000000c";
+    for id in [ID, OTHER, dead] {
+        p.job(id);
+        fs::write(p.jobs.join(format!("{id}.log.jsonl")), "").unwrap();
+        fs::write(p.jobs.join(id).join("desk/requests/d-000000000001.taken"), "hunter2").unwrap();
+    }
+    let mut v = record(OTHER);
+    v["engine_started"] = json!(1);   // the pid is used again
+    p.file(OTHER, &v);
+    fs::remove_file(p.jobs.join(format!("{dead}.json"))).unwrap();
+    fs::create_dir(p.jobs.join("asked")).unwrap();
+    fs::write(p.jobs.join("asked/1.json"), "{}").unwrap();
+    p.app.jobs_left(&p.w);
+    let mut left: Vec<_> = fs::read_dir(&p.jobs).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+    left.sort();
+    assert_eq!(left, [ID.to_string(), format!("{ID}.json"), format!("{ID}.log.jsonl"), "asked".into()]);
+    assert!(p.jobs.join("asked/1.json").exists(), "what the Inbox shows stays");
+    p.round();
+    assert_eq!(p.done(ID, 2, "see", json!({"app": "Notes"}))["ok"], true, "the app was closed in the middle of it");
+    assert!(!p.jobs.join(ID).join("desk/requests/d-000000000001.taken").exists(), "it may hold a password");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_cannot_take_the_place_of_another_one() {
+    let p = place();
+    p.job(ID);
+    p.job(OTHER);
+    p.round();
+    // the agent of the first may do what it likes with its own folder
+    fs::remove_dir_all(p.jobs.join(ID)).unwrap();
+    std::os::unix::fs::symlink(p.jobs.join(OTHER), p.jobs.join(ID)).unwrap();
+    p.ask(ID, 1, "setup", json!({}));   // lands in the folder of the other one
+    let got = p.app.take();
+    assert_eq!(got.iter().map(|r| r.job.owner.clone()).collect::<Vec<_>>(), [Owner::Job(OTHER.into())], "never through the link");
+    // and a forged folder without a record is nobody's
+    fs::create_dir_all(p.jobs.join("00000000000c/desk/requests")).unwrap();
+    p.round();
+    p.ask("00000000000c", 1, "setup", json!({}));
+    assert!(p.app.take().is_empty() && p.answer("00000000000c", 1).is_none());
+}
+
+#[test]
+fn the_start_of_a_process_is_read_as_the_engine_reads_it() {
+    let stat = "4242 (a) b (c)) S 1 4242 4242 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 1 0 98765 1000 10 18446744073709551615";
+    assert_eq!(stat_started(stat), Some(98765));
+    assert_eq!((stat_started(""), stat_started("1 (x) S 1")), (None, None));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_facts_come_from_this_computer() {
+    let p = place();
+    let here = Here(&p.app, Some(&p.desk));
+    let me = std::process::id();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = std::process::Command::new("python3").args(["-c", "import sys; from practorum import desk_job; print(desk_job.proc_started(int(sys.argv[1])))", &me.to_string()])
+        .env("PYTHONDONTWRITEBYTECODE", "1").current_dir(root).output().unwrap();
+    let at: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or_else(|_| panic!("{out:?}"));
+    assert!(here.alive(me as i32, at) && !here.alive(me as i32, at + 1) && !here.alive(1, at) && !here.alive(0, 0) && !here.alive(-1, 0));
+    let (mine, _) = real_run(&p, "run-1", ID, "{}");
+    let (repo, real) = (p.w.repo.clone(), p.w.repo.clone());
+    assert!(here.trusted(&real));
+    crate::permissions::set_trust_in(&p.app.state, repo.to_str().unwrap(), Some(false)).unwrap();
+    assert!(!here.trusted(&real));
+    // asked only for a run whose engine was just seen: no process is looked for again
+    assert_eq!(here.run_state(mine.to_str().unwrap()), "running");
+    fs::write(mine.join("run.pause"), "").unwrap();
+    assert_eq!(here.run_state(mine.to_str().unwrap()), "paused");
+    assert!(here.about().is_some() && Here(&p.app, None).about().is_none());
+}

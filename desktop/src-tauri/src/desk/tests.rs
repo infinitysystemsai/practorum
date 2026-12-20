@@ -60,7 +60,7 @@ fn a_request_is_taken_once_and_answered_once() {
     p.file(&format!("{}.json", rid(1)), earlier.clone());
     let got = p.app.take();
     assert_eq!(got.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), [rid(1), rid(2)], "oldest first");
-    assert!(got.iter().all(|r| r.job.chat == "ab12"), "the folder says which chat, not the file");
+    assert!(got.iter().all(|r| r.job.owner == "ab12".into()), "the folder says which chat, not the file");
     // read once, the file goes: it may hold a password, and a quit while a question waits must not leave it
     assert!(p.app.take().is_empty() && !p.dir.join(format!("desk/requests/{}.taken", rid(1))).exists());
     // the same id again while it is open: dropped
@@ -68,9 +68,9 @@ fn a_request_is_taken_once_and_answered_once() {
     p.file(&format!("{}.json", rid(1)), earlier);
     assert!(p.app.take().is_empty());
     let r = Reply { ok: true, text: "hi".into(), image: Some(Arc::new(vec![1, 2, 3, 4])), stop: false };
-    p.app.respond("ab12", &rid(1), &r);
+    p.app.respond(&"ab12".into(), &rid(1), &r);
     assert_eq!(p.answer(1).unwrap(), json!({"ok": true, "text": "hi", "image": "AQIDBA=="}));
-    p.app.respond("ab12", &rid(2), &Reply { stop: true, ..no("x") });
+    p.app.respond(&"ab12".into(), &rid(2), &Reply { stop: true, ..no("x") });
     assert_eq!(p.answer(2).unwrap(), json!({"ok": false, "text": "x", "stop": true}));
     let left: Vec<_> = fs::read_dir(p.dir.join("desk/requests")).unwrap().flatten().map(|e| e.file_name()).collect();
     assert!(left.is_empty(), "{left:?}");
@@ -185,7 +185,7 @@ fn links_and_pipes_are_never_followed() {
     fs::remove_file(p.dir.join("meta.json")).unwrap();
     let c = std::ffi::CString::new(p.dir.join("meta.json").to_str().unwrap()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-    assert!(!p.app.known("ab12").on);
+    assert!(!p.app.known(&"ab12".into()).on);
 }
 
 #[test]
@@ -240,11 +240,11 @@ fn what_the_user_confirmed_outlives_the_app_but_not_an_edit_while_it_runs() {
     let again = || App::new(System::Mac, p.app.root.clone(), p.app.state.clone());
     assert_eq!(again().confirmed().get("ab12"), Some(&json!({"on": true, "apps": [{"name": "Notes", "id": "com.apple.Notes"}]})));
     fs::write(&file, json!({"ab12": {"apps": [{"name": "Safari", "id": "com.apple.Safari"}]}}).to_string()).unwrap();
-    assert_eq!(p.app.known("ab12").apps, [("Notes".to_string(), "com.apple.Notes".to_string())]);
+    assert_eq!(p.app.known(&"ab12".into()).apps, [("Notes".to_string(), "com.apple.Notes".to_string())]);
     p.app.allow("cd34", true, &[], 0).unwrap();
     assert_eq!(again().confirmed().len(), 2, "what the app knows is written whole");
     p.app.forbid(Some("ab12"), true).unwrap();
-    assert!(!p.app.known("ab12").on && p.app.known("ab12").claims_on);
+    assert!(!p.app.known(&"ab12".into()).on && p.app.known(&"ab12".into()).claims_on);
     p.app.forbid(None, true).unwrap();
     assert!(again().confirmed().is_empty());
 }
@@ -253,14 +253,14 @@ fn what_the_user_confirmed_outlives_the_app_but_not_an_edit_while_it_runs() {
 fn off_is_off_whatever_the_chats_file_says_and_the_confirmed_names_stay() {
     let p = place();   // the chat's file says on for Notes, all the time
     let notes = [("Notes".to_string(), "com.apple.Notes".to_string())];
-    let off = |app: &App| { let k = app.known("ab12"); !k.on && k.claims_on && k.apps == notes && k.claims.is_empty() };
+    let off = |app: &App| { let k = app.known(&"ab12".into()); !k.on && k.claims_on && k.apps == notes && k.claims.is_empty() };
     let again = || App::new(System::Mac, p.app.root.clone(), p.app.state.clone());
     for chat in [None, Some("ab12")] {
         p.app.forbid(chat, false).unwrap();
         assert!(off(&p.app) && off(&again()), "Stop, and a restart after it: {chat:?}");
         let n = p.app.offs.load(Ordering::Relaxed);
         p.app.allow("ab12", true, &notes, n).unwrap();
-        assert!(p.app.known("ab12").on);
+        assert!(p.app.known(&"ab12".into()).on);
     }
     // the switch off, with the list as the user left it, also when a Stop came in between
     p.app.allow("ab12", false, &notes, 0).unwrap();
@@ -284,18 +284,18 @@ fn a_yes_that_was_on_its_way_when_the_user_said_stop_does_not_count() {
     let then = p.app.offs.load(Ordering::Relaxed);
     p.app.forbid(None, false).unwrap();
     assert!(p.app.allow("ab12", true, &[], then).is_err());
-    assert!(!p.app.known("ab12").on);
+    assert!(!p.app.known(&"ab12".into()).on);
     p.app.allow("ab12", true, &[], then + 1).unwrap();
 }
 
 #[test]
 fn the_turn_says_whether_it_may_write_and_where_it_works() {
     let p = place();
-    let k = p.app.known("ab12");
+    let k = p.app.known(&"ab12".into());
     assert!(k.on && k.trusted && !k.read_only && k.title == "T");
     let start = |read_only: bool, meta: Value| {
         p.app.turn_starts("ab12", read_only, &meta);
-        p.app.known("ab12")
+        p.app.known(&"ab12".into())
     };
     assert!(start(true, json!({"cwd": ""})).read_only);
     assert!(start(false, json!({"cwd": "", "track": "t1"})).read_only);
@@ -305,13 +305,13 @@ fn the_turn_says_whether_it_may_write_and_where_it_works() {
     fs::create_dir_all(&folder).unwrap();
     assert!(!start(false, json!({"cwd": folder})).trusted);
     crate::permissions::set_trust_in(&p.app.state, folder.to_str().unwrap(), Some(true)).unwrap();
-    assert!(p.app.known("ab12").trusted);
+    assert!(p.app.known(&"ab12".into()).trusted);
     crate::permissions::set_trust_in(&p.app.state, folder.to_str().unwrap(), Some(false)).unwrap();
-    assert!(!p.app.known("ab12").trusted);
+    assert!(!p.app.known(&"ab12".into()).trusted);
     // the file can still take away
     assert!(start(false, json!({"cwd": ""})).trusted);
     p.meta(json!({"cwd": "", "untrusted": true, "track": "x", "computer": {"on": true, "apps": ["Notes"]}}));
-    let k = p.app.known("ab12");
+    let k = p.app.known(&"ab12".into());
     assert!(!k.trusted && k.read_only);
 }
 
@@ -321,19 +321,19 @@ fn the_end_of_an_old_turn_does_not_end_the_next_one() {
     let old = p.app.turns()[0].1;
     let new = p.app.turn_starts("ab12", false, &json!({"cwd": ""}));
     p.app.turn_ends(old);
-    assert_eq!(p.app.turns(), [("ab12".to_string(), new)]);
+    assert_eq!(p.app.turns(), [("ab12".into(), new)]);
     p.app.turn_ends(new);
-    assert!(p.app.turns().is_empty() && !p.app.known("ab12").trusted);
+    assert!(p.app.turns().is_empty() && !p.app.known(&"ab12".into()).trusted);
 }
 
 #[test]
 fn a_note_goes_into_the_running_turn_only() {
     let p = place();
     let log = || fs::read_to_string(p.dir.join("messages.jsonl")).unwrap();
-    p.app.note("ab12", "hi");
+    p.app.note(&"ab12".into(), "hi");
     assert!(log().ends_with("{\"event\":\"notice\",\"kind\":\"computer\",\"text\":\"hi\"}\n"), "{}", log());
     fs::write(p.dir.join("messages.jsonl"), "{\"event\":\"turn_done\"}\n").unwrap();
-    p.app.note("ab12", "late");
+    p.app.note(&"ab12".into(), "late");
     assert!(!log().contains("late"), "a closed turn stays closed");
 }
 
@@ -341,17 +341,17 @@ fn a_note_goes_into_the_running_turn_only() {
 fn what_is_left_of_a_turn_is_removed() {
     let p = place();
     fs::create_dir_all(p.dir.join("desk/responses")).unwrap();
-    p.app.respond("ab12", &rid(1), &no("x"));
+    p.app.respond(&"ab12".into(), &rid(1), &no("x"));
     fs::write(p.dir.join("desk/responses/other.txt"), "").unwrap();
     // the next turn has an answer already
     std::thread::sleep(Duration::from_millis(20));
     p.app.turn_starts("ab12", false, &json!({"cwd": ""}));
     std::thread::sleep(Duration::from_millis(20));
-    p.app.respond("ab12", &rid(2), &no("x"));
-    p.app.over("ab12");
+    p.app.respond(&"ab12".into(), &rid(2), &no("x"));
+    p.app.over(&"ab12".into());
     assert!(p.answer(1).is_none() && p.answer(2).is_some());
     p.app.turn_ends(p.app.turns()[0].1);
-    p.app.over("ab12");
+    p.app.over(&"ab12".into());
     let left: Vec<_> = fs::read_dir(p.dir.join("desk/responses")).unwrap().flatten().map(|e| e.file_name()).collect();
     assert_eq!(left, ["other.txt"]);
 }
@@ -409,7 +409,7 @@ fn a_folder_that_is_swapped_for_a_link_changes_nothing_elsewhere() {
     }
     let requests = p.dir.join("desk/requests");
     fs::write(requests.join("a"), "theirs").unwrap();
-    let f = p.app.folder("ab12").unwrap().sub("requests").unwrap();
+    let f = p.app.folder(&"ab12".into()).unwrap().sub("requests").unwrap();
     fs::rename(&requests, p.dir.join("desk/old")).unwrap();
     std::os::unix::fs::symlink(&victim, &requests).unwrap();
     assert_eq!(f.read("a", 100).unwrap(), b"theirs");
@@ -421,7 +421,7 @@ fn a_folder_that_is_swapped_for_a_link_changes_nothing_elsewhere() {
     let mut there: Vec<_> = fs::read_dir(p.dir.join("desk/old")).unwrap().flatten().map(|e| e.file_name()).collect();
     there.sort();
     assert_eq!(there, ["b", "new"]);
-    assert!(p.app.folder("ab12").unwrap().sub("requests").is_none(), "and a link is not opened");
+    assert!(p.app.folder(&"ab12".into()).unwrap().sub("requests").is_none(), "and a link is not opened");
 }
 
 #[test]

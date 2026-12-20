@@ -288,6 +288,8 @@ def check(engine, title: str, body: str, diff: str, cwd: str, browser: str | Non
                         timeout=getattr(engine, "build_timeout", None))
             stack.close()
             summary, steps = _steps(reply)
+            if note := sandbox.open_note("QA pass"):
+                summary = f"{summary} {note[0].upper()}{note[1:]}."
             video = _video(rec)
         pictures, at = _shots(shots)
         for st in steps:   # a step's moment in the video, by its screenshot number

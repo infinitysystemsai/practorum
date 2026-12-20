@@ -85,7 +85,7 @@ pub(crate) fn answer_in(state: &Path, space: &str, feature: &str, commit: &str, 
         return Err("the run's folder is behind a link, so the answer cannot count: make .practorum a real folder in the project".into());
     }
     let _guard = state_lock();   // two windows, or the phone: the first answer stands
-    if !matches!(run_state_unlocked(sp), "merge_waiting" | "paused" | "running") {
+    if !matches!(run_state_unlocked(sp, crate::engine_alive), "merge_waiting" | "paused" | "running") {
         return Err(format!("{feature} does not wait for an answer: the run is not working"));
     }
     let wait = stand(sp).1.into_iter().find(|w| w["feature"] == feature).ok_or_else(|| format!("{feature} does not wait for an answer"))?;

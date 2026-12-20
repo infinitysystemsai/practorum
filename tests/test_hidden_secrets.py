@@ -325,7 +325,7 @@ class EntryTest(World):
         self.assertIsNone(gateway.opening)
         with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             argv = sandbox.wrap(["tool"], [self.root / "w"])
-        self.assertEqual(argv[3:], ["tool"])
+        self.assertEqual(argv[-2:], [f"SCREENDIR={sandbox.run_temp()}", "tool"], "no proxy and no placeholder")
         self.assertNotIn("mDNSResponder", argv[2])
 
     def test_one_that_cannot_be_hidden_is_not_given_at_all(self):
@@ -357,21 +357,14 @@ class EntryTest(World):
                                       ("unix:guid=1,path=/srv/a%20b", ["/srv/a b"], False), ("unix:abstract=/tmp/dbus-x,guid=1", [], True),
                                       ("unix:path=/srv/x;tcp:host=localhost,port=1", ["/srv/x"], True), ("autolaunch:", [], True)):
             with mock.patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": address}):
-                self.assertEqual(sandbox.session_bus(), ([os.path.realpath(p) for p in paths], other), address)
+                with mock.patch.object(sandbox, "scoped", return_value=False):
+                    self.assertEqual(sandbox.session_bus(), ([os.path.realpath(p) for p in paths], other), address)
                 runsecrets.LEFT_OUT.clear()
-                with mock.patch.object(runsecrets.sys, "platform", "linux"):
+                with mock.patch.object(runsecrets.sys, "platform", "linux"), mock.patch.object(sandbox, "scoped", return_value=False):
                     self.apply({"hidden": ENTRY}, OTHER="x")
                 self.assertEqual("cannot close" in "".join(runsecrets.LEFT_OUT), other)
-
-    def test_on_linux_a_secret_hidden_for_another_run_closes_the_bus_for_the_agent_cli(self):
-        bus = self.root / "bus"
-        bus.touch()
-        with mock.patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}"}), mock.patch.object(sandbox, "kind", return_value="bwrap"):
-            for hidden, closed in ({}, False), ({"hidden": ENTRY}, True):
-                self.apply(hidden, kind="automation")
-                argv = sandbox.wrap(["claude"], [self.root / "w"], signin=True)
-                self.assertEqual((str(bus) in argv, "DBUS_SESSION_BUS_ADDRESS" in argv), (closed, closed))
-        self.assertEqual(runsecrets.HIDING, [])
+                with mock.patch.object(sandbox, "scoped", return_value=True):   # Linux 6.12 closes a socket that is no file
+                    self.assertEqual(sandbox.session_bus()[1], other and "abstract" not in address)
 
     def test_rule_9_without_a_sandbox_there_is_no_placeholder_and_the_run_says_so(self):
         self.hide()
@@ -384,12 +377,10 @@ class EntryTest(World):
 
     def test_on_linux_the_agent_cli_loses_the_keyring_and_the_container_sockets(self):
         self.hide()
-        run = f"/run/user/{os.getuid()}"
-        real = os.path.isdir
-        with mock.patch.object(sandbox, "kind", return_value="bwrap"), mock.patch("os.path.isdir", side_effect=lambda p: p == run or real(p)), \
+        with mock.patch.object(sandbox, "kind", return_value="bwrap"), \
                 mock.patch.object(sandbox, "_containers", return_value=[str(self.state)]):
             argv = sandbox.wrap(["claude"], [self.root / "w"], signin=True)
-        for p in (run, str(self.state), str(self.state / "hidden")):
+        for p in (str(self.state), str(self.state / "hidden")):
             self.assertEqual(argv[argv.index(p) - 1], "--tmpfs")
         self.assertIn("DBUS_SESSION_BUS_ADDRESS", argv)
         self.assertEqual(argv[-len(gateway.GIVE) - 1:], [*gateway.GIVE, "claude"])

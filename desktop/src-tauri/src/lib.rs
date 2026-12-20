@@ -605,8 +605,16 @@ fn own_run_in(state: &Path, space: &str) -> Result<(), String> {
 
 /// A line is `<real path>` or `<real path>\t<the run's settings as JSON>` (practorum/space.py remember_run).
 fn own_runs(state: &Path) -> std::collections::HashSet<PathBuf> {
-    fs::read_to_string(state.join("own-runs.txt")).unwrap_or_default().lines()
-        .map(|l| PathBuf::from(wsl::from_wsl(l.split('\t').next().unwrap_or(l)))).collect()
+    read_own_runs(state).unwrap_or_default()
+}
+
+/// None: the file is there and cannot be read.
+fn read_own_runs(state: &Path) -> Option<std::collections::HashSet<PathBuf>> {
+    let notes = match fs::read_to_string(state.join("own-runs.txt")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        notes => notes.ok()?,
+    };
+    Some(notes.lines().map(|l| PathBuf::from(wsl::from_wsl(l.split('\t').next().unwrap_or(l)))).collect())
 }
 
 fn read_pid(file: &Path) -> Option<i32> {
@@ -853,13 +861,13 @@ fn keep_awake(pid: u32) {
 /// A run's status, by one rule: the last terminal record, else stopped, else is the engine alive.
 fn run_state(space: &Path) -> &'static str {
     let _guard = state_lock();
-    run_state_unlocked(space)
+    run_state_unlocked(space, engine_alive)
 }
 
-/// `run_state` for a caller that already holds the state lock.
-fn run_state_unlocked(space: &Path) -> &'static str {
+/// `run_state` for a caller that already holds the state lock, or that only looks. `alive`: whether an engine is this process.
+fn run_state_unlocked(space: &Path, alive: impl Fn(i32) -> bool) -> &'static str {
     // liveness before the log: a run that ends between the two reads still shows its terminal record
-    let alive = read_pid(&space.join("run.pid")).is_some_and(engine_alive);
+    let alive = read_pid(&space.join("run.pid")).is_some_and(alive);
     match terminal(space).as_deref() {
         Some("run_done") => "done",
         Some("run_failed") if !space.join("run.stopped").exists() => "failed",   // a stopped engine records "interrupted"
@@ -1211,7 +1219,7 @@ fn begin_run(
 fn approve(home: &Path, space: &Path) -> Result<(), String> {
     let env = engine_env(None);
     let _guard = state_lock();
-    if run_state_unlocked(space) != "awaiting" {
+    if run_state_unlocked(space, engine_alive) != "awaiting" {
         return Err("this run is not waiting for approval".into());
     }
     fs::write(space.join("run.approved"), "1").map_err(|e| e.to_string())?;
@@ -1265,7 +1273,7 @@ fn resume(home: &Path, space: &Path, proceed: bool, steps: Option<u64>) -> Resul
 }
 
 fn resume_unlocked(home: &Path, space: &Path, proceed: bool, steps: Option<u64>, env: EngineEnv) -> Result<(), String> {
-    if !matches!(run_state_unlocked(space), "stopped" | "failed" | "acknowledge") {
+    if !matches!(run_state_unlocked(space, engine_alive), "stopped" | "failed" | "acknowledge") {
         return Err("only a stopped or failed run can be resumed".into());
     }
     let _ = fs::remove_file(space.join("run.stopped"));   // from now on its liveness decides
@@ -1305,7 +1313,7 @@ fn valid_note_key(key: &str) -> bool {
 /// note is acknowledged the run resumes and ends. Returns whether it resumed.
 fn ack(home: &Path, space: &Path, key: &str) -> Result<bool, String> {
     let guard = state_lock();
-    if run_state_unlocked(space) != "acknowledge" {
+    if run_state_unlocked(space, engine_alive) != "acknowledge" {
         return Err("this run is not waiting for its notes to be acknowledged".into());
     }
     if !valid_note_key(key) || !pending_notes(space).iter().any(|(k, _)| k == key) {
@@ -1332,7 +1340,7 @@ fn ack_note(space: String, key: String, home_override: Option<String>) -> Result
 fn revise(home: &Path, space: &Path, feedback: &str) -> Result<(), String> {
     let env = engine_env(None);
     let _guard = state_lock();
-    if run_state_unlocked(space) != "awaiting" {
+    if run_state_unlocked(space, engine_alive) != "awaiting" {
         return Err("only a plan that waits for approval can be changed".into());
     }
     if feedback.trim().is_empty() {
@@ -3030,7 +3038,7 @@ pub fn run() {
             readiness::print_page, readiness::readiness_criteria, readiness::set_readiness_criteria,
             worktrees::disk_space, diagnostics::network_check,
             computer::computer_permissions, computer::open_privacy_pane,
-            desk::desk_answer, desk::desk_status, desk::desk_picture, desk::desk_confirmed, desk::rules::desk_rules, desk::rules::set_desk_rules, desk::hotkey::stop_keys, desk::hotkey::set_stop_keys, desk::hotkey::pause_stop_keys,
+            desk::desk_answer, desk::desk_allow_run, desk::desk_run_stopped, desk::desk_status, desk::desk_picture, desk::desk_confirmed, desk::rules::desk_rules, desk::rules::set_desk_rules, desk::hotkey::stop_keys, desk::hotkey::set_stop_keys, desk::hotkey::pause_stop_keys,
             stats::plan_limits, diagnostics::update_cli,
             // end of wave 7
             // wave 8-sessions: its own commands

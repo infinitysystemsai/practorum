@@ -45,7 +45,7 @@ Checks, setup commands and services (everything but the agent CLI) may not write
 no prompt. The agent CLI keeps all three, as `claude` reads and saves its sign-in through `security`, so a command the
 agent runs can still reach them (read every Keychain item, delete the login keychain); `security` is on the default ask
 list for that. A `claude` build on a model source with a key needs no sign-in, so it loses all three as the checks do
-(on Linux: the keyring).
+(on Linux the keyring is closed to every sandboxed command, the agent CLI too).
 
 **Claude sign-in.** The app never asks for or keeps a Claude account sign-in (Anthropic's terms do not let apps
 store Claude.ai credentials or tokens). Claude builds use Claude Code's own sign-in: run `claude` once and sign in
@@ -90,11 +90,11 @@ not read the traffic to any other host. The rules above hold here too, and these
 - A tool that does not accept the certificate gets no answer and no key. The run says so. The real key is never given instead.
 - When the key cannot be hidden, the run goes without it and says why: no sandbox, no `openssl`, a value with fewer than 20
   letters and digits, the same value in a variable of your own shell (every program you start can read that), or, on Linux, a
-  session bus that the sandbox cannot close.
+  session bus that the sandbox cannot close (see [Linux](#linux-your-desktop-session)).
 - On macOS the value is in a keychain file of its own, in `~/.practorum/hidden`, which no sandboxed command may open. On
-  Linux it is in the Secret Service. Once a secret is hidden, no sandboxed command reaches that, the agent CLI included, unless the bus
-  is one that cannot be closed.
-- In such a run a command cannot use Docker, as a container could open what the sandbox closes, nor an open `tmux` or `screen`.
+  Linux it is in the Secret Service, which no sandboxed command reaches, the agent CLI included, unless the bus is one that cannot
+  be closed.
+- In such a run a command cannot use Docker, as a container could open what the sandbox closes.
   On macOS it reaches no socket and no named pipe outside its worktree and a temp folder of its own (`TMPDIR`), and it cannot
   remove or move a folder in `/tmp`. On Linux `/tmp` is that folder: the command does not see what else is in yours.
 - **Codex**: the commands Codex runs get no placeholder, and in such a run they get no network and cannot ask for more rights. With a
@@ -113,7 +113,7 @@ in `HTTPS_PROXY` stays in use when it is an `http://` one, so while a run goes o
 proxy, with its sign-in, through the engine.
 
 Not covered: a run with no sandbox; a chat; a program of yours that takes commands on a network port (Docker, a browser's
-debugging port) or, on Linux, through X11; a run with no hidden secret of its own that uses Docker, or Codex with the network on:
+debugging port) or, on a Linux older than 6.12, through X11; a run with no hidden secret of its own that uses Docker, or Codex with the network on:
 it can ask for the store. On macOS a command of another run can see the placeholder and use the key while this run goes on, but
 not read it.
 
@@ -127,11 +127,47 @@ boundary: do not run work you do not trust with the sandbox as your only guard.
 
 - **macOS**: `sandbox-exec` with a profile that allows everything except file writes, then allows the list.
 - **Linux**: `bwrap` (the tree read-only, the list bound writable). Without `bwrap` a run records a
-  `warning` once and runs unsandboxed; so does any other system.
+  `warning` once and runs unsandboxed; so does any other system. Your desktop session is closed too: see
+  [Linux](#linux-your-desktop-session).
+- **Both**: an open `tmux` or `screen` is closed to every command in this sandbox. One that a command starts itself keeps its
+  sockets in a temp folder of the run.
 - **Off**: `run --no-sandbox` (saved with the run, so `approve` and the app's Resume keep it; `resume`
   takes the flag too), or the switch in
   **Settings → General**. Each builder's `worker_start` record says which sandbox it used
   (`sandbox-exec`, `bwrap`, `codex` or `""`); the feature panel shows it.
+
+### Linux: your desktop session
+
+No sandboxed command of a run or a QA pass (the agent CLI, checks, the setup command, services) reaches your desktop session, whatever the
+agent signs in with, except for what the last line of the table and "What stays open" say. A chat with Claude Code does not run in this sandbox. The run needs no setting for it.
+
+| Closed | From |
+|---|---|
+| All of `/run/user/<your id>`: the session bus, the accessibility bus, the keyring, Wayland, sound, rootless Docker and Podman. The command sees an empty folder | every Linux with `bwrap` |
+| The key files of your X server, its socket in `/tmp/.X11-unix`, and the variables that name any of these (`DISPLAY`, `DBUS_SESSION_BUS_ADDRESS` and others) | every Linux with `bwrap` |
+| Sockets that have a name but no file, as X servers and some buses also open | Linux 6.12 or later, where its Landlock is on |
+
+Where the last line does not hold and an X server or a bus listens on such a socket, the run records a `warning` once, in the same place
+as the one for a missing `bwrap`: "the sandbox cannot close the windows on your screen (X11) on this system". A QA pass says it in its summary.
+Every system with a kernel before 6.12 is like this: Ubuntu 22.04, Ubuntu 24.04 with its first kernel (6.8), Debian 12, and WSL with an older
+kernel. `uname -r` shows yours. A newer kernel closes it. The warning also comes for a session bus on a network address, which no kernel closes.
+
+What this stops inside a run, on purpose:
+
+- A keyring lookup: git's credential helper for the keyring, or `gh` with its token in the keyring. A token in a variable or in `gh`'s own file works.
+- An ssh agent under `/run/user`, where GNOME and others have it. `git fetch` over ssh then says `Permission denied (publickey)`, or that the host is not
+  known while the agent is also kept from your secret files (`~/.ssh`). The run does not need it: Practorum merges, pushes and opens the pull request outside the sandbox.
+- A window on your screen. A headless browser works, and so does a program on a screen of its own (`xvfb-run`).
+  A bus of its own (`dbus-run-session`) starts on Ubuntu 22.04 but not on 26.04, where it asks AppArmor in a way the read-only tree refuses.
+
+The sandbox closes what is there when a command starts. A key file of the X server that is replaced while the command runs, or a `tmux` with a
+socket in a place of its own (`tmux -S`), is not covered.
+
+What stays open: the network with the ports on this computer, the Docker socket (but not in a run with a hidden secret), the services of the
+system itself, and a program of yours that takes commands on a socket somewhere else, such as an ssh agent in `/tmp`.
+
+**Codex** brings its own sandbox, which closes all this as long as its network is off, as it comes. With `network_access = true` in your own Codex
+settings, its commands reach your desktop session on Linux. Your setting stays as it is, and the run records a `warning`.
 
 **macOS permissions of the app.** macOS lets a program use the Accessibility and Screen Recording permission of the app
 that started it, even in the sandbox. So what Practorum starts gives them up first, and everything such a program starts
