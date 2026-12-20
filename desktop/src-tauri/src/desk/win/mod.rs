@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::driver::Driver;
 
+pub mod built;
 mod rules;
 
 pub(super) fn driver() -> Option<Arc<dyn Driver>> {

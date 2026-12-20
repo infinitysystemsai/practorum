@@ -81,6 +81,9 @@ pub fn plan(sys: System, a: &Ask, worktree: &Path, f: &dyn Files) -> Result<Plan
     if a.program.trim().is_empty() {
         return Err("Say which program to start.".into());
     }
+    if sys == System::Windows {
+        return windows_plan(a, worktree, f);
+    }
     let wt = f.real(worktree).ok_or("The worktree of this run is not there.")?;
     let within = |p: &Path| p.starts_with(&wt);   // whole steps of the path: not a neighbour whose name only begins the same
     let folder = f.real(&wt.join(&a.folder)).ok_or(format!("The folder {} is not there.", a.folder))?;
@@ -325,5 +328,195 @@ fn sum(ends: &[End]) -> End {
     if !left.is_empty() { End::Left(left) } else if ends.contains(&End::NotSure) { End::NotSure } else { End::Gone }
 }
 
+// ---------- Windows ----------
+// There the engine and its sandbox are inside WSL, where no Windows program can start. So a program built for Windows runs outside
+// the sandbox, only in a project where the user turned that on, from a copy of its folder that the app makes (win/built.rs): nobody
+// can swap the file after the check. What holds it is a job object, not a sandbox.
+
+/// Whether a job of this kind gets the start tool, and if not, why. `windows_programs`: the project's switch, from the app's rules.
+pub fn offered(sys: System, kind: &str, windows_programs: bool) -> Result<(), String> {
+    match (sys, kind) {
+        (System::X11 | System::Wayland, _) => Err("On Linux the app a run built cannot be started for its tester.".into()),
+        (System::Mac, "run" | "qa") => Ok(()),
+        (System::Windows, "run") if windows_programs => Ok(()),
+        (System::Windows, "run") => Err("This project does not allow it: \"Built Windows programs may run outside the sandbox\" is off in Settings, Computer use.".into()),
+        (System::Windows, "qa") => Err("A QA pass does not start Windows programs: they would run outside the sandbox.".into()),
+        _ => Err("Only the tester of a run and a QA pass may start the app a run built.".into()),
+    }
+}
+
+/// Only a program file of the worktree, in the folder that is copied, reached through no link of any kind: the copy would not
+/// take one, and a link that WSL made is no link to the usual checks (a reparse point with its own tag).
+fn windows_plan(a: &Ask, worktree: &Path, f: &dyn Files) -> Result<Plan, String> {
+    if [&a.program, &a.folder].iter().any(|p| Path::new(p).components().any(|c| c == Component::ParentDir)) {
+        return Err("A path must not go up with \"..\": name it from the worktree.".into());
+    }
+    let wt = f.real(worktree).ok_or("The worktree of this run is not there.")?;
+    // each step is itself: a link or a junction leads elsewhere, and one that Windows can not follow is no path at all
+    let plain = |p: &Path| p.ancestors().take_while(|s| *s != wt).all(|s| f.real(s).is_some_and(|r| r.as_os_str().eq_ignore_ascii_case(s)));
+    let clean = |p: PathBuf| p.components().filter(|c| *c != Component::CurDir).collect::<PathBuf>();
+    let folder = clean(wt.join(&a.folder));
+    if !folder.starts_with(&wt) {
+        return Err(format!("The folder {} is not in the worktree of this run.", a.folder));
+    }
+    if f.real(&folder).is_none() {
+        return Err(format!("The folder {} is not there.", a.folder));
+    }
+    if !plain(&folder) {
+        return Err(format!("The folder {} goes through a link, which is not copied. Name the folder itself.", a.folder));
+    }
+    if !f.is_dir(&folder) {
+        return Err(format!("{} is not a folder.", a.folder));
+    }
+    let program = clean(folder.join(&a.program));
+    if !program.starts_with(&wt) {
+        return Err(format!("{} is not in the worktree of this run.", a.program));
+    }
+    if !program.starts_with(&folder) || program == folder {
+        let named = if folder == wt { "the worktree".into() } else { format!("the folder {}", a.folder) };
+        return Err(format!("{} must be in {named}, which is what is copied and started.", a.program));
+    }
+    if f.real(&program).is_none() {
+        return Err(format!("The program {} is not there.", a.program));
+    }
+    if !plain(&program) {
+        return Err(format!("{} goes through a link, which is not copied. Name the program file itself.", a.program));
+    }
+    let name = program.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    if !Path::new(&name).extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+        return Err(format!("{} can not be started here: only a program file (.exe) that the run built, never a script, a shortcut or an installer.", a.program));
+    }
+    if !f.can_run(&program) {
+        return Err(format!("{} is not a file that can be run.", a.program));
+    }
+    if super::system::interpreters_id(&name) {
+        return Err(format!("{name} runs other programs, which is not allowed here: start a program that the run built."));
+    }
+    let stem = name.get(..name.len() - 4).unwrap_or_default();
+    if super::system::never_named(System::Windows, stem, &name) {
+        return Err(format!("{name} has the name of a program that an agent may never use."));
+    }
+    Ok(Plan { program, script: None, folder, args: a.args.clone() })
+}
+
+/// What a copy may hold: the folder of a build, not a repo with all its packages.
+#[derive(Clone, Copy)]
+pub struct Most {
+    pub bytes: u64,
+    /// Files and folders.
+    pub files: usize,
+}
+
+impl Most {
+    pub const WINDOWS: Most = Most { bytes: 2 << 30, files: 50_000 };
+}
+
+/// Copies the folder `from` to `to`, which must not be there yet. A link of any kind in it, a file that is not plain, or more than
+/// `most` is refused, and then nothing is left of the copy.
+pub fn copy_folder(from: &Path, to: &Path, most: Most) -> Result<(), String> {
+    use std::fs;
+    let shown = |p: &Path| p.strip_prefix(from).ok().filter(|r| !r.as_os_str().is_empty()).unwrap_or(p).display().to_string();
+    let failed = |p: &Path, e: std::io::Error| format!("{} could not be copied: {e}", shown(p));
+    let link = |p: &Path| format!("{} is a link, which is not copied: build the program so that its folder holds the files themselves.", shown(p));
+    if is_link(&fs::symlink_metadata(from).map_err(|e| failed(from, e))?) {
+        return Err(link(from));
+    }
+    fs::create_dir(to).map_err(|e| format!("The copy could not be made: {e}"))?;
+    let fill = || {
+        let (mut bytes, mut files, mut dirs) = (0u64, 0usize, vec![(from.to_path_buf(), to.to_path_buf())]);
+        while let Some((src, dst)) = dirs.pop() {
+            for e in fs::read_dir(&src).map_err(|e| failed(&src, e))? {
+                let s = e.map_err(|e| failed(&src, e))?.path();
+                let d = dst.join(s.file_name().unwrap_or_default());
+                files += 1;
+                if files > most.files {
+                    return Err(format!("The folder holds more than {} files and folders: name the folder of the build, not the worktree.", most.files));
+                }
+                let m = fs::symlink_metadata(&s).map_err(|e| failed(&s, e))?;
+                if is_link(&m) {
+                    return Err(link(&s));
+                }
+                if m.is_dir() {
+                    fs::create_dir(&d).map_err(|e| failed(&s, e))?;
+                    dirs.push((s, d));
+                    continue;
+                }
+                if !m.is_file() {
+                    return Err(format!("{} is not a plain file, which is not copied.", shown(&s)));
+                }
+                // no more than is left: a file may grow meanwhile
+                let mut out = fs::File::create_new(&d).map_err(|e| failed(&s, e))?;
+                bytes += fs::File::open(&s).and_then(|i| std::io::copy(&mut std::io::Read::take(i, most.bytes - bytes + 1), &mut out)).map_err(|e| failed(&s, e))?;
+                if bytes > most.bytes {
+                    return Err(format!("The folder is over {} GB: name the folder of the build, not the worktree.", most.bytes >> 30));
+                }
+            }
+        }
+        Ok(())
+    };
+    let done = fill();
+    if done.is_err() {
+        let _ = fs::remove_dir_all(to);
+    }
+    done
+}
+
+/// A link, a junction, a link that WSL made, or any other reparse point.
+fn is_link(m: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    return std::os::windows::fs::MetadataExt::file_attributes(m) & 0x400 != 0;   // FILE_ATTRIBUTE_REPARSE_POINT
+    #[cfg(not(windows))]
+    m.file_type().is_symlink()
+}
+
+/// What a program started on Windows gets of the app's environment: what Windows and a program need to run and the proxy, then
+/// the ports of the run's services. Nothing that could hold a secret or a token, and nothing of the engine's.
+const WINDOWS_ENV: &[&str] = &["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE",
+    "HOMEPATH", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "APPDATA", "LOCALAPPDATA", "ProgramData", "ALLUSERSPROFILE", "PUBLIC", "ProgramFiles",
+    "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432", "OS", "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION", "NUMBER_OF_PROCESSORS", "LANG", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
+
+pub fn windows_env(all: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>, ports: &[(String, u16)]) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let mut env: Vec<_> = all.filter(|(k, _)| k.to_str().is_some_and(|k| WINDOWS_ENV.iter().any(|w| w.eq_ignore_ascii_case(k)))).collect();
+    env.extend(ports.iter().map(|(k, p)| (k.into(), p.to_string().into())));
+    env
+}
+
+/// The piece in which a program file is read for its manifest.
+const CHUNK: usize = 1 << 16;
+
+/// Whether a program asks for administrator rights in its manifest. Without them Windows refuses to start it with no question
+/// (`not_started`); an app that runs as administrator would start it so, and it is refused before that.
+/// shortcut: reads a manifest that is UTF-8, as compilers write it; a UTF-16 one is caught only by Windows' refusal.
+pub fn wants_admin(mut r: impl std::io::Read) -> std::io::Result<bool> {
+    const ASKS: [&[u8]; 2] = [b"requireAdministrator", b"highestAvailable"];
+    const KEEP: usize = 19;   // the longer one less a byte: what may go on in the next piece
+    let (mut buf, mut kept) = (vec![0u8; CHUNK + KEEP], 0);
+    loop {
+        let n = r.read(&mut buf[kept..])?;
+        if n == 0 {
+            return Ok(false);
+        }
+        let have = kept + n;
+        if ASKS.iter().any(|a| buf[..have].windows(a.len()).any(|w| w.eq_ignore_ascii_case(a))) {
+            return Ok(true);
+        }
+        kept = have.min(KEEP);
+        buf.copy_within(have - kept..have, 0);
+    }
+}
+
+/// Why Windows did not start a program, for the tester.
+pub fn not_started(e: &std::io::Error) -> String {
+    const ERROR_ELEVATION_REQUIRED: i32 = 740;
+    if e.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED) {
+        "The program asks for administrator rights, so it was not started, and Windows did not ask the user.".into()
+    } else {
+        format!("Windows did not start the program: {e}")
+    }
+}
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod win_tests;
