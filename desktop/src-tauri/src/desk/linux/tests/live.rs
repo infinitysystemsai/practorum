@@ -710,7 +710,8 @@ fn it_works_by_hand_after_a_yes() {
         // the list itself says nothing in GTK 4, and Qt has the lines as rows
         let page = if kit.starts_with("gtk3") { "Long page" } else { "Line 1" };
         let r = run_in(d, app, page, true, |id| Act::Scroll(Some(id), crate::desk::driver::Dir::Down, 1)).unwrap();
-        assert_eq!(r, Outcome::Done);
+        // on a slow machine a reading of GTK 4 takes a second, and it may not see the list come to rest; the app itself says it below
+        assert!(r == Outcome::Done || (kit.starts_with("gtk4") && r == Outcome::NotKnown), "{r:?}");
         wait("the wheel", || lock(&test.said).iter().any(|l| l.starts_with("scrolled Long page to")).then_some(()));
         assert_eq!(d.pointer(), Some((5.0, 5.0)));
 
