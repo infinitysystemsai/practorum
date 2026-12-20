@@ -4,6 +4,8 @@ use super::*;
 use crate::desk::driver::fake::FakeDriver;
 use crate::desk::driver::{About, Seen};
 
+mod nobody;
+
 const S: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
@@ -13,6 +15,7 @@ struct Place {
     known: Mutex<HashMap<Owner, Known>>,
     notes: Mutex<Vec<(Owner, String)>>,
     over: Mutex<Vec<Owner>>,
+    skipped: Mutex<Vec<Skipped>>,
     changes: Mutex<usize>,
     /// What happens during the next sleep.
     asleep: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -42,6 +45,9 @@ impl World for Place {
     }
     fn over(&self, owner: &Owner) {
         self.over.lock().unwrap().push(owner.clone());
+    }
+    fn skipped(&self, _: &Owner, what: &Skipped) {
+        self.skipped.lock().unwrap().push(what.clone());
     }
 }
 

@@ -334,8 +334,6 @@ fn the_agent_of_a_job_works_in_its_listed_app_and_the_log_tells_it() {
     // no refusal in a job speaks of a chat
     p.job(OTHER);
     p.round();
-    let busy = p.done(OTHER, 1, "see", json!({"app": "Notes"}));
-    assert!(text(&busy).starts_with("The job “run” uses “Notes” now."), "{busy}");
     p.app.rules.with(|l| l.rules = Rules::default());
     for (n, tool) in [(2, "setup"), (3, "see")] {
         let a = p.done(OTHER, n, tool, if tool == "see" { json!({"app": "Notes"}) } else { json!({}) });
@@ -834,4 +832,87 @@ fn the_facts_come_from_this_computer() {
     fs::write(mine.join("run.pause"), "").unwrap();
     assert_eq!(here.run_state(mine.to_str().unwrap()), "paused");
     assert!(here.about().is_some() && Here(&p.app, None).about().is_none());
+}
+
+/// Its agent looks at Notes and presses "Send": with no box ticked.
+fn skips(p: &Place, id: &str, n: u32) -> Value {
+    let send = Control { id: "1-9".into(), role: "AXButton".into(), name: "Send".into(), secure: false, can_press: true, frame: [0.0; 4] };
+    p.d.set_seen(&notes(), Seen { jpeg: vec![1, 2, 3], scale: 1.0, controls: vec![send], covered: false, left_out: false, no_page: false, no_picture: None });
+    assert_eq!(p.done(id, n, "see", json!({"app": "Notes"}))["ok"], true);
+    p.done(id, n + 1, "press", json!({"id": "1-9"}))
+}
+
+#[test]
+fn a_skipped_act_is_kept_for_the_user_until_they_are_done_with_it() {
+    let p = place();
+    p.job(ID);
+    p.round();
+    let state = &p.app.state;
+    let a = skips(&p, ID, 1);
+    assert!(a["ok"] == false && text(&a).starts_with("Skipped (s1): Press “Send” in “Notes”."), "{a}");
+    assert_eq!(p.log(ID).last().unwrap(), &("refused".to_string(), text(&a).to_string()), "the log has the number");
+    let asked = p.jobs.join("asked");
+    let files = || { let mut f: Vec<String> = fs::read_dir(&asked).into_iter().flatten().map(|f| f.unwrap().file_name().into_string().unwrap()).collect(); f.sort(); f };
+    assert_eq!(files(), [format!("{ID}-1.jpg"), format!("{ID}-1.json")]);
+    #[cfg(unix)]
+    for f in files() {
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(asked.join(&f)).unwrap().permissions()) & 0o777, 0o600, "{f}");
+    }
+    let all = asked::all(state);
+    assert_eq!((all.len(), &all[0]["what"], &all[0]["title"], &all[0]["kind"]), (1, &json!("Press “Send” in “Notes”"), &json!("run"), &json!("run")));
+    assert!(all[0]["no_picture"].is_null());
+    assert_eq!(asked::picture(state, ID, 1), Some(vec![1, 2, 3]));
+    assert_eq!(asked::picture(state, "../asked/x", 1), None);
+    // it outlives the job and the next start of the app
+    fs::remove_file(p.jobs.join(format!("{ID}.json"))).unwrap();
+    p.round();
+    p.app.jobs_left(&p.w);
+    assert_eq!(files().len(), 2);
+    // of this job, and only what the user saw
+    asked::done(state, OTHER, 9);
+    asked::done(state, ID, 0);
+    assert_eq!(files().len(), 2);
+    asked::done(state, ID, 1);
+    assert!(files().is_empty());
+}
+
+#[test]
+fn after_a_week_a_skipped_act_is_forgotten() {
+    let p = place();
+    p.job(ID);
+    p.round();
+    skips(&p, ID, 1);
+    let asked = p.jobs.join("asked");
+    let age = |days: u64| {
+        for f in fs::read_dir(&asked).unwrap().flatten() {
+            fs::File::options().write(true).open(f.path()).unwrap().set_modified(SystemTime::now() - Duration::from_secs(days * 24 * 3600 + 60)).unwrap();
+        }
+    };
+    age(6);
+    assert_eq!(asked::all(&p.app.state).len(), 1);
+    age(7);
+    assert!(asked::all(&p.app.state).is_empty());
+    assert_eq!(fs::read_dir(&asked).unwrap().count(), 0, "the picture too");
+}
+
+#[test]
+fn a_skip_works_also_when_it_cannot_be_kept() {
+    let p = place();
+    p.job(ID);
+    p.round();
+    fs::write(p.jobs.join("asked"), "no folder").unwrap();
+    assert!(text(&skips(&p, ID, 1)).starts_with("Skipped (s1)"));
+    assert!(p.d.acts().is_empty());
+    assert!(asked::all(&p.app.state).is_empty());
+}
+
+#[test]
+fn what_nobody_allows_is_read_from_the_rules_each_time() {
+    let p = place();
+    p.job(ID);
+    p.round();
+    assert!(text(&skips(&p, ID, 1)).starts_with("Skipped"));
+    p.app.rules.with(|l| l.rules.nobody = super::super::rules::Nobody::Allow(vec![super::super::rules::Kind::Send]));
+    assert_eq!(skips(&p, ID, 3)["ok"], true);
+    assert_eq!(p.d.acts().len(), 1);
 }

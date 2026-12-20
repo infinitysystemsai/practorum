@@ -26,6 +26,7 @@ use system::System;
 
 #[cfg(target_os = "macos")]
 mod arrow;
+pub(crate) mod asked;
 pub mod driver;
 mod evidence;
 pub(crate) mod files;
@@ -451,6 +452,11 @@ impl World for App {
             self.clear_answers(owner);
         }
     }
+    fn skipped(&self, owner: &Owner, what: &session::Skipped) {
+        if let Owner::Job(id) = owner {
+            self.job_skips(id, what);
+        }
+    }
 }
 
 impl App {
@@ -686,6 +692,12 @@ pub fn desk_status() -> Vec<Value> {
 #[tauri::command(async)]
 pub fn desk_confirmed(chat: String) -> Value {
     APP.list(&chat)
+}
+
+/// The picture of an act of a job that was skipped, as base64.
+#[tauri::command(async)]
+pub fn desk_skipped_picture(job: String, n: u8) -> Option<String> {
+    asked::picture(&APP.state, &job, n).map(|b| crate::run_settings::base64(&b))
 }
 
 /// The newest picture a chat's agent took, with the point it acts on. Kept in memory only.

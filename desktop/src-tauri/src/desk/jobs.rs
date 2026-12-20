@@ -398,7 +398,7 @@ struct Live {
     title: String,
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     id.len() == 12 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -553,6 +553,13 @@ impl App {
         let apps = apps_of(&rules, &live.file, &live.project);
         let task = live.file.automation.as_deref().filter(|_| live.file.kind == "task");
         Known { nobody: rules.nobody_for(task), title: live.title, trusted: crate::permissions::trusted(&self.state, &live.repo), on: apps.is_ok(), apps: apps.unwrap_or_default(), ..Default::default() }
+    }
+
+    /// For the Inbox. The job is known still: its agent just asked.
+    pub(super) fn job_skips(&self, id: &str, s: &super::session::Skipped) {
+        let Some(live) = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok().cloned()) else { return };
+        let of = json!({ "kind": live.file.kind, "space": crate::wsl::from_wsl(&live.file.space), "repo": live.repo, "title": live.title });
+        asked::keep(&self.state, id, of, s);
     }
 
     /// A line in the job's log, which its agent can neither read nor write. None once the engine closed the job: it would stay.
