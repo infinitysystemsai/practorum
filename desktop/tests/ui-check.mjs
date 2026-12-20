@@ -4954,7 +4954,10 @@ WAVES.forEach((m, i) => CHECKS.push(...m.default(HELPERS).map((c) => ({ ...c, fi
 
 if (!fs.existsSync(CHROME)) { console.error("Chrome not found at " + CHROME + " (set CHROME=...)"); process.exit(2); }
 if (!fs.existsSync(path.join(DIST, "index.html"))) { console.error("No UI build: run npm --prefix desktop/ui run build"); process.exit(2); }
+const WAVE_JS = Object.assign({}, ...WAVES.map((m) => m.files || {}));   // a wave's own scripts, at the app's origin: its `files` export, a path and what makes the script
+for (const k of Object.keys(WAVE_JS)) WAVE_JS[k] = await WAVE_JS[k]();
 const srv = http.createServer((req, res) => {
+  if (WAVE_JS[req.url]) { res.writeHead(200, { "content-type": "text/javascript", "content-security-policy": CSP }); return res.end(WAVE_JS[req.url]); }
   const p = path.join(DIST, decodeURIComponent(req.url.split("?")[0]).replace(/^\/+/, "") || "index.html");
   fs.readFile(p, (e, b) => {
     if (e) { res.writeHead(404, { "content-security-policy": CSP }); return res.end(); }
@@ -4999,6 +5002,8 @@ const chrome = spawn(CHROME, ["--headless=new", `--remote-debugging-port=${cdp}`
   "--no-default-browser-check", `--user-data-dir=${profile}`,
   // checks run side by side, each in its own window: none may be slowed as a background one
   "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
+  // no check may open this computer's microphone or be heard; sound starts without a click, as in the app
+  "--use-fake-device-for-media-stream", "--mute-audio", "--autoplay-policy=no-user-gesture-required",
   "about:blank"], { stdio: "ignore" });
 const done = (code) => {
   chrome.kill(); srv.close(); previewSrv.close();
@@ -5031,6 +5036,7 @@ try {
     const S = (method, params = {}) => send(method, params, sessionId);
     try {
       await S("Page.enable"); await S("Runtime.enable");
+      if (c.cfg.mic) await send("Browser.grantPermissions", { permissions: ["audioCapture"], browserContextId });   // else the browser refuses
       // headless defaults to a 756 px window, which is the narrow layout
       await S("Emulation.setDeviceMetricsOverride", { width: c.cfg.width || 1280, height: c.cfg.height || 860, deviceScaleFactor: 1, mobile: false });
       await S("Emulation.setFocusEmulationEnabled", { enabled: true });   // every window acts as the focused one
