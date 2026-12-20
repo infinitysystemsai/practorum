@@ -1,0 +1,373 @@
+// The app a run built, on macOS: it starts in the engine's sandbox with a mark in it (practorum/sandbox.py `wrap`, desk_start.py),
+// which macOS passes on to all that it starts and which nobody can take off. So a process tells whose it is, whatever it calls
+// itself and whoever its parent is. The answer comes from `sandbox_check`, which Apple does not document: it is looked up while the
+// app runs, and where it is gone or says something else, nothing is started and nothing is own.
+
+use std::ffi::{c_char, c_int, c_void, CString};
+use std::fs::{self, File};
+use std::io::{BufRead as _, BufReader, Read as _};
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{class, msg_send};
+use objc2_app_kit::NSWorkspace;
+use objc2_foundation::{NSData, NSDictionary, NSString};
+use serde_json::Value;
+
+use super::ax;
+use crate::desk::built::{script_at, takes_a_script, End, Files, Plan, Started};
+use crate::desk::own::Proc;
+use crate::grants::NoGrants as _;
+
+/// The helper tries the mark and waits for the program (desk_start.py START, twice), and it ends all (LIMIT).
+const STARTS: Duration = Duration::from_secs(30);
+const ENDS: Duration = Duration::from_secs(8);
+
+// ---------- the mark ----------
+
+type Check = unsafe extern "C" fn(pid: c_int, operation: *const c_char, kind: c_int, ...) -> c_int;
+
+static CHECK: LazyLock<Option<Check>> = LazyLock::new(|| {
+    let f = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"sandbox_check".as_ptr()) };
+    // SAFETY: the signature it has had since it is there; the live test asks it on each new macOS
+    (!f.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, Check>(f) })
+});
+
+/// The two names of practorum/sandbox.py `mark_names`.
+fn names(mark: &str) -> [String; 2] {
+    [format!("com.practorum.job.{mark}"), format!("com.practorum.nojob.{mark}")]
+}
+
+/// What the system says of both names: 1 refused, 0 allowed, else an error. The job's refused and the other one allowed: the mark.
+/// Both refused: another sandbox, which refuses all it does not know, or a process that is gone.
+fn means(said: [c_int; 2]) -> bool {
+    said == [1, 0]
+}
+
+fn marked(pid: i32, mark: &str) -> bool {
+    const BY_NAME: c_int = 2;
+    const NO_REPORT: c_int = 0x4000_0000;
+    let Some(check) = *CHECK else { return false };
+    pid > 0 && means(names(mark).map(|n| CString::new(n).map_or(-1, |n| unsafe { check(pid, c"mach-lookup".as_ptr(), BY_NAME | NO_REPORT, n.as_ptr()) })))
+}
+
+/// A new mark for a program of this job: nobody can have it already.
+fn new_mark(job: &str) -> Result<String, String> {
+    let mut b = [0u8; 6];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b).map_err(|_| "no random bytes")?;
+    let mark = format!("{job}-{}", b.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    if is_mark(&mark) { Ok(mark) } else { Err("This job has no plain id.".into()) }
+}
+
+fn is_mark(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
+// ---------- the start and the end ----------
+
+/// One file for each mark in use, which says whose app it is: what a killed helper or a killed app left is found by it.
+fn notes(state: &Path) -> PathBuf {
+    state.join("desk-built")
+}
+
+fn helper(state: &Path) -> Command {
+    let mut cmd = Command::new(crate::python());
+    #[cfg(not(test))]
+    let home = crate::practorum_home();
+    #[cfg(test)]
+    let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    cmd.args(["-I", "-B"]).arg(home.join("practorum/desk_start.py")).env("PRACTORUM_STATE", state).current_dir("/");
+    cmd.process_group(0).stdout(Stdio::piped());
+    cmd
+}
+
+/// What the app knows of a job when it starts a program for it.
+pub struct For<'a> {
+    pub state: &'a Path,
+    pub job: &'a str,
+    /// As the engine named it, not resolved: the helper too looks whether it was moved or replaced.
+    pub worktree: &'a Path,
+    /// Whether the run hides a secret, from the app's own notes of the run; None: not known. Both that and yes refuse.
+    pub hides: Option<bool>,
+    /// The services of the run: ("PRACTORUM_PORT_WEB", 4100).
+    pub ports: &'a [(String, u16)],
+    /// Where what it prints goes. Opened by the app and never through a link: the tester can write where it is.
+    pub log: File,
+}
+
+/// Starts what `plan` checked. It returns when the program runs, after some tenths of a second; at most 30 s.
+pub fn start(f: For, plan: &Plan) -> Result<Box<dyn Started>, String> {
+    crate::still_there(f.worktree)?;
+    let hidden = match f.hides { Some(false) => "no", Some(true) => "yes", None => "unknown" };
+    let mark = new_mark(f.job)?;
+    let note = notes(f.state).join(&mark);
+    let me = std::process::id() as i32;
+    // first: without it nobody could end the program after a crash
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(notes(f.state)).and_then(|_| fs::write(&note, format!("{me} {}", ax::started(me).unwrap_or(0))))
+        .map_err(|e| format!("The note on the program could not be written, so it was not started: {e}"))?;
+    let mut cmd = helper(f.state);
+    cmd.arg("--worktree").arg(f.worktree).arg("--folder").arg(&plan.folder).args(["--mark", &mark, "--hidden", hidden]);
+    for (name, port) in f.ports {
+        cmd.arg("--port").arg(format!("{name}={port}"));
+    }
+    cmd.arg("--").arg(&plan.program).args(&plan.args).stdin(Stdio::piped()).stderr(f.log);
+    let mut child = match cmd.no_grants().spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = fs::remove_file(&note);
+            return Err(format!("The helper that starts the program did not start: {e}"));
+        }
+    };
+    let said = lines(&mut child);
+    let mut p = Program { child, said, state: f.state.into(), mark, pid: 0, started: 0, gone: false };
+    let said = p.said.recv_timeout(STARTS).unwrap_or_default();
+    if let (Some(pid), Some(started)) = (said["pid"].as_i64().and_then(|p| i32::try_from(p).ok()), said["started"].as_u64()) {
+        (p.pid, p.started) = (pid, started);
+        return Ok(Box::new(p));
+    }
+    let why = said["error"].as_str().unwrap_or("The helper that starts the program gave no answer.").to_string();
+    p.settle(&said);
+    Err(why)   // dropping `p` ends what there may be
+}
+
+/// Each line of a helper, as it comes.
+fn lines(child: &mut Child) -> Receiver<Value> {
+    let (tx, rx) = channel();
+    if let Some(out) = child.stdout.take() {
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                let _ = tx.send(serde_json::from_str(&line).unwrap_or_default());
+            }
+        });
+    }
+    rx
+}
+
+struct Program {
+    child: Child,
+    said: Receiver<Value>,
+    state: PathBuf,
+    mark: String,
+    pid: i32,
+    started: u64,
+    gone: bool,
+}
+
+impl Program {
+    /// Takes what the helper said of the end. Only then is the note done with.
+    fn settle(&mut self, said: &Value) -> End {
+        let end = end_in(said, &self.mark);
+        if end == End::Gone {
+            self.gone = true;
+            let _ = fs::remove_file(notes(&self.state).join(&self.mark));
+        }
+        end
+    }
+}
+
+/// What {"left": {mark: …}} says. Anything that is not a plain list of processes: not sure.
+fn end_in(said: &Value, mark: &str) -> End {
+    let pids = said["left"][mark].as_array().and_then(|l| l.iter().map(|p| p.as_i64().and_then(|p| i32::try_from(p).ok())).collect::<Option<Vec<_>>>());
+    match pids {
+        None => End::NotSure,
+        Some(p) if p.is_empty() => End::Gone,
+        Some(p) => End::Left(p),
+    }
+}
+
+impl Started for Program {
+    fn pid(&self) -> i32 {
+        self.pid
+    }
+    fn started(&self) -> u64 {
+        self.started
+    }
+    fn mine(&self, pid: i32) -> bool {
+        marked(pid, &self.mark)
+    }
+    fn end(&mut self) -> End {
+        if self.gone {
+            return End::Gone;
+        }
+        if self.child.stdin.take().is_some() {   // lets go of the helper, which ends all
+            let said = self.said.recv_timeout(ENDS).unwrap_or_default();
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            if self.settle(&said) == End::Gone {
+                return End::Gone;
+            }
+        }
+        // the helper was killed, or could not do it
+        let said = end_marks(&self.state, std::slice::from_ref(&self.mark));
+        self.settle(&said)
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// A helper that only ends what has these marks.
+fn end_marks(state: &Path, marks: &[String]) -> Value {
+    let mut cmd = helper(state);
+    cmd.arg("--end").args(marks).stdin(Stdio::null()).stderr(Stdio::null());
+    let Ok(mut child) = cmd.no_grants().spawn() else { return Value::Null };
+    let said = lines(&mut child).recv_timeout(ENDS * marks.len() as u32).unwrap_or_default();
+    let _ = child.kill();
+    let _ = child.wait();
+    said
+}
+
+/// When the app starts, before any job: ends what an app or a helper that was killed left behind. What another copy of the app that
+/// runs now has started is not touched. A note goes only when all of it is surely gone.
+pub fn sweep(state: &Path) {
+    let dir = notes(state);
+    let marks: Vec<String> = fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok()).filter(|m| is_mark(m)).filter(|m| {
+        let who = fs::read_to_string(dir.join(m)).unwrap_or_default();
+        let app = who.split_once(' ').and_then(|(pid, at)| Some((pid.parse::<i32>().ok()?, at.parse::<u64>().ok()?)));
+        app.is_none_or(|(pid, at)| pid == std::process::id() as i32 || ax::started(pid) != Some(at))
+    }).collect();
+    if marks.is_empty() {
+        return;
+    }
+    let said = end_marks(state, &marks);
+    for m in marks.iter().filter(|m| end_in(&said, m) == End::Gone) {
+        let _ = fs::remove_file(dir.join(m));
+    }
+}
+
+// ---------- a process as it runs ----------
+
+/// `mine`: what `Runs::mine` says of it. None: it is gone, or the number went to another process while it was read.
+pub fn proc_of(pid: i32, mine: &dyn Fn(i32) -> bool) -> Option<Proc> {
+    let started = ax::started(pid)?;
+    let program = program_of(pid);
+    let script = program.as_deref().filter(|p| takes_a_script(p)).and_then(|p| {
+        let args = args_of(pid)?;
+        let script = Path::new(args.get(script_at(p, &args)?)?);
+        folder_of(pid).unwrap_or_default().join(script).canonicalize().ok()
+    });
+    let p = Proc { pid, started, program, script, mine: mine(pid) };
+    (ax::started(pid) == Some(started)).then_some(p)
+}
+
+#[repr(C)]
+struct Region {
+    /// `struct proc_regioninfo`; its last two are the address and the size.
+    info: [u64; 12],
+    file: libc::vnode_info_path,
+}
+
+/// The program file of a process, when that file is still the one that runs: it was not replaced or deleted since.
+fn program_of(pid: i32) -> Option<PathBuf> {
+    const MOST: usize = 4096;
+    const REGION: i32 = 8;   // PROC_PIDREGIONPATHINFO
+    let mut buf = [0u8; 4 * libc::PATH_MAX as usize];
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    let path = PathBuf::from(std::ffi::OsStr::from_bytes(buf.get(..usize::try_from(n).ok().filter(|n| *n > 0)?)?));
+    let there = fs::symlink_metadata(&path).ok().filter(|m| m.is_file())?;
+    let (mut r, mut at): (Region, u64) = (unsafe { std::mem::zeroed() }, 0);
+    let size = size_of::<Region>() as i32;
+    for _ in 0..MOST {
+        if unsafe { libc::proc_pidinfo(pid, REGION, at, (&raw mut r).cast(), size) } != size {
+            return None;
+        }
+        let file = &r.file.vip_vi.vi_stat;
+        if (u64::from(file.vst_dev), file.vst_ino) == (there.dev(), there.ino()) {
+            return Some(path);
+        }
+        at = r.info[10].checked_add(r.info[11]).filter(|next| *next > at)?;
+    }
+    None
+}
+
+fn folder_of(pid: i32) -> Option<PathBuf> {
+    let mut i: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = size_of::<libc::proc_vnodepathinfo>() as i32;
+    if unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, (&raw mut i).cast(), size) } != size {
+        return None;
+    }
+    let path = i.pvi_cdir.vip_path.as_flattened().iter().take_while(|c| **c != 0).map(|c| *c as u8).collect::<Vec<_>>();
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(&path)))
+}
+
+/// The arguments of a process, without its name. It can change them, so they only count for a process that is the job's own.
+fn args_of(pid: i32) -> Option<Vec<String>> {
+    let mut buf = vec![0u8; 1 << 20];   // as much as the system allows
+    let (mut mib, mut len) = ([libc::CTL_KERN, libc::KERN_PROCARGS2, pid], buf.len());
+    if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) } != 0 {
+        return None;
+    }
+    args_in(buf.get(..len)?)
+}
+
+/// How many there are, the program's path, some zeros, then each argument.
+fn args_in(b: &[u8]) -> Option<Vec<String>> {
+    let (n, rest) = b.split_first_chunk::<4>()?;
+    let n = usize::try_from(i32::from_ne_bytes(*n)).ok()?;
+    let rest = &rest[rest.iter().position(|c| *c == 0)?..];
+    let rest = &rest[rest.iter().position(|c| *c != 0)?..];
+    Some(rest.split(|c| *c == 0).take(n).skip(1).map(|a| String::from_utf8_lossy(a).into_owned()).collect())
+}
+
+// ---------- the disk and the installed apps ----------
+
+pub struct Disk;
+
+impl Files for Disk {
+    fn real(&self, p: &Path) -> Option<PathBuf> {
+        p.canonicalize().ok()
+    }
+    fn is_dir(&self, p: &Path) -> bool {
+        p.is_dir()
+    }
+    fn can_run(&self, p: &Path) -> bool {
+        p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    fn main_of(&self, app: &Path) -> Option<String> {
+        const MAX: u64 = 1 << 20;
+        // an agent may have put it there: it must not keep the app waiting
+        let f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(app.join("Contents/Info.plist")).ok()?;
+        f.metadata().ok().filter(|m| m.is_file() && m.len() <= MAX)?;
+        let mut b = vec![];
+        f.take(MAX).read_to_end(&mut b).ok()?;
+        program_in(&b)
+    }
+    fn which(&self, name: &str) -> Option<PathBuf> {
+        std::env::split_paths(&crate::grants::child_path()?).filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|p| self.can_run(p))
+    }
+}
+
+/// `CFBundleExecutable` of an `Info.plist`, as XML or in its binary form.
+fn program_in(plist: &[u8]) -> Option<String> {
+    let data = NSData::with_bytes(plist);
+    let none = std::ptr::null_mut::<*mut AnyObject>();
+    // SAFETY: the documented call; every object it gives is checked for its kind before use
+    let all: Option<Retained<AnyObject>> = unsafe { msg_send![class!(NSPropertyListSerialization), propertyListWithData: &*data, options: 0usize, format: std::ptr::null_mut::<usize>(), error: none] };
+    let name = all?.downcast::<NSDictionary>().ok()?.objectForKey(&NSString::from_str("CFBundleExecutable"))?;
+    name.downcast::<NSString>().ok().map(|s| ax::string(&s))
+}
+
+/// Whether the user has an app with this id: one that is not in this worktree nor in a folder where runs build.
+pub fn installed(id: &str, worktree: &Path) -> bool {
+    let all = NSWorkspace::sharedWorkspace().URLsForApplicationsWithBundleIdentifier(&NSString::from_str(id));
+    all.iter().filter_map(|u| u.path()).any(|p| elsewhere(Path::new(&ax::string(&p)), worktree))
+}
+
+fn elsewhere(app: &Path, worktree: &Path) -> bool {
+    let app = app.canonicalize().unwrap_or_else(|_| app.into());
+    !app.starts_with(worktree) && !app.components().any(|c| c.as_os_str() == ".practorum")
+}
+
+#[cfg(test)]
+mod tests;

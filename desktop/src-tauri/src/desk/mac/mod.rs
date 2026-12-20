@@ -26,6 +26,8 @@ use ax::{Ax, Frame, Layout, To};
 use read::{default_button, dialog, facts, hit, inside, is_holder, out_of_secure, snap, stopped, sure_facts, ups, window, Clock, Facts, Node, Open, Snap, Win};
 
 pub(super) mod ax;
+#[allow(dead_code)]   // as desk/built.rs
+pub mod built;
 mod read;
 #[cfg(test)]
 mod tests;

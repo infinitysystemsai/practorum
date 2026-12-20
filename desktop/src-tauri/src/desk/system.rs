@@ -219,23 +219,43 @@ fn interpreter(id: &str) -> bool {
     INTERPRETERS.iter().any(|i| id.starts_with(i)) || VERSIONED.contains(&name)
 }
 
+/// The bundle ids of programs on macOS that run other programs.
+const MAC_INTERPRETERS: &[&str] = &["org.python.", "com.apple.python3", "com.github.electron", "net.java.", "com.oracle.java."];
+
+/// The id of a program that runs other programs, on any system: it does not tell which app this is.
+pub fn interpreters_id(id: &str) -> bool {
+    let id = id.trim();
+    Mac.listed(MAC_INTERPRETERS, id) || interpreter(&Windows.plain(id))
+}
+
+/// No id that the app list could be matched by. On macOS a bundle id is never an interpreter or a path.
+fn no_id(sys: System, id: &str) -> bool {
+    if sys == Mac {
+        return id.is_empty();
+    }
+    let plain = sys.plain(id.trim());
+    no_name(&plain) || interpreter(&plain)
+}
+
 /// An app the agent never uses: by its shown name or its id. An app with no id is refused, since the app list is matched by id
-/// and nothing else could vouch for it. Not on macOS, where a bundle id is none of these: an interpreter and a path
-/// are no id.
+/// and nothing else could vouch for it.
 pub fn never(sys: System, name: &str, id: &str) -> bool {
+    no_id(sys, id) || never_named(sys, name, id)
+}
+
+/// The same for the app that a run built (own.rs), which may have no id: what its name or its id says holds for it too.
+pub fn never_named(sys: System, name: &str, id: &str) -> bool {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     let (parts, whole) = match sys {
         Mac => {
             let name = name.strip_suffix(".app").unwrap_or(&name);
-            return id.is_empty() || sys.listed(MAC_NEVER_IDS, id) || has_part(MAC_NEVER_NAMES, name);
+            return sys.listed(MAC_NEVER_IDS, id) || has_part(MAC_NEVER_NAMES, name);
         }
         Windows => (WINDOWS_NEVER_PARTS, WINDOWS_NEVER),
         X11 | Wayland => (LINUX_NEVER_PARTS, LINUX_NEVER),
     };
-    let plain = sys.plain(id.trim());
-    no_name(&plain) || interpreter(&plain)
-        // "…term" is what most terminals are called: xterm, mlterm, waveterm, cosmic-term
-        || [name.as_str(), &plain].iter().any(|s| s.ends_with("term") || has_part(SECRETS, s) || has_part(parts, s) || sys.listed(whole, s))
+    // "…term" is what most terminals are called: xterm, mlterm, waveterm, cosmic-term
+    [name.as_str(), &sys.plain(id.trim())].iter().any(|s| s.ends_with("term") || has_part(SECRETS, s) || has_part(parts, s) || sys.listed(whole, s))
 }
 
 #[cfg(test)]
@@ -341,6 +361,22 @@ mod tests {
             assert!(never(Windows, "Editor", id), "{id}");
         }
         assert!(!never(X11, "x", "shotwell") && !never(X11, "x", "electronmail") && !never(X11, "x", "pyrenamer") && !never(X11, "x", "monosnap") && !never(X11, "x", "notes~") && !never(X11, "x", "beekeeper-studio"), "a name that only starts like one");
+    }
+
+    #[test]
+    fn an_app_without_an_id_is_never_used_unless_a_run_built_it_and_the_names_hold_for_that_too() {
+        for sys in [Mac, Windows, X11, Wayland] {
+            assert!(never(sys, "My app", "") && !never_named(sys, "My app", ""), "{sys:?}");
+            assert!(never_named(sys, "Practorum", "") && never_named(sys, "1Password", ""), "{sys:?}");
+        }
+        assert!(never_named(Mac, "x", "dev.practorum.desktop.dev") && never_named(Mac, "x", "com.apple.Terminal") && !never_named(Mac, "Python", "org.python.python"));
+        assert!(!never_named(Windows, "My app", "python.exe") && never_named(Windows, "x", "cmd.exe"));
+        for id in ["org.python.python", "com.apple.python3", "com.github.Electron", "net.java.openjdk.java", "python3.13", "pythonw.exe", "electron.exe", "node"] {
+            assert!(interpreters_id(id), "{id}");
+        }
+        for id in ["", "com.example.app", "com.github.electronics", "notes.exe"] {
+            assert!(!interpreters_id(id), "{id}");
+        }
     }
 
     #[test]

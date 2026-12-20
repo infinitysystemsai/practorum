@@ -1,0 +1,446 @@
+// The programs here have no window and may run anywhere. Those with one are live: PRACTORUM_LIVE_DESK=1 with PRACTORUM_BUILT, the
+// folder that tests-live/built_mac.sh made, and only on a machine made for it.
+
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+use std::thread::sleep;
+use std::time::Instant;
+
+use super::*;
+use crate::desk::built::{plan, Ask, Runs};
+use crate::desk::own::{own, Own};
+use crate::desk::system::System;
+
+// ---------- pure ----------
+
+#[test]
+fn only_the_jobs_name_refused_and_the_other_one_allowed_is_the_mark() {
+    assert!(means([1, 0]));
+    for said in [[1, 1], [0, 0], [0, 1], [-1, 0], [1, -1], [-1, -1]] {
+        assert!(!means(said), "{said:?}");
+    }
+}
+
+#[test]
+fn the_engine_has_the_same_names() {
+    let py = include_str!("../../../../../../practorum/sandbox.py");
+    let [job, other] = names("{mark}");
+    assert!(py.contains(&format!("return f\"{job}\", f\"{other}\"")));
+}
+
+#[test]
+fn each_start_has_a_mark_of_its_own() {
+    let (a, b) = (new_mark("0a1b").unwrap(), new_mark("0a1b").unwrap());
+    assert!(a != b && a.starts_with("0a1b-") && is_mark(&a));
+    for job in ["A", "a b", "a\"", "a/../b", &"x".repeat(60)] {
+        assert!(new_mark(job).is_err(), "{job}");
+    }
+    assert!(!is_mark("") && !is_mark(".DS_Store"));
+}
+
+#[test]
+fn only_a_plain_empty_list_says_that_all_is_gone() {
+    let said = |t: &str| end_in(&serde_json::from_str(t).unwrap(), "a-1");
+    assert_eq!(said(r#"{"left": {"a-1": []}}"#), End::Gone);
+    assert_eq!(said(r#"{"left": {"a-1": [7, 8]}}"#), End::Left(vec![7, 8]));
+    for t in [r#"{"left": {"a-1": null}}"#, r#"{"left": {}}"#, r#"{"left": {"a-2": []}}"#, r#"{"left": {"a-1": ["7"]}}"#, r#"{"left": {"a-1": {}}}"#, r#"{"left": []}"#, "null", "{}"] {
+        assert_eq!(said(t), End::NotSure, "{t}");
+    }
+}
+
+#[test]
+fn the_arguments_of_a_process_are_read_without_its_name() {
+    let b = [&3i32.to_ne_bytes()[..], b"/usr/bin/python3\0\0\0\0python3\0/w/a.py\0-x y\0HOME=/h\0"].concat();
+    assert_eq!(args_in(&b).unwrap(), ["/w/a.py", "-x y"]);
+    for b in [&b""[..], b"\x01", &[&1i32.to_ne_bytes()[..], b"/x"].concat(), &(-1i32).to_ne_bytes()] {
+        assert_eq!(args_in(b).unwrap_or_default(), [""; 0]);
+    }
+}
+
+#[test]
+fn an_app_of_this_run_or_of_another_one_is_not_an_installed_one() {
+    let wt = Path::new("/r/.practorum/run-1/wt");
+    for (p, is) in [("/Applications/My.app", true), ("/r/build/My.app", true), ("/r/.practorum/run-1/wt/My.app", false), ("/r/.practorum/run-2/wt/My.app", false), ("/r/wt/My.app", true)] {
+        assert_eq!(elsewhere(Path::new(p), wt), is, "{p}");
+    }
+}
+
+// ---------- real, without a window ----------
+
+struct Work {
+    dir: PathBuf,
+    wt: PathBuf,
+    state: PathBuf,
+}
+
+impl Work {
+    fn new() -> Work {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("built-{}-{}", std::process::id(), N.fetch_add(1, SeqCst)));
+        Work::at(dir)
+    }
+    fn at(dir: PathBuf) -> Work {
+        let w = Work { wt: dir.join("wt"), state: dir.join("state"), dir };
+        fs::create_dir_all(&w.wt).unwrap();
+        w
+    }
+    /// A program that waits, at this place in the worktree.
+    fn waits(&self, name: &str) -> PathBuf {
+        let (c, out) = (self.dir.join("waits.c"), self.wt.join(name));
+        fs::write(&c, "#include <unistd.h>\nint main() { sleep(60); }\n").unwrap();
+        assert!(Command::new("/usr/bin/cc").arg("-o").arg(&out).arg(&c).status().unwrap().success());
+        out
+    }
+    fn plan(&self, program: &str, args: &[&str]) -> Result<Plan, String> {
+        plan(System::Mac, &Ask { program: program.into(), folder: "".into(), args: args.iter().map(|a| a.to_string()).collect() }, &self.wt, &Disk)
+    }
+    fn job<'a>(&'a self, job: &'a str) -> For<'a> {
+        let log = fs::OpenOptions::new().append(true).create(true).open(self.dir.join("log")).unwrap();
+        For { state: &self.state, job, worktree: &self.wt, hides: Some(false), ports: &[], log }
+    }
+    fn start(&self, runs: &Runs, job: &str, program: &str, args: &[&str]) -> i32 {
+        let p = self.plan(program, args).unwrap_or_else(|e| panic!("{program}: {e}"));
+        runs.start(job, p, |p| start(self.job(job), p)).unwrap_or_else(|e| panic!("{program}: {e}; it said: {}", self.log())).0
+    }
+    fn log(&self) -> String {
+        fs::read_to_string(self.dir.join("log")).unwrap_or_default()
+    }
+    fn notes(&self) -> usize {
+        fs::read_dir(notes(&self.state)).map_or(0, |d| d.count())
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        sweep(&self.state);
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn until(limit: f64, what: &str, mut done: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !done() {
+        assert!(t.elapsed().as_secs_f64() < limit, "{what}");
+        sleep(Duration::from_millis(20));
+    }
+}
+
+fn runs_now(pid: i32) -> bool {
+    ax::started(pid).is_some()
+}
+
+#[test]
+fn what_the_app_started_is_own_and_the_same_program_started_by_somebody_else_is_not() {
+    let w = Work::new();
+    let file = w.waits("waits");
+    let (runs, none) = (Runs::default(), |_: &str| false);
+    let pid = w.start(&runs, "0a1b", "waits", &[]);
+    let other = w.start(&runs, "0a1c", "waits", &[]);   // another job's, from the same worktree
+    let mut outside = Command::new(&file).spawn().unwrap();
+    let says = |job: &str, pid: i32| own(&proc_of(pid, &|p| runs.mine(job, p)).unwrap(), &w.wt, "com.example.my", &none);
+    assert_eq!((says("0a1b", pid), says("0a1b", other), says("0a1c", other)), (Own::Yes, Own::No, Own::Yes));
+    assert_eq!(says("0a1b", outside.id() as i32), Own::No);
+    assert_eq!(proc_of(pid, &|_| true).unwrap().program.as_deref(), Some(file.as_path()));
+    // replaced while it runs: another file is at its path
+    w.waits("new");
+    fs::rename(w.wt.join("new"), &file).unwrap();
+    assert_eq!(says("0a1b", pid), Own::No);
+    fs::remove_file(&file).unwrap();
+    assert_eq!(says("0a1b", pid), Own::No);
+    assert_eq!(w.notes(), 2);
+    assert_eq!(runs.end("0a1b"), End::Gone);
+    assert!(!runs_now(pid) && runs_now(other) && proc_of(pid, &|_| true).is_none(), "only this job's end");
+    assert!(outside.try_wait().unwrap().is_none(), "it was not ours to end");
+    outside.kill().unwrap();
+    outside.wait().unwrap();
+    assert_eq!(runs.end_every(), End::Gone);
+    assert!(!runs_now(other));
+    assert_eq!(w.notes(), 0);
+}
+
+#[test]
+fn an_interpreter_is_own_by_the_script_it_runs() {
+    let w = Work::new();
+    fs::write(w.wt.join("a.py"), "import time\ntime.sleep(60)\n").unwrap();
+    let runs = Runs::default();
+    let pid = w.start(&runs, "0a1b", "python3", &["a.py"]);
+    let is = || proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap();
+    until(5.0, "the interpreter runs", || is().script.is_some());   // it may become another program first
+    assert_eq!(is().script, Some(w.wt.join("a.py")));
+    assert_eq!(own(&is(), &w.wt, "org.python.python", &|_| false), Own::IdNotKnown);
+    assert_eq!(runs.end("0a1b"), End::Gone);
+}
+
+#[test]
+fn after_a_killed_helper_all_still_ends_by_the_job_or_at_the_next_start_of_the_app() {
+    let w = Work::new();
+    w.waits("waits");
+    let kill = |p: &Plan| {
+        let helper = Command::new("/usr/bin/pgrep").arg("-f").arg(format!("desk_start.py --worktree {} ", w.wt.display())).output().unwrap().stdout;
+        for pid in String::from_utf8(helper).unwrap().lines() {
+            unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
+        }
+        assert!(p.program.starts_with(&w.wt));
+    };
+    let runs = Runs::default();
+    let pid = w.start(&runs, "0a1b", "waits", &[]);
+    kill(&w.plan("waits", &[]).unwrap());
+    assert_eq!(runs.end("0a1b"), End::Gone);
+    assert!(!runs_now(pid) && w.notes() == 0);
+    // the note of an app that is gone: pid 1 never began then
+    let p = start(w.job("0a1c"), &w.plan("waits", &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+    let pid = p.pid();
+    std::mem::forget(p);
+    kill(&w.plan("waits", &[]).unwrap());
+    assert!(runs_now(pid));
+    let note = fs::read_dir(notes(&w.state)).unwrap().next().unwrap().unwrap().path();
+    let me = fs::read_to_string(&note).unwrap();
+    fs::write(&note, format!("{} {}", 1, ax::started(1).unwrap_or(0))).unwrap();   // another app that runs: not touched
+    sweep(&w.state);
+    assert_eq!((runs_now(pid), w.notes()), (ax::started(1).is_some(), usize::from(ax::started(1).is_some())));
+    fs::write(&note, me).unwrap();
+    sweep(&w.state);
+    assert!(!runs_now(pid) && w.notes() == 0);
+}
+
+#[test]
+fn what_does_not_start_says_why_and_leaves_no_note() {
+    let w = Work::new();
+    let file = w.waits("waits");
+    let say = |f: For| start(f, &w.plan("waits", &[]).unwrap()).err().unwrap();
+    for (hides, why) in [(Some(true), "hides a secret"), (None, "not known whether")] {
+        let e = say(For { hides, ..w.job("0a1b") });
+        assert!(e.contains(why), "{e}");
+    }
+    assert!(say(w.job("A B")).contains("no plain id"));
+    fs::write(&file, "#!/usr/bin/false\n").unwrap();
+    let e = say(w.job("0a1b"));
+    assert!(e.contains("ended at once, with code 1"), "{e}");
+    assert_eq!(w.notes(), 0);
+}
+
+#[test]
+fn a_worktree_that_was_replaced_by_a_link_starts_nothing() {
+    let w = Work::new();
+    let run = w.dir.join("p/.practorum/run-1");
+    fs::create_dir_all(&run).unwrap();
+    std::os::unix::fs::symlink(&w.wt, run.join("wt")).unwrap();
+    w.waits("waits");
+    let wt = run.join("wt");
+    let e = start(For { worktree: &wt, ..w.job("0a1b") }, &w.plan("waits", &[]).unwrap()).err().unwrap();
+    assert!(e.contains("moved or replaced by a link"), "{e}");
+    assert_eq!(w.notes(), 0);
+}
+
+#[test]
+fn the_disk_reads_an_app_folder_in_both_forms_and_waits_for_nobody() {
+    let w = Work::new();
+    let app = w.wt.join("My.app/Contents");
+    fs::create_dir_all(app.join("MacOS")).unwrap();
+    w.waits("My.app/Contents/MacOS/my");
+    let plist = app.join("Info.plist");
+    fs::write(&plist, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>my</string></dict></plist>").unwrap();
+    let real = || w.plan("My.app", &[]).map(|p| p.program);
+    assert_eq!(real(), Ok(app.join("MacOS/my")));
+    assert!(Command::new("/usr/bin/plutil").args(["-convert", "binary1"]).arg(&plist).status().unwrap().success());
+    assert_eq!(real(), Ok(app.join("MacOS/my")));
+    for bad in ["", "not a plist", "<plist version=\"1.0\"><array/></plist>", "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><array/></dict></plist>"] {
+        fs::write(&plist, bad).unwrap();
+        assert!(real().unwrap_err().contains("names no program file"), "{bad}");
+    }
+    fs::remove_file(&plist).unwrap();
+    assert!(Command::new("/usr/bin/mkfifo").arg(&plist).status().unwrap().success());
+    assert!(real().is_err());
+    // a link on the way, and the same folder by it
+    std::os::unix::fs::symlink(&w.dir, w.wt.join("out")).unwrap();
+    assert!(w.plan("out/wt/My.app/Contents/MacOS/my", &[]).is_ok(), "it leads back into the worktree");
+    fs::write(w.dir.join("outside"), "").unwrap();
+    assert!(w.plan("out/outside", &[]).unwrap_err().contains("is not in the worktree"));
+}
+
+/// Not a test of its own: the app of the next one, which is killed.
+#[test]
+fn plays_the_app_that_is_killed() {
+    let Some(dir) = std::env::var_os("PRACTORUM_TEST_APP") else { return };
+    let w = std::mem::ManuallyDrop::new(Work::at(dir.into()));
+    let runs = Runs::default();
+    let pid = w.start(&runs, "0a1b", "waits", &[]);
+    fs::write(w.dir.join("pid.tmp"), pid.to_string()).unwrap();
+    fs::rename(w.dir.join("pid.tmp"), w.dir.join("pid")).unwrap();
+    sleep(Duration::from_secs(60));
+}
+
+#[test]
+fn when_the_app_is_killed_all_ends_within_two_seconds() {
+    let w = Work::new();
+    w.waits("waits");
+    let mut app = Command::new(std::env::current_exe().unwrap()).args(["--exact", "desk::mac::built::tests::plays_the_app_that_is_killed"])
+        .env("PRACTORUM_TEST_APP", &w.dir).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    until(20.0, "it starts", || w.dir.join("pid").exists());
+    let pid: i32 = fs::read_to_string(w.dir.join("pid")).unwrap().parse().unwrap();
+    assert!(runs_now(pid));
+    app.kill().unwrap();
+    app.wait().unwrap();
+    until(2.0, "it lives on", || !runs_now(pid));
+    assert_eq!(w.notes(), 1, "the note goes at the next start");
+    sweep(&w.state);
+    assert_eq!(w.notes(), 0);
+}
+
+// ---------- live ----------
+
+/// A worktree with the programs of tests-live; None: not asked for here. One at a time: they look at the same screen.
+fn live() -> Option<(Work, std::sync::MutexGuard<'static, ()>)> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if !std::env::var("PRACTORUM_LIVE_DESK").is_ok_and(|v| v == "1") {
+        return None;
+    }
+    let alone = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let w = Work::new();
+    fs::remove_dir(&w.wt).unwrap();
+    assert!(Command::new("/bin/cp").arg("-R").arg(std::env::var_os("PRACTORUM_BUILT").unwrap()).arg(&w.wt).status().unwrap().success());
+    Some((w, alone))
+}
+
+fn python() -> String {
+    std::env::var("PRACTORUM_PYTHON").unwrap()
+}
+
+/// The process of a window that `is` accepts.
+fn window_of(limit: f64, is: impl Fn(i32) -> bool) -> Option<i32> {
+    let t = Instant::now();
+    loop {
+        let found = ax::windows().iter().find(|w| w.layer == 0 && is(w.pid)).map(|w| w.pid);
+        if found.is_some() || t.elapsed().as_secs_f64() > limit {
+            return found;
+        }
+        sleep(Duration::from_millis(100));
+    }
+}
+
+fn id_of(pid: i32) -> String {
+    ax::running(pid).and_then(|a| a.bundleIdentifier()).map(|b| ax::string(&b)).unwrap_or_default()
+}
+
+fn ours(runs: &Runs, job: &str) -> Vec<i32> {
+    ax::pids().into_iter().filter(|p| runs.mine(job, *p)).collect()
+}
+
+#[track_caller]
+fn all_end(runs: &Runs, job: &str, name: &str) {
+    let (were, t) = (ours(runs, job), Instant::now());
+    assert_eq!(runs.end(job), End::Gone, "{name}");
+    let took = t.elapsed();
+    let left: Vec<_> = were.iter().filter(|p| runs_now(**p)).collect();
+    println!("{name}: {} processes ended in {took:?}", were.len());
+    assert!(left.is_empty() && took < Duration::from_secs(2), "{name}: {left:?} after {took:?}");
+    assert!(!ax::windows().iter().any(|w| were.contains(&w.pid)), "{name}");
+}
+
+#[test]
+fn live_each_kind_of_program_shows_a_window_of_its_own_behind_the_app_in_front() {
+    let Some((w, _alone)) = live() else { return };
+    let python = python();
+    for (name, program, args, is) in [
+        ("app bundle", "Desk Test.app", &[][..], Own::Yes),
+        ("bare program", "bare", &[], Own::IdNotKnown),
+        ("Electron", "node_modules/electron/dist/Electron.app", &["."], Own::IdNotKnown),
+        ("Electron by its command", "node_modules/.bin/electron", &["."], Own::IdNotKnown),
+        ("Python window", python.as_str(), &["window.py"], Own::IdNotKnown),
+    ] {
+        let (runs, front) = (Runs::default(), ax::front_pid());
+        w.start(&runs, "0a1b", program, args);
+        let pid = window_of(20.0, |p| runs.mine("0a1b", p)).unwrap_or_else(|| panic!("{name}: no window; it said {}", w.log()));
+        sleep(Duration::from_secs(1));
+        let p = proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap();
+        println!("{name}: id {:?}, {:?}, {} processes", id_of(pid), p.program.as_ref().and_then(|p| p.file_name()), ours(&runs, "0a1b").len());
+        assert_eq!(own(&p, &w.wt, &id_of(pid), &|id| installed(id, &w.wt)), is, "{name}: {p:?}");
+        assert_eq!(ax::front_pid(), front, "{name}: the app in front stays");
+        all_end(&runs, "0a1b", name);
+    }
+}
+
+#[test]
+fn live_the_same_program_started_outside_is_not_own() {
+    let Some((w, _alone)) = live() else { return };
+    let runs = Runs::default();
+    w.start(&runs, "0a1b", "bare", &[]);
+    let mut other = Command::new(w.wt.join("bare")).spawn().unwrap();
+    let pid = window_of(15.0, |p| p == other.id() as i32).expect("a window");
+    let p = proc_of(pid, &|p| runs.mine("0a1b", p)).unwrap();
+    let is = own(&p, &w.wt, "", &|_| false);
+    all_end(&runs, "0a1b", "beside one from outside");
+    let lives = runs_now(pid);
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert_eq!((p.program, is, lives), (Some(w.wt.join("bare")), Own::No, true));
+}
+
+#[test]
+fn live_all_that_a_program_starts_is_own_and_ends_with_it() {
+    let Some((w, _alone)) = live() else { return };
+    let runs = Runs::default();
+    w.start(&runs, "0a1b", "Kids.app", &[&python()]);
+    let names = || ours(&runs, "0a1b").into_iter().filter_map(|p| Some(program_of(p)?.file_name()?.to_string_lossy().into_owned())).collect::<std::collections::BTreeSet<_>>();
+    until(20.0, "its programs start", || ["k-child", "k-session", "k-orphan", "k-own"].iter().all(|k| names().contains(*k)));
+    println!("they are {:?}", names());
+    all_end(&runs, "0a1b", "one with children");
+    let here = ax::pids().into_iter().filter_map(program_of).filter(|p| p.starts_with(&w.wt)).collect::<Vec<_>>();
+    assert!(here.is_empty(), "{here:?}");
+}
+
+#[test]
+fn live_an_app_with_a_sandbox_of_its_own_is_still_ours_and_ends() {
+    let Some((w, _alone)) = live() else { return };
+    let rights = w.dir.join("rights.plist");
+    fs::write(&rights, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>com.apple.security.app-sandbox</key><true/></dict></plist>").unwrap();
+    assert!(Command::new("/usr/bin/codesign").args(["-s", "-", "-f", "--entitlements"]).arg(&rights).arg(w.wt.join("Desk Test.app")).status().unwrap().success());
+    let runs = Runs::default();
+    let r = runs.start("0a1b", w.plan("Desk Test.app", &[]).unwrap(), |p| start(w.job("0a1b"), p));
+    println!("it says {r:?}; {}", w.log());
+    if let Ok((pid, _)) = r {
+        let window = window_of(8.0, |p| p == pid);
+        println!("window {window:?}, runs {}, ours {}", runs_now(pid), runs.mine("0a1b", pid));
+        assert!(!runs_now(pid) || runs.mine("0a1b", pid));
+        all_end(&runs, "0a1b", "with a sandbox of its own");
+    }
+}
+
+#[test]
+fn live_a_program_gives_the_system_no_job() {
+    let Some((w, _alone)) = live() else { return };
+    let label = format!("test.desk.job{}", std::process::id());
+    let there = || Command::new("/bin/launchctl").args(["list", &label]).output().unwrap().status.success();
+    let script = w.wt.join("job.sh");
+    fs::write(&script, format!("#!/bin/sh\n/bin/launchctl submit -l {label} -- /bin/sleep 60\necho \"asked: $?\"\nsleep 60\n")).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let runs = Runs::default();
+    w.start(&runs, "0a1b", "job.sh", &[]);
+    until(10.0, "it asks", || w.log().contains("asked:"));
+    sleep(Duration::from_secs(1));
+    let marked = there();
+    all_end(&runs, "0a1b", "one that asks for a job");
+    let mut free = Command::new(&script).stdout(Stdio::null()).process_group(0).spawn().unwrap();
+    sleep(Duration::from_secs(2));
+    let outside = there();
+    let _ = Command::new("/bin/launchctl").args(["remove", &label]).status();
+    unsafe { libc::killpg(free.id() as i32, libc::SIGKILL) };
+    free.wait().unwrap();
+    println!("in the sandbox: {}", w.log());
+    assert_eq!((marked, outside), (false, true), "without the sandbox it does start: so the test asks something");
+}
+
+#[test]
+fn live_an_app_with_a_web_page() {
+    let Some((w, _alone)) = live() else { return };
+    assert!(Command::new("/usr/bin/swiftc").arg("-o").arg(w.wt.join("web")).arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests-live/web-app.swift")).status().unwrap().success());
+    let runs = Runs::default();
+    w.start(&runs, "0a1b", "web", &[]);
+    let window = window_of(15.0, |p| runs.mine("0a1b", p));
+    let t = Instant::now();
+    while !w.wt.join("web-said").exists() && t.elapsed() < Duration::from_secs(15) {
+        sleep(Duration::from_millis(100));
+    }
+    println!("window {window:?}, the page said {:?}", fs::read_to_string(w.wt.join("web-said")));
+    all_end(&runs, "0a1b", "with a web page");
+    assert!(window.is_some());
+}
