@@ -591,6 +591,11 @@ impl MacDriver {
         self.notes().get_mut(&key_of(o.app)).filter(|n| Arc::ptr_eq(&n.ended, &o.ended)).map(f).ok_or_else(stopped)
     }
 
+    /// Whether the app shows web pages.
+    fn web(&self, o: &Open) -> Result<bool, Fail> {
+        self.note(o, |n| n.web.flatten().is_some())
+    }
+
     /// The app, when we may read it and it is still the same process; a web app is woken once. `new`: this may start a
     /// session; an act does not, it belongs to the session its target came from.
     fn enter<'a>(&'a self, app: &'a AppId, new: bool) -> Result<Open<'a>, Fail> {
@@ -655,7 +660,7 @@ impl MacDriver {
     /// A reading of the app. A browser whose window was covered before it was woken shows no page, or an empty one: then the
     /// page is what is missing.
     fn read(&self, o: &Open, clock: &Clock) -> Result<Snap, Fail> {
-        if !self.note(o, |n| n.web.flatten().is_some())? {
+        if !self.web(o)? {
             return snap(o, self.max_nodes, clock);
         }
         let covered = match window(o, clock) {
@@ -710,7 +715,7 @@ impl MacDriver {
                 if !in_picture(w.frame, *x, *y) {
                     return Err(Fail::Other("that point is outside the picture".into()));
                 }
-                match hit(o, &w.el, w.frame[0] + x, w.frame[1] + y, clock)? {
+                match hit(o, &w.el, (w.frame[0] + x, w.frame[1] + y), self.web(o)?, clock)? {
                     Some(h) => (Some(h.at), h.control, h.under),
                     None => (None, None, vec![]),
                 }
@@ -778,7 +783,7 @@ impl MacDriver {
         if matches!(act, Act::Click(..)) {
             return if f.target.holds(&self.find(o, act, s, &clock)?.target) { Ok(()) } else { Err(Fail::LookAgain) };
         }
-        let h = hit(o, &f.win.el, x + f.win.frame[0], y + f.win.frame[1], &clock)?;
+        let h = hit(o, &f.win.el, (x + f.win.frame[0], y + f.win.frame[1]), self.web(o)?, &clock)?;
         let (Some(h), Some(c)) = (h, &f.target.control) else { return Err(Fail::LookAgain) };
         let way: Vec<String> = h.under.iter().map(|(_, f)| f.control(String::new(), [0.0; 4]).name).collect();
         if h.control.map(|c| c.0) == f.el && lands(&c.name, &f.target.under, &way) {
@@ -808,7 +813,7 @@ impl MacDriver {
         // from here on the app is touched; a refusal puts it back
         let (focus, front) = (before.focus.clone().flatten(), ax::front_pid().filter(|p| front_mode && *p != app.pid));
         // a web page presses without it, and may name a row anew when it gets the focus
-        let web = self.note(&o, |n| n.web.flatten().is_some())?;
+        let web = self.web(&o)?;
         let needs_focus = matches!(way, Way::SetText(_) | Way::PageKeys(_)) || (matches!(way, Way::Press(_)) && !web);
         let moves = el.filter(|e| needs_focus && focus.as_ref() != Some(*e) && e.can_set("AXFocused"));
         let r = (|| {
@@ -864,7 +869,7 @@ impl MacDriver {
         if let Way::Click(x, y) = way {
             self.same_spot(o, act, (*x, *y), f, before)?;
         }
-        let web = self.note(o, |n| n.web.flatten().is_some())?;
+        let web = self.web(o)?;
         // the gate looked at the user before the reading, which took time
         o.may_act(to)?;
         if let Some(point) = point(act, f).filter(|_| to != To::System) {
@@ -1042,7 +1047,7 @@ impl Driver for MacDriver {
                 return Err(Fail::Permission("Screen Recording"));
             }
             let s = self.read(&o, &o.clock(READ))?;
-            let no_page = !s.cut && self.note(&o, |n| n.web.flatten().is_some())? && !s.has_page();
+            let no_page = !s.cut && self.web(&o)? && !s.has_page();
             let w = s.win?;
             let n = self.next.fetch_add(1, Relaxed);
             let (mut controls, mut left_out): (Vec<(Control, Ax)>, bool) = (vec![], s.cut || s.partial);

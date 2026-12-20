@@ -1109,7 +1109,9 @@ impl Desk {
         reply.text += &pushed;
         // the act is over: what ended the session meanwhile must not hide what it did
         let ended = self.live(job).and_then(|()| self.lock().mine(job).map(|_| ()));
-        match ended.and_then(|()| if front_mode { self.mouse_is_ours(job) } else { Ok(()) }) {
+        // a moved mouse ends the turn, and an act that was done stays done
+        let moved = || self.mouse_is_ours(job).map_err(|r| Reply { ok: reply.ok, ..r });
+        match ended.and_then(|()| if front_mode { moved() } else { Ok(()) }) {
             Ok(()) => Ok(reply),
             Err(r) if r.text == CHANGED => Ok(Reply { text: format!("{} {CHANGED_SINCE}", reply.text), ..reply }),
             Err(r) => Err(Reply { text: format!("{} {came_to}{pushed}", r.text), ..r }),

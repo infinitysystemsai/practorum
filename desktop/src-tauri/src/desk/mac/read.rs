@@ -6,10 +6,12 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use super::ax::{self, Ax, Frame};
 use super::evidence::VALUE;
+use super::REFRESH;
 use crate::desk::driver::{AppId, Control, Driver, Fail, NO_DIALOG_TEXT};
 use crate::desk::risk::is_text;
 
@@ -368,8 +370,20 @@ pub struct Hit {
     pub under: Vec<(Ax, Facts)>,
 }
 
-pub fn hit(o: &Open, win: &Ax, x: f64, y: f64, clock: &Clock) -> Result<Option<Hit>, Fail> {
-    let at = o.ax.at(x, y);
+/// What an app says about a point. Chromium answers at once, with what it found for an earlier question or with a guess from the
+/// boxes of the page, where the text under a fixed header counts as on top of it. Only then it looks, and the next answer is true.
+/// shortcut: nothing tells when it has looked; if a busy page needs longer than REFRESH, ask until the answer stays the same.
+fn settled<T>(web: bool, ask: impl Fn() -> T) -> T {
+    if web {
+        ask();
+        sleep(REFRESH);
+    }
+    ask()
+}
+
+/// `web`: the app shows web pages.
+pub fn hit(o: &Open, win: &Ax, (x, y): (f64, f64), web: bool, clock: &Clock) -> Result<Option<Hit>, Fail> {
+    let at = settled(web, || o.ax.at(x, y));
     clock.check()?;
     let Some(at) = at else { return Ok(None) };
     let up = ups(&at, clock)?;
@@ -573,6 +587,23 @@ pub fn default_button(o: &Open, chain: &[Up], clock: &Clock) -> Result<Option<(A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_web_page_says_first_about_a_point_is_not_believed() {
+        // as Chromium does it: the question starts the real search, and the answer is from before it
+        let asked = std::cell::Cell::new(None::<Instant>);
+        let page = || match asked.get() {
+            Some(at) if at.elapsed() >= Duration::from_millis(20) => "the button in the header",
+            _ => {
+                asked.set(asked.get().or(Some(Instant::now())));
+                "the text under the header"
+            }
+        };
+        assert_eq!(settled(true, page), "the button in the header");
+        let times = std::cell::Cell::new(0);
+        settled(false, || times.set(times.get() + 1));
+        assert_eq!(times.get(), 1, "a native app looks before it answers");
+    }
 
     #[test]
     fn a_text_area_that_did_not_say_its_description_is_no_evidence() {

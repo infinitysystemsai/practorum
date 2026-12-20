@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- For the live test of desk/mac with the real pointer: text scrolls under a fixed header. The title says what was pressed last. -->
+<meta charset="utf-8">
+<title>ready</title>
+<style>
+  body { font: 16px sans-serif; margin: 120px 0 0 }
+  header { position: fixed; top: 0; left: 0; right: 0; height: 110px; background: #eef; z-index: 1 }
+  header button { position: absolute; top: 20px; width: 160px; height: 60px }
+  #count { left: 20px } #over, #under { left: 220px } #over { z-index: 2 }
+</style>
+<header>
+  <button id="count"><span>Count up</span></button>
+  <!-- over the next one, though it comes before it -->
+  <button id="over">Over</button>
+  <button id="under">Under</button>
+</header>
+<main></main>
+<script>
+  let n = 0
+  const say = (t) => { document.title = t }
+  document.querySelector('#count').onclick = () => say(`pressed ${++n}`)
+  document.querySelector('#over').onclick = () => say('over')
+  document.querySelector('#under').onclick = () => say('under')
+  document.querySelector('main').innerHTML = Array.from({ length: 300 }, (_, i) => `<div><p>Line ${i} goes under the header and its button.</p></div>`).join('')
+</script>

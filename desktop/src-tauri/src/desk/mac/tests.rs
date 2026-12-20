@@ -841,6 +841,7 @@ fn live_acts_in_an_app_that_is_not_in_front() {
 // ---------- live in a web engine: PRACTORUM_LIVE_MAC=chrome, or =electron with PRACTORUM_ELECTRON=<path of Electron.app> ----------
 
 const PAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests-live/page.html");
+const HEADER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests-live/header.html");
 
 /// A browser of our own with its own empty profile, known by its process and never by its name: the user's may run too.
 struct Web {
@@ -1098,4 +1099,27 @@ fn live_front_mode_uses_the_real_pointer_and_puts_it_back() {
     drop(host);
     drop(t);
     d.activate(&front).unwrap();
+}
+
+/// PRACTORUM_LIVE_MAC=chrome-mouse: takes the real pointer and the front for about a minute.
+#[test]
+fn live_the_real_pointer_presses_a_button_in_a_fixed_header_after_each_scroll() {
+    if !live("chrome-mouse") {
+        return;
+    }
+    let d = MacDriver::new();
+    assert!(!d.locked(), "unlock the screen first");
+    let web = Web::start("/Applications/Google Chrome.app", "com.google.Chrome", &["--no-first-run", "--no-default-browser-check",
+        "--disable-sync", "--disable-background-networking", "--window-position=60,60", "--window-size=620,640", &format!("file://{HEADER}")]);
+    let mut host = Host::start(&web.app.pid.to_string());
+    for n in 1..=10 {
+        assert_eq!(host.say("front page 1"), "Ok(Done)");
+        assert_eq!(host.say("front press Count up"), "Ok(Done)");
+        assert!(web.says().starts_with(&format!("pressed {n}")), "{}", web.says());
+    }
+    // another button lies over this one, which its box does not tell
+    assert!(host.say("front press Under").contains("something else is at the middle"));
+    assert!(web.says().starts_with("pressed 10"), "nothing was pressed: {}", web.says());
+    drop(host);
+    d.activate(&web.front).unwrap();
 }

@@ -1233,7 +1233,7 @@ fn a_mouse_moved_during_an_act_ends_the_turn() {
     mouse(&r);
     r.d.on("act", |d| d.set_pointer(Some((8.0, 7.0))));
     let t = r.done("a", "press", press("1-1"));
-    assert!(!t.ok && t.stop && t.text.starts_with(MOVED) && t.text.ends_with("The last act was done."), "{}", t.text);
+    assert!(t.ok && t.stop && t.text.starts_with(MOVED) && t.text.ends_with("The last act was done."), "{}", t.text);
     assert!(r.done("a", "see", json!({"app": "Notes"})).stop);
     assert!(r.released(&notes()));
 }
