@@ -127,9 +127,10 @@ class EnvTest(unittest.TestCase):
     def test_a_program_gets_the_ports_and_nothing_of_the_engine_or_the_users_secrets(self):
         with mock.patch.dict(os.environ, {"PATH": "/usr/bin", "HOME": "/h", "LC_ALL": "C", "HTTPS_PROXY": "http://p:1", "PRACTORUM_STATE": "/s",
                                           "PRACTORUM_PROVIDERS_FD": "3", "SOME_TOKEN": "t", "OWN_KEY": "k", "PYTHONPATH": "/x", "DYLD_INSERT_LIBRARIES": "/x",
-                                          "PRACTORUM_PORT_OLD": "1"}, clear=True):
+                                          "PRACTORUM_PORT_OLD": "1", "CFFIXED_USER_HOME": "/other"}, clear=True):
             self.assertEqual(desk_start.env_for({"PRACTORUM_PORT_WEB": 4100}),
-                             {"PATH": "/usr/bin", "HOME": "/h", "LC_ALL": "C", "HTTPS_PROXY": "http://p:1", "PRACTORUM_PORT_WEB": "4100"})
+                             {"PATH": "/usr/bin", "HOME": "/h", "LC_ALL": "C", "HTTPS_PROXY": "http://p:1", "PRACTORUM_PORT_WEB": "4100",
+                              "ELECTRON_DISABLE_SANDBOX": "1"})
 
     def test_a_port_is_a_name_of_a_service_and_a_number(self):
         self.assertEqual(desk_start.port("PRACTORUM_PORT_WEB=4100"), ("PRACTORUM_PORT_WEB", 4100))
@@ -262,6 +263,23 @@ class RealTest(unittest.TestCase):
             r = subprocess.run([*HELPER, "--worktree", self.wt, "--folder", folder, "--mark", self.mark, "--hidden", "no", "--", "/usr/bin/true"],
                                stdin=subprocess.DEVNULL, capture_output=True, text=True, env=self.env, timeout=20)
             self.assertIn("not in the worktree", json.loads(r.stdout)["error"])
+
+    def test_it_keeps_its_data_in_the_folder_it_was_given(self):
+        home = self.tmp / "home"
+        home.mkdir()
+        ask = ("import ctypes, os, time\nc = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')\n"
+               "c.CFCopyHomeDirectoryURL.restype = ctypes.c_void_p\nb = ctypes.create_string_buffer(1024)\n"
+               "c.CFURLGetFileSystemRepresentation(ctypes.c_void_p(c.CFCopyHomeDirectoryURL()), 1, b, 1024)\n"
+               "open(os.path.join(b.value.decode(), 'data'), 'w').write(b.value.decode())\n"
+               "try:\n    os.rename(b.value, b.value + b'2')\nexcept OSError:\n    print('stays', flush=True)\ntime.sleep(60)\n")
+        (self.wt / "a.py").write_text(ask)
+        p, said = self.start(sys.executable, str(self.wt / "a.py"), more=("--home", str(home)))
+        self.assertIn("pid", said)
+        end = time.monotonic() + 10
+        while "stays" not in (got := self.log.read_text()):
+            self.assertLess(time.monotonic(), end, got)
+            time.sleep(0.05)
+        self.assertEqual((home / "data").read_text(), str(home))
 
     def test_it_writes_nowhere_else_and_takes_on_no_other_sandbox(self):
         place = Path.home() / "Library" / "Application Support" / f"practorum-test-{self.mark}"

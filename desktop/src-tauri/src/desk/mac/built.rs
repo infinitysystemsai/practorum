@@ -78,6 +78,24 @@ fn notes(state: &Path) -> PathBuf {
     state.join("desk-built")
 }
 
+/// Where the programs of a job keep their data, so that one started again finds it: they may not write in the user's own Library.
+/// Only the app makes it, and only the first time is anything made in it: afterwards a program may have put links there.
+fn home(state: &Path, job: &str) -> std::io::Result<PathBuf> {
+    let home = homes(state).join(job);
+    let mut dir = fs::DirBuilder::new();
+    dir.recursive(true).mode(0o700).create(homes(state))?;
+    match dir.recursive(false).create(&home) {
+        Ok(()) => dir.recursive(true).create(home.join("Library/Application Support"))?,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    Ok(home)
+}
+
+fn homes(state: &Path) -> PathBuf {
+    state.join("desk-built-home")
+}
+
 fn helper(state: &Path) -> Command {
     let mut cmd = Command::new(crate::python());
     #[cfg(not(test))]
@@ -108,13 +126,14 @@ pub fn start(f: For, plan: &Plan) -> Result<Box<dyn Started>, String> {
     crate::still_there(f.worktree)?;
     let hidden = match f.hides { Some(false) => "no", Some(true) => "yes", None => "unknown" };
     let mark = new_mark(f.job)?;
+    let home = home(f.state, f.job).map_err(|e| format!("The folder for the program's data could not be made, so it was not started: {e}"))?;
     let note = notes(f.state).join(&mark);
     let me = std::process::id() as i32;
     // first: without it nobody could end the program after a crash
     fs::DirBuilder::new().recursive(true).mode(0o700).create(notes(f.state)).and_then(|_| fs::write(&note, format!("{me} {}", ax::started(me).unwrap_or(0))))
         .map_err(|e| format!("The note on the program could not be written, so it was not started: {e}"))?;
     let mut cmd = helper(f.state);
-    cmd.arg("--worktree").arg(f.worktree).arg("--folder").arg(&plan.folder).args(["--mark", &mark, "--hidden", hidden]);
+    cmd.arg("--worktree").arg(f.worktree).arg("--folder").arg(&plan.folder).args(["--mark", &mark, "--hidden", hidden, "--home"]).arg(home);
     for (name, port) in f.ports {
         cmd.arg("--port").arg(format!("{name}={port}"));
     }
@@ -229,7 +248,7 @@ fn end_marks(state: &Path, marks: &[String]) -> Value {
 }
 
 /// When the app starts, before any job: ends what an app or a helper that was killed left behind. What another copy of the app that
-/// runs now has started is not touched. A note goes only when all of it is surely gone.
+/// runs now has started is not touched. A note goes only when all of it is surely gone, and then the data of its job too.
 pub fn sweep(state: &Path) {
     let dir = notes(state);
     let marks: Vec<String> = fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok()).filter(|m| is_mark(m)).filter(|m| {
@@ -237,12 +256,14 @@ pub fn sweep(state: &Path) {
         let app = who.split_once(' ').and_then(|(pid, at)| Some((pid.parse::<i32>().ok()?, at.parse::<u64>().ok()?)));
         app.is_none_or(|(pid, at)| pid == std::process::id() as i32 || ax::started(pid) != Some(at))
     }).collect();
-    if marks.is_empty() {
-        return;
-    }
-    let said = end_marks(state, &marks);
+    let said = if marks.is_empty() { Value::Null } else { end_marks(state, &marks) };
     for m in marks.iter().filter(|m| end_in(&said, m) == End::Gone) {
         let _ = fs::remove_file(dir.join(m));
+    }
+    let names = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok()).collect::<Vec<_>>();
+    let in_use = names(&dir);
+    for job in names(&homes(state)).iter().filter(|j| !in_use.iter().any(|m| m.starts_with(&format!("{j}-")))) {
+        let _ = fs::remove_dir_all(homes(state).join(job));
     }
 }
 
@@ -359,7 +380,7 @@ fn in_plist(app: &Path, key: &str) -> Option<String> {
     text.downcast::<NSString>().ok().map(|s| ax::string(&s))
 }
 
-/// The id that the system knows of a process, for `Runs::ids`. For a program in this sandbox it knows none (macOS 15 and 26).
+/// The id that the system knows of a process, for `Runs::ids`. For a program in this sandbox it often knows none (macOS 15 and 26).
 pub fn told_id(pid: i32) -> String {
     ax::running(pid).and_then(|a| a.bundleIdentifier()).map(|b| ax::string(&b)).unwrap_or_default()
 }

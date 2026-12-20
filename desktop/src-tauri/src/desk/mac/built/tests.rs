@@ -183,6 +183,27 @@ fn an_id_changed_after_the_start_changes_nothing() {
 }
 
 #[test]
+fn a_program_started_again_finds_its_data_and_the_next_start_of_the_app_clears_it() {
+    let w = Work::new();
+    fs::write(w.wt.join("a.py"), "import os, time\nd = os.environ['CFFIXED_USER_HOME'] + '/Library/Application Support/n'\nn = len(os.listdir(d)) if os.path.exists(d) else 0\nos.makedirs(f'{d}/{n}')\nprint('seen', n, flush=True)\ntime.sleep(60)\n").unwrap();
+    let runs = Runs::default();
+    for n in 0..2 {
+        w.start(&runs, "0a1b", "python3", &["a.py"]);
+        until(10.0, "it looks", || w.log().contains(&format!("seen {n}")));
+    }
+    assert!(homes(&w.state).join("0a1b").exists());
+    assert_eq!(runs.end("0a1b"), End::Gone);
+    fs::create_dir_all(notes(&w.state)).unwrap();
+    fs::create_dir(homes(&w.state).join("0a1c")).unwrap();
+    let note = notes(&w.state).join("0a1c-000000000000");
+    fs::write(&note, format!("1 {}", ax::started(1).unwrap_or(0))).unwrap();   // of another app that runs, if this one may ask for it
+    let other = ax::started(1).is_some();
+    sweep(&w.state);
+    assert_eq!((homes(&w.state).join("0a1b").exists(), homes(&w.state).join("0a1c").exists()), (false, other));
+    let _ = fs::remove_file(note);
+}
+
+#[test]
 fn an_interpreter_is_own_by_the_script_it_runs() {
     let w = Work::new();
     fs::write(w.wt.join("a.py"), "import time\ntime.sleep(60)\n").unwrap();

@@ -2,7 +2,7 @@
 
 Run by the app (desktop/src-tauri/src/desk/mac/built.rs), outside the sandbox, once for each program:
 
-  python3 -I -B practorum/desk_start.py --worktree W --folder F --mark ID --hidden no [--port PRACTORUM_PORT_WEB=4100 ...] -- program args
+  python3 -I -B practorum/desk_start.py --worktree W --folder F --mark ID --hidden no [--home H] [--port PRACTORUM_PORT_WEB=4100 ...] -- program args
 
 It says {"pid", "started"} or {"error"} on one line and then waits. When its stdin closes (the app ended the job, quit or was
 killed) it ends every process with the mark, says {"left": {ID: [pids it could not end]}} and ends itself; null in place of the list:
@@ -11,6 +11,9 @@ it is not sure that all are gone, so the app keeps the mark and tries again. Wha
 
 `--hidden`: whether the run hides a secret, from the app's own notes. Its commands run in a narrower sandbox, which this process
 knows nothing of (runsecrets.HIDING is the engine's): so with anything but "no" nothing starts.
+
+`--home`: a folder of the app in which the program keeps its data, in place of the user's own Library: that one it may not write, and
+some (Electron) end at once without one.
 
 The sandbox is that of a check, with the one name that lets a program show a window, and with the mark (sandbox.wrap). The checks of
 the program's path are the app's; the sandbox holds whatever is at that path by then. Stdlib only.
@@ -117,12 +120,14 @@ def port(s: str) -> tuple[str, int]:
     return m[1], int(m[2])
 
 
-def env_for(ports: dict[str, int]) -> dict[str, str]:
-    return {**{k: v for k, v in os.environ.items() if _ENV.fullmatch(k)}, **{k: str(v) for k, v in ports.items()}}
+def env_for(ports: dict[str, int], home: str = "") -> dict[str, str]:
+    return {**{k: v for k, v in os.environ.items() if _ENV.fullmatch(k)}, **{k: str(v) for k, v in ports.items()},
+            "ELECTRON_DISABLE_SANDBOX": "1",   # macOS takes no sandbox inside a sandbox: Electron's own would only end it
+            **({"CFFIXED_USER_HOME": home} if home else {})}   # where the system's own calls look for Library; HOME stays for tools
 
 
-def _spawn(argv: list[str], wt: str, mark: str, **kw) -> subprocess.Popen:
-    return procs.spawn(sandbox.wrap(argv, [wt], launch=True, mark=mark), **kw)
+def _spawn(argv: list[str], wt: str, mark: str, home: str = "", **kw) -> subprocess.Popen:
+    return procs.spawn(sandbox.wrap(argv, [wt, *([home] if home else [])], launch=True, mark=mark), **kw)
 
 
 def _until(p: subprocess.Popen, done, limit: float) -> bool:
@@ -160,13 +165,14 @@ def _program(pid: int) -> str:
     return os.fsdecode(buf.value)
 
 
-def start(program: list[str], worktree: str, folder: str, mark: str, ports: dict[str, int]) -> subprocess.Popen:
+def start(program: list[str], worktree: str, folder: str, mark: str, ports: dict[str, int], home: str = "") -> subprocess.Popen:
     """The program, once it runs in its sandbox. RuntimeError, ValueError, OSError: it does not, and why."""
     wt, cwd = gitutil.real(worktree), gitutil.real(folder)   # each looked at once: these values are used from here on
     if not sandbox._within(cwd, wt):
         raise ValueError(f"{folder} is not in the worktree of this run")
     reads_marks(mark, wt)
-    p = _spawn(program, wt, mark, cwd=cwd, env=env_for(ports), stdin=subprocess.DEVNULL, stdout=2, stderr=2)
+    home = home and os.path.realpath(home)
+    p = _spawn(program, wt, mark, home, cwd=cwd, env=env_for(ports, home), stdin=subprocess.DEVNULL, stdout=2, stderr=2)
     before = (sandbox.SANDBOX_EXEC, "/usr/bin/env")   # what becomes the program, in the same process
     try:
         if not _until(p, lambda: marked(p.pid, mark) and _program(p.pid) not in before, START) and p.poll() is None:
@@ -203,6 +209,7 @@ def main(argv: list[str]) -> int:
     a.add_argument("--folder")
     a.add_argument("--mark")
     a.add_argument("--hidden")
+    a.add_argument("--home", default="")
     a.add_argument("--port", type=port, action="append", default=[])
     a.add_argument("--end", nargs="+")
     o = a.parse_args(own)
@@ -225,7 +232,7 @@ def main(argv: list[str]) -> int:
         with ExitStack() as reach:
             for _, n in o.port:
                 reach.enter_context(sandbox.service_port(n))
-            p = start(program, o.worktree, o.folder, o.mark, dict(o.port))
+            p = start(program, o.worktree, o.folder, o.mark, dict(o.port), o.home)
             _say({"pid": p.pid, "started": desk_job.proc_started(p.pid)})
             _wait(app)
     except (RuntimeError, ValueError, OSError) as e:
