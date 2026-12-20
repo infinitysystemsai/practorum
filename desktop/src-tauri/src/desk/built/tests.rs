@@ -61,6 +61,7 @@ impl Files for Disk {
         ["python3", "java", "node", "open"].contains(&name).then(|| Path::new("/usr/bin").join(name))
     }
     fn library(&self) -> Option<PathBuf> { Some("/u/Library".into()) }
+    fn kept(&self, _: &Path, _: &Path) -> Option<String> { None }
 }
 
 fn ask(program: &str, folder: &str, args: &[&str]) -> Result<Plan, String> {
@@ -80,6 +81,36 @@ fn an_interpreter_in_the_users_library_is_refused_with_why() {
     refused("/u/Library/Python/3.9/bin/python3", "", &["main.py"], "is in your Library folder");
     refused(".venv-user/bin/python", "", &["main.py"], "is in your Library folder");
     assert!(ask("/usr/bin/python3", "", &["main.py"]).is_ok());
+}
+
+#[test]
+fn an_app_with_parts_the_system_keeps_and_starts_later_is_refused_with_why() {
+    // what the bundle holds is the disk's to tell (mac/built.rs kept, tested on a real disk there); here: that plan asks and refuses
+    for program in ["My.app", "My.app/Contents/MacOS/my"] {
+        let a = Ask { program: program.into(), folder: "".into(), args: vec![] };
+        let e = plan(System::Mac, &a, Path::new(WT), &Keeps(disk())).expect_err(program);
+        assert_eq!(e, kept_why(program, "My.app/Contents/PlugIns"));
+        assert!(e.contains("which the system would keep") && e.contains("Build it without"), "{e}");
+        assert!(plan(System::Windows, &a, Path::new(WT), &Keeps(disk())).is_ok(), "{program}: a Mac matter");
+        assert!(ask(program, "", &[]).is_ok(), "a plain app still starts");
+    }
+}
+
+/// The made-up disk, on which the app in the worktree holds an extension.
+struct Keeps(Disk);
+
+impl Files for Keeps {
+    fn real(&self, p: &Path) -> Option<PathBuf> { self.0.real(p) }
+    fn is_dir(&self, p: &Path) -> bool { self.0.is_dir(p) }
+    fn can_run(&self, p: &Path) -> bool { self.0.can_run(p) }
+    fn main_of(&self, app: &Path) -> Option<String> { self.0.main_of(app) }
+    fn id_of(&self, app: &Path) -> Option<String> { self.0.id_of(app) }
+    fn which(&self, name: &str) -> Option<PathBuf> { self.0.which(name) }
+    fn library(&self) -> Option<PathBuf> { self.0.library() }
+    fn kept(&self, program: &Path, wt: &Path) -> Option<String> {
+        assert_eq!(wt, Path::new(WT));
+        program.starts_with(Path::new(WT).join("My.app")).then(|| "My.app/Contents/PlugIns".into())
+    }
 }
 
 #[test]
@@ -290,6 +321,7 @@ impl Files for Says {
     }
     fn which(&self, _: &str) -> Option<PathBuf> { None }
     fn library(&self) -> Option<PathBuf> { None }
+    fn kept(&self, _: &Path, _: &Path) -> Option<String> { None }
 }
 
 #[test]

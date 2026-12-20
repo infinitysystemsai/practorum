@@ -124,6 +124,16 @@ pub struct For<'a> {
 
 /// Starts what `plan` checked. It returns when the program runs, after some tenths of a second; at most 30 s.
 pub fn start(f: For, plan: &Plan) -> Result<Box<dyn Started>, String> {
+    // again, as late as this app can: the agent may have added such a part since `plan` (the race left is in fix3 report item 9)
+    let wt = f.worktree.canonicalize().map_err(|_| "The worktree of this run is not there.")?;
+    if let Some(what) = kept(&plan.program, &wt) {
+        return Err(crate::desk::built::kept_why(&plan.program.display().to_string(), &what));
+    }
+    launch(f, plan)
+}
+
+/// `start` without the look at the bundle: for the live test of the sandbox behind it.
+fn launch(f: For, plan: &Plan) -> Result<Box<dyn Started>, String> {
     crate::still_there(f.worktree)?;
     let hidden = match f.hides { Some(false) => "no", Some(true) => "yes", None => "unknown" };
     let mark = new_mark(f.job)?;
@@ -374,6 +384,67 @@ impl Files for Disk {
     fn library(&self) -> Option<PathBuf> {
         account_home()?.join("Library").canonicalize().ok()
     }
+    fn kept(&self, program: &Path, wt: &Path) -> Option<String> {
+        kept(program, wt)
+    }
+}
+
+/// Folders of a bundle that the system finds and keeps on its own once the app has run: app extensions and plug-ins, Quick Look and
+/// Spotlight plug-ins, login items, launchd jobs, privileged helpers, system extensions. As `Contents/<one>` of any bundle in it.
+const KEPT: &[&str] = &["plugins", "extensions", "library/quicklook", "library/spotlight", "library/loginitems", "library/systemextensions",
+                        "library/launchagents", "library/launchdaemons", "library/launchservices"];
+/// Bundles of that kind wherever they are in it.
+const KEPT_KINDS: &[&str] = &["appex", "qlgenerator", "mdimporter", "systemextension", "dext", "kext"];
+/// What an Info.plist declares that lets the system open the app or a part of it later: a URL scheme, a document or file type, a
+/// service, a privileged helper, an extension.
+const DECLARED: &[&str] = &["CFBundleURLTypes", "CFBundleDocumentTypes", "UTExportedTypeDeclarations", "NSServices", "SMPrivilegedExecutables",
+                            "SMAuthorizedClients", "NSExtension", "EXAppExtensionAttributes"];
+/// A bundle with more files is not looked through, so it is refused.
+const MOST_FILES: usize = 100_000;
+
+/// What in the app bundle around `program` (its real path, in `wt`) the system would keep and could start after the test (Files::kept).
+/// The whole bundle is looked through, bundles in it too, without following a link; the disk ignores case, so this does too. What
+/// cannot be read, a link out of the bundle and too many files count as such a part. None: nothing, or no bundle.
+pub fn kept(program: &Path, wt: &Path) -> Option<String> {
+    // the outermost folder in the worktree whose next step towards the program is Contents
+    let next_is_contents = |d: &Path| program.strip_prefix(d).ok().and_then(|r| r.iter().next()).is_some_and(|c| c.eq_ignore_ascii_case("Contents"));
+    let root = program.ancestors().skip(1).take_while(|d| d.starts_with(wt)).filter(|d| next_is_contents(d)).last()?;
+    let name = |p: &Path| p.strip_prefix(wt).unwrap_or(p).display().to_string();
+    let (mut todo, mut files) = (vec![root.to_path_buf()], 0);
+    while let Some(dir) = todo.pop() {
+        let Some(entries) = fs::read_dir(&dir).ok().and_then(|d| d.collect::<Result<Vec<_>, _>>().ok()) else {
+            return Some(format!("{}, a folder that could not be read", name(&dir)));
+        };
+        for e in entries {
+            files += 1;
+            if files > MOST_FILES {
+                return Some(format!("more than {MOST_FILES} files, too many to look through"));
+            }
+            let p = e.path();
+            let inside = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().to_lowercase();
+            let kind = p.extension().is_some_and(|x| KEPT_KINDS.iter().any(|k| x.eq_ignore_ascii_case(k)));
+            if kind || KEPT.iter().any(|k| inside == format!("contents/{k}") || inside.ends_with(&format!("/contents/{k}"))) {
+                return Some(name(&p));
+            }
+            let Ok(t) = e.file_type() else { return Some(format!("{}, a file that could not be read", name(&p))) };
+            if t.is_symlink() {
+                if !p.canonicalize().is_ok_and(|r| r.starts_with(root)) {
+                    return Some(format!("{}, a link that leads out of it", name(&p)));
+                }
+            } else if t.is_dir() {
+                todo.push(p);
+            } else if e.file_name().eq_ignore_ascii_case("Info.plist") {
+                let Some(dict) = plist_at(&p) else { return Some(format!("{}, an Info.plist that could not be read", name(&p))) };
+                let has = |k: &str| dict.objectForKey(&NSString::from_str(k)).is_some();
+                // a helper inside that runs in the background only may be one that the system starts
+                let own = inside == "contents/info.plist";
+                if let Some(k) = DECLARED.iter().copied().chain((!own).then_some("LSBackgroundOnly")).find(|k| has(k)) {
+                    return Some(format!("{k} in {}", name(&p)));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The user's home from the account record, not $HOME: the one whose Library the marked sandbox denies (sandbox.py).
@@ -385,18 +456,23 @@ fn account_home() -> Option<PathBuf> {
     ok.then(|| PathBuf::from(std::ffi::OsStr::from_bytes(unsafe { std::ffi::CStr::from_ptr(pw.pw_dir) }.to_bytes())))
 }
 
-/// A text in the `Info.plist` of an `.app` folder. An agent may have put it there: it must not keep the app waiting.
+/// A text in the `Info.plist` of an `.app` folder.
 fn in_plist(app: &Path, key: &str) -> Option<String> {
+    let text = plist_at(&app.join("Contents/Info.plist"))?.objectForKey(&NSString::from_str(key))?;
+    text.downcast::<NSString>().ok().map(|s| ax::string(&s))
+}
+
+/// The dictionary in a plist file. An agent may have put it there: it must not keep the app waiting.
+fn plist_at(file: &Path) -> Option<Retained<NSDictionary>> {
     const MAX: u64 = 1 << 20;
-    let f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(app.join("Contents/Info.plist")).ok()?;
+    let f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(file).ok()?;
     f.metadata().ok().filter(|m| m.is_file() && m.len() <= MAX)?;
     let mut b = vec![];
     f.take(MAX).read_to_end(&mut b).ok()?;
     let (data, none) = (NSData::with_bytes(&b), std::ptr::null_mut::<*mut AnyObject>());
     // SAFETY: the documented call; every object it gives is checked for its kind before use
     let all: Option<Retained<AnyObject>> = unsafe { msg_send![class!(NSPropertyListSerialization), propertyListWithData: &*data, options: 0usize, format: std::ptr::null_mut::<usize>(), error: none] };
-    let text = all?.downcast::<NSDictionary>().ok()?.objectForKey(&NSString::from_str(key))?;
-    text.downcast::<NSString>().ok().map(|s| ax::string(&s))
+    all?.downcast::<NSDictionary>().ok()
 }
 
 /// The id that the system knows of a process, for `Runs::ids`. For a program in this sandbox it often knows none (macOS 15 and 26).

@@ -46,6 +46,9 @@ pub trait Files {
     fn which(&self, name: &str) -> Option<PathBuf>;
     /// The real path of the user's own Library, which a started program may not read; None: there is none.
     fn library(&self) -> Option<PathBuf>;
+    /// What in the app bundle around `program` (a program file in `wt`) the system would keep and could start after the test, outside
+    /// it: an extension, a login item, a URL scheme. None: nothing, or no bundle. What cannot be read in full counts as such.
+    fn kept(&self, program: &Path, wt: &Path) -> Option<String>;
 }
 
 /// Programs that run the file named first in their arguments, without the endings and versions a name may have.
@@ -103,6 +106,9 @@ pub fn plan(sys: System, a: &Ask, worktree: &Path, f: &dyn Files) -> Result<Plan
         if !f.can_run(&program) {
             return Err(format!("{} is not a file that can be run.", a.program));
         }
+        if let Some(what) = (sys == System::Mac).then(|| f.kept(&program, &wt)).flatten() {
+            return Err(kept_why(&a.program, &what));
+        }
         return Ok(Plan { program, script: None, folder, args: a.args.clone() });
     }
     if sys == System::Mac && f.library().is_some_and(|l| real.starts_with(l)) {
@@ -135,6 +141,12 @@ fn main_file(app: &Path, name: &str, f: &dyn Files) -> Result<PathBuf, String> {
     let file = f.main_of(app).filter(|m| !m.is_empty() && !m.contains('\0')).ok_or(format!("The Info.plist of {name} names no program file."))?;
     let file = f.real(&app.join("Contents/MacOS").join(file)).ok_or(format!("The program file that the Info.plist of {name} names is not there."))?;
     if file.starts_with(app) { Ok(file) } else { Err(format!("The program file that the Info.plist of {name} names is not in it.")) }
+}
+
+/// Why a program in an app bundle that holds `what` is not started: the system would keep that part and could start it later.
+pub fn kept_why(program: &str, what: &str) -> String {
+    format!("{program} holds {what}, which the system would keep and could start after the test, outside it. Build it without that to \
+             test it here.")
 }
 
 /// The `.app` folder that a program file is the program of.

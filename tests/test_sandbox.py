@@ -2,6 +2,7 @@
 import json
 import os
 import pwd
+import re
 import shutil
 import socket
 import stat
@@ -91,9 +92,19 @@ class ProfileTest(unittest.TestCase):
             self.assertIn('(deny mach-lookup (global-name "com.apple.xpc.loginitemregisterd"))\n', p)
             self.assertIn('(deny mach-lookup (global-name-prefix "com.apple.backgroundtaskmanagement"))\n', p)
             self.assertIn('(deny mach-lookup (global-name "com.apple.sysextd"))\n', p)   # nor a system extension, which outlives it
-            # a built app may not read the user's real ~/Library, nor other apps' caches in it
+            # nor a scheduled notification, whose later click starts the app outside the job
+            self.assertIn('(deny mach-lookup (global-name-prefix "com.apple.usernotifications"))\n', p)
+            self.assertIn("(deny user-preference-write)\n", p)   # nor another app's preferences through cfprefsd
+            # a built app may neither read nor write the user's real ~/Library: other apps' data, nor a cache another program runs
             home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
-            self.assertIn(f'(deny file-read* (require-all (subpath "{home}/Library")))\n', p)
+            self.assertIn(f'(deny file-read* file-write* (require-all (subpath "{home}/Library")))\n', p)
+            # cron and at: no writable root of a marked program holds their spool or the user's launchd agents, nor is in them
+            block = p[p.index("(allow file-write*\n"):]
+            writable = re.findall(r'\((?:subpath|prefix) "([^"]*)"\)', block[:block.index("\n(")])
+            writable += re.findall(r'^\(allow (?:file-read\* )?file-write\* \(subpath "([^"]*)"\)\)$', p, re.M)
+            self.assertIn("/w", writable)
+            for job in ("/usr/lib/cron", "/private/var/at", os.path.realpath("/usr/lib/cron"), f"{home}/Library/LaunchAgents"):
+                self.assertFalse([w for w in writable if sandbox._within(job, w) or sandbox._within(w, job)], job)
             self.assertNotIn("Library/Caches", p.removeprefix(sandbox.wrap(["x"], ["/w"], launch=True)[2]))
             with mock.patch.dict(os.environ, {"HOME": "/elsewhere"}):   # the home of the account, whatever HOME says
                 self.assertIn(f'(subpath "{home}/Library")', sandbox.wrap(["x"], ["/w"], launch=True, mark="0a1b-2")[2])
@@ -211,10 +222,12 @@ class RealSandboxTest(unittest.TestCase):
         return subprocess.run(sandbox.wrap(["sh", "-c", script], [self.tree]), capture_output=True, text=True)
 
     def test_a_marked_program_cannot_reach_a_service_that_keeps_a_login_or_background_item(self):
+        # and a scheduled notification, which a later click turns into a start of the app outside the job
         names = ["com.apple.xpc.smd", "com.apple.xpc.loginitemregisterd", "com.apple.backgroundtaskmanagement",
                  "com.apple.backgroundtaskmanagement.registrar", "com.apple.backgroundtaskmanagement.sfl",
                  "com.apple.backgroundtaskmanagement.responses", "com.apple.backgroundtaskmanagementagent", "com.apple.sysextd",
-                 "com.apple.coreservices.sharedfilelistd.xpc"]
+                 "com.apple.coreservices.sharedfilelistd.xpc", "com.apple.usernotifications.listener",
+                 "com.apple.usernotifications.coreservice", "com.apple.usernotificationsvendor.listener"]
         prof = sandbox.profile([str(self.tree)], launch=True, mark="t-1")
         def found(name: str, *jail: str) -> str:   # bootstrap_look_up only finds the service: nothing is started or sent
             return subprocess.run([*jail, sys.executable, "-c", LOOK_UP, name], capture_output=True, text=True).stdout.strip()
@@ -233,16 +246,46 @@ class RealSandboxTest(unittest.TestCase):
         for p, text in files.items():
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(text)
-        prof = sandbox.profile([str(self.tree), str(own)], own=[str(own)], hide=[str(hidden)], private=[str(private)],
+        # ~/Library/Caches is writable for every sandboxed command (the tool caches): as in wrap
+        prof = sandbox.profile([str(self.tree), str(lib / "Caches"), str(own)], own=[str(own)], hide=[str(hidden)], private=[str(private)],
                                launch=True, mark="t-1", home=str(home))
-        def read(p: Path) -> bool:
+        def read(p) -> bool:
             r = subprocess.run([sandbox.SANDBOX_EXEC, "-p", prof, "/bin/cat", str(p)], capture_output=True, text=True)
             return r.returncode == 0
+        def write(p: Path) -> bool:
+            r = subprocess.run([sandbox.SANDBOX_EXEC, "-p", prof, "/bin/sh", "-c", 'echo planted > "$0"', str(p)], capture_output=True)
+            return r.returncode == 0 and p.exists()
         self.assertFalse(read(lib / "Caches" / "normal"), "another app's cache is denied")
+        # the disk ignores case, the sandbox matches the real name: another spelling of the path reads nothing either
+        for other in (f"{home}/library/caches/normal", f"{home}/LIBRARY/Caches/normal"):
+            self.assertEqual(Path(other).read_text(), "cache", "outside it reads: so the test asks something")
+            self.assertFalse(read(other), other)
+        self.assertFalse(write(lib / "Caches" / "planted"), "no file planted in a cache another program runs later")
+        self.assertFalse(write(Path(f"{home}/library/caches/planted")), "nor through another spelling")
+        self.assertTrue(write(own / "open" / "new"), "its own data folder takes writes")
         self.assertTrue(read(own / "open" / "f"), "its own data folder still reads")
         self.assertFalse(read(lib / "Application Support" / "other"), "another app's data under ~/Library is denied")
         self.assertFalse(read(hidden / "f"), "a hidden folder under Caches stays unreadable")   # fails on the allow-based code
         self.assertFalse(read(private / "f"), "a private folder under the job's own stays unreadable")   # fails on the allow-based code
+
+    def test_a_marked_program_cannot_write_preferences_through_cfprefsd(self):
+        # cfprefsd writes to the real ~/Library/Preferences, past the file rules and CFFIXED_USER_HOME: a Terminal profile with a
+        # start command would run later, outside the job. A domain of the test's own stands in; it is taken away again.
+        domain = f"com.practorum.test.{os.getpid()}"
+        plist = Path(sandbox._account_home()) / "Library" / "Preferences" / f"{domain}.plist"
+        def gone():
+            subprocess.run(["/usr/bin/defaults", "delete", domain], capture_output=True)
+            plist.unlink(missing_ok=True)
+        gone()
+        self.addCleanup(gone)
+        env = {k: v for k, v in os.environ.items() if k != "CFFIXED_USER_HOME"}
+        def writes(mark: str) -> bool:
+            prof = sandbox.profile([str(self.tree)], launch=True, mark=mark, home=sandbox._account_home() if mark else "")
+            subprocess.run([sandbox.SANDBOX_EXEC, "-p", prof, "/usr/bin/defaults", "write", domain, "k", "planted"], capture_output=True, env=env)
+            return subprocess.run(["/usr/bin/defaults", "read", domain, "k"], capture_output=True, text=True).stdout.strip() == "planted"
+        self.assertFalse(writes("t-1"), "a marked program wrote preferences of a domain")
+        self.assertFalse(plist.exists())
+        self.assertTrue(writes(""), "without the mark it does write: so the test asks something")
 
     def test_writes_land_only_in_the_worktree(self):
         bad = self.sh(f"echo x > '{self.outside}/f'")
