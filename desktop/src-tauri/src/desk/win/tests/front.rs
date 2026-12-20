@@ -489,17 +489,13 @@ fn a_letter_presses_no_button() {
     let test = work("letters", &["more".into()]);
     let app = test.app();
     ours.click();
-    // nobody can press it, so a look leaves it out; and an app that was not in front tells where its keys go only after that
-    let (w, b) = (window_of(&app), bounds(window_of(&app)));
-    let f = tree(w).nodes.iter().find(|n| n.name == "Plain").unwrap().raw.frame;
+    // a choice that takes no letters gets the focus; an app that was not in front tells where its keys go only after that
     let twice = |a: Act| match real(&d, &app, &a) { Err(Fail::LookAgain) => real(&d, &app, &a), r => r };
-    // shortcut: the focus is given in the background, as the real mouse at a point where nothing can be pressed got "look again"; test that too once its cause is known
-    let click = Act::Click(f[0] - b[0] + 20.0, f[1] - b[1] + 20.0);
-    let into = d.target(&app, &click).and_then(|t| d.act(&app, &click, &t, false));
+    let into = twice(Act::Press(id(&d, &app, "First")));
     let tried: Vec<_> = [Act::Key("d".into()), Act::Key("shift+d".into()), Act::Type("d".into())].into_iter().map(twice).collect();
     let log = test.log();
-    say(&format!("    a click into Plain: {into:?}; the letter d: {tried:?}; it printed {:?}", log.lines().collect::<Vec<_>>()));
-    assert!(log.contains("focus Plain") && !log.contains("deleted"), "{log}");
+    say(&format!("    a press on First: {into:?}; the letter d: {tried:?}; it printed {:?}", log.lines().collect::<Vec<_>>()));
+    assert!(log.contains("focus First") && !log.contains("deleted"), "{log}");
     assert!(tried.iter().all(Result::is_err), "{tried:?}");
 }
 
