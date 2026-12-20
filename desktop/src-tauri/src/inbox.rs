@@ -1,6 +1,6 @@
 // Inbox: what waits for the user, across the projects' runs and all chats.
 //
-// Items: a plan waiting for approval, a run paused on a usage limit, a failed run, a finished run,
+// Items: a plan waiting for approval, a merge waiting for the user's yes (merges.rs), a run paused on a usage limit, a failed run, a finished run,
 // a finished chat turn, an automation that keeps failing (degraded, or paused by its health check; see
 // practorum/automations.py), an agent question with no answer yet, and new review comments on a pull request with
 // auto-fix on (they start a fix chat only when the user clicks Fix; see reviews.rs autofix_tick), and what a track's
@@ -90,11 +90,16 @@ fn all_items(state: &Path, chats: &Path) -> Vec<Value> {
                 items.push(json!({ "id": format!("{kind}:{}", run.space), "kind": kind, "project": name,
                                    "title": if run.title.is_empty() { &run.name } else { &run.title }, "time": run.modified, "space": run.space }));
             }
-            if matches!(run.status.as_str(), "running" | "paused" | "awaiting") {
+            if matches!(run.status.as_str(), "running" | "paused" | "awaiting" | "merge_waiting") {
                 let sp = Path::new(&run.space);
                 let qs = cached(sp, log_size(sp), || json!(with_log(sp, |_, log| unanswered(log))));
                 for q in qs.as_array().into_iter().flatten() {
                     items.push(question_item(q, name, if run.title.is_empty() { &run.name } else { &run.title }, run.modified, ("space", &run.space)));
+                }
+                for m in super::merges::cards(sp, &run.status).into_iter().filter(|m| m["answered"].is_null()) {
+                    let part = |k: &str, n: usize| m[k].as_str().unwrap_or("").chars().take(n).collect::<String>();
+                    items.push(json!({ "id": format!("merge:{}:{}:{}", run.space, part("feature", 120), part("commit", 12)), "kind": "merge", "project": name,
+                                       "title": if run.title.is_empty() { &run.name } else { &run.title }, "time": run.modified, "space": run.space, "merge": m }));
                 }
             }
         }
@@ -367,6 +372,30 @@ mod tests {
         threads.into_iter().for_each(|t| t.join().unwrap());
         let items = list_in(&state, &chats, None, false);
         assert_eq!(items.iter().filter(|i| i["seen"] == true).count(), 12, "no mark is lost: {items:?}");
+    }
+
+    #[test]
+    fn each_merge_that_waits_is_an_item_until_it_has_an_answer() {
+        let (state, chats, repo) = (tmp("merge-state"), tmp("merge-chats"), tmp("merge-repo"));
+        fs::write(state.join("projects.json"), json!({"projects": [{"name": "web", "repo": repo}]}).to_string()).unwrap();
+        fs::write(state.join("inbox.json"), "{}").unwrap();
+        let mut live = engine();
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let ask = |f: &str| json!({"event": "merge_waiting", "feature": f, "risk": "high", "reasons": ["is large: 900 changed lines"], "files": 3,
+                                   "lines": 900, "base": "b0", "commit": commit}).to_string();
+        let space = run(&state, &repo, "run-1", &[r#"{"event":"plan_start","brief":"Add sign in"}"#, &ask("a"), &ask("b"),
+                                                  r#"{"event":"question","id":"q-1","text":"Which db?"}"#], Some(live.id()));
+        let items = list_in(&state, &chats, None, false);
+        assert_eq!(kinds(&items), [format!("merge:{space}:a:0123456789ab"), format!("merge:{space}:b:0123456789ab"), format!("question:{space}:q-1")]);
+        let a = items.iter().find(|i| i["merge"]["feature"] == "a").unwrap();
+        assert_eq!((a["kind"].as_str(), a["title"].as_str(), a["project"].as_str(), a["space"].as_str(), a["merge"]["commit"].as_str(), a["merge"]["lines"].as_u64()),
+                   (Some("merge"), Some("Add sign in"), Some("web"), Some(space.as_str()), Some(commit), Some(900)));
+        fs::create_dir_all(Path::new(&space).join("merge")).unwrap();
+        fs::write(Path::new(&space).join("merge/a.json"), json!({"ok": true, "note": "", "commit": commit}).to_string()).unwrap();
+        assert_eq!(list_in(&state, &chats, Some(&["merge".into()]), false).len(), 1, "answered: only the other one");
+        let _ = live.kill();
+        let _ = live.wait();
+        assert!(list_in(&state, &chats, Some(&["merge".into()]), false).is_empty(), "no engine waits");
     }
 
     #[test]

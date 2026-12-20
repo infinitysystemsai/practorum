@@ -31,6 +31,7 @@ mod keychain;
 mod migrate;
 mod loops;
 mod menu;
+mod merges;
 mod organize;
 mod permissions;
 mod plugins;
@@ -536,8 +537,10 @@ fn read_log(space: &Path) -> Vec<Value> {
     with_log(space, |_, l| l.to_vec())
 }
 
-/// The record that decides a run's status, cached per run until its session files change size.
-static TERMINALS: LazyLock<Mutex<HashMap<PathBuf, (u64, Option<String>)>>> = LazyLock::new(Default::default);
+/// What the records say about a run now: the one that decides its status, and the merges that wait (merges.rs).
+type Stand = (Option<String>, Vec<Value>);
+/// Cached per run until its session files change size.
+static STANDS: LazyLock<Mutex<HashMap<PathBuf, (u64, Stand)>>> = LazyLock::new(Default::default);
 
 fn log_size(space: &Path) -> u64 {
     fs::read_dir(space.join("sessions")).map(|es| es.flatten()
@@ -546,19 +549,25 @@ fn log_size(space: &Path) -> u64 {
 }
 
 fn terminal(space: &Path) -> Option<String> {
+    stand(space).0
+}
+
+fn stand(space: &Path) -> Stand {
     let size = log_size(space);
-    if let Some((s, t)) = TERMINALS.lock().unwrap_or_else(|e| e.into_inner()).get(space) {
+    if let Some((s, known)) = STANDS.lock().unwrap_or_else(|e| e.into_inner()).get(space) {
         if *s == size {
-            return t.clone();
+            return known.clone();
         }
     }
-    // a resume starts the run over: results from before it no longer say how the run stands
-    let t = with_log(space, |_, log| log.iter().rev().filter_map(event)
-        .take_while(|e| *e != "resume_start" && *e != "plan_revise")   // both start the run over
-        .find(|e| matches!(*e, "run_done" | "run_failed" | "plan_ready" | "notes_pending" | "run_paused" | "run_resumed"))
-        .map(String::from));
-    TERMINALS.lock().unwrap_or_else(|e| e.into_inner()).insert(space.to_path_buf(), (size, t.clone()));
-    t
+    let now = with_log(space, |_, log| {
+        // a resume starts the run over: results from before it no longer say how the run stands
+        let last = log.iter().rev().filter_map(event)
+            .take_while(|e| *e != "resume_start" && *e != "plan_revise")   // both start the run over
+            .find(|e| matches!(*e, "run_done" | "run_failed" | "plan_ready" | "notes_pending" | "run_paused" | "run_resumed"));
+        (last.map(String::from), merges::waits(log))
+    });
+    STANDS.lock().unwrap_or_else(|e| e.into_inner()).insert(space.to_path_buf(), (size, now.clone()));
+    now
 }
 
 fn event(record: &Value) -> Option<&str> {
@@ -863,6 +872,8 @@ fn run_state_unlocked(space: &Path) -> &'static str {
         Some("run_paused") if alive => "paused",
         // Pause pressed: the builds in flight finish, then the engine waits
         _ if alive && space.join("run.pause").exists() => "paused",
+        // a feature waits for the user's yes before its merge (merges.rs); others may still build
+        _ if alive && !merges::open(space).is_empty() => "merge_waiting",
         _ if alive => "running",
         _ => "failed",
     }
@@ -892,6 +903,7 @@ struct RunSummary {
     modified: u64,
     branch: String,   // the PR's branch (practorum/<run dir>, as practorum/github.py names it), once a PR is open
     pr: String,       // documents/pr_url.txt: a web link only
+    merges: Vec<String>,   // merges that wait for the user's yes, as <feature>@<commit>
 }
 
 /// A run's features, how many merged, and its brief's first line, kept by the file's size and time: the palette, the
@@ -967,6 +979,7 @@ pub(crate) fn all_runs(repo: &str) -> Vec<RunSummary> {
             let pr = if pr.starts_with("https://") || pr.starts_with("http://") { pr } else { String::new() };
             let name: String = space.file_name().unwrap_or_default().to_string_lossy().into();
             runs.push(RunSummary {
+                merges: if matches!(status.as_str(), "merge_waiting" | "paused") { merges::open(&space) } else { Vec::new() },
                 branch: if pr.is_empty() { String::new() } else { format!("practorum/{name}") },
                 pr,
                 name,
@@ -1013,6 +1026,7 @@ fn read_run(space: String, log_gen: Option<u64>, log_from: Option<usize>) -> Res
         "status": status,
         "olderEngine": diagnostics::older_engine(&saved),
         "error": error,
+        "merges": merges::cards(sp, status),
         "features": features.get("features").cloned().unwrap_or(json!([])),
         "brief": features.get("brief").cloned().unwrap_or(json!("")),
         "assertions": features.get("assertions").cloned().unwrap_or(json!([])),
@@ -1072,6 +1086,7 @@ struct RunOptions {
     worktree_profile: Option<String>, // a worktree setup profile of the repo; none or "": its default
     readiness_block_tests: Option<bool>, // the readiness gate also blocks on a failing test command
     allow_notes: Option<bool>,  // the run does not wait for left-undone notes to be acknowledged
+    merge_approval: Option<String>, // wait for the user's yes before a merge: off | high | always
     skip_user_tests: Option<bool>, // wave 4: the plan's user tests are skipped (a notice says so)
     track: Option<String>,    // wave 4: the track that started it (its agents read its shared folder)
 }
@@ -1100,6 +1115,11 @@ fn run_option_args(o: &RunOptions) -> Result<Vec<String>, String> {
             return Err("the readiness gate is block, warn or off".into());
         }
         args.push(format!("--readiness={r}"));
+    }
+    match o.merge_approval.as_deref() {
+        None | Some("" | "off") => {}   // the engine's default
+        Some(m @ ("high" | "always")) => args.push(format!("--merge-approval={m}")),
+        Some(_) => return Err("ask before a merge is off, high or always".into()),
     }
     for (flag, value, what) in [("--budget-usd", o.budget_usd, "the USD budget"), ("--idle-minutes", o.idle_minutes, "the idle limit")] {
         match value {
@@ -1796,7 +1816,7 @@ fn pause_run(space: String) -> Result<(), String> {
     }
     permissions::known(&space)?;
     let sp = Path::new(&space);
-    if run_state(sp) != "running" {
+    if !matches!(run_state(sp), "running" | "merge_waiting") {
         return Err("only a running run can be paused".into());
     }
     fs::write(sp.join("run.pause"), "1").map_err(|e| e.to_string())
@@ -1817,7 +1837,7 @@ fn skip_feature(space: String, feature: String) -> Result<(), String> {
     }
     permissions::known(&space)?;
     let sp = Path::new(&space);
-    if !matches!(run_state(sp), "running" | "paused") {
+    if !matches!(run_state(sp), "running" | "paused" | "merge_waiting") {
         return Err("only a feature of a running run can be skipped".into());
     }
     let plan = read_json(&sp.join("documents").join("features.json")).unwrap_or(json!({}));
@@ -2095,9 +2115,9 @@ pub(crate) fn automations(state: &Path) -> serde_json::Map<String, Value> {
 
 /// The `automation install` settings `create_automation` passes from `extra` (each as `--<key>=<value>`, empty
 /// included: an empty model, effort, folder or description removes it).
-const AUTOMATION_EXTRA: [&str; 17] = ["schedule", "branch", "filter-path", "filter-op", "filter-value", "per-hour",
+const AUTOMATION_EXTRA: [&str; 18] = ["schedule", "branch", "filter-path", "filter-op", "filter-value", "per-hour",
                                       "model", "effort", "cwd", "description", "visualization", "memory", "evolve", "action", "channels",
-                                      "track", "emoji"];   // wave 4: track; wave 14: emoji
+                                      "track", "emoji", "merge-approval"];   // wave 4: track; wave 14: emoji
 
 /// Create, or replace (edit) by name. The schedule is for `cron`: `at` + `days`, or `every_minutes`
 /// (also a `github` poll interval), or `extra.schedule` (a cron expression or plain words).
@@ -2901,7 +2921,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            list_runs, read_run, start_run, approve_run, reject_run, stop_run, resume_run, ack_note, wake_run, pause_run, revise_run, skip_feature,
+            list_runs, read_run, start_run, approve_run, reject_run, stop_run, resume_run, ack_note, wake_run, pause_run, revise_run, skip_feature, merges::answer_merge,
             intake::intake_keys, intake::set_intake_key, readiness::project_readiness, git_diff, git_commits, git_merge_base, git_commit, git_pr, open_pr, brief_from_issue,
             connectors::read_connectors, connectors::save_connector, connectors::remove_connector,
             connectors::set_connector_enabled, connectors::test_connector, connectors::scan_mcp_imports,
@@ -3061,7 +3081,7 @@ pub fn run() {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -3270,7 +3290,7 @@ mod tests {
         assert_eq!(res.get("../../practorum/*.json").and_then(Value::as_str), Some("engine/practorum/"), "the secret rules and templates ship");
     }
 
-    fn tmp(name: &str) -> PathBuf {
+    pub(crate) fn tmp(name: &str) -> PathBuf {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("practorum-test-{name}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -3278,7 +3298,7 @@ mod tests {
     }
 
     /// A run folder `<tmp>/.practorum/run-1` with the given records in one session.
-    fn run_folder(name: &str, records: &[&str]) -> PathBuf {
+    pub(crate) fn run_folder(name: &str, records: &[&str]) -> PathBuf {
         let space = tmp(name).join(".practorum").join("run-1");
         fs::create_dir_all(space.join("sessions").join("orch")).unwrap();
         fs::write(space.join("sessions").join("orch").join("records.jsonl"), records.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
@@ -3286,7 +3306,7 @@ mod tests {
     }
 
     /// A live process whose command line names the engine module, without running any engine.
-    fn fake_engine() -> std::process::Child {
+    pub(crate) fn fake_engine() -> std::process::Child {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg("sleep 30; : practorum.cli");
         cmd.process_group(0);
@@ -3299,11 +3319,11 @@ mod tests {
         child.id() as i32
     }
 
-    fn has(tool: &str) -> bool {
+    pub(crate) fn has(tool: &str) -> bool {
         Command::new(tool).arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
     }
 
-    fn wait_for(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
+    pub(crate) fn wait_for(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
         let end = std::time::Instant::now() + Duration::from_secs(seconds);
         while std::time::Instant::now() < end {
             if done() {
@@ -3553,6 +3573,9 @@ mod tests {
         assert_eq!(run_option_args(&o).unwrap(), ["--readiness-block-tests", "--allow-notes"]);
         let o = RunOptions { readiness_block_tests: Some(false), allow_notes: Some(false), ..Default::default() };
         assert!(run_option_args(&o).unwrap().is_empty(), "off is the engine's default");
+        let ask = |m: &str| run_option_args(&RunOptions { merge_approval: Some(m.into()), ..Default::default() });
+        assert_eq!((ask("high").unwrap(), ask("always").unwrap()), (vec!["--merge-approval=high".to_string()], vec!["--merge-approval=always".to_string()]));
+        assert!(ask("off").unwrap().is_empty() && ask("").unwrap().is_empty() && ask("--x").is_err());
         let o = RunOptions { track: Some("18f0da5".into()), ..Default::default() };
         assert_eq!(run_option_args(&o).unwrap(), ["--track=18f0da5"], "wave 4: its agents read the track's shared folder");
         assert!(run_option_args(&RunOptions { track: Some("../x".into()), ..Default::default() }).is_err());
@@ -3585,6 +3608,14 @@ mod tests {
         for bad in ["../x", ".hidden", "F1", "a/b", ""] {
             assert!(skip_feature(sp(), bad.into()).is_err(), "{bad}");
         }
+        // while a merge waits for the user's yes: that feature can be skipped, and the run paused
+        fs::remove_dir_all(space.join("skip")).unwrap();
+        writeln!(fs::OpenOptions::new().append(true).open(space.join("sessions/orch/records.jsonl")).unwrap(), "{}",
+                 r#"{"ts":"2","event":"merge_waiting","feature":"f1","commit":"c1"}"#).unwrap();
+        assert_eq!(run_state(&space), "merge_waiting");
+        skip_feature(sp(), "f1".into()).unwrap();
+        pause_run(sp()).unwrap();
+        assert_eq!(run_state(&space), "paused");
         let _ = engine.kill();
         let _ = engine.wait();
     }
@@ -4295,12 +4326,12 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         let out = install_automation("github".into(), "/r".into(), "the brief".into(), "n".into(), "fake".into(),
                                     None, None, Some(15), Some(true), None, None, Some(false),
                                     Some("issue".into()), Some("--bug".into()),
-                                    Some([("branch".to_string(), "main".to_string()), ("model".into(), "".into())].into()),
+                                    Some([("branch".to_string(), "main".to_string()), ("model".into(), "".into()), ("merge-approval".into(), "high".into())].into()),
                                     Some(home.to_string_lossy().into_owned())).unwrap();
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v, json!([["automation", "install", "--kind=github", "--repo=/r", "--brief=-", "--engine=fake",
                               "--name=n", "--every-minutes=15", "--ask=on", "--body=off", "--event=issue",
-                              "--label=--bug", "--branch=main", "--model="], "the brief"]));
+                              "--label=--bug", "--branch=main", "--merge-approval=high", "--model="], "the brief"]));
         let bad = install_automation("cron".into(), "/r".into(), "b".into(), "n".into(), "fake".into(), None, None, None,
                                     None, None, None, None, None, None, Some([("kind".to_string(), "x".to_string())].into()),
                                     Some(home.to_string_lossy().into_owned()));
@@ -4409,7 +4440,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         assert!(wait_for(10, || read_run(first.clone(), None, None).unwrap()["error"] == "cannot remove"));
     }
 
-    fn engine_home() -> PathBuf {
+    pub(crate) fn engine_home() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
@@ -4480,7 +4511,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
             Some(RunOptions { max_parallel: Some(2), max_attempts: Some(5), budget_steps: Some(40), budget_seconds: Some(600),
                               questions: Some(true), readiness: some("warn"), budget_usd: Some(2.5), idle_minutes: Some(5.0),
                               allow_no_e2e: Some(true), worktree_profile: some("Web"), readiness_block_tests: Some(true),
-                              allow_notes: Some(true), skip_user_tests: None, track: None })).unwrap());
+                              allow_notes: Some(true), merge_approval: some("high"), skip_user_tests: None, track: None })).unwrap());
         let mut status = "";
         wait_for(30, || { status = run_state(&space); status != "running" });
         assert_eq!(status, "awaiting", "engine.log: {}", fs::read_to_string(space.join("engine.log")).unwrap_or_default());
@@ -4491,6 +4522,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         assert_eq!((saved["max_parallel"].as_u64(), saved["max_attempts"].as_u64(), saved["budget_steps"].as_u64(), saved["budget_seconds"].as_f64()),
                    (Some(2), Some(5), Some(40), Some(600.0)), "the run limits reach the engine");
         assert_eq!(saved["readiness"], "warn");
+        assert_eq!(saved["merge_approval"], "high", "saved with the run, so approve and resume keep it");
         assert_eq!(saved["worktree_profile"], "Web", "the picked worktree profile is saved, so approve uses it");
         assert_eq!((saved["block_tests"].as_bool(), saved["block_notes"].as_bool()), (Some(true), Some(false)));
         let run = read_run(space.to_string_lossy().into(), None, None).unwrap();
