@@ -951,17 +951,22 @@ def _codex_closes(jobs: Path) -> bool:
         return False
 
 
-def _codex_excludes() -> list[str]:
-    """The user's own shell_environment_policy.exclude, so that adding ours does not drop theirs.
+def _codex_setting(table: str, key: str):
+    """One of the user's own Codex settings; None when it is not there.
 
-    shortcut: reads the top-level setting only, not one set inside a profile; merge profiles if that shows up.
+    shortcut: reads the top-level setting only, not one set inside a profile or by a project; merge those if that shows up.
     """
     import tomllib
     p = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
     try:
-        got = tomllib.loads(p.read_text()).get("shell_environment_policy", {}).get("exclude", [])
+        return tomllib.loads(p.read_text()).get(table, {}).get(key)
     except (OSError, ValueError, AttributeError):
-        return []
+        return None
+
+
+def _codex_excludes() -> list[str]:
+    """The user's own shell_environment_policy.exclude, so that adding ours does not drop theirs."""
+    got = _codex_setting("shell_environment_policy", "exclude")
     return [str(x) for x in got] if isinstance(got, list) else []
 
 
@@ -1227,6 +1232,10 @@ class CliAgentEngine:
             own = ["-c", 'approval_policy="never"'] if closes else ["--sandbox", "workspace-write"]
             argv = [x for a in argv for x in (own if a == "--approve-for-me" else [a])]
             extra += ["-c", "sandbox_workspace_write.network_access=false"]
+        elif sink and not closes and sys.platform.startswith("linux") and _codex_setting("sandbox_workspace_write", "network_access") is True:
+            # only the user's own choice opens it, and no option of Codex keeps the network and closes the rest
+            sink({"event": "warning", "text": "your Codex settings turn the network on in its own sandbox (network_access): on Linux Codex's "
+                                              "commands can then also use your desktop session, with its keyring and other programs"})
         return argv[:2] + extra + argv[2:]
 
     def no_job(self) -> str:

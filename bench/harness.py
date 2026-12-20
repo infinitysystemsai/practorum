@@ -165,7 +165,7 @@ def eval_command(cmd: str, tree: Path, scratch: Path, unsafe: bool = False) -> t
     if k == "sandbox-exec":   # the profile's last rule wins: no outbound network at all, the tests run offline
         argv[2] += "(deny network-outbound)\n"
     else:
-        argv.insert(1, "--unshare-net")
+        argv.insert(argv.index("--unshare-pid"), "--unshare-net")
     return argv, env
 
 

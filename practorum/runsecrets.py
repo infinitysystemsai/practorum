@@ -84,11 +84,6 @@ def _entries() -> list[dict]:
     return [e for e in got if isinstance(e, dict)] if isinstance(got, list) else []
 
 
-def any_hidden() -> bool:
-    """Whether this computer keeps a secret hidden from the agent, for this run or another."""
-    return any("hidden" in e for e in _entries())
-
-
 def _real(p) -> str:
     return os.path.realpath(str(p))
 

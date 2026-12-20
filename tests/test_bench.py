@@ -147,9 +147,9 @@ class HeldOutEval(unittest.TestCase):
         self.assertFalse(out["pass"])   # the base commit has no VERSION file
         self.assertEqual(len(calls), 2)   # the setup command, then the held-out command
         for argv, env in calls:
-            self.assertIn(argv[0], (sandbox.SANDBOX_EXEC, "bwrap"))
+            self.assertIn(sandbox.kind() == "bwrap" and sandbox.bwrap() or sandbox.SANDBOX_EXEC, argv)
             self.assertEqual(argv[-3:-1], ["/bin/sh", "-c"])
-            if argv[0] == "bwrap":
+            if sandbox.kind() == "bwrap":
                 self.assertIn("--unshare-net", argv)
             else:
                 self.assertTrue(argv[2].endswith("(deny network-outbound)\n"))
