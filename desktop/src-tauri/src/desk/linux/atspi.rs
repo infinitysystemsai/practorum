@@ -16,7 +16,7 @@ use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Value};
 use zbus::Message;
 
 use super::read::{is_over, Bus, Clock, Installed, Miss, Obj, Proc, Said};
-use super::rules::{self, Kit, Rect, PASSWORD_TEXT};
+use super::rules::{self, state, Kit, Rect};
 use super::{lock, proc, NEVER};
 
 const CONNECT: Duration = Duration::from_secs(2);
@@ -221,14 +221,14 @@ impl Bus for Atspi {
         Ok(Kit::of(&name.unwrap_or_default()))
     }
 
-    fn ask(&self, of: &[Obj], screen: bool, clock: &Clock) -> Result<Vec<Option<Said>>, Miss> {
+    fn ask(&self, of: &[Obj], kit: Kit, clock: &Clock) -> Result<Vec<Option<Said>>, Miss> {
         const EACH: usize = 9;
         let w = self.wire()?;
         let calls = of.iter().flat_map(|o| {
             let of = |name| on(o, ELEMENT, name, &());
             let place = |from: u32| on(o, COMPONENT, "GetExtents", &from);
             let each: [_; EACH] = [of("GetRole"), of("GetRoleName"), get(&o.bus, &o.path, ELEMENT, "Name"), get(&o.bus, &o.path, ELEMENT, "Description"),
-                                   of("GetState"), of("GetInterfaces"), of("GetChildren"), place(1), if screen { place(0) } else { None }];
+                                   of("GetState"), of("GetInterfaces"), of("GetChildren"), place(1), if kit == Kit::Firefox { place(0) } else { None }];
             each
         }).collect();
         let mut out: Vec<Option<Said>> = w.all(calls, clock)?.chunks(EACH).map(|a| {
@@ -243,23 +243,31 @@ impl Bus for Atspi {
             })
         }).collect();
 
-        // how much of the rest there is
+        // How much of the rest there is. Up to 4.18, GTK 4 tells the plain text of a field that shows only dots, and does not say
+        // that it is for a password: it is asked first what the field shows.
+        const ALL: u32 = 4;   // the whole paragraph
         let has = |s: &Option<Said>, k: &str| s.as_ref().is_some_and(|s| s.kinds.iter().any(|x| x == k));
+        let guarded = |s: &Option<Said>| kit == Kit::Gtk4 && s.as_ref().is_some_and(|s| s.role != "label" && s.states & state::MULTI_LINE == 0);
         let more = of.iter().zip(&out).flat_map(|(o, s)| {
             let count = |k: &str, kind, name| if has(s, k) { get(&o.bus, &o.path, kind, name) } else { None };
             // the text of a password is not asked for
-            let secret = s.as_ref().is_some_and(|s| s.number == PASSWORD_TEXT || rules::secret(&s.role, s.number, ""));
-            [count("Action", ACTION, "NActions"), if secret { None } else { count("Text", TEXT, "CharacterCount") }, count("Value", "org.a11y.atspi.Value", "CurrentValue")]
+            let secret = s.as_ref().is_some_and(|s| rules::secret(&s.role, s.number, ""));
+            [count("Action", ACTION, "NActions"), if secret { None } else { count("Text", TEXT, "CharacterCount") }, count("Value", "org.a11y.atspi.Value", "CurrentValue"),
+             if !secret && has(s, "Text") && guarded(s) { on(o, TEXT, "GetStringAtOffset", &(0, ALL)) } else { None }]
         }).collect();
         let (mut calls, mut whose) = (vec![], vec![]);
-        for ((i, s), a) in out.iter_mut().enumerate().zip(w.all(more, clock)?.chunks(3)) {
+        for ((i, s), a) in out.iter_mut().enumerate().zip(w.all(more, clock)?.chunks(4)) {
+            let guarded = guarded(s);
             let Some(s) = s else { continue };
             for n in 0..value::<i32>(&a[0]).unwrap_or(0).min(MAX_ACTIONS) {
                 calls.push(on(&of[i], ACTION, "GetName", &n));
                 whose.push((i, true));
             }
             s.count = value(&a[1]);
-            if let Some(n) = s.count {
+            let shows = a[3].as_ref().and_then(read::<(String, i32, i32)>).map(|t| t.0);
+            if guarded && s.count != Some(0) && shows.as_deref().is_none_or(|t| t.is_empty() || rules::hides(t)) {
+                s.text = shows.filter(|t| !t.is_empty()).map(|_| "•".into());
+            } else if let Some(n) = s.count {
                 calls.push(on(&of[i], TEXT, "GetText", &(0, if of.len() == 1 { n } else { n.min(MAX_TEXT) })));
                 whose.push((i, false));
             }

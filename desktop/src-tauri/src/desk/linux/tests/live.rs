@@ -129,6 +129,8 @@ fn works_in(kit: &str, cmd: &[&str]) {
     }
     assert!(!format!("{seen:?}").contains(SECRET));
     assert!(seen.controls.iter().any(|c| c.name == "Password" && c.secure), "{:?}", seen.controls);
+    let whole = d.read(&d.enter(&app, false).unwrap(), true).unwrap();
+    assert!(!format!("{whole:?}").contains(SECRET));
     let frame = |name: &str| seen.controls.iter().find(|c| c.name == name).unwrap().frame;
     assert!(frame("Count")[2] > 0.0 && frame("Count")[1] < frame("Ready")[1] && frame("Ready")[1] < frame("Report name")[1]);
 
@@ -142,7 +144,7 @@ fn works_in(kit: &str, cmd: &[&str]) {
         }
     }
     let r = run(&d, &app, "Report name", set("hello there")).unwrap();
-    assert!(r == Outcome::Done || (kit == "gtk4" && matches!(r, Outcome::NotKnownBecause(_))), "{r:?}");
+    assert_eq!(r, Outcome::Done);
     test.says("text Report name=hello there");
     assert_eq!(run(&d, &app, "Password", set("other")), Ok(Outcome::NotKnown));
     test.says("password has 5");
@@ -208,7 +210,7 @@ fn it_works_in_firefox() {
     let Some(_one) = live() else { return };
     let (d, temp) = (driver(), std::env::temp_dir().join("desk-live-fox"));
     std::fs::create_dir_all(&temp).unwrap();
-    let _fox = App::start(&["firefox", "--no-remote", "--profile", temp.to_str().unwrap(), &format!("file://{}", file("page.html"))]);
+    let _fox = App::start(&["firefox", "--no-remote", "--width", "800", "--height", "400", "--profile", temp.to_str().unwrap(), &format!("file://{}", file("page.html"))]);
     let app = wait("Firefox", || d.resolve("firefox").filter(|a| a.pid > 0));
     println!("firefox\n  {app:?}");
     assert!(system().browser(&app.id) && !never(system(), &app.name, &app.id));
@@ -226,7 +228,8 @@ fn it_works_in_firefox() {
     println!("  its title after that: {}", title());
     assert_eq!(r == Outcome::Done, title().starts_with("field: hello there"), "{r:?}");
     let below = run(&d, &app, "Rows", |id| Act::Scroll(Some(id), crate::desk::driver::Dir::Down, 1));
-    assert!(matches!(below, Ok(_) | Err(Fail::NeedsMouse(_))));
+    assert_eq!(below, Ok(Outcome::Done));
+    wait("the title", || title().starts_with("scrolled to").then_some(()));
     assert_eq!(lock(&front.said)[before..], [] as [String; 0]);
     d.release(&app);
 }
@@ -239,9 +242,8 @@ fn chrome_says_what_it_needs_and_works_with_it() {
         let (dir, page) = (format!("--user-data-dir={}", temp.display()), format!("file://{}", file("page.html")));
         let cmd: Vec<&str> = ["google-chrome", "--no-first-run", "--no-default-browser-check", "--password-store=basic", &dir].into_iter().chain(flag).chain([page.as_str()]).collect();
         let chrome = App::start(&cmd);
-        let app = wait("Chrome", || d.resolve("chrome").filter(|a| a.pid > 0));
+        let app = wait("Chrome", || d.resolve("chrome").filter(|a| a.pid == chrome.pid()));   // the process that has the windows
         println!("chrome {flag:?}\n  {app:?}");
-        assert_eq!(app.pid, chrome.pid(), "the process that has the windows");
         assert!(system().browser(&app.id) && !never(system(), &app.name, &app.id));
         sleep(Duration::from_secs(5));
         if flag.is_none() {

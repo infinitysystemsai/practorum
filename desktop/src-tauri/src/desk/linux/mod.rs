@@ -341,7 +341,7 @@ impl LinuxDriver {
     /// Do the act on the target that was found, and read what it changed.
     fn finish(&self, o: &Open, act: &Act, way: &Way, before: &Snap) -> Result<Outcome, Fail> {
         let node = &before.nodes[way.at()];
-        let one = || self.bus.ask(std::slice::from_ref(&node.obj), false, &o.clock(ASK)).ok().and_then(|mut a| a.pop().flatten());
+        let one = || self.bus.ask(std::slice::from_ref(&node.obj), before.kit, &o.clock(ASK)).ok().and_then(|mut a| a.pop().flatten());
         let now = one().ok_or(Fail::LookAgain)?;
         let was = readable(now.text, now.count);
         self.perform(o, act, way, before)?;
@@ -401,7 +401,7 @@ impl LinuxDriver {
         let roots = self.roots(pid, &clock).ok()?;
         // not on the bus: nothing can be done in it, and when it comes it says so
         let Some(root) = roots.first() else { return Some(false) };
-        let Tops::There(tops) = tops(&*self.bus, &roots, false, &clock).ok()? else { return Some(false) };
+        let Tops::There(tops) = tops(&*self.bus, &roots, Kit::Other, &clock).ok()? else { return Some(false) };
         let active = tops.iter().any(|t| t.1.states & state::ACTIVE != 0);
         // Chrome and what is built like it never say it
         if !active && self.bus.kit(root, &clock).ok()? == Kit::Chromium { None } else { Some(active) }
@@ -458,17 +458,16 @@ impl Driver for LinuxDriver {
             return Some(app_id(p, &installed));
         }
         // it does not run: only with an id that is sure
-        called.iter().find_map(|e| {
-            let file = || e.program.rsplit('/').next().filter(|_| e.binary).map(str::to_string);
-            Some(AppId { name: e.entry.names.first()?.clone(), id: e.entry.id.clone().or_else(file)?, pid: 0, started: 0 })
-        })
+        let id = |e: &Installed| e.entry.id.clone().or_else(|| e.program.rsplit('/').next().filter(|_| e.binary).map(str::to_string));
+        let by_id = installed.iter().filter(|e| id(e).is_some_and(|i| i.to_lowercase() == n));
+        called.iter().copied().chain(by_id).find_map(|e| Some(AppId { name: e.entry.names.first()?.clone(), id: id(e)?, pid: 0, started: 0 }))
     }
 
     fn copies(&self, id: &str) -> Vec<(AppId, Option<String>)> {
         let (clock, installed) = (Clock::new(ASK, &NEVER), self.bus.installed());
         let title = |pid: i32| {
             let roots = self.roots(pid, &clock).ok().filter(|r| !r.is_empty())?;
-            let Tops::There(t) = tops(&*self.bus, &roots, false, &clock).ok()? else { return None };
+            let Tops::There(t) = tops(&*self.bus, &roots, Kit::Other, &clock).ok()? else { return None };
             t.iter().find(|t| t.1.states & state::ACTIVE != 0).or(t.first()).map(|t| t.1.name.clone())
         };
         self.running().iter().filter(|p| p.id.eq_ignore_ascii_case(id)).map(|p| (app_id(p, &installed), title(p.pid))).collect()

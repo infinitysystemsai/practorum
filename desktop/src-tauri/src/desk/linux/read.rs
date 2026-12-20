@@ -97,8 +97,8 @@ pub trait Bus: Send + Sync {
     /// Every app on the bus, and its process.
     fn apps(&self, clock: &Clock) -> Result<Vec<(Obj, i32)>, Miss>;
     fn kit(&self, root: &Obj, clock: &Clock) -> Result<Kit, Miss>;
-    /// None: gone. `screen`: ask for the place on the screen too.
-    fn ask(&self, of: &[Obj], screen: bool, clock: &Clock) -> Result<Vec<Option<Said>>, Miss>;
+    /// None: gone. `kit`: what the app is built with, where that is known.
+    fn ask(&self, of: &[Obj], kit: Kit, clock: &Clock) -> Result<Vec<Option<Said>>, Miss>;
     /// The untranslated names of their actions.
     fn actions(&self, of: &[Obj], clock: &Clock) -> Result<Vec<Vec<String>>, Miss>;
     /// What else names them: their label, or what an empty field shows.
@@ -209,9 +209,9 @@ pub enum Tops {
     None,
 }
 
-pub fn tops(bus: &dyn Bus, roots: &[Obj], screen: bool, clock: &Clock) -> Result<Tops, Miss> {
-    let kids: Vec<Obj> = bus.ask(roots, false, clock)?.into_iter().flatten().flat_map(|r| r.kids).collect();
-    let all: Vec<(Obj, Said)> = bus.ask(&kids, screen, clock)?.into_iter().zip(kids).filter_map(|(s, o)| Some((o, s?))).collect();
+pub fn tops(bus: &dyn Bus, roots: &[Obj], kit: Kit, clock: &Clock) -> Result<Tops, Miss> {
+    let kids: Vec<Obj> = bus.ask(roots, kit, clock)?.into_iter().flatten().flat_map(|r| r.kids).collect();
+    let all: Vec<(Obj, Said)> = bus.ask(&kids, kit, clock)?.into_iter().zip(kids).filter_map(|(s, o)| Some((o, s?))).collect();
     let some = !all.is_empty();
     let there: Vec<_> = all.into_iter().filter(|t| t.1.states & state::SHOWING != 0 && t.1.states & state::ICONIFIED == 0).collect();
     Ok(if !there.is_empty() { Tops::There(there) } else if some { Tops::Minimized } else { Tops::None })
@@ -222,8 +222,7 @@ pub fn tops(bus: &dyn Bus, roots: &[Obj], screen: bool, clock: &Clock) -> Result
 pub fn snap(bus: &dyn Bus, name: &str, roots: &[Obj], sys: System, noted: Option<&Obj>, wait: bool, max: usize, clock: &Clock) -> Result<Snap, Fail> {
     let miss = |m: Miss| missed(m, name);
     let kit = bus.kit(roots.first().ok_or(Fail::LookAgain)?, clock).map_err(miss)?;
-    let screen = kit == Kit::Firefox;
-    let tops = match tops(bus, roots, screen, clock).map_err(miss)? {
+    let tops = match tops(bus, roots, kit, clock).map_err(miss)? {
         Tops::There(t) => t,
         Tops::Minimized => return Err(Fail::Minimized),
         Tops::None => return Err(Fail::Other(format!("{name} has no window on this screen"))),
@@ -264,10 +263,10 @@ pub fn snap(bus: &dyn Bus, name: &str, roots: &[Obj], sys: System, noted: Option
         }
         let some: Vec<_> = queue.drain(..queue.len().min(AT_ONCE)).collect();
         let objs: Vec<Obj> = some.iter().map(|s| s.0.clone()).collect();
-        for (said, (o, up, web, page, in_field)) in bus.ask(&objs, screen, clock).map_err(miss)?.into_iter().zip(some) {
+        for (said, (o, up, web, page, in_field)) in bus.ask(&objs, kit, clock).map_err(miss)?.into_iter().zip(some) {
             match said {
                 None => cut = true,
-                Some(s) if shown(s.states, page) => add(&mut raw, &mut queue, o, Some(up), s, (web, page, in_field)),
+                Some(s) if shown(kit, s.states, page) => add(&mut raw, &mut queue, o, Some(up), s, (web, page, in_field)),
                 Some(_) => {}
             }
         }

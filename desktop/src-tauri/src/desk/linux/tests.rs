@@ -81,7 +81,7 @@ impl Bus for Fake {
     fn kit(&self, _: &Obj, _: &Clock) -> Result<Kit, Miss> {
         Ok(self.awake()?.kit.unwrap_or(Kit::Gtk3))
     }
-    fn ask(&self, of: &[Obj], _: bool, _: &Clock) -> Result<Vec<Option<Said>>, Miss> {
+    fn ask(&self, of: &[Obj], _: Kit, _: &Clock) -> Result<Vec<Option<Said>>, Miss> {
         let w = self.awake()?;
         Ok(of.iter().map(|o| {
             let mut s = w.els.get(o).cloned()?;
@@ -527,7 +527,9 @@ fn an_app_is_found_by_its_id_and_by_the_name_the_user_knows() {
     let id = |name: &str| d.resolve(name).map(|a| (a.name, a.id, a.pid));
     assert_eq!(id("big browser"), Some(("Big Browser".into(), "big".into(), 50)), "started by a script beside it; the process that started the others");
     assert_eq!(id("Packed"), Some(("Packed".into(), "org.x.Packed".into(), 60)));
-    assert_eq!(id("Maps"), Some(("Maps".into(), "maps".into(), 0)), "it does not run");
+    for name in ["Maps", "maps"] {
+        assert_eq!(id(name), Some(("Maps".into(), "maps".into(), 0)), "it does not run");
+    }
     for name in ["", "Script", "nobody", "x (deleted)"] {
         assert_eq!(id(name), None, "{name}");
     }

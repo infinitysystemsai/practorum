@@ -109,9 +109,14 @@ pub const PASSWORD_TEXT: u32 = 40;
 
 /// A field for a password: by its role, or because it shows only dots. Qt, and GTK 4 in a plain field, do not say the role.
 pub fn secret(role_name: &str, number: u32, text: &str) -> bool {
-    const DOTS: &str = "•●*∗⁎✱·∙◦⬤⚫■▪";
+    const DOTS: &str = "•●*∗⁎✱✺·∙◦⬤⚫■▪";
     let dots = || text.chars().next().is_some_and(|d| DOTS.contains(d) && text.chars().all(|c| c == d));
     role_name == "password text" || number == PASSWORD_TEXT || dots()
+}
+
+/// Whether a field that shows this hides what it holds: one sign again and again. With the sign switched off it shows spaces.
+pub fn hides(shown: &str) -> bool {
+    secret("", 0, shown) || (!shown.is_empty() && shown.trim().is_empty())
 }
 
 /// A window, or a part of one, that asks something.
@@ -132,12 +137,12 @@ pub fn press(role: &str, web: bool, names: &[String]) -> Option<usize> {
 }
 
 /// Whether an element counts. What is not in sight does not (a closed menu, another tab), but in a web page it can be
-/// scrolled to. `page`: it is in a page that is in sight.
-pub fn shown(states: u64, page: bool) -> bool {
-    states & state::SHOWING != 0 || (page && states & state::VISIBLE != 0)
+/// scrolled to. `page`: it is in a page that is in sight. GTK 4 says on 22.04 only of the window that it is in sight.
+pub fn shown(kit: Kit, states: u64, page: bool) -> bool {
+    states & state::SHOWING != 0 || ((page || kit == Kit::Gtk4) && states & state::VISIBLE != 0)
 }
 
-/// The text a field holds. None: it did not say it. GTK 4 gives "" for a plain field that has `count` characters.
+/// The text a field holds. None: it did not say it. GTK 4 gives "" for some fields that have `count` characters.
 pub fn readable(text: Option<String>, count: Option<i32>) -> Option<String> {
     text.filter(|t| !t.is_empty() || count.is_none_or(|n| n <= 0))
 }
@@ -289,15 +294,17 @@ mod tests {
             assert!(secret("text", 61, dots), "{dots}");
         }
         for text in ["", "one", "* one", "•●", "---", "..."] {
-            assert!(!secret("text box", 61, text), "{text}");
+            assert!(!secret("text box", 61, text) && !hides(text), "{text}");
         }
+        assert!(hides("●●●") && hides("   "));
     }
 
     #[test]
     fn what_is_not_in_sight_counts_only_in_the_page_in_sight() {
         // GTK 3 and Qt: a line that is scrolled out; Firefox: a closed menu, and a paragraph below
-        assert!(shown(0x43000900, false) && !shown(0x41000900, false) && !shown(0x11400900, false));
-        assert!(!shown(0x1000100, true) && shown(0x4041080100, true) && !shown(0x4041080100, false));
+        assert!(shown(Kit::Gtk3, 0x43000900, false) && !shown(Kit::Gtk3, 0x41000900, false) && !shown(Kit::Qt, 0x11400900, false));
+        assert!(!shown(Kit::Firefox, 0x1000100, true) && shown(Kit::Firefox, 0x4041080100, true) && !shown(Kit::Firefox, 0x4041080100, false));
+        assert!(shown(Kit::Gtk4, 0x41000800, false) && !shown(Kit::Gtk4, 0x1000800, false));
     }
 
     #[test]
