@@ -563,23 +563,27 @@ def _marked(mark: str, home: str = "", own: list[str] = ()) -> str:
     that has the mark, so the program may not end that one first, nor have the system start something for it: no signals to others,
     no helper services, nor leave behind a login or background item, which would outlive the job: not through Service Management
     (smd), the older login-item calls (loginitemregisterd), Background Task Management, which keeps them all, nor a system
-    extension (sysextd); writing a launchd plist to the user's Library and launchctl are already refused by file-write and
-    job-creation, and the legacy login-item list (sharedfilelistd) by the common com.apple.coreservices. deny.
-    `home`: the real user home. The base profile reads everywhere by default, so it also denies reads of the user's `~/Library`
-    (another app's data and caches, Mail, Messages, Safari): a built app has no business there; its own data and caches go to its
-    own home (CFFIXED_USER_HOME), the system's caches are in /var/folders. That home, if under `~/Library` (in `own`), is cut out
-    of this one deny rather than allowed back, so a folder the `hide`/`private` rules before this still closed stays closed.
+    extension (sysextd), nor a scheduled notification, whose later click starts the app outside the job (usernotifications);
+    writing a launchd plist to the user's Library and launchctl are already refused by file-write and job-creation, and the legacy
+    login-item list (sharedfilelistd) by the common com.apple.coreservices. deny. Nor may it write any app's preferences through
+    cfprefsd (a Terminal profile with a start command), which writes to the real ~/Library/Preferences even with CFFIXED_USER_HOME.
+    `home`: the real user home. The base profile reads everywhere by default, so it also denies reads and writes of the user's
+    `~/Library` (another app's data and caches, Mail, Messages, Safari; a planted file in a cache another program runs later): a
+    built app has no business there; its own data and caches go to its own home (CFFIXED_USER_HOME), the system's caches are in
+    /var/folders. That home, if under `~/Library` (in `own`), is cut out of this one deny rather than allowed back, so a folder the
+    `hide`/`private` rules before this still closed stays closed.
     System paths (/System, /Library) are untouched."""
-    reads = ""
+    library = ""
     if home:
         lib = os.path.join(home, "Library")
         keep = [o for o in own if _within(o, lib)]
         nots = "".join(f" (require-not (subpath {_quote(k)}))" for k in keep)
-        reads = f"(deny file-read* (require-all (subpath {_quote(lib)}){nots}))\n"
+        library = f"(deny file-read* file-write* (require-all (subpath {_quote(lib)}){nots}))\n"
     return ('(deny signal)\n(allow signal (target same-sandbox))\n(deny mach-lookup (xpc-service-name-regex #"."))\n'
             '(deny mach-lookup (global-name "com.apple.xpc.smd"))\n(deny mach-lookup (global-name "com.apple.xpc.loginitemregisterd"))\n'
             '(deny mach-lookup (global-name-prefix "com.apple.backgroundtaskmanagement"))\n(deny mach-lookup (global-name "com.apple.sysextd"))\n'
-            f"(deny mach-lookup (global-name {_quote(mark_names(mark)[0])}))\n" + reads)
+            '(deny mach-lookup (global-name-prefix "com.apple.usernotifications"))\n(deny user-preference-write)\n'
+            f"(deny mach-lookup (global-name {_quote(mark_names(mark)[0])}))\n" + library)
 
 
 def _account_home() -> str:
