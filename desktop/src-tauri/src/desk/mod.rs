@@ -24,7 +24,7 @@ use session::{label, no, parse, Desk, Job, Known, Reply, Step, World, DEADLINE, 
 #[cfg(target_os = "macos")]
 mod arrow;
 pub mod driver;
-mod files;
+pub(crate) mod files;
 pub mod gate;
 pub mod hotkey;
 #[cfg(target_os = "macos")]
@@ -223,7 +223,7 @@ impl App {
                     continue;
                 }
                 let taken = format!("{id}.taken");
-                if !dir.rename(&name, &taken) {
+                if dir.rename(&name, &taken).is_err() {
                     continue;
                 }
                 let r = dir.read(&taken, REQUEST_MAX);
@@ -269,10 +269,7 @@ impl App {
             v["stop"] = json!(true);
         }
         if let Some(desk) = self.folder(chat) {
-            desk.make("responses");
-            if let Some(dir) = desk.sub("responses") {
-                dir.write(&format!("{id}.json"), v.to_string().as_bytes());
-            }
+            let _ = desk.put("responses", &format!("{id}.json"), v.to_string().as_bytes());
         }
         self.forget(chat, id);
     }

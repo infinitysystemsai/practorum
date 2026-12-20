@@ -369,9 +369,9 @@ fn a_folder_that_is_swapped_for_a_link_changes_nothing_elsewhere() {
     fs::rename(&requests, p.dir.join("desk/old")).unwrap();
     std::os::unix::fs::symlink(&victim, &requests).unwrap();
     assert_eq!(f.read("a", 100).unwrap(), b"theirs");
-    f.rename("a", "b");
+    f.rename("a", "b").unwrap();
     f.remove("c");
-    f.write("new", b"x");
+    f.write("new", b"x").unwrap();
     assert_eq!(fs::read_dir(&victim).unwrap().count(), 2);
     assert_eq!(fs::read_to_string(victim.join("a")).unwrap() + &fs::read_to_string(victim.join("c")).unwrap(), "minemine");
     let mut there: Vec<_> = fs::read_dir(p.dir.join("desk/old")).unwrap().flatten().map(|e| e.file_name()).collect();

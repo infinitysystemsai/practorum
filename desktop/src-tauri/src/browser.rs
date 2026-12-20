@@ -1,17 +1,31 @@
 // The agent's requests to the Browser panel (practorum/browser_mcp.py) and the panel's answers.
 //
 // While a chat's Browser panel is open the app keeps `browser.on` in the chat folder; only then does a chat turn get
-// the browser tools. Each tool call files `browser/requests/<r>.json`; the panel takes it here (renamed `.taken`),
-// runs it in its own tab through the page's preview script and answers through answer_browser_request. A request is
+// the browser tools. Each tool call files `browser/requests/<r>.json`; the panel takes it here (renamed `.taken`,
+// read and removed), runs it in its own tab through the page's preview script and answers through answer_browser_request. A request is
 // checked here first: a known tool, its arguments of the right shape and size (the page's script checks the rest).
 // The answer is text from a local page: capped, and only ever written to this chat's responses folder.
 
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard, Once};
+use std::time::Duration;
+
+use crate::desk::files::Folder;
 
 const TOOLS: &[&str] = &["navigate", "snapshot", "click", "type", "console", "requests", "list_tabs", "reopen"];
 const MAX_ANSWER: usize = 16 * 1024;
+const REQUEST_MAX: u64 = 64 * 1024;
+/// The agent's tool waits 30 seconds for an answer (practorum/browser_mcp.py).
+const OLD: Duration = Duration::from_secs(60);
+
+/// The requests taken and not answered yet: the chat's folder and the id. Not kept on disk, where the agent could write one.
+fn open() -> MutexGuard<'static, HashSet<(PathBuf, String)>> {
+    static OPEN: LazyLock<Mutex<HashSet<(PathBuf, String)>>> = LazyLock::new(Mutex::default);
+    OPEN.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn valid_rid(rid: &str) -> bool {
     rid.len() == 14 && rid.starts_with("b-") && rid[2..].bytes().all(|b| b.is_ascii_hexdigit())
@@ -54,49 +68,45 @@ fn check(r: &Value) -> Result<(String, Value), String> {
     Ok((tool.to_string(), args))
 }
 
-fn dir_of(root: &Path, chat: &str) -> Result<PathBuf, String> {
-    let d = crate::chat_dir(root, chat)?;
-    if !fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir()) { return Err("no such chat".into()) }
-    Ok(d)
+/// A chat's folder. The agent can write in it, so no link is followed there.
+fn folder(root: &Path, chat: &str) -> Result<Folder, String> {
+    Folder::open(&crate::chat_dir(root, chat)?).ok_or("no such chat".into())
 }
 
-fn respond(d: &Path, rid: &str, v: &Value) -> Result<(), String> {
-    let res = d.join("browser").join("responses");
-    if fs::symlink_metadata(&res).is_ok_and(|m| !m.is_dir()) { return Err("a bad responses folder".into()) }
-    fs::create_dir_all(&res).map_err(|e| e.to_string())?;
-    let tmp = res.join(format!("{rid}.json.tmp"));
-    fs::write(&tmp, v.to_string()).and_then(|_| fs::rename(&tmp, res.join(format!("{rid}.json")))).map_err(|e| e.to_string())
+fn respond(browser: &Folder, rid: &str, v: &Value) -> Result<(), String> {
+    browser.put("responses", &format!("{rid}.json"), v.to_string().as_bytes()).map_err(|e| e.to_string())
 }
 
 /// The chat's Browser panel opened or closed: the agent may use the browser tools only while it is open.
 fn panel(root: &Path, chat: &str, open: bool) -> Result<(), String> {
-    let f = dir_of(root, chat)?.join("browser.on");
-    if open { fs::write(f, "").map_err(|e| e.to_string()) } else { let _ = fs::remove_file(f); Ok(()) }
+    let d = folder(root, chat)?;
+    if open { d.write("browser.on", b"").map_err(|e| e.to_string()) } else { d.remove("browser.on"); Ok(()) }
 }
 
 /// New requests for this chat's panel, oldest first; each one is taken (renamed `.taken`) so it runs once.
 fn take(root: &Path, chat: &str) -> Vec<Value> {
-    let Ok(d) = dir_of(root, chat) else { return vec![] };
-    let req = d.join("browser").join("requests");
-    if !fs::symlink_metadata(&req).is_ok_and(|m| m.is_dir()) { return vec![] }  // none yet, or a link: never read through it
+    let Some(browser) = folder(root, chat).ok().and_then(|d| d.sub("browser")) else { return vec![] };
+    let Some(req) = browser.sub("requests") else { return vec![] };
     let mut found: Vec<(f64, Value)> = Vec::new();
-    for f in fs::read_dir(&req).into_iter().flatten().flatten() {
-        let p = f.path();
-        if p.extension().is_none_or(|x| x != "json") { continue }
-        let rid = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-        let plain = fs::symlink_metadata(&p).is_ok_and(|m| m.is_file() && m.len() < 64 * 1024);
-        let taken = p.with_extension("taken");
-        if !plain || !valid_rid(&rid) || fs::rename(&p, &taken).is_err() {
-            let _ = fs::remove_file(&p);  // a link goes, never what it points to
+    for name in req.names() {
+        let Some(rid) = name.strip_suffix(".json") else { continue };
+        let (key, taken) = ((root.join(chat), rid.to_string()), format!("{rid}.taken"));
+        if !valid_rid(rid) || open().contains(&key) || req.rename(&name, &taken).is_err() {
+            req.remove(&name);
             continue;
         }
-        let r: Value = fs::read_to_string(&taken).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({}));
+        let r = req.read(&taken, REQUEST_MAX);
+        req.remove(&taken);  // a link goes, never what it points to; a password that was typed must not wait for the answer
+        let Some(r) = r else { continue };
+        let r: Value = serde_json::from_slice(&r).unwrap_or_default();
         match check(&r) {
-            Ok((tool, args)) => found.push((r["at"].as_f64().unwrap_or(0.0),
-                json!({"id": rid, "tool": tool, "args": args, "turn": r["turn"].as_f64().unwrap_or(0.0)}))),
+            Ok((tool, args)) => {
+                open().insert(key);
+                found.push((r["at"].as_f64().unwrap_or(0.0),
+                    json!({"id": rid, "tool": tool, "args": args, "turn": r["turn"].as_f64().unwrap_or(0.0)})));
+            }
             Err(why) => {
-                let _ = respond(&d, &rid, &json!({"ok": false, "text": format!("The panel refused the request: {why}.")}));
-                let _ = fs::remove_file(&taken);
+                let _ = respond(&browser, rid, &json!({"ok": false, "text": format!("The panel refused the request: {why}.")}));
             }
         }
     }
@@ -106,18 +116,35 @@ fn take(root: &Path, chat: &str) -> Vec<Value> {
 
 /// The panel's answer to a request it took: capped text, ok or not; `stop` ends the tools for the agent's turn.
 fn answer(root: &Path, chat: &str, id: &str, ok: bool, text: &str, stop: bool) -> Result<(), String> {
-    let d = dir_of(root, chat)?;
-    let taken = d.join("browser").join("requests").join(format!("{id}.taken"));
-    if !valid_rid(id) || !fs::symlink_metadata(&taken).is_ok_and(|m| m.is_file()) { return Err("no such request".into()) }
+    let d = folder(root, chat)?;
+    if !open().remove(&(root.join(chat), id.to_string())) { return Err("no such request".into()) }
     let mut text = text.to_string();
     if text.len() > MAX_ANSWER {
         let mut end = MAX_ANSWER;
         while !text.is_char_boundary(end) { end -= 1 }
         text.truncate(end);
     }
-    respond(&d, id, &json!({"ok": ok, "text": text, "stop": stop}))?;
-    let _ = fs::remove_file(taken);
-    Ok(())
+    respond(&d.sub("browser").ok_or("a bad browser folder")?, id, &json!({"ok": ok, "text": text, "stop": stop}))
+}
+
+/// Requests that a quit or a crash left in any chat: they may hold a password. One that was not taken may be of an agent
+/// that still runs, so it goes only when nobody can wait for it any more.
+fn clear_left(root: &Path) {
+    for chat in fs::read_dir(root).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()) {
+        let Some(req) = folder(root, &chat).ok().and_then(|d| d.sub("browser")?.sub("requests")) else { continue };
+        for name in req.names() {
+            let old = || req.modified(&name).and_then(|t| t.elapsed().ok()).is_none_or(|t| t > OLD);
+            if name.split_once('.').is_some_and(|(rid, end)| valid_rid(rid) && (end == "taken" || matches!(end, "json" | "tmp") && old())) {
+                req.remove(&name);
+            }
+        }
+    }
+}
+
+/// Clears what the last run left, once: the first take waits for it, so it never meets a request of this run.
+pub fn start() {
+    static CLEARED: Once = Once::new();
+    CLEARED.call_once(|| clear_left(&crate::chats_root()));
 }
 
 #[tauri::command(async)]
@@ -127,6 +154,7 @@ pub fn browser_panel(chat: String, open: bool) -> Result<(), String> {
 
 #[tauri::command(async)]
 pub fn take_browser_requests(chat: String) -> Vec<Value> {
+    start();
     take(&crate::chats_root(), &chat)
 }
 
@@ -155,6 +183,12 @@ mod tests {
 
     fn response(d: &Path, rid: &str) -> Value {
         serde_json::from_str(&fs::read_to_string(d.join("browser").join("responses").join(format!("{rid}.json"))).unwrap()).unwrap()
+    }
+
+    fn requests(d: &Path) -> Vec<String> {
+        let mut n: Vec<_> = fs::read_dir(d.join("browser/requests")).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        n.sort();
+        n
     }
 
     #[test]
@@ -187,9 +221,12 @@ mod tests {
         file(&d, "b-000000000006", json!({"tool": "reopen", "args": {"index": 99}, "at": 6.0}));
         file(&d, "bad", json!({"tool": "snapshot"}));
         let got = take(&root, "abc123");
+        assert!(requests(&d).is_empty(), "read once, the files go: one may hold a password that was typed");
         assert_eq!(got.iter().map(|r| r["tool"].as_str().unwrap()).collect::<Vec<_>>(), ["navigate", "snapshot"], "oldest first");
         assert_eq!(got[0]["turn"], 0.5, "which turn of the agent filed it");
         assert!(take(&root, "abc123").is_empty(), "each runs once");
+        file(&d, "b-000000000001", json!({"tool": "console", "args": {}}));
+        assert!(take(&root, "abc123").is_empty() && requests(&d).is_empty(), "the same id again while it is open");
         for rid in ["b-000000000003", "b-000000000004", "b-000000000005", "b-000000000006"] {
             let r = response(&d, rid);
             assert!(r["ok"] == false && r["text"].as_str().unwrap().contains("refused"), "{rid}: {r}");
@@ -200,6 +237,8 @@ mod tests {
         assert!(r["ok"] == true && r["text"].as_str().unwrap().len() <= MAX_ANSWER && r["stop"] == false);
         assert!(answer(&root, "abc123", "b-000000000001", true, "again", false).is_err(), "answered once");
         assert!(answer(&root, "abc123", "b-000000000009", true, "never asked", false).is_err());
+        fs::write(d.join("browser/requests/b-00000000000b.taken"), "{}").unwrap();
+        assert!(answer(&root, "abc123", "b-00000000000b", true, "planted", false).is_err(), "only what the app took counts, not a file");
         answer(&root, "abc123", "b-000000000002", false, "stopped", true).unwrap();
         assert_eq!(response(&d, "b-000000000002")["stop"], true);
     }
@@ -213,5 +252,56 @@ mod tests {
         std::os::unix::fs::symlink(&secret, d.join("browser/requests/b-00000000000a.json")).unwrap();
         assert!(take(&root, "abc123").is_empty());
         assert!(secret.is_file(), "what a link points to stays");
+    }
+
+    #[test]
+    fn what_a_crash_left_goes_at_the_next_start() {
+        let (root, d) = setup();
+        let typed = json!({"tool": "type", "args": {"ref": "e1", "text": "hunter2"}}).to_string();
+        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for (name, old) in [("b-000000000001.taken", false), ("b-000000000002.json", true), ("b-000000000003.tmp", true),
+                            ("b-000000000004.json", false), ("notes.taken", true)] {
+            let p = d.join("browser/requests").join(name);
+            fs::write(&p, &typed).unwrap();
+            if old { fs::File::options().write(true).open(p).unwrap().set_modified(hour_ago).unwrap() }
+        }
+        clear_left(&root);
+        assert_eq!(requests(&d), ["b-000000000004.json", "notes.taken"], "a new request still waits, and what is none is not touched");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_or_file_swapped_for_a_link_is_not_followed() {
+        use std::os::unix::fs::symlink;
+        let (root, d) = setup();
+        let out = root.join("out");
+        fs::create_dir_all(out.join("requests")).unwrap();
+        fs::write(out.join("mine"), "mine").unwrap();
+        // the panel's file
+        symlink(out.join("mine"), d.join("browser.on")).unwrap();
+        panel(&root, "abc123", true).unwrap();
+        assert!(fs::symlink_metadata(d.join("browser.on")).unwrap().is_file());
+        // the answers' folder
+        file(&d, "b-000000000001", json!({"tool": "snapshot", "args": {}}));
+        assert_eq!(take(&root, "abc123").len(), 1);
+        symlink(&out, d.join("browser/responses")).unwrap();
+        assert!(answer(&root, "abc123", "b-000000000001", true, "x", false).is_err());
+        // the whole folder: nothing is taken, answered or cleared through it
+        file(&d, "b-000000000002", json!({"tool": "snapshot", "args": {}}));
+        assert_eq!(take(&root, "abc123").len(), 1);
+        fs::rename(d.join("browser"), d.join("old")).unwrap();
+        symlink(&out, d.join("browser")).unwrap();
+        file(&d, "b-000000000003", json!({"tool": "snapshot", "args": {}}));
+        fs::write(out.join("requests/b-000000000004.taken"), "{}").unwrap();
+        assert!(take(&root, "abc123").is_empty());
+        assert!(answer(&root, "abc123", "b-000000000002", true, "x", false).is_err());
+        clear_left(&root);
+        assert_eq!(requests(&d), ["b-000000000003.json", "b-000000000004.taken"]);
+        // the chat's own folder
+        symlink(&d, root.join("def456")).unwrap();
+        assert!(panel(&root, "def456", true).is_err());
+        let mut there: Vec<_> = fs::read_dir(&out).unwrap().flatten().map(|e| e.file_name()).collect();
+        there.sort();
+        assert_eq!((there, fs::read_to_string(out.join("mine")).unwrap()), (vec!["mine".into(), "requests".into()], "mine".into()), "nothing new");
     }
 }

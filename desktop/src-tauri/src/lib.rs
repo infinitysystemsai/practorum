@@ -2873,6 +2873,7 @@ pub fn run() {
             }
             watch::start(app.handle().clone());
             desk::start(app.handle().clone());   // before anything starts a turn
+            std::thread::spawn(browser::start);
             std::thread::spawn(|| {   // wave 12-chat: a closed-app tick under way ends first; from then on it leaves loops to us
                 if let Some(lock) = background::hold_app_lock(&state_dir(), true) {
                     let _ = APP_LOCK.set(lock);
