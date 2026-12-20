@@ -83,11 +83,16 @@ impl Acting<'_> {
         undisturbed(self.user, self.app, false, None, self.since)
     }
 
+    /// Whether keys do something in this window now: one kind takes them only while nothing else in its app has them.
+    fn has_keys(&self, takes: &rules::Takes, r: &Read, h: isize) -> bool {
+        !takes.focused || [0, h].contains(&windows::focus(r.win.root))
+    }
+
     /// The same before something is posted to a window: whose it is says Windows and not the app.
     fn may_post(&self, r: &Read, h: isize, fits: fn(&rules::Takes) -> bool) -> Result<(), Fail> {
         self.may(r)?;
         let takes = takes(&windows::class(h), self.files());
-        if thread_and_pid(h).1 != self.app.pid || !windows::is_in(r.win.root, h) || !fits(&takes) || (takes.focused && windows::focus(r.win.root) != h) {
+        if thread_and_pid(h).1 != self.app.pid || !windows::is_in(r.win.root, h) || !fits(&takes) || !self.has_keys(&takes, r, h) {
             return Err(Fail::LookAgain);
         }
         let on = windows::is_on(h) && windows::is_on(r.win.hwnd);
@@ -140,7 +145,7 @@ impl Acting<'_> {
                 let (web, can) = (t.focus.is_some_and(|i| t.nodes[i].is_web()), takes(t.keys));
                 match (act, key) {
                     (Act::Type(text), _) if can.text && !web => Ok(Way::Type(t.keys, letters(text))),
-                    (Act::Key(_), Some(k)) if can.keys && !web && (!can.focused || windows::focus(r.win.root) == t.keys) => Ok(Way::Key(t.keys, k)),
+                    (Act::Key(_), Some(k)) if can.keys && !web && self.has_keys(&can, r, t.keys) => Ok(Way::Key(t.keys, k)),
                     _ => Err(needs_mouse(NO_KEYS)),
                 }
             }

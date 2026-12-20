@@ -343,8 +343,30 @@ fn a_stop_ends_an_act() {
     let (r, ms) = act_timed(&d, &app, &question);
     say(&format!("    a menu item that opens a message: {r:?} after {ms} ms"));
     assert!(r == Ok(Outcome::Done) && ms < 2000);
-    assert_eq!(act(&d, &app, &Act::Press(id(&d, &app, "OK"))), Ok(Outcome::Done));
+    let free = || {
+        let t = Instant::now();
+        let mut said = vec![];
+        let ok = wait(20, || match d.see(&app) { Ok(s) => s.controls.into_iter().find(|c| c.name == "OK"), Err(f) => { said.push((f, t.elapsed().as_millis())); None } });
+        say(&format!("    the message can be read after {} ms: {}, before that {said:?}", t.elapsed().as_millis(), ok.is_some()));
+        ok.unwrap().id
+    };
+    let ok = free();
+    assert_eq!(act(&d, &app, &Act::Press(ok)), Ok(Outcome::Done));
     wait(5, || test.log().contains("question closed").then_some(())).unwrap();
+    menu("Question");
+    let (_, all) = (0, windows::list());
+    let pop = all.iter().find(|w| w.pid == app.pid && w.hwnd != window_of(&app)).map(|w| w.hwnd);
+    say(&format!("    windows {:?}", all.iter().filter(|w| w.pid == app.pid).map(|w| (w.hwnd, &w.class, w.on_screen(), w.tool)).collect::<Vec<_>>()));
+    if let Some((h, f)) = pop.and_then(|p| with(p, "Question", move |n, _| (if n.raw.hwnd != 0 { n.raw.hwnd } else { p }, n.raw.frame))) {
+        let sent = apart(WHOLE, move || input::click(h, (f[0] + f[2] / 2.0, f[1] + f[3] / 2.0)));
+        sleep(Duration::from_millis(500));
+        say(&format!("    the same by a posted click: {sent:?}, {:?}", lines(&test.log(), "menu Question")));
+        if lines(&test.log(), "menu Question").len() == 2 {
+            let ok = free();
+            assert_eq!(act(&d, &app, &Act::Press(ok)), Ok(Outcome::Done));
+            wait(5, || (lines(&test.log(), "question closed").len() == 2).then_some(())).unwrap();
+        }
+    }
     let job = menu("Long job");
     let target = d.target(&app, &job).unwrap();
     let (r, ms) = std::thread::scope(|s| {
@@ -525,7 +547,7 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
         (r, now != there)
     };
     let opened = opens("Explorer, Return");
-    go("Explorer, Back", &explorer.1, &named("AXButton", "Back"));
+    go("Explorer, Back", &explorer.1, &|s| s.controls.iter().find(|c| c.name.starts_with("Back")).map(|c| Act::Press(c.id.clone())));
     go("Explorer, Sort", &explorer.1, &named("", "Sort"));
     go("Explorer, by name", &explorer.1, &named("AXMenuItem", "Name"));
     go("Explorer, View", &explorer.1, &named("", "View"));

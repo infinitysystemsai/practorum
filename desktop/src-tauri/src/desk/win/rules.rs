@@ -760,7 +760,7 @@ pub struct Takes {
     pub click: bool,
     /// It is a button that tells the window around it when it is pressed, or a drop-down, and that can be posted.
     pub button: bool,
-    /// Keys do something there only while the app itself has its focus there.
+    /// Keys do something there only while no other window of its app has the focus.
     pub focused: bool,
 }
 
