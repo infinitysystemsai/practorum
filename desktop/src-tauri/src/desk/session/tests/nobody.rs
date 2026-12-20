@@ -82,7 +82,7 @@ fn the_same_act_again_is_one_number_and_after_four_times_the_agent_is_told_to_le
         assert_eq!(a.contains("Do not try this again"), n >= 4, "{n}");
     }
     assert!(r.says("j", "press", json!({ "id": "1-4" })).text.starts_with("Skipped (s2)"));
-    assert_eq!(r.kept().iter().map(|k| k.n).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(r.kept().iter().map(|k| (k.n, k.times)).collect::<Vec<_>>(), [(1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (2, 1)]);
     // another job counts for itself
     r.says("j", "release", json!({}));
     r.says("k", "see", json!({ "app": "Notes" }));
@@ -108,7 +108,7 @@ fn after_twenty_skips_a_job_has_no_more_tools_also_when_its_list_changed_meanwhi
     // what is over is not kept in memory
     r.w.turns.lock().unwrap().retain(|t| t.0 != job("j"));
     r.desk.tidy();
-    assert!(r.desk.lock().skips.is_empty());
+    assert!(!r.desk.lock().skips.contains_key(&job("j")));
 }
 
 #[test]
@@ -220,4 +220,65 @@ fn a_ticked_act_nobody_knows_the_end_of_is_not_written_down_as_done() {
     assert!(r.says("j", "press", json!({ "id": "1-2" })).text.starts_with("It is not known if this worked"));
     let log = r.w.notes.lock().unwrap().clone();
     assert_eq!(log, [(job("j"), "Pressed “Send” in “Notes”: not known if it worked: the app did not answer".to_string())]);
+}
+
+#[test]
+fn a_window_that_was_read_only_in_part_gives_no_picture() {
+    let r = rig_jobs(Nobody::Skip);
+    r.d.set_seen(&notes(), Seen { left_out: true, ..seen(controls()) });
+    r.says("j", "see", json!({ "app": "Notes" }));
+    r.says("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.kept()[0].picture, Err("not all of the window could be read".into()));
+}
+
+#[test]
+fn the_numbers_and_the_count_go_on_after_a_restart() {
+    let r = rig_jobs(Nobody::Skip);
+    *r.w.before.lock().unwrap() = Before { last: 7, count: 18, amount: false };
+    r.says("j", "see", json!({ "app": "Notes" }));
+    let a = r.says("j", "press", json!({ "id": "1-2" }));
+    assert!(a.text.starts_with("Skipped (s8)") && !a.stop, "{}", a.text);
+    assert!(r.says("j", "press", json!({ "id": "1-2" })).stop, "the 20th");
+    // it had no more tools, and has none now
+    let r = rig_jobs(Nobody::Skip);
+    *r.w.before.lock().unwrap() = Before { last: 20, count: 20, amount: false };
+    let a = r.says("j", "see", json!({ "app": "Notes" }));
+    assert!(a.stop && a.text == MANY, "{}", a.text);
+}
+
+#[test]
+fn in_a_job_an_amount_is_a_payment_also_when_it_was_written_before() {
+    let price = || ctl("1-2", "AXButton", "Donate €50");
+    let r = rig_jobs(send());
+    r.d.set_seen(&notes(), seen(vec![price(), body(), ctl("1-5", "AXButton", "Send")]));
+    r.says("j", "see", json!({ "app": "Notes" }));
+    assert!(r.says("j", "press", json!({ "id": "1-2" })).text.starts_with("Skipped (s1)"));
+    assert!(r.says("j", "press", json!({ "id": "1-5" })).ok);
+    assert!(r.says("j", "set_text", json!({ "id": "1-3", "text": "I send 50 CHF" })).ok, "writing pays nothing");
+    assert!(r.says("j", "press", json!({ "id": "1-5" })).text.starts_with("Skipped (s2)"));
+    // in that app only
+    r.says("j", "see", json!({ "app": "Mail" }));
+    assert!(r.says("j", "press", json!({ "id": "2-1" })).ok);
+    // with both ticked it goes
+    let r = rig_jobs(Nobody::Allow(vec![Tick::Send, Tick::Pay]));
+    r.d.set_seen(&notes(), seen(vec![price()]));
+    r.says("j", "see", json!({ "app": "Notes" }));
+    assert!(r.says("j", "press", json!({ "id": "1-2" })).ok);
+    // after a restart it is not known where it was written
+    let r = rig_jobs(send());
+    *r.w.before.lock().unwrap() = Before { amount: true, ..Default::default() };
+    r.says("j", "see", json!({ "app": "Notes" }));
+    assert!(r.says("j", "press", json!({ "id": "1-2" })).text.starts_with("Skipped"));
+}
+
+#[test]
+fn a_chat_is_not_asked_about_an_amount() {
+    let r = rig();
+    r.d.set_seen(&notes(), seen(vec![ctl("1-2", "AXButton", "Donate €50")]));
+    let mut see = r.job("a", "see", json!({ "app": "Notes" }));
+    assert_eq!(r.desk.step(&mut see), Step::Ask);
+    let id = r.desk.status()[0]["question"]["id"].as_str().unwrap().to_string();
+    r.desk.answer(&id, "allow_app").unwrap();
+    assert!(r.reply(&mut see).ok);
+    assert!(matches!(r.step("a", "press", json!({ "id": "1-2" })), Step::Answer(Reply { ok: true, .. })));
 }

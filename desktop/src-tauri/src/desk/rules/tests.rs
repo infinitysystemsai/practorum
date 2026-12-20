@@ -598,6 +598,21 @@ fn a_chat_that_changes_while_the_dialog_is_open_was_not_in_it() {
 }
 
 #[test]
+fn a_chat_confirmed_while_nobody_was_asked_gets_nothing_new() {
+    let s = Store::new(MAC, &tmp("unasked"));
+    asked(&s, add(None, "Notes"));
+    let chat = Chat { id: "c".into(), title: "One".into(), copy: json!({"on": true, "apps": []}) };
+    for at in [2, 3] {
+        let n = std::cell::Cell::new(0);
+        let late = |_| { n.set(n.get() + 1); if n.get() < at { vec![] } else { vec![chat.clone()] } };
+        let was = s.rules();
+        assert!(s.set(Change::Lists(Lists::All), late, find, keep, |_| panic!("nobody has anything to gain")).unwrap_err().contains("the chats changed"), "{at}");
+        assert_eq!(s.rules(), was);
+    }
+    s.set(Change::Lists(Lists::All), |_| vec![], find, keep, |_| panic!()).unwrap();
+}
+
+#[test]
 fn less_counts_also_when_the_file_cannot_be_written_and_more_does_not() {
     let state = tmp("full");
     let s = Store::new(MAC, &state);

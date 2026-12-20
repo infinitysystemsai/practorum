@@ -353,7 +353,10 @@ impl App {
     /// Writes the answer, and forgets the request.
     fn respond(&self, owner: &Owner, id: &str, r: &Reply) {
         if let (Owner::Job(job), false) = (owner, r.ok) {
-            self.job_log(job, "refused", &r.text);
+            // a skip is in the log already, with its number
+            if !r.text.starts_with(session::SKIPPED) {
+                self.job_log(job, "refused", &r.text);
+            }
         }
         let mut v = json!({ "ok": r.ok, "text": r.text });
         if let Some(i) = &r.image {
@@ -446,6 +449,12 @@ impl World for App {
     fn over(&self, owner: &Owner) {
         if let Owner::Chat(_) = owner {
             self.clear_answers(owner);
+        }
+    }
+    fn skips_before(&self, owner: &Owner) -> session::Before {
+        match owner {
+            Owner::Job(id) => self.job_skipped(id),
+            Owner::Chat(_) => Default::default(),
         }
     }
     fn skipped(&self, owner: &Owner, what: &session::Skipped) {

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use super::driver::{parse_combo, private_use, stayed, About, Act, AppId, Combo, Control, Dir, Driver, Effect, Fail, Outcome, Target};
 use super::gate::{access, decide, Now, Session as Gate, Verdict};
 use super::jobs::Owner;
-use super::risk::{invisible, is_secret, line_break, returns, risk, Risk};
+use super::risk::{invisible, is_secret, line_break, returns, risk, with_amounts, writes_amount, Risk};
 use super::rules::Nobody;
 use super::system::{never, System};
 
@@ -87,8 +87,19 @@ pub trait World: Send + Sync {
     fn changed(&self);
     /// The turn that used apps is over.
     fn over(&self, owner: &Owner);
+    /// What a job skipped before this app started: its run may go on over a restart.
+    fn skips_before(&self, owner: &Owner) -> Before;
     /// An act of a job nobody was there to allow, for the Inbox. When it cannot be kept, the act is skipped all the same.
     fn skipped(&self, owner: &Owner, what: &Skipped);
+}
+
+/// What is known of the skips of a job from an earlier start of this app.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Before {
+    pub last: u8,
+    pub count: u8,
+    /// Its agent wrote or pressed an amount of money, it is not known in which app.
+    pub amount: bool,
 }
 
 /// What the user finds of an act that was skipped. No value of a field for a secret is in it.
@@ -96,6 +107,8 @@ pub trait World: Send + Sync {
 pub struct Skipped {
     /// Counted in the job: "s3".
     pub n: u8,
+    /// How often its agent tried the same act.
+    pub times: u8,
     pub app: String,
     pub what: String,
     /// What the window says about it. With the name in `what` at most 300 characters are the app's.
@@ -251,6 +264,7 @@ fn key_allowed(sys: System, c: &Combo) -> bool {
 // ---------- texts ----------
 
 use super::jobs::STOPPED;
+pub(super) const SKIPPED: &str = "Skipped (s";
 const MANY: &str = "Too many acts were skipped, so these tools are off for the rest of this job. Go on without them and say in your report what is left to do.";
 const MOVED: &str = "The user moved the mouse, so the work in other apps stopped. Do not use these tools again in this turn. \
                      Tell the user what is left to do.";
@@ -545,11 +559,13 @@ struct State {
     skips: HashMap<Owner, Skips>,
 }
 
-/// The acts of a job that were skipped: how many, and each one once, where its number is its place.
+/// What must outlive the session of a job: its skips, how many and each act once with its number, and where its agent wrote an
+/// amount of money.
 #[derive(Default)]
 struct Skips {
-    n: u8,
-    acts: Vec<Vain>,
+    before: Before,
+    acts: Vec<(u8, Vain)>,
+    amounts: Vec<AppId>,
 }
 
 impl State {
@@ -675,6 +691,14 @@ impl Desk {
     }
 
     fn go(&self, job: &mut Job) -> Result<Step, Reply> {
+        if matches!(job.owner, Owner::Job(_)) && !self.lock().skips.contains_key(&job.owner) {
+            let before = self.world.skips_before(&job.owner);
+            let mut st = self.lock();
+            if before.count >= SKIPS_MAX {
+                st.halted.insert(job.owner.clone(), (job.turn, MANY));
+            }
+            st.skips.insert(job.owner.clone(), Skips { before, ..Default::default() });
+        }
         self.live(job)?;
         if self.is_open(job)? {
             return Ok(Step::Ask);
@@ -1089,6 +1113,8 @@ impl Desk {
             Some("the window has a field for a password or a key".into())
         } else {
             seen.no_picture.as_ref().map(|why| clean(why, 300)).or_else(|| jpeg.is_empty().then(|| "there was no picture of the window".into()))
+                // a field for a secret may be in the rest
+                .or_else(|| seen.left_out.then(|| "not all of the window could be read".into()))
         };
         let shows = hash((&jpeg, seen.controls.iter().map(|c| (&c.role, &c.name, c.frame.map(f64::to_bits))).collect::<Vec<_>>()));
         let pictured = !jpeg.is_empty() && jpeg.len().div_ceil(3) * 4 <= PICTURE_MAX;
@@ -1206,7 +1232,11 @@ impl Desk {
         if std::mem::replace(&mut self.lock().mine(job)?.arrow, arrow.clone()) != arrow {
             self.world.changed();
         }
-        let risk = risk(self.sys, act, &target, effect, &app.id);
+        let mut risk = risk(self.sys, act, &target, effect, &app.id);
+        if matches!(job.owner, Owner::Job(_)) {
+            let wrote = self.lock().skips.get(&job.owner).is_some_and(|s| s.before.amount || s.amounts.iter().any(|a| same(a, &app)));
+            risk = with_amounts(risk, act, &target, wrote);
+        }
         let approved = job.approved.as_ref().is_some_and(|(a, t)| same(a, &app) && t.holds(&target));
         // read again: the target took time, and the user may have come, stopped or switched off since
         let (known, now) = self.now(job, &app, approved);
@@ -1227,6 +1257,12 @@ impl Desk {
             }
             Verdict::Skip(why) => Err(self.skip(job, &app, Some((act, &target, effect)), why)),
             Verdict::Go if front_mode && !self.settled(job)? => self.wait(job, &app, target),
+            Verdict::Go if writes_amount(act) && matches!(job.owner, Owner::Job(_)) => {
+                if let Some(s) = self.lock().skips.get_mut(&job.owner) {
+                    s.amounts.push(app.clone());
+                }
+                self.perform(job, app, act, &target, effect, front_mode).map(Step::Answer)
+            }
             Verdict::Go => self.perform(job, app, act, &target, effect, front_mode).map(Step::Answer),
         }
     }
@@ -1241,38 +1277,36 @@ impl Desk {
         };
         // the mouse is the only thing that would bring the app to the front
         let (act, target, front_mode) = act.map_or((Act::Open, Target::default(), true), |(a, t, _)| (a.clone(), t.clone(), false));
-        let (n, times, new, all) = {
+        let (n, times, all) = {
             let mut st = self.lock();
             if let Err(r) = st.mine(job) {
                 return r;
             }
             let s = st.skips.entry(job.owner.clone()).or_default();
-            s.n += 1;
-            let at = s.acts.iter().position(|v| v.is(app, &act, &target, front_mode));
-            let i = at.unwrap_or(s.acts.len());
-            match at {
-                Some(i) => s.acts[i].times += 1,
-                None => s.acts.push(Vain { app: app.clone(), act: Vain::bare(&act), target, front_mode, times: 1 }),
-            }
-            (i as u8 + 1, s.acts[i].times, at.is_none(), s.n)
+            s.before.count += 1;
+            let i = s.acts.iter().position(|(_, v)| v.is(app, &act, &target, front_mode)).unwrap_or_else(|| {
+                s.before.last = s.before.last.saturating_add(1);
+                s.acts.push((s.before.last, Vain { app: app.clone(), act: Vain::bare(&act), target, front_mode, times: 0 }));
+                s.acts.len() - 1
+            });
+            s.acts[i].1.times += 1;
+            (s.acts[i].0, s.acts[i].1.times, s.before.count)
         };
         let mut first = what.chars();
         let what: String = first.next().into_iter().flat_map(char::to_uppercase).chain(first).collect();
-        if new {
-            let picture = {
-                let st = self.lock();
-                match st.sessions.get(&job.owner).and_then(|s| s.seen.iter().find(|l| same(&l.app, app))) {
-                    _ if secret => Err("the window may show a password or a key".into()),
-                    None => Err("the agent had not looked at the window".into()),
-                    Some(Look { unkept: Some(why), .. }) => Err(why.clone()),
-                    Some(l) => Ok(l.jpeg.clone()),
-                }
-            };
-            let record = Skipped { n, app: clean(&app.name, 100), what: cut(what.clone(), TYPE_MAX), says: cut(says, 150), why: why.into(), picture };
-            self.world.skipped(&job.owner, &record);
-        }
+        let picture = {
+            let st = self.lock();
+            match st.sessions.get(&job.owner).and_then(|s| s.seen.iter().find(|l| same(&l.app, app))) {
+                _ if secret => Err("the window may show a password or a key".into()),
+                None => Err("the agent had not looked at the window".into()),
+                Some(Look { unkept: Some(why), .. }) => Err(why.clone()),
+                Some(l) => Ok(l.jpeg.clone()),
+            }
+        };
+        let record = Skipped { n, times, app: clean(&app.name, 100), what: cut(what.clone(), TYPE_MAX), says: cut(says, 150), why: why.into(), picture };
+        self.world.skipped(&job.owner, &record);
         let again = if times >= SAME_MAX { " Do not try this again." } else { "" };
-        let text = format!("Skipped (s{n}): {}. Nobody is there to allow it.{again} Go on without it and say so in your report.", cut(what, 300));
+        let text = format!("{SKIPPED}{n}): {}. Nobody is there to allow it.{again} Go on without it and say so in your report.", cut(what, 300));
         if all < SKIPS_MAX {
             return no(text);
         }

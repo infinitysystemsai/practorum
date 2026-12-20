@@ -140,3 +140,49 @@ fn return_is_a_send_only_where_it_is_known_to_send() {
     assert_eq!(enter(Some(field("Message")), "com.google.chrome"), [Kind::Send, Kind::Other]);
     assert_eq!(enter(Some(field("Message")), "net.example.unknown"), [Kind::Other]);
 }
+
+#[test]
+fn handing_in_a_form_may_be_more_than_sending() {
+    for n in ["Submit", "Submit order", "Submitting", "Submission", "Soumettre", "Soumettez", "Einreichen", "सबमिट करें", "提交", "提出する", "제출"] {
+        let k = of(press(n));
+        assert!(k.contains(&Kind::Send) && k.contains(&Kind::Other), "{n}: {k:?}");
+    }
+}
+
+#[test]
+fn an_amount_of_money_is_a_number_beside_any_currency() {
+    for n in ["Donate €50", "Book for €120", "Pay 50,- €", "50 CHF", "CHF 50", "500 kr", "500kr.", "0.1 BTC", "1 000,50 zł", "₿0.1", "R$ 20", "Rs. 300",
+              "５０€", "50\u{a0}€", "5k $", "20 Kč", "300 руб", "100 ريال", "₹500", "500 रुपये", "5000円", "3万円", "100元", "5000원", "TRY 500", "3 TOP", "20 euros", "bid_50_usd"] {
+        assert!(amount(n), "{n}");
+    }
+    for n in ["", "Send", "50", "€", "Select all 3 files", "Top 10", "Try 2 more", "Chapter 12", "Cup 4", "Mad 5", "Krone", "10:30", "Version 2.1", "Page 3 of 5", "80 %"] {
+        assert!(!amount(n), "{n}");
+    }
+}
+
+#[test]
+fn for_a_job_an_amount_is_a_payment_wherever_the_act_meets_it() {
+    use Kind::*;
+    let go = |act: Act, t: &Target, wrote: bool, app: &str| with_amounts(risk(System::Mac, &act, t, Effect::None, app), &act, t, wrote);
+    let button = |name: &str, dialog: &str| Target { control: Some(ctl(name)), dialog: dialog.into(), ..Default::default() };
+    let press = |t: &Target| go(Act::Press("c1".into()), t, false, NOTES);
+    assert_eq!(of(press(&button("Donate €50", ""))), [Pay]);
+    assert_eq!(of(go(Act::Click(1.0, 1.0), &button("Donate €50", ""), false, NOTES)), [Pay]);
+    assert_eq!(of(go(Act::Key("space".into()), &button("Donate €50", ""), false, NOTES)), [Pay]);
+    assert_eq!(of(press(&button("OK", "Book the room for 120 CHF?"))), [Pay]);
+    assert_eq!(of(press(&button("Send 500 kr", ""))), [Send, Pay]);
+    assert_eq!(of(press(&Target { under: vec![ctl("€50")], ..button("Donate", "") })), [Pay]);
+    // the way out of such a dialog stays open, and writing beside an amount pays nothing
+    assert_eq!(press(&button("Cancel", "Book the room for 120 CHF?")), Risk::Plain);
+    let body = Target { control: Some(field("At least €50")), ..Default::default() };
+    assert_eq!(go(Act::Type("a b".into()), &body, false, NOTES), Risk::Plain);
+    // what it sends: in this act, or written before
+    const SLACK: &str = "com.tinyspeck.slackmacgap";
+    let message = Target { control: Some(field("Message")), ..Default::default() };
+    assert_eq!(of(go(Act::Type("here are 50 EUR\n".into()), &message, false, SLACK)), [Send, Pay]);
+    assert_eq!(of(go(Act::Type("hello\n".into()), &message, false, SLACK)), [Send]);
+    assert_eq!(of(go(Act::Press("c1".into()), &button("Send", ""), true, NOTES)), [Send, Pay]);
+    assert_eq!(go(Act::Press("c1".into()), &button("Next", ""), true, NOTES), Risk::Plain);
+    // a chat is asked as before
+    assert_eq!(super::risk(System::Mac, &Act::Press("c1".into()), &button("Donate €50", ""), Effect::None, NOTES), Risk::Plain);
+}

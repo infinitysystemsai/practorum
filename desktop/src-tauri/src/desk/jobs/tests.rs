@@ -143,11 +143,12 @@ fn each_thing_that_must_be_so_refuses_with_its_own_words() {
     let file = |f: fn(&mut Value)| { let mut v = record(ID); f(&mut v); serde_json::from_value::<JobFile>(v).unwrap() };
     let auto = Auto { apps: vec![("Notes".into(), "com.apple.Notes".into())], nobody: None };
     let judge = |j: &JobFile, w: &World_| check(j, &Rules { automations: [("a".to_string(), auto.clone())].into(), ..rules(Path::new("/r")) }, w);
-    for kind in ["run", "qa", "task"] {
+    for kind in ["run", "task"] {
         let mut j = file(|_| {});
         (j.kind, j.automation) = (kind.into(), Some("a".into()));
         assert_eq!(judge(&j, &World_::default()), Ok("/r".into()), "{kind}");
     }
+    assert!(judge(&file(|v| v["kind"] = json!("qa")), &World_::default()).unwrap_err().contains("A QA pass may not"));
     let mut texts = vec![];
     let records: [(&str, fn(&mut Value)); 4] = [
         ("kind", |v| v["kind"] = json!("chat")), ("sandbox", |v| v["sandbox"] = json!(false)), ("outside", |v| v["outside"] = json!(true)),
@@ -213,15 +214,19 @@ fn each_mode_says_which_apps_a_job_gets() {
     r.automations = [("a".to_string(), Auto { apps: vec![app("its own")], nobody: None })].into();
     for (lists, run, task) in [(Lists::Own, "Notes", "its own"), (Lists::Project, "Notes", "Notes"), (Lists::All, "all", "all")] {
         r.lists = lists;
-        for kind in ["run", "qa"] {
-            assert_eq!(got(&r, &file(kind, json!("a"))).unwrap(), run, "{lists:?} {kind}");
-            let off = Rules { projects: [("/r".into(), Project { testers: false, ..r.project(Path::new("/r")) })].into(), ..r.clone() };
-            assert!(got(&off, &file(kind, json!("a"))).unwrap_err().contains("Testers may not"), "{lists:?} {kind}");
-        }
+        assert_eq!(got(&r, &file("run", json!("a"))).unwrap(), run, "{lists:?}");
+        let off = Rules { projects: [("/r".into(), Project { testers: false, ..r.project(Path::new("/r")) })].into(), ..r.clone() };
+        assert!(got(&off, &file("run", json!("a"))).unwrap_err().contains("Testers may not"), "{lists:?}");
+        assert!(got(&r, &file("qa", json!("a"))).unwrap_err().contains("A QA pass may not"), "{lists:?}");
         assert_eq!(got(&r, &file("task", json!("a"))).unwrap(), task, "{lists:?}");
         for none in [json!("b"), Value::Null] {
             assert!(got(&r, &file("task", none)).unwrap_err().contains("No app is on the list"), "{lists:?}");
         }
+    }
+    r.nobody = Nobody::Wait;
+    r.automations.get_mut("a").unwrap().nobody = Some(Nobody::Allow(vec![]));
+    for (kind, name, want) in [("run", json!("a"), Nobody::Wait), ("task", json!("a"), Nobody::Allow(vec![])), ("task", json!("b"), Nobody::Wait), ("qa", json!("a"), Nobody::Skip)] {
+        assert_eq!(nobody_of(&r, &file(kind, name)), want, "{kind}");
     }
     let damaged = Rules { closed: Some(1), ..Default::default() };
     assert!(got(&damaged, &file("run", Value::Null)).is_err() && got(&damaged, &file("task", json!("a"))).is_err());
@@ -847,7 +852,10 @@ fn a_skipped_act_is_kept_for_the_user_until_they_are_done_with_it() {
     let state = &p.app.state;
     let a = skips(&p, ID, 1);
     assert!(a["ok"] == false && text(&a).starts_with("Skipped (s1): Press “Send” in “Notes”."), "{a}");
-    assert_eq!(p.log(ID).last().unwrap(), &("refused".to_string(), text(&a).to_string()), "the log has the number");
+    let log = fs::read_to_string(p.jobs.join(format!("{ID}.log.jsonl"))).unwrap();
+    let line: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!((&line["kind"], &line["n"], &line["text"]), (&json!("skipped"), &json!(1), &json!("Press “Send” in “Notes”")));
+    assert_eq!(p.log(ID).iter().filter(|l| l.0 == "refused").count(), 0, "one line for it");
     let asked = p.jobs.join("asked");
     let files = || { let mut f: Vec<String> = fs::read_dir(&asked).into_iter().flatten().map(|f| f.unwrap().file_name().into_string().unwrap()).collect(); f.sort(); f };
     assert_eq!(files(), [format!("{ID}-1.jpg"), format!("{ID}-1.json")]);
@@ -867,10 +875,11 @@ fn a_skipped_act_is_kept_for_the_user_until_they_are_done_with_it() {
     p.app.jobs_left(&p.w);
     assert_eq!(files().len(), 2);
     // of this job, and only what the user saw
-    asked::done(state, OTHER, 9);
-    asked::done(state, ID, 0);
+    let (of, at) = (asked::whose(&all[0]), asked::time(&all[0]));
+    asked::done(state, "run:/another", at);
+    asked::done(state, &of, at - 1);
     assert_eq!(files().len(), 2);
-    asked::done(state, ID, 1);
+    asked::done(state, &of, at);
     assert!(files().is_empty());
 }
 
@@ -924,4 +933,104 @@ fn what_nobody_allows_is_read_from_the_rules_each_time() {
     p.round();
     assert_eq!(p.says(OTHER)["ok"], true, "{}", p.says(OTHER));
     assert!(text(&skips(&p, OTHER, 1)).starts_with("Skipped"));
+}
+
+/// The app starts again on the same files, while the engine of the job runs on.
+fn again(p: Place) -> Place {
+    let app = Arc::new(App::new(System::Mac, p.app.root.clone(), p.app.state.clone()));
+    app.rules.with(|l| l.rules = p.app.rules.rules());
+    let desk = Arc::new(Desk::new(System::Mac, p.d.clone(), app.clone()));
+    let p = Place { app, desk, ..p };
+    p.round();
+    p
+}
+
+#[test]
+fn after_a_restart_no_skipped_act_takes_the_place_of_another() {
+    let p = place();
+    p.job(ID);
+    p.round();
+    skips(&p, ID, 1);
+    skips(&p, ID, 3);
+    let p = again(p);
+    assert!(text(&skips(&p, ID, 5)).starts_with("Skipped (s2)"));
+    let of = |p: &Place| { let mut v: Vec<_> = asked::all(&p.app.state).iter().map(|v| (v["n"].as_u64().unwrap(), v["times"].as_u64().unwrap())).collect(); v.sort(); v };
+    assert_eq!(of(&p), [(1, 2), (2, 1)]);
+    assert_eq!(p.app.job_skipped(ID), super::super::session::Before { last: 2, count: 3, amount: false });
+    // also when the user is done with them: the log knows
+    fs::remove_dir_all(p.jobs.join("asked")).unwrap();
+    let p = again(p);
+    assert!(text(&skips(&p, ID, 7)).starts_with("Skipped (s3)"));
+    // and when the log is lost: the records know
+    fs::remove_file(p.jobs.join(format!("{ID}.log.jsonl"))).unwrap();
+    let p = again(p);
+    assert!(text(&skips(&p, ID, 9)).starts_with("Skipped (s4)"));
+}
+
+#[test]
+fn a_flood_of_refusals_does_not_hide_a_skip_from_the_next_start() {
+    let p = place();
+    p.job(ID);
+    p.round();
+    fs::write(p.jobs.join(format!("{ID}.log.jsonl")), "x".repeat(LOG_MAX as usize) + "\n").unwrap();
+    skips(&p, ID, 1);
+    assert_eq!(p.app.job_skipped(ID).count, 1);
+}
+
+fn kept(p: &Place, job: &str, n: u8, times: u8, picture: usize) {
+    let s = super::super::session::Skipped { n, times, app: "Mail".into(), what: "Press".into(), says: "".into(), why: "w".into(), picture: Ok(Arc::new(vec![n; picture])) };
+    asked::keep(&p.app.state, job, json!({ "kind": "task", "space": "", "repo": "/r", "title": "a" }), &s);
+}
+
+#[test]
+fn the_same_act_again_is_counted_in_its_record_and_the_first_picture_stays() {
+    let p = place();
+    kept(&p, ID, 1, 1, 3);
+    let first = asked::all(&p.app.state).remove(0);
+    std::thread::sleep(Duration::from_millis(5));
+    kept(&p, ID, 1, 2, 9);
+    let v = asked::all(&p.app.state).remove(0);
+    assert_eq!((&v["times"], asked::picture(&p.app.state, ID, 1).unwrap().len()), (&json!(2), 3));
+    // the user saw it before that
+    asked::done(&p.app.state, &asked::whose(&first), asked::time(&first));
+    assert_eq!(asked::all(&p.app.state).len(), 1);
+    asked::done(&p.app.state, &asked::whose(&v), asked::time(&v));
+    kept(&p, ID, 1, 3, 9);
+    assert_eq!(asked::picture(&p.app.state, ID, 1).unwrap().len(), 9, "it is new for the user");
+}
+
+#[test]
+fn a_picture_too_large_to_show_is_not_written_and_the_record_says_so() {
+    let p = place();
+    kept(&p, ID, 1, 1, (4 << 20) + 1);
+    kept(&p, ID, 2, 1, 4 << 20);
+    let all = asked::all(&p.app.state);
+    let why = |n: u64| all.iter().find(|v| v["n"] == n).unwrap()["no_picture"].clone();
+    assert_eq!((why(1), why(2)), (json!("it is too large to keep"), Value::Null));
+    assert!(!p.jobs.join("asked").join(format!("{ID}-1.jpg")).exists());
+}
+
+#[test]
+fn only_the_newest_200_records_stay_and_a_number_is_not_used_again() {
+    let p = place();
+    let asked = p.jobs.join("asked");
+    let old = |job: &str, n: u8, ago: u64| for end in ["json", "jpg"] {
+        let f = fs::File::options().write(true).open(asked.join(format!("{job}-{n}.{end}"))).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(ago)).unwrap();
+    };
+    p.job(ID);
+    p.round();
+    skips(&p, ID, 1);
+    old(ID, 1, 9999);
+    for i in 0..199u64 {
+        let job = format!("f{i:011x}");
+        kept(&p, &job, 1, 1, 1);
+        old(&job, 1, 5000 - i);
+    }
+    assert_eq!(fs::read_dir(&asked).unwrap().count(), 400);
+    kept(&p, OTHER, 1, 1, 1);
+    assert_eq!(fs::read_dir(&asked).unwrap().count(), 400);
+    assert!(!asked.join(format!("{ID}-1.json")).exists() && !asked.join(format!("{ID}-1.jpg")).exists(), "the oldest went");
+    let p = again(p);
+    assert!(text(&skips(&p, ID, 3)).starts_with("Skipped (s2)"));
 }

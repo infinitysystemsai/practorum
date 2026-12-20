@@ -65,7 +65,8 @@ const OTHER: Kinds = Kinds::of(Kind::Other);
 // Irreversible, high-risk acts by what they do, each word with the forms a button or an instruction uses: in English, with
 // what Freefall's list misses, in es, fr, de, pt and ru, all with word boundaries. Past participles stay out ("Deleted Items"
 // is a folder). Then in ar, hi, zh, ja, ko as plain substrings, since their words are not split by \b. More words only ever
-// ask more. A word that may mean something else too ("transfer" also gives away what one owns) is `Other`.
+// ask more. A word that may mean something else too ("transfer" also gives away what one owns) is `Other`, and one for
+// handing in a form is both: the form may order, sign or apply for something.
 // The regex crate has no lookahead: "암호(?!화)" (password, not encryption) is written with a character class.
 static WORDS: LazyLock<[(Kind, Regex); 5]> = LazyLock::new(|| {
     let table = |kind, words: &str, parts: &str| (kind, Regex::new(&format!(r"(?i)\b(?:{words})\b|{parts}")).unwrap());
@@ -126,24 +127,24 @@ static WORDS: LazyLock<[(Kind, Regex); 5]> = LazyLock::new(|| {
             "كلمة المرور|كلمات المرور|كلمة السر|पासवर्ड|密码|密碼|パスワード|비밀번호|암호(?:[^화]|$)",
         )),
         table(Kind::Other, concat!(
-            r"uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+table|transfer(?:s|ring)?|",
+            r"submit(?:s|ting)?|submissions?|uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+table|transfer(?:s|ring)?|",
             r"unsubscrib(?:e|es|ing)|sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?|",
             r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order)|",
             r"confirm(?:s|ing)?|approv(?:e|es|ing|al)|merg(?:e|es|ing)|deploy(?:s|ing|ment)?|subscrib(?:e|es|ing)|",
             r"reset(?:s|ting)?|shar(?:e|es|ing)|install(?:s|ing)?|accept(?:s|ing)?|allow(?:s|ing)?|",
             r"discard(?:s|ing)?|(?:don'?t|do\s+not)\s+save|",
             "transfiere|transferir|iniciar sesión|darse de baja|darme de baja|cancelar (?:la )?suscripción|", // es
-            "transfère|transférer|retirer|se connecter|connexion|se désabonner|désabonner|se désinscrire|désinscrire|",
+            "soumettre|soumettez|transfère|transférer|retirer|se connecter|connexion|se désabonner|désabonner|se désinscrire|désinscrire|",
             "connectez-vous|désabonnez-vous|", // fr
-            "anmelden|einloggen|abbestellen|anmeldung|", // de
+            "einreichen|anmelden|einloggen|abbestellen|anmeldung|", // de
             "transfira|cancelar inscrição|", // pt
             "переведи|перевести|войти|вход|отписаться|войдите|отпишитесь|отписка", // ru
         ), concat!(
             "تسجيل الدخول|إلغاء الاشتراك|الغاء الاشتراك|اشترا?ك|", // ar; the last one is "subscribe", which begins like "buy"
-            "लॉग इन|लॉगिन|साइन इन|सदस्यता रद्द|अनसब्सक्राइब|जमा करें|", // hi; the last one is also "pay in"
-            "登录|登入|退订|取消订阅|取消訂閱|", // zh
-            "ログイン|サインイン|配信停止|購読解除|登録解除|", // ja
-            "로그인|구독 취소|구독취소|수신 거부|수신거부|탈퇴", // ko
+            "सबमिट|लॉग इन|लॉगिन|साइन इन|सदस्यता रद्द|अनसब्सक्राइब|जमा करें|", // hi; the last one is also "pay in"
+            "提交|登录|登入|退订|取消订阅|取消訂閱|", // zh
+            "提出|ログイン|サインイン|配信停止|購読解除|登録解除|", // ja
+            "제출|로그인|구독 취소|구독취소|수신 거부|수신거부|탈퇴", // ko
         )),
     ]
 });
@@ -253,6 +254,51 @@ fn kinds(text: &str) -> Kinds {
         .fold(Kinds::default(), Kinds::and);
     let also = |words: &Regex, k| if !all.none() && words.is_match(&n) { Kinds::of(k) } else { Kinds::default() };
     all.and(also(&MONEY, Kind::Pay)).and(also(&SECRET, Kind::Secret))
+}
+
+// An amount of money: a number beside a sign, a code or a short name of a currency. Tested after `normalize`.
+static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
+    let names = concat!(
+        "usd|eur|gbp|chf|jpy|cny|rmb|cad|aud|nzd|hkd|sgd|twd|krw|inr|idr|myr|thb|vnd|pkr|bdt|lkr|npr|aed|ils|egp|jod|kwd|bhd|omr|",
+        "qar|sar|lbp|iqd|irr|yer|dzd|tnd|zar|ngn|ghs|kes|ugx|tzs|etb|zmw|bwp|xof|xaf|mxn|brl|ars|clp|uyu|pyg|crc|gtq|hnl|nio|jmd|ttd|",
+        "sek|nok|dkk|isk|pln|czk|huf|bgn|rsd|uah|byn|rub|gel|azn|kzt|uzs|mkd|mdl|php|ves|xrp|btc|xbt|eth|ltc|usdt|usdc|doge|",
+        "euros?|dollars?|bucks|pounds?|cents?|pence|francs?|franken|zloty|złoty|rubles?|rupees?|yen|yuan|won|pesos?|reais|lira|",
+        "kr|kč|kc|zł|zl|ft|lei|leva|лв|руб|р|грн|дин|din|rs|sfr|fr|tl|ریال|ريال|درهم|دينار|جنيه|रुपये|रुपए|रु"
+    );
+    Regex::new(&format!(
+        r"(?i)(?:\p{{Sc}}|\b(?:{names}))[\s.:]*[-−+]?\s*\d|\d[\d.,'\s–-]*(?:k|m|mio|mln|bn)?\s*(?:\p{{Sc}}|(?:{names})\b|[万億千만천억]?\s*[元円원块塊圆圓])"
+    )).unwrap()
+});
+// The codes that are words too ("All 3", "Top 10"): only as they are written.
+static AMOUNT_CODES: LazyLock<Regex> = LazyLock::new(|| {
+    let codes = "ALL|TRY|TOP|CUP|COP|PEN|RON|BOB|BAM|MAD|MUR|LAK|SOS|AMD|DOP|SOL|ADA";
+    Regex::new(&format!(r"\b(?:{codes})\s*\d|\d\s*(?:{codes})\b")).unwrap()
+});
+
+/// Whether a text names an amount of money.
+pub fn amount(text: &str) -> bool {
+    // also as written: `normalize` makes a space of "５"
+    AMOUNT.is_match(&normalize(text).replace('_', " ")) || AMOUNT.is_match(text) || AMOUNT_CODES.is_match(text)
+}
+
+/// For a job, whose acts nobody sees: an amount of money on what the act presses, in the dialog or in what it sends is a payment
+/// too. `wrote`: its agent wrote an amount in this app before.
+pub fn with_amounts(r: Risk, act: &Act, t: &Target, wrote: bool) -> Risk {
+    let c = t.control.as_ref();
+    let hits = matches!(act, Act::Press(_) | Act::Click(..)) || returns(act) || (presses(act) && !c.is_some_and(is_text));
+    let backs_out = !returns(act) && c.is_some_and(|c| BACKS_OUT.is_match(normalize(&c.name).trim()));
+    let shown = c.into_iter().chain(&t.under).chain(t.default.iter().filter(|_| returns(act))).any(|c| amount(&c.name));
+    let sends = matches!(r, Risk::Risky(_, k) if k.and(SENDS) == k);
+    if (hits && (shown || (!backs_out && amount(&t.dialog)))) || (sends && (wrote || writes_amount(act))) {
+        top(r, Risk::Risky("an amount of money is in it", Kinds::of(Kind::Pay)))
+    } else {
+        r
+    }
+}
+
+/// Whether an act writes an amount of money.
+pub fn writes_amount(act: &Act) -> bool {
+    matches!(act, Act::SetText(_, s) | Act::Type(s) if amount(s))
 }
 
 /// Where an act happens.

@@ -571,8 +571,12 @@ impl Store {
         // a title needs the rules, whose lock is held the second time
         let same = |before: Vec<&Chat>| {
             let now = chats(false);
-            let same = more.is_empty() || now.iter().map(|c| (&c.id, &c.copy)).eq(before.iter().map(|c| (&c.id, &c.copy)));
-            if same { Ok(()) } else { Err("the chats changed while you were asked, so nothing was saved: try again".to_string()) }
+            let same = if more.is_empty() {
+                fitting(self.sys, &old, &new, &now)?.0.is_empty()   // nobody was asked, so nobody may gain
+            } else {
+                now.iter().map(|c| (&c.id, &c.copy)).eq(before.iter().map(|c| (&c.id, &c.copy)))
+            };
+            if same { Ok(()) } else { Err("the chats changed in the meantime, so nothing was saved: try again".to_string()) }
         };
         same(before.iter().collect())?;
         left.iter().try_for_each(|c| close(&c.id))?;   // before anything gets wider
@@ -584,7 +588,7 @@ impl Store {
             if more.is_empty() && (marked.is_ok() || old.beyond_chats()) { l.rules = Rules { closed: old.closed, ..new.clone() } }   // less counts also when the file cannot be written
             marked?;
             self.write(&new, l.problem.is_some())?;
-            *l = Loaded { rules: new, problem: None };
+            *l = Loaded { rules: new.clone(), problem: None };
             Ok(())
         })
     }

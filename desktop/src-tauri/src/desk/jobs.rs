@@ -9,7 +9,8 @@ use std::collections::HashSet;
 
 use serde::Deserialize;
 
-use super::rules::{project_of, App as Listed, Rules, Scope};
+use super::rules::{project_of, App as Listed, Nobody, Rules, Scope};
+use super::session::Before;
 use super::*;
 
 /// Whose agent it is: a chat's, or a job's. With the id.
@@ -75,12 +76,24 @@ pub struct JobFile {
 
 /// The apps on the list for this job, or why its agent may not use any app. `project`: as `project_for_rules` gives it.
 fn apps_of(rules: &Rules, j: &JobFile, project: &Path) -> Result<Vec<Listed>, String> {
+    if j.kind == "qa" {
+        return Err("A QA pass may not use the apps on this computer.".into());
+    }
     if j.kind != "task" {
         let testers = rules.project(project).testers;
         return if testers { Ok(rules.apps_for(&Scope::Run { project })) } else { Err("Testers may not use apps on this computer in this project.".into()) };
     }
     let apps = rules.apps_for(&Scope::Automation { name: j.automation.as_deref().unwrap_or(""), project });
     if apps.is_empty() { Err("No app is on the list for this automation.".into()) } else { Ok(apps) }
+}
+
+/// What happens to an act of this job that needs a yes.
+fn nobody_of(rules: &Rules, j: &JobFile) -> Nobody {
+    match j.kind.as_str() {
+        "run" => rules.nobody_for(None),
+        "task" => rules.nobody_for(j.automation.as_deref()),
+        _ => Nobody::Skip,   // a QA pass reads what a stranger wrote
+    }
 }
 
 /// The rules know a project by the main folder of its repo.
@@ -551,12 +564,32 @@ impl App {
         let Some(live) = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok().cloned()) else { return Known::default() };
         let rules = self.rules.rules();
         let apps = apps_of(&rules, &live.file, &live.project);
-        let task = live.file.automation.as_deref().filter(|_| live.file.kind == "task");
-        Known { nobody: rules.nobody_for(task), title: live.title, trusted: crate::permissions::trusted(&self.state, &live.repo), on: apps.is_ok(), apps: apps.unwrap_or_default(), ..Default::default() }
+        Known { nobody: nobody_of(&rules, &live.file), title: live.title, trusted: crate::permissions::trusted(&self.state, &live.repo), on: apps.is_ok(), apps: apps.unwrap_or_default(), ..Default::default() }
     }
 
-    /// For the Inbox. The job is known still: its agent just asked.
+    /// What the log and the records say this job skipped before this app started. The log has each skip, but may have been lost.
+    pub(super) fn job_skipped(&self, id: &str) -> Before {
+        let mut b = Before { last: asked::last(&self.state, id), ..Default::default() };
+        let mut o = fs::OpenOptions::new();
+        crate::no_follow(o.read(true));
+        let Ok(f) = o.open(self.jobs_dir().join(format!("{id}.log.jsonl"))) else { return Before { count: b.last, ..b } };
+        for line in std::io::BufRead::lines(std::io::BufReader::new(f)).map_while(Result::ok) {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            match v["kind"].as_str() {
+                Some("skipped") => {
+                    b.count = b.count.saturating_add(1);
+                    b.last = b.last.max(v["n"].as_u64().unwrap_or(0).try_into().unwrap_or(u8::MAX));
+                }
+                Some("act") => b.amount |= super::risk::amount(v["text"].as_str().unwrap_or("")),
+                _ => {}
+            }
+        }
+        Before { count: b.count.max(b.last), ..b }
+    }
+
+    /// The log first: its numbers go on after a restart. Then for the Inbox. The job is known still: its agent just asked.
     pub(super) fn job_skips(&self, id: &str, s: &super::session::Skipped) {
+        self.job_writes(id, json!({ "at": seconds(), "kind": "skipped", "n": s.n, "text": s.what }));
         let Some(live) = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok().cloned()) else { return };
         let of = json!({ "kind": live.file.kind, "space": crate::wsl::from_wsl(&live.file.space), "repo": live.repo, "title": live.title });
         asked::keep(&self.state, id, of, s);
@@ -564,6 +597,10 @@ impl App {
 
     /// A line in the job's log, which its agent can neither read nor write. None once the engine closed the job: it would stay.
     pub(super) fn job_log(&self, id: &str, kind: &str, text: &str) {
+        self.job_writes(id, json!({ "at": seconds(), "kind": kind, "text": text }));
+    }
+
+    fn job_writes(&self, id: &str, line: Value) {
         if fs::symlink_metadata(self.jobs_dir().join(format!("{id}.json"))).is_err() {
             return;
         }
@@ -572,8 +609,8 @@ impl App {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
         let Ok(mut f) = o.open(self.jobs_dir().join(format!("{id}.log.jsonl"))) else { return };
-        if kind == "act" || f.metadata().is_ok_and(|m| m.len() < LOG_MAX) {
-            let _ = f.write_all(format!("{}\n", json!({ "at": seconds(), "kind": kind, "text": text })).as_bytes());
+        if line["kind"] != "refused" || f.metadata().is_ok_and(|m| m.len() < LOG_MAX) {
+            let _ = f.write_all(format!("{line}\n").as_bytes());
         }
     }
 }

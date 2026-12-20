@@ -68,14 +68,16 @@ fn desk_item(s: &Value, project: &str, title: &str, time: u64) -> Option<Value> 
     Some(i)
 }
 
-/// What jobs wanted to do in other apps while nobody was there: one item for each job. Another act in it makes it a new item.
+/// What jobs wanted to do in other apps while nobody was there: one item for each run or automation. Another act in it makes it a
+/// new item.
 fn skipped_items(state: &Path, projects: &[Value]) -> Vec<Value> {
-    let acts = super::desk::asked::all(state);
-    acts.chunk_by(|a, b| a["job"] == b["job"]).map(|acts| {
-        let (job, last) = (acts[0]["job"].as_str().unwrap_or(""), &acts[acts.len() - 1]);
+    use super::desk::asked::{all, time, whose};
+    let acts = all(state);
+    acts.chunk_by(|a, b| whose(a) == whose(b)).map(|acts| {
+        let last = &acts[0];
         let project = projects.iter().find(|p| p["repo"].is_string() && p["repo"] == last["repo"]).and_then(|p| p["name"].as_str()).unwrap_or("");
-        let mut i = json!({ "id": format!("desk:{job}:{}", last["n"]), "kind": "desk", "project": project, "title": last["title"],
-                            "time": last["at"].as_f64().unwrap_or(0.0) as u64, "acts": acts, "job": job });
+        let mut i = json!({ "id": format!("desk:{}:{}", whose(last), time(last)), "kind": "desk", "project": project, "title": last["title"],
+                            "time": time(last) / 1000, "acts": acts });
         // what Open shows; a QA pass is in neither
         match last["kind"].as_str() {
             Some("run") => i["space"] = last["space"].clone(),
@@ -262,8 +264,8 @@ pub fn mark_inbox(ids: Vec<String>, done: bool, unread: Option<bool>, restore: O
 fn mark_in(state: &Path, chats: &Path, marked: &[String], done: bool, unread: bool, restore: bool) -> Result<(), String> {
     let path = state.join("inbox.json");
     // these are kept for the Inbox only
-    for (job, last) in marked.iter().filter(|_| done).filter_map(|i| i.strip_prefix("desk:")?.split_once(':')) {
-        last.parse().into_iter().for_each(|n| super::desk::asked::done(state, job, n));
+    for (of, until) in marked.iter().filter(|_| done).filter_map(|i| i.strip_prefix("desk:")?.rsplit_once(':')) {
+        until.parse().into_iter().for_each(|t| super::desk::asked::done(state, of, t));
     }
     // the slow scan first, then the read and the write with nothing in between but this change
     let current: HashSet<String> = all_items(state, chats).iter()
@@ -422,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn the_skipped_acts_of_a_job_are_one_item_beside_the_merge_of_its_run() {
+    fn the_skipped_acts_of_a_run_or_an_automation_are_one_item_beside_the_merge_of_its_run() {
         let (state, chats, repo) = (tmp("skip-state"), tmp("skip-chats"), tmp("skip-repo"));
         fs::write(state.join("projects.json"), json!({"projects": [{"name": "web", "repo": repo}]}).to_string()).unwrap();
         fs::write(state.join("inbox.json"), "{}").unwrap();
@@ -431,34 +433,40 @@ mod tests {
         let space = run(&state, &repo, "run-1", &[r#"{"event":"plan_start","brief":"Add sign in"}"#, &ask], Some(live.id()));
         let asked = state.join("desk-jobs/asked");
         fs::create_dir_all(&asked).unwrap();
-        let (a, b) = ("0123456789ab", "ba9876543210");
+        let (a, a2, b, b2) = ("0123456789ab", "0123456789ac", "ba9876543210", "ba9876543211");
         let act = |job: &str, n: u8, v: Value| {
             let mut all = json!({"job": job, "n": n, "at": 1000.5 + n as f64, "app": "Mail", "what": "Press “Send” in “Mail”", "says": "", "why": "", "no_picture": null});
             all.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
             fs::write(asked.join(format!("{job}-{n}.json")), all.to_string()).unwrap();
             fs::write(asked.join(format!("{job}-{n}.jpg")), "x").unwrap();
         };
-        for n in [1, 2] {
-            act(a, n, json!({"kind": "run", "space": space, "repo": repo, "title": "Add sign in"}));
+        // each of them has two jobs: two testers of a run, two starts of an automation
+        for (job, n) in [(a, 1), (a2, 2)] {
+            act(job, n, json!({"kind": "run", "space": space, "repo": repo, "title": "Add sign in"}));
         }
-        act(b, 1, json!({"kind": "task", "space": "/s", "repo": "/elsewhere", "title": "Morning mail"}));
+        for (job, at) in [(b, 900.0), (b2, 901.0)] {
+            act(job, 1, json!({"kind": "task", "space": format!("/s/{job}"), "repo": "/elsewhere", "title": "Morning: mail", "at": at}));
+        }
         let items = list_in(&state, &chats, None, false);
-        assert_eq!(kinds(&items), [format!("desk:{a}:2"), format!("desk:{b}:1"), format!("merge:{space}:a:0123456789ab")]);
-        let of = |job: &str| items.iter().find(|i| i["job"] == job).unwrap();
+        assert_eq!(kinds(&items), [format!("desk:run:{space}:1002500"), "desk:task:Morning: mail:901000".to_string(), format!("merge:{space}:a:0123456789ab")]);
+        let of = |job: &str| items.iter().find(|i| i["acts"].as_array().is_some_and(|acts| acts.iter().any(|x| x["job"] == job))).unwrap();
+        assert_eq!((of(b)["acts"][0]["job"].as_str(), of(b)["acts"].as_array().unwrap().len()), (Some(b2), 2), "the newest first");
         assert_eq!((&of(a)["kind"], &of(a)["title"], &of(a)["project"], &of(a)["space"], of(a)["acts"].as_array().unwrap().len(), &of(a)["time"]),
                    (&json!("desk"), &json!("Add sign in"), &json!("web"), &json!(space), 2, &json!(1002)));
-        assert_eq!((&of(b)["title"], &of(b)["automation"], of(b).get("space"), &of(b)["project"]), (&json!("Morning mail"), &json!("Morning mail"), None, &json!("")));
+        assert_eq!((&of(b)["title"], &of(b)["automation"], of(b).get("space"), &of(b)["project"]), (&json!("Morning: mail"), &json!("Morning: mail"), None, &json!("")));
         assert_eq!(list_in(&state, &chats, Some(&["desk".into()]), false).len(), 2);
         // seen takes nothing away; done takes the files, but not those of an act that came after
-        let id = format!("desk:{a}:2");
+        let id = format!("desk:run:{space}:1002500");
         mark_in(&state, &chats, &[id.clone()], false, false, false).unwrap();
         assert_eq!(list_in(&state, &chats, Some(&["desk".into()]), false).len(), 2);
         act(a, 3, json!({"kind": "run", "space": space, "repo": repo, "title": "Add sign in"}));
         mark_in(&state, &chats, &[id], true, false, false).unwrap();
         let mut left: Vec<String> = fs::read_dir(&asked).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
-        assert_eq!(left, [format!("{a}-3.jpg"), format!("{a}-3.json"), format!("{b}-1.jpg"), format!("{b}-1.json")]);
-        assert!(list_in(&state, &chats, None, false).iter().any(|i| i["id"] == format!("desk:{a}:3")));
+        assert_eq!(left, [format!("{a}-3.jpg"), format!("{a}-3.json"), format!("{b}-1.jpg"), format!("{b}-1.json"), format!("{b2}-1.jpg"), format!("{b2}-1.json")]);
+        assert!(list_in(&state, &chats, None, false).iter().any(|i| i["id"] == format!("desk:run:{space}:1003500")));
+        mark_in(&state, &chats, &["desk:task:Morning: mail:901000".into()], true, false, false).unwrap();
+        assert_eq!(fs::read_dir(&asked).unwrap().count(), 2);
         let _ = live.kill();
         let _ = live.wait();
     }

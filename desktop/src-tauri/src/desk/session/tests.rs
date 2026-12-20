@@ -16,6 +16,7 @@ struct Place {
     notes: Mutex<Vec<(Owner, String)>>,
     over: Mutex<Vec<Owner>>,
     skipped: Mutex<Vec<Skipped>>,
+    before: Mutex<Before>,
     changes: Mutex<usize>,
     /// What happens during the next sleep.
     asleep: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -45,6 +46,9 @@ impl World for Place {
     }
     fn over(&self, owner: &Owner) {
         self.over.lock().unwrap().push(owner.clone());
+    }
+    fn skips_before(&self, _: &Owner) -> Before {
+        self.before.lock().unwrap().clone()
     }
     fn skipped(&self, _: &Owner, what: &Skipped) {
         self.skipped.lock().unwrap().push(what.clone());

@@ -108,11 +108,13 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
     return sent
   }
   const done = (ids: string[]) => call("mark_inbox", { ids, done: true }, "")
+  const gone = () => t("What was skipped in other apps is deleted, also its pictures.")
+  const oneDone = async (it: InboxItem) => { if (await done([it.id]) && it.kind === "desk") toast(gone(), { id: "inbox-desk-done" }) }
   // every shown item at once (⇧E, Mark all done): said, with an Undo that brings them back
   const allDone = async (ids: string[]) => {
     if (!(await done(ids))) return
-    const gone = shown.some((i) => i.kind === "desk" && ids.includes(i.id))
-    toast(tn(ids.length, "Marked {n} item done", "Marked {n} items done"), { id: "inbox-all-done", description: gone ? t("What was skipped in other apps is deleted, also its pictures.") : undefined,
+    const desk = shown.some((i) => i.kind === "desk" && ids.includes(i.id))
+    toast(tn(ids.length, "Marked {n} item done", "Marked {n} items done"), { id: "inbox-all-done", description: desk ? gone() : undefined,
       action: { label: t("Undo"), onClick: () => { call("mark_inbox", { ids, done: false, restore: true }, "") } } })
   }
   const restore = (it: InboxItem) => call("mark_inbox", { ids: [it.id], done: false, restore: true }, "")
@@ -149,7 +151,7 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
     if (((e.key === "Enter" && onItem) || k === "o") && it) { e.preventDefault(); onOpen(targetOf(it)); return }
     if (k === "e" && e.shiftKey) { e.preventDefault(); const open = shown.filter((i) => !i.done); if (open.length) allDone(open.map((i) => i.id)); return }
     if (k === "e" && it?.done) { e.preventDefault(); restore(it); return }
-    if (k === "e" && it) { e.preventDefault(); if (!all) setSelId(shown[sel + 1]?.id ?? shown[sel - 1]?.id ?? null); done([it.id]); return }
+    if (k === "e" && it) { e.preventDefault(); if (!all) setSelId(shown[sel + 1]?.id ?? shown[sel - 1]?.id ?? null); oneDone(it); return }
     if (k === "u" && it) { e.preventDefault(); toggleRead(it); return }
     if (k === "s" && it && !it.done) { e.preventDefault(); listRef.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(it.id)}"] .inbox-snooze`)?.click(); return }
     if (k === "i") { e.preventDefault(); setInfo((v) => !v) }
@@ -229,7 +231,7 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
                     if (said) { toast.success(said); setSelId(shown[i + 1]?.id ?? shown[i - 1]?.id ?? null) }   // the item goes: its keys and the focus move on
                     await onChanged()
                   }} /></div>}
-                  {it.acts && <SkippedActs job={it.job!} acts={it.acts} />}
+                  {it.acts && <SkippedActs acts={it.acts} />}
                 </div>
                 <div className="-my-0.5 flex shrink-0 items-center gap-1.5">
                   {it.done ? <Button size="xs" variant="outline" className="inbox-restore" title={t("Restore (E)")} onClick={() => restore(it)}><Undo2 />{t("Restore")}</Button> : <>
@@ -248,7 +250,7 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
                       <DropdownMenuItem className="snooze-custom" onClick={() => setCustom({ item: it, value: localInput(times.tomorrow) })}>{t("Pick a time…")}</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
-                  <Button size="icon-xs" variant="ghost" className="inbox-done" aria-label={t("Mark done")} title={t("Mark done (E)")} onClick={() => done([it.id])}><Check /></Button>
+                  <Button size="icon-xs" variant="ghost" className="inbox-done" aria-label={t("Mark done")} title={t("Mark done (E)")} onClick={() => oneDone(it)}><Check /></Button>
                   </>}
                 </div>
               </div>
