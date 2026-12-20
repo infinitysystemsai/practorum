@@ -451,6 +451,7 @@ mod tests {
         assert_eq!(users(at(900), ours), at(900));
         // the answer of a slow server may mean any moment of a while
         assert_eq!(super::users((at(1020), at(1120)), ours), at(200));
+        assert_eq!(super::users((at(980), at(1010)), ours), at(200));
         assert_eq!(super::users((at(1080), at(1120)), ours), at(1120));
     }
 
