@@ -947,6 +947,16 @@ fn an_id_never_reaches_another_process() {
     assert!(r.d.acts().is_empty());
 }
 
+#[test]
+fn nobody_is_asked_about_an_act_that_needs_the_mouse() {
+    let r = rig();
+    r.look("a", "Notes");
+    r.d.set_refused(Fail::NeedsMouse("no press".into()));
+    let t = r.done("a", "press", press("1-2"));   // Send: it would ask
+    assert!(!t.ok && t.text.contains("ask_for_mouse"), "{}", t.text);
+    assert!(r.question("a").is_null() && r.d.acts().is_empty());
+}
+
 // ---------- answers ----------
 
 #[test]

@@ -142,7 +142,10 @@ fn listen(clicks: Arc<Clicks>) -> Option<()> {
     while let Ok(e) = conn.wait_for_event() {
         // 4 to 7 are the wheel
         let Event::XinputRawButtonPress(e) = e else { continue };
-        let ours = made.contains(&e.sourceid) && clicks.ours.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok();
+        let ours = made.contains(&e.sourceid) && clicks.ours.load(Relaxed) > 0;   // only this thread takes from it
+        if ours {
+            clicks.ours.fetch_sub(1, Relaxed);
+        }
         if !ours && !(4..=7).contains(&e.detail) {
             *lock(&clicks.last) = Some(Instant::now());
         }

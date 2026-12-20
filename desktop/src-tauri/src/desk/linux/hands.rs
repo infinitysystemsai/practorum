@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use super::read::{Node, Obj, Snap};
 use super::rules::state;
 use super::screen::{matched, Fit, Put, Screen, Spot, Stroke, Win};
-use super::{stopped, Clock, Found, LinuxDriver, Open, Way, ASK, NEVER, READ};
+use super::{stopped, Clock, Found, LinuxDriver, Open, Way, ASK, NEVER};
 use crate::desk::driver::{stayed, undisturbed, Act, AppId, Dir, Fail, Outcome, Target};
 use crate::desk::risk::line_break;
 

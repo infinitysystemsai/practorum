@@ -5,6 +5,8 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 
 use crate::desk::linux::atspi::{Atspi, Wire};
+use crate::desk::linux::screen::Screen;
+use crate::desk::linux::x11::{StopKeys, Took, X11};
 use crate::desk::linux::*;
 use crate::desk::system::never;
 
@@ -129,7 +131,7 @@ fn system() -> System {
 fn driver() -> LinuxDriver {
     let mut bus = Atspi::default();
     bus.open = true;
-    LinuxDriver::new(system(), Arc::new(bus), None)
+    LinuxDriver::new(system(), Arc::new(bus), (system() == System::X11).then(|| Arc::new(X11::default()) as Arc<dyn Screen>), None)
 }
 
 fn of(d: &LinuxDriver, pid: i32) -> AppId {
@@ -139,13 +141,17 @@ fn of(d: &LinuxDriver, pid: i32) -> AppId {
 
 /// Look, find the control, and do it, as a session does.
 fn run(d: &LinuxDriver, app: &AppId, name: &str, act: impl Fn(String) -> Act) -> Result<Outcome, Fail> {
+    run_in(d, app, name, false, act)
+}
+
+fn run_in(d: &LinuxDriver, app: &AppId, name: &str, front_mode: bool, act: impl Fn(String) -> Act) -> Result<Outcome, Fail> {
     let seen = d.see(app)?;
     let c = seen.controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no {name}: {:?}", seen.controls));
     let act = act(c.id.clone());
     let at = Instant::now();
     let r = d.target(app, &act).and_then(|t| {
         assert!(!format!("{t:?}").contains(SECRET));
-        d.act(app, &act, &t, false)
+        d.act(app, &act, &t, front_mode)
     });
     println!("  {name}: {r:?} in {} ms", at.elapsed().as_millis());
     r
@@ -446,10 +452,9 @@ fn chrome_says_what_it_needs_and_works_with_it() {
     let seen = seen.unwrap();
     println!("  {} controls, left out: {}", seen.controls.len(), seen.left_out);
     assert!(!format!("{seen:?}").contains(SECRET) && seen.controls.iter().any(|c| c.name == "Password" && c.secure));
-    assert_eq!(d.idle_in(&app), Some(Duration::ZERO), "it never says that it is not in front");
-    let press = Act::Press(seen.controls.iter().find(|c| c.name == "Count").unwrap().id.clone());
-    let t = d.target(&app, &press).unwrap();
-    assert!(matches!(d.act(&app, &press, &t, false), Err(Fail::Other(_))), "the user may be in it");
+    // the controls never say that its window is not in front; the X server does
+    assert_eq!(d.idle_in(&app), None);
+    assert!(matches!(run(&d, &app, "Count", Act::Press), Ok(Outcome::Done)));
     typist.all_arrived();
     assert_eq!(front_noticed(&front, before), [] as [String; 0]);
     d.release(&app);
@@ -492,4 +497,267 @@ fn a_machine_without_a_login_session_counts_as_locked() {
     assert!(d.about().look);
     let at = Instant::now();
     assert!(d.about().look && at.elapsed() < Duration::from_millis(20), "each request asks it");
+}
+
+// ---------- X11: the picture, the mouse and the Stop keys ----------
+
+fn sh(cmd: &str, args: &[&str]) {
+    assert!(Command::new(cmd).args(args).status().unwrap().success(), "{cmd} {args:?}");
+}
+
+/// Puts a window at a place, and in front if told so.
+fn put(title: &str, area: [i32; 4], front: bool) {
+    let [x, y, w, h] = area;
+    sh("wmctrl", &["-r", title, "-e", &format!("0,{x},{y},{w},{h}")]);
+    if front {
+        sh("wmctrl", &["-a", title]);
+    }
+    sleep(Duration::from_millis(500));
+}
+
+/// Red, green and blue of each pixel, and the width.
+fn pixels(jpeg: &[u8]) -> (Vec<[u8; 3]>, usize) {
+    use gdk_pixbuf::prelude::PixbufLoaderExt as _;
+    let loader = gdk_pixbuf::PixbufLoader::new();
+    loader.write(jpeg).unwrap();
+    loader.close().unwrap();
+    let p = loader.pixbuf().unwrap();
+    let (wide, high, line, n) = (p.width() as usize, p.height() as usize, p.rowstride() as usize, p.n_channels() as usize);
+    let all = p.read_pixel_bytes();
+    let at = |x: usize, y: usize| { let i = y * line + x * n; [all[i], all[i + 1], all[i + 2]] };
+    ((0..high).flat_map(|y| (0..wide).map(move |x| (x, y))).map(|(x, y)| at(x, y)).collect(), wide)
+}
+
+/// Left, top, right and bottom of all that has this colour.
+fn place_of((all, wide): &(Vec<[u8; 3]>, usize), is: impl Fn([u8; 3]) -> bool) -> Option<[f64; 4]> {
+    let at: Vec<(usize, usize)> = all.iter().enumerate().filter(|(_, c)| is(**c)).map(|(i, _)| (i % wide, i / wide)).collect();
+    let (x, y) = (at.iter().map(|p| p.0), at.iter().map(|p| p.1));
+    Some([x.clone().min()? as f64, y.clone().min()? as f64, x.max()? as f64 + 1.0, y.max()? as f64 + 1.0])
+}
+
+fn magenta(c: [u8; 3]) -> bool {
+    c[0] > 200 && c[1] < 60 && c[2] > 200
+}
+fn green(c: [u8; 3]) -> bool {
+    c[0] < 60 && c[1] > 200 && c[2] < 60
+}
+
+/// The control with this name as the picture shows it: left, top, right, bottom.
+fn in_picture(seen: &Seen, name: &str) -> [f64; 4] {
+    let [x, y, w, h] = seen.controls.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no {name}: {:?}", seen.controls)).frame;
+    [x, y, x + w, y + h].map(|v| v * seen.scale)
+}
+
+/// The picture is of this window alone, and the controls are where it shows them.
+fn fits(seen: &Seen) {
+    assert_eq!(seen.no_picture, None);
+    let all = pixels(&seen.jpeg);
+    let (is, says) = (place_of(&all, magenta).expect("its colour"), in_picture(seen, "Pad"));
+    println!("  picture {}x{}, {} pixels for a point, covered: {}; its colour is at {is:?}, the control says {says:?}", all.1, all.0.len() / all.1, seen.scale, seen.covered);
+    // Qt on 22.04 rounds twice, and JPEG blurs an edge
+    assert!(is.iter().zip(says).all(|(a, b)| (a - b).abs() <= 4.0), "{is:?} {says:?}");
+    assert_eq!(place_of(&all, green), None, "the window above it");
+}
+
+struct Pair {
+    d: LinuxDriver,
+    front: App,
+    fid: AppId,
+    test: App,
+    app: AppId,
+    title: String,
+}
+
+/// The app of the user and the one to work in, which lies at 40,40.
+fn pair(cmd: &[&str]) -> Pair {
+    let d = driver();
+    let front = App::start(&["python3", &file("desk-app-gtk.py"), "3", "front"]);
+    front.says("focus Typing");
+    let fid = of(&d, front.pid());
+    d.see(&fid).unwrap();
+    let test = App::start(cmd);
+    let app = of(&d, test.pid());
+    let title = wait("its window", || d.copies(&app.id).into_iter().find(|c| c.0.pid == app.pid).and_then(|c| c.1));
+    wait("its controls", || d.see(&app).ok().filter(|s| s.controls.iter().any(|c| c.name == "Pad")));
+    sh("xdotool", &["mousemove", "5", "5"]);
+    Pair { d, front, fid, test, app, title }
+}
+
+fn kits() -> Vec<(&'static str, Vec<String>)> {
+    let app = |env: &str, kit: &str, v: &str| ["env", env, "python3", &file(&format!("desk-app-{kit}.py")), v].map(str::to_string).to_vec();
+    let mut all = vec![("gtk3", app("A=1", "gtk", "3")), ("gtk4", app("A=1", "gtk", "4")), ("qt5", app("A=1", "qt", "5")),
+        ("gtk3, two pixels for a point", app("GDK_SCALE=2", "gtk", "3")), ("gtk4, two pixels for a point", app("GDK_SCALE=2", "gtk", "4")),
+        ("qt5, two pixels for a point", app("QT_SCALE_FACTOR=2", "qt", "5"))];
+    all.retain(|_| system() == System::X11);
+    all
+}
+
+#[test]
+fn a_picture_is_of_the_window_alone_also_under_others() {
+    let Some(_one) = live() else { return };
+    for (kit, cmd) in kits() {
+        println!("{kit}, picture");
+        let p = pair(&cmd.iter().map(String::as_str).collect::<Vec<_>>());
+        put(&p.title, [40, 40, -1, -1], false);
+        put("Desk front gtk3", [0, 0, 1400, 1350], true);
+        let before = lock(&p.front.said).len();
+        let typist = Typist::start(&p.front);
+        let pointer = p.d.pointer();
+        // seen for the first time while it is covered: what is above it is on the screen then
+        p.d.release(&p.app);
+        let at = Instant::now();
+        let one = p.d.see(&p.app).unwrap();
+        println!("  first look: {} ms", at.elapsed().as_millis());
+        fits(&one);
+        assert!(one.covered);
+        assert_eq!(run(&p.d, &p.app, "Count", Act::Press), Ok(Outcome::Done));
+        let at = Instant::now();
+        let two = p.d.see(&p.app).unwrap();
+        println!("  next look: {} ms", at.elapsed().as_millis());
+        fits(&two);
+        assert!(one.jpeg != two.jpeg, "it shows what changed");
+        assert_eq!(p.d.pointer(), pointer, "in the background the pointer stays");
+        assert_eq!(p.d.idle_in(&p.app), None);
+        typist.all_arrived();
+        assert_eq!(front_noticed(&p.front, before), [] as [String; 0]);
+        p.d.release(&p.app);
+        p.d.release(&p.fid);
+    }
+}
+
+#[test]
+fn a_point_near_the_right_edge_of_a_wide_window_is_hit() {
+    let Some(_one) = live() else { return };
+    if system() != System::X11 {
+        return;
+    }
+    let p = pair(&["python3", &file("desk-app-gtk.py"), "3"]);
+    put(&p.title, [40, 40, 2500, 900], false);
+    let seen = p.d.see(&p.app).unwrap();
+    fits(&seen);
+    let wide = pixels(&seen.jpeg).1 as f64;
+    assert!(seen.scale < 0.7 && (wide / seen.scale - 2500.0).abs() < 3.0, "{} {wide}", seen.scale);
+    let [l, t, r, b] = in_picture(&seen, "Edge");
+    assert!(r > wide - 40.0, "{l} {r} {wide}");
+    // what an agent names is a point of the picture; the session makes one of the window of it
+    let (x, y) = ((r - 6.0).round(), ((t + b) / 2.0).round());
+    let act = Act::Click(x / seen.scale, y / seen.scale);
+    let target = p.d.target(&p.app, &act).unwrap();
+    assert_eq!(target.control.as_ref().map(|c| c.name.as_str()), Some("Edge"));
+    println!("  {x},{y} of the picture: {:?}", p.d.act(&p.app, &act, &target, true));
+    p.test.says("pressed Edge");
+    p.d.release(&p.app);
+    p.d.release(&p.fid);
+}
+
+#[test]
+fn it_works_by_hand_after_a_yes() {
+    let Some(_one) = live() else { return };
+    for (kit, cmd) in kits() {
+        println!("{kit}, by hand");
+        let p = pair(&cmd.iter().map(String::as_str).collect::<Vec<_>>());
+        put(&p.title, [40, 40, -1, -1], false);
+        put("Desk front gtk3", [1500, 40, 560, 560], true);
+        let (d, app, test) = (&p.d, &p.app, &p.test);
+        let click = |name: &str| {
+            let [l, t, r, b] = in_picture(&d.see(app).unwrap(), name);
+            let scale = d.see(app).unwrap().scale;
+            let act = Act::Click((l + r) / 2.0 / scale, (t + b) / 2.0 / scale);
+            let r = d.target(app, &act).and_then(|t| {
+                assert_eq!(t.control.as_ref().map(|c| c.name.as_str()), Some(name));
+                d.act(app, &act, &t, true)
+            });
+            println!("  click on {name}: {r:?}");
+            r
+        };
+        let keys = |act: Act| {
+            d.see(app).unwrap();
+            let t = Instant::now();
+            let r = d.target(app, &act).and_then(|t| d.act(app, &act, &t, true));
+            println!("  {act:?}: {r:?} in {} ms", t.elapsed().as_millis());
+            r
+        };
+        // long enough for the last input of the user to be told from ours
+        sleep(Duration::from_millis(1500));
+        assert_eq!(click("Count"), Ok(Outcome::Done));
+        test.says("pressed name=Count 1");
+        assert_eq!(d.pointer(), Some((5.0, 5.0)), "it goes back");
+        let idle = d.idle_in(app);
+        assert!(idle.is_some_and(|t| t > Duration::from_millis(1500)), "in front now, and what we did is not the user's: {idle:?}");
+        assert!(d.clicked(app, Some(&p.fid)).is_none_or(|t| t > Duration::from_millis(1500)), "nor is our click");
+
+        click("Report name").unwrap();
+        assert_eq!(keys(Act::Type("Hello, World 42!".into())), Ok(Outcome::Done));
+        test.says("text Report name=Hello, World 42!");
+        keys(Act::Key("ctrl+a".into())).unwrap();
+        assert_eq!(keys(Act::Type("new".into())), Ok(Outcome::Done));
+        test.says("text Report name=new");
+        let r = run_in(d, app, "Long page", true, |id| Act::Scroll(Some(id), crate::desk::driver::Dir::Down, 1)).unwrap();
+        assert_eq!(r, Outcome::Done);
+        wait("the wheel", || lock(&test.said).iter().any(|l| l.starts_with("scrolled Long page to")).then_some(()));
+        assert_eq!(d.pointer(), Some((5.0, 5.0)));
+
+        // another window lies over the point: the user would hit that one
+        sh("wmctrl", &["-r", "Desk front gtk3", "-b", "add,above"]);
+        put("Desk front gtk3", [40, 40, 560, 560], false);
+        let before = lock(&p.front.said).len();
+        assert!(matches!(click("Count"), Err(Fail::Other(_))));
+        assert!(!test.has("pressed name=Count 2") && !lock(&p.front.said)[before..].iter().any(|l| l.starts_with("key")));
+        assert_eq!(d.pointer(), Some((5.0, 5.0)));
+        put("Desk front gtk3", [1500, 40, 560, 560], false);
+        sh("wmctrl", &["-r", "Desk front gtk3", "-b", "remove,above"]);
+
+        // Stop, in the middle of a long text
+        click("Report name").unwrap();
+        d.see(app).unwrap();
+        let act = Act::Type("a".repeat(1500));
+        let t = d.target(app, &act).unwrap();
+        let (r, after) = std::thread::scope(|s| {
+            let typing = s.spawn(|| d.act(app, &act, &t, true));
+            sleep(Duration::from_millis(900));
+            d.release(app);
+            let at = Instant::now();
+            (typing.join().unwrap(), at.elapsed())
+        });
+        println!("  stopped: {r:?} after {} ms", after.as_millis());
+        assert!(matches!(r, Err(Fail::Partly(_, Some((n, 1500)))) if n > 0) && after < Duration::from_secs(1));
+        sleep(Duration::from_millis(300));
+        let told = || lock(&test.said).len();
+        let then = told();
+        sleep(Duration::from_millis(500));
+        assert_eq!(told(), then, "nothing after Stop");
+        d.release(&p.fid);
+    }
+}
+
+#[test]
+fn the_stop_keys_come_from_every_app() {
+    let Some(_one) = live() else { return };
+    if system() != System::X11 {
+        return;
+    }
+    let front = App::start(&["python3", &file("desk-app-gtk.py"), "3", "front"]);
+    front.says("focus Typing");
+    let hits = Arc::<std::sync::atomic::AtomicUsize>::default();
+    let heard = hits.clone();
+    let keys = StopKeys::new(move || _ = heard.fetch_add(1, Relaxed), || {}).unwrap();
+    let other = StopKeys::new(|| {}, || {}).unwrap();
+    let place = keys.place("ctrl+alt+.").unwrap();
+    let press = || { sh("xdotool", &["key", "ctrl+alt+period"]); sleep(Duration::from_millis(800)) };
+    press();
+    assert_eq!(hits.load(Relaxed), 0);
+    assert_eq!((keys.take(place), other.take(place)), (Took::Yes, Took::Theirs));
+    for n in 1..=3 {
+        press();
+        assert_eq!(hits.load(Relaxed), n);
+        if n == 2 {
+            sh("xdotool", &["key", "Num_Lock"]);   // the last one with it
+        }
+    }
+    sh("xdotool", &["key", "Num_Lock"]);
+    keys.let_go(place);
+    press();
+    assert_eq!(hits.load(Relaxed), 3);
+    assert_eq!(other.take(place), Took::Yes);
+    println!("stop keys: {place:?}");
 }
