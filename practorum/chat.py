@@ -229,6 +229,10 @@ def _thread_sink(store: ChatStore, cid: str):
                     store.append(cid, {"event": "notice", "kind": "model", "model": m, "text": f"Model changed to {m}"})
                 store.set_meta(cid, last_model=m)
             return
+        if rec.get("kind") == "hidden_tools":   # every turn finds it again: said once, until it is something else
+            last = next((m for m in reversed(store.messages(cid)) if m.get("kind") == "hidden_tools"), {})
+            if last.get("text") == rec.get("text"):
+                return
         if rec.get("event") == "partial":
             if rec.get("new"):
                 buf.clear()

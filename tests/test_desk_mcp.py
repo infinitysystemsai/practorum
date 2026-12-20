@@ -547,6 +547,47 @@ class WiringTest(unittest.TestCase):
             self.assertEqual(args[args.index("--own") + 1].split(",") if "--own" in args else [], names if computer else [])
             self.assertEqual(json.loads(eng._codex_ask())["own"], names if computer else [])
 
+    def test_the_chat_says_once_which_tools_the_users_own_settings_hide(self):
+        from practorum.engine.cli_agent import MAC_TOOLS
+        ours = [f"mcp__{MAC}__{t}" for t in MAC_TOOLS] + [f"mcp__{ASK}__ask_user"]
+        up = [{"name": n, "status": "connected"} for n in (MAC, ASK)]
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": f"{root}/home"}):
+            repo, home = Path(root) / "repo", Path(root) / "home"
+            (repo / ".claude").mkdir(parents=True)
+            home.mkdir()
+            store, script = ChatStore(Path(root) / "chats"), Path(root) / "cli.py"
+            cid = store.new("claude-code", cwd=str(repo))
+            store.set_meta(cid, computer={"on": True, "apps": ["Notes"]})
+
+            def said(tools, servers=up):
+                """What a turn adds to the chat whose CLI starts with these tools."""
+                lines = [{"type": "system", "subtype": "init", "tools": tools, "mcp_servers": servers}, {"type": "result", "result": "ok", "session_id": "s"}]
+                script.write_text("import sys\nsys.stdin.read()\n" + "".join(f"print({json.dumps(json.dumps(x))})\n" for x in lines))
+                eng, n = CliAgentEngine(CLAUDE_CODE), len(store.messages(cid))
+                stream = eng._stream
+                eng._stream = lambda argv, cwd, stdin, sink, **kw: stream([sys.executable, str(script), *argv[1:]], cwd, stdin, sink)
+                chat_turn(store, cid, "hello", eng)
+                return [m["text"] for m in store.messages(cid)[n:] if m.get("kind") == "hidden_tools"]
+
+            self.assertEqual(said(["Read", *ours]), [])
+            less = [t for t in ours if not t.endswith(("__type", "__key"))]
+            no_file = "The agent did not get these tools: computer use (type, key). The likely cause is a deny rule in your own agent settings."
+            self.assertEqual(said(less), [no_file])
+            self.assertEqual(said(less), [], "not again in each turn")
+            # a server that is not up yet: only what a rule names is known to be hidden
+            self.assertEqual(said(["Read"], [{"name": MAC, "status": "pending"}]), [])
+            (repo / ".claude" / "settings.json").write_text("no json")
+            local = repo / ".claude" / "settings.local.json"
+            local.write_text(json.dumps({"permissions": {"deny": [f"mcp__{MAC}__type", "Bash(rm *)", 7]}}))
+            text = f"The agent did not get these tools: computer use (type). The likely cause is a deny rule in {local}."
+            self.assertEqual(said(["Read"], [{"name": MAC, "status": "pending"}]), [text])
+            (home / "settings.json").write_text(json.dumps({"permissions": {"deny": [f"mcp__{MAC}", "mcp__*__ask_user"]}}))
+            got = said(["Read"])[0]
+            self.assertIn(f"computer use ({', '.join(MAC_TOOLS)}); questions to you (ask_user).", got)
+            self.assertTrue(got.endswith(f"in {local} or {home / 'settings.json'}."), got)
+            store.set_meta(cid, untrusted=True)   # no computer use there, and the folder's own settings do not count
+            self.assertEqual(said(["Read"]), [f"The agent did not get these tools: questions to you (ask_user). The likely cause is a deny rule in {home / 'settings.json'}."])
+
     def test_a_connector_with_a_name_of_our_own_servers_is_left_out_and_the_chat_says_so(self):
         taken = [MAC, "practorum.mac", "practorum.browser", f"{MAC}__x", ASK, "track"]
         with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"PRACTORUM_STATE": root}):

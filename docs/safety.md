@@ -234,6 +234,9 @@ each request, asks you, acts and answers. macOS only for now.
 - **An app list per chat.** Apps are told apart by **bundle identifier**, not by the name they show. A list entry is an
   app's name, resolved to its identifier when you save the list, or an identifier such as `com.apple.Safari`. The agent
   sees only a window of a listed app, never the whole screen.
+- **Tools that your own settings hide.** A deny rule in your Claude Code settings (a plugin may have written it) can take
+  some of these tools away from the agent. The chat then says which ones are missing and names the settings file when it
+  finds the rule. It says so once, not in each turn. Codex does not report its tools, so there the chat cannot tell.
 - **Code editors.** A code editor has a terminal inside: an agent that may use it can run commands there,
   outside its sandbox.
 - **A never list that wins over it**: terminals, System Settings, Keychain Access, Passwords and other password managers,
