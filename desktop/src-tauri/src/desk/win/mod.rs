@@ -46,7 +46,6 @@ const LINE: Duration = Duration::from_millis(500);
 const ACT_MAX: Duration = Duration::from_secs(120);
 /// For an app to start, and for the window of one that runs.
 const START: Duration = Duration::from_secs(10);
-const WINDOW: Duration = Duration::from_secs(3);
 const MAX_NODES: usize = 4000;
 const MAX_CONTROLS: usize = 500;
 
@@ -344,7 +343,8 @@ fn open(app: &AppId, ended: &Arc<AtomicBool>, go: &Arc<Go>) -> Result<Outcome, F
         let f = if ended.load(Relaxed) || go.is_over() { stopped() } else { Fail::Other(format!("Windows did not start {}", app.name)) };
         return Err(if tried.load(Relaxed) { f.began(None) } else { f });
     }
-    let until = Instant::now() + if runs { WINDOW } else { START };
+    // an app that already runs (File Explorer always does) may take as long as a new one to show its next window
+    let until = Instant::now() + START;
     while Instant::now() < until {
         if ended.load(Relaxed) {
             return Err(stopped().began(None));
