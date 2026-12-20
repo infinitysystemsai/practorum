@@ -13,6 +13,8 @@ import { cn } from "@/lib/utils"
 import { locale, t, tn } from "@/lib/i18n"
 import { MergeCard } from "@/components/merge-card"
 import { SkippedActs } from "@/components/skipped-acts"
+import { DeskCard } from "@/components/desk-view"
+import { useDesk } from "@/lib/desk"
 import { PageHeader } from "@/components/page-header"
 import { toastError } from "@/lib/errors"
 
@@ -25,6 +27,7 @@ const KIND: Record<InboxItem["kind"], [typeof Inbox, string]> = {
   chat: [MessagesSquare, "Chat turn finished"],
   question: [CircleHelp, "Agent question"],
   desk: [AppWindow, "Skipped in other apps"],
+  "desk-wait": [AppWindow, "Waiting for you in another app"],
   review: [GitPullRequest, "Review comments"],
   automation: [HeartPulse, "Automation failing"],
   proposal: [Wand2, "Automation changes proposed"],
@@ -33,7 +36,7 @@ const KIND: Record<InboxItem["kind"], [typeof Inbox, string]> = {
 
 // type chips: what each one shows
 const TYPES: [string, string, InboxItem["kind"][]][] = [
-  ["all", "All", []], ["plan", "Plans", ["plan"]], ["merge", "Merges", ["merge"]], ["question", "Questions", ["question"]], ["desk", "Skipped", ["desk"]], ["review", "Reviews", ["review"]],
+  ["all", "All", []], ["plan", "Plans", ["plan"]], ["merge", "Merges", ["merge"]], ["question", "Questions", ["question", "desk-wait"]], ["desk", "Skipped", ["desk"]], ["review", "Reviews", ["review"]],
   ["paused", "Paused", ["paused"]], ["failed", "Failed", ["failed", "automation"]], ["finished", "Finished", ["done", "chat"]],
 ]
 const POPUP = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'
@@ -91,6 +94,7 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
   items: InboxItem[]; home: string; onOpen: (target: Target) => void; onChanged: () => void | Promise<unknown>; all: boolean; setAll: (all: boolean) => void
 }) {
   const { org, set } = useOrganize()
+  const desk = useDesk()   // a job's question that waits for you: its live card
   const [type, setType] = useState("all"), [selId, setSelIdState] = useState<string | null>(null)
   const selRef = useRef<string | null>(null)  // keys read it, so fast presses never act on a stale selection
   const setSelId = (id: string | null) => { selRef.current = id; setSelIdState(id) }
@@ -226,6 +230,10 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
                   {it.kind === "question" && it.question && !it.done && (
                     <Answer item={it} onAnswer={(text) => call("answer_question", { space: it.space ?? null, chat: it.chat ?? null, id: it.question!.id, text }, t("Answer sent"))} />
                   )}
+                  {it.kind === "desk-wait" && (() => {   // the same live card as in a chat: what a yes counts for is in sight
+                    const row = desk.find((r) => r.job === it.job && r.question)
+                    return row?.question && <div className="mt-2"><DeskCard key={row.question.id} row={row} q={row.question} visible /></div>
+                  })()}
                   {it.merge && !it.done && <div className="mt-2"><MergeCard space={it.space!} m={it.merge} guard={answers} onAnswered={async (said) => {
                     setAnswers((n) => n + 1)
                     if (said) { toast.success(said); setSelId(shown[i + 1]?.id ?? shown[i - 1]?.id ?? null) }   // the item goes: its keys and the focus move on
@@ -239,7 +247,7 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
                   {it.kind === "paused" && <Button size="xs" className="inbox-wake" onClick={() => call("wake_run", { space: it.space }, t("Going on now"))}><Play />{t("Resume")}</Button>}
                   {it.kind === "review" && <Button size="xs" className="inbox-fix" title={it.count == null ? t("Start a fix chat for the new comments; you push") : tn(it.count, "Start a fix chat for {n} new comment; you push", "Start a fix chat for {n} new comments; you push")}
                     onClick={() => dispatchEvent(new CustomEvent("practorum:autofix-take", { detail: { repo: it.repo, number: it.number, done: onChanged } }))}><Wrench />{t("Fix")}</Button>}
-                  {(it.kind !== "desk" || it.space || it.automation) && <Button size="xs" variant="outline" className="inbox-open" onClick={() => onOpen(targetOf(it))}>{t("Open")}</Button>}
+                  {it.kind !== "desk-wait" && (it.kind !== "desk" || it.space || it.automation) && <Button size="xs" variant="outline" className="inbox-open" onClick={() => onOpen(targetOf(it))}>{t("Open")}</Button>}
                   <DropdownMenu>
                     <DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" className="inbox-snooze" aria-label={t("Snooze")} title={t("Snooze")}><AlarmClock /></Button>} />
                     <DropdownMenuContent align="end" className="w-52">

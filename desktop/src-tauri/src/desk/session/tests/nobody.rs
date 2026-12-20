@@ -467,3 +467,89 @@ fn a_once_yes_does_not_cover_a_new_kind_of_risk() {
     assert_eq!(r.step_job("j", "click", json!({ "app": "Notes", "x": 15.0, "y": 25.0, "effect": "pay" })), Step::Ask);
     assert!(r.d.acts().is_empty());
 }
+
+#[test]
+fn a_once_yes_does_not_cover_a_window_that_changed_since() {
+    let r = rig_jobs(Nobody::Wait);
+    once_click(&r);
+    // the clicked target reads the same, but the window shows something new: the yes was for the window the user saw
+    r.d.set_seen(&notes(), seen(vec![ctl("1-2", "AXButton", "Send"), ctl("1-9", "AXStaticText", "To: everyone@example.com")]));
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    assert_eq!(r.step_job("j", "click", click()), Step::Ask);
+    assert!(r.d.acts().is_empty());
+}
+
+#[test]
+fn a_once_yes_lasts_ten_minutes() {
+    let r = rig_jobs(Nobody::Wait);
+    once_click(&r);
+    r.later(Duration::from_secs(601));
+    assert_eq!(r.step_job("j", "click", click()), Step::Ask);
+    assert!(r.d.acts().is_empty());
+}
+
+#[test]
+fn a_once_yes_does_not_cover_the_app_started_again() {
+    let r = rig_jobs(Nobody::Wait);
+    once_click(&r);
+    // the same app, another process: what the user saw is gone with the old one
+    r.d.set_app(AppId { pid: 150, ..notes() });
+    r.d.set_seen(&notes(), seen(controls()));
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    assert_eq!(r.step_job("j", "click", click()), Step::Ask);
+    assert!(r.d.acts().is_empty());
+}
+
+#[test]
+fn twelve_hours_count_by_the_wall_clock_also_while_the_computer_sleeps() {
+    // 11 h 59 min, most of it asleep: a yes still counts
+    let r = rig_jobs(Nobody::Wait);
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut press = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    r.later(Duration::from_secs(3600));
+    *r.w.slept.lock().unwrap() += Duration::from_secs(11 * 3600 - 60);
+    assert!(r.jsay("j", "do_it_once").is_ok());
+    assert!(r.reply(&mut press).text.contains("Look at the app again"));
+    // 12 h 1 min, 11 of them asleep: the question is over, and the act skipped
+    let r = rig_jobs(Nobody::Wait);
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut press = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    r.later(Duration::from_secs(3600));
+    *r.w.slept.lock().unwrap() += Duration::from_secs(11 * 3600 + 60);
+    assert!(r.jq("j").is_null(), "the card is gone");
+    assert!(r.jsay("j", "do_it_once").is_err());
+    let said = r.reply(&mut press);
+    assert!(said.text.starts_with("Skipped (s1)") && said.text.contains("Nobody answered in 12 hours"), "{}", said.text);
+    assert!(r.d.acts().is_empty());
+}
+
+#[test]
+fn while_a_question_waits_the_clocks_stand_still_and_the_app_knows_what_it_is_about() {
+    let r = rig_jobs(Nobody::Wait);
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut press = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    assert_eq!(*r.w.waiting.lock().unwrap(), [(job("j"), "Notes".to_string(), "Press “Send” in “Notes”".to_string())]);
+    r.jsay("j", "dont").unwrap();
+    r.reply(&mut press);
+    assert!(r.w.waiting.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_end_of_a_job_closes_its_question_everywhere() {
+    let r = rig_jobs(Nobody::Wait);
+    assert!(r.says("j", "see", json!({ "app": "Notes" })).ok);
+    let mut press = r.ask("j", "press", json!({ "id": "1-2" }));
+    assert_eq!(r.desk.step(&mut press), Step::Ask);
+    let id = r.jq("j")["id"].as_str().unwrap().to_string();
+    // Stop, the end of the run or a pause: the app takes the job out of its turns
+    r.w.turns.lock().unwrap().retain(|t| t.0 != job("j"));
+    assert!(!r.reply(&mut press).ok);
+    r.desk.tidy();
+    assert!(r.desk.status().iter().all(|s| s["question"].is_null()), "{:?}", r.desk.status());
+    assert!(r.w.waiting.lock().unwrap().is_empty(), "the clocks run again");
+    assert!(r.desk.answer(&id, "do_it_once").is_err());
+    assert!(r.d.acts().is_empty());
+}

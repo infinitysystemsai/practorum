@@ -68,6 +68,19 @@ fn desk_item(s: &Value, project: &str, title: &str, time: u64) -> Option<Value> 
     Some(i)
 }
 
+/// A job whose agent waits for the user ("wait for me", desk/session.rs): the Inbox shows its live card (`desk_status`), the one
+/// a chat shows, answered there because the job has no chat.
+fn desk_wait_item(s: &Value) -> Option<Value> {
+    let job = s["job"].as_str()?;
+    let q = s.get("question").filter(|q| !q.is_null())?;
+    let qid = q["id"].as_str()?;
+    Some(json!({
+        "id": format!("desk-wait:{job}:{}", qid.chars().take(8).collect::<String>()), "kind": "desk-wait", "project": "",
+        "title": s["app"], "time": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), "job": job,
+        "question": { "id": qid, "text": q["text"], "options": [], "permission": false },
+    }))
+}
+
 /// What jobs wanted to do in other apps while nobody was there: one item for each run or automation. Another act in it makes it a
 /// new item.
 fn skipped_items(state: &Path, projects: &[Value]) -> Vec<Value> {
@@ -173,6 +186,7 @@ fn all_items(state: &Path, chats: &Path) -> Vec<Value> {
     }
     items.extend(skipped_items(state, &projects));
     let desk = super::desk::desk_status();
+    items.extend(desk.iter().filter_map(desk_wait_item));
     for e in fs::read_dir(chats).into_iter().flatten().flatten() {
         let dir = e.path();
         let Some(meta) = read_json(&dir.join("meta.json")) else { continue };

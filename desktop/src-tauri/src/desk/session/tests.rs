@@ -18,8 +18,10 @@ struct Place {
     skipped: Mutex<Vec<Skipped>>,
     before: Mutex<Before>,
     changes: Mutex<usize>,
-    /// The owners whose question waits for the user now.
-    waiting: Mutex<Vec<Owner>>,
+    /// The owners whose question waits for the user now, with the app and the act.
+    waiting: Mutex<Vec<(Owner, String, String)>>,
+    /// How long the computer slept: the wall clock went on, `now` did not.
+    slept: Mutex<Duration>,
     /// What happens during the next sleep.
     asleep: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -27,6 +29,9 @@ struct Place {
 impl World for Place {
     fn now(&self) -> Duration {
         *self.now.lock().unwrap()
+    }
+    fn wall(&self) -> Duration {
+        Duration::from_secs(1_800_000_000) + self.now() + *self.slept.lock().unwrap()
     }
     fn sleep(&self, d: Duration) {
         *self.now.lock().unwrap() += d;
@@ -55,11 +60,11 @@ impl World for Place {
     fn skipped(&self, _: &Owner, what: &Skipped) {
         self.skipped.lock().unwrap().push(what.clone());
     }
-    fn waiting(&self, owner: &Owner, waiting: bool) {
+    fn waiting(&self, owner: &Owner, about: Option<(&str, &str)>) {
         let mut w = self.waiting.lock().unwrap();
-        w.retain(|o| o != owner);
-        if waiting {
-            w.push(owner.clone());
+        w.retain(|o| o.0 != *owner);
+        if let Some((app, what)) = about {
+            w.push((owner.clone(), app.into(), what.into()));
         }
     }
 }

@@ -72,6 +72,9 @@ pub struct JobFile {
     pub engine_started: u64,
     /// Its agent's process, once it runs: the pid, and when it started (as `started` gives it).
     pub tester: Option<(i32, u64)>,
+    /// Whether its agent program keeps a tool call open while the user is asked. Not said: it does not, so Wait acts as Skip.
+    #[serde(default)]
+    pub can_wait: bool,
 }
 
 /// The apps on the list for this job, or why its agent may not use any app. `project`: as `project_for_rules` gives it.
@@ -89,12 +92,26 @@ fn apps_of(rules: &Rules, j: &JobFile, project: &Path) -> Result<Vec<Listed>, St
 
 /// What happens to an act of this job that needs a yes.
 fn nobody_of(rules: &Rules, j: &JobFile) -> Nobody {
-    match j.kind.as_str() {
+    let n = match j.kind.as_str() {
         "run" => rules.nobody_for(None),
         "task" => rules.nobody_for(j.automation.as_deref()),
         _ => Nobody::Skip,   // a QA pass reads what a stranger wrote
-    }
+    };
+    // an agent program that does not keep the call open would ask again and again, at a cost: Settings says so
+    if n == Nobody::Wait && !j.can_wait { Nobody::Skip } else { n }
 }
+
+/// The engine reads `<id>.app.json` while the jobs thread and the requests thread both write it: one change at a time.
+static APP_JSON: Mutex<()> = Mutex::new(());
+
+/// A question that waited is over: the clocks of the engine run again. What it was about, when one was open.
+fn wait_ends(v: &mut Map<String, Value>) -> Option<Value> {
+    v.remove("waiting_since")?;
+    v.remove("asked")
+}
+
+/// What the agent is told when this app quit while its question waited.
+const CLOSED: &str = "Practorum was closed while the question waited for the user.";
 
 /// The rules know a project by the main folder of its repo.
 fn project_for_rules(repo: &Path) -> PathBuf {
@@ -335,7 +352,7 @@ impl App {
             if let Some(o) = lock(&self.jobs).get_mut(id) {
                 o.is = Err(STOPPED.into());
             }
-            self.job_answer(id, &Err(STOPPED.into()));
+            self.job_answer(id, &Err(STOPPED.into()), false);
         }
         open.len()
     }
@@ -497,7 +514,7 @@ impl App {
             if gone {
                 self.clear_answers(&Owner::Job(id));
             } else {
-                self.job_answer(&id, &Err(why));
+                self.job_answer(&id, &Err(why), false);
             }
             ended.push(n);
         }
@@ -534,18 +551,50 @@ impl App {
         jobs.insert(id.into(), Open { n: number(), since: seconds(), next: self.now() + AGAIN, engine, is });
         drop(jobs);
         let says = says.map(|()| self.known(&owner).apps.iter().map(|a| label(&a.0)).collect());
-        self.job_answer(id, &says);
+        // a Wait job may hold a tool call open for the user, so the engine gives it the longer tool limit (desk_job.py)
+        let waits = self.job_known(id).nobody == Nobody::Wait;
+        if let Some(asked) = self.job_answer(id, &says, waits) {
+            self.closed_while_asked(id, &asked);
+        }
         self.changed();   // Stop has something to stop now
     }
 
-    /// For the engine: the names for the prompt, or why not.
-    fn job_answer(&self, id: &str, says: &Result<Vec<String>, String>) {
-        let v = match says {
-            Ok(apps) => json!({ "ok": true, "why": "", "apps": apps }),
-            Err(why) => json!({ "ok": false, "why": why, "apps": [] }),
-        };
+    /// This app quit while a question of this job waited (the job is new to this start, but its answer says it waits): the act
+    /// is skipped, for the Inbox and the log, and the calls its agent still waits on get that answer.
+    fn closed_while_asked(&self, id: &str, asked: &Value) {
+        let text = |k: &str| asked[k].as_str().unwrap_or("").to_string();
+        let n = self.job_skipped(id).last.saturating_add(1);
+        let s = super::session::Skipped { n, times: 1, app: text("app"), what: text("what"), says: String::new(), why: "Practorum was closed".into(), picture: Err("Practorum was closed".into()) };
+        self.job_skips(id, &s);
+        let reply = no(format!("{}{n}): {}. {CLOSED} Go on without it and say so in your report.", super::session::SKIPPED, s.what));
+        for rid in asked["rids"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|r| valid_rid(r)) {
+            self.respond(&Owner::Job(id.into()), rid, &reply);
+        }
+    }
+
+    /// For the engine: the names for the prompt, or why not. `waits`: the job may wait for the user (Nobody::Wait), so it gets the
+    /// longer tool limit. A question that waited is over with it (a Stop, a pause, a quit): what it was about, when one was open.
+    fn job_answer(&self, id: &str, says: &Result<Vec<String>, String>, waits: bool) -> Option<Value> {
         // when it cannot be written, the engine goes on without it: no answer is a no
-        let _ = Folder::open(&self.jobs_dir()).map(|d| d.write(&format!("{id}.app.json"), v.to_string().as_bytes()));
+        self.app_json(id, |v| {
+            let asked = wait_ends(v);
+            v.clear();
+            match says {
+                Ok(apps) => v.extend([("ok".into(), json!(true)), ("why".into(), json!("")), ("apps".into(), json!(apps)), ("wait".into(), json!(waits))]),
+                Err(why) => v.extend([("ok".into(), json!(false)), ("why".into(), json!(why)), ("apps".into(), json!([]))]),
+            }
+            asked
+        })
+    }
+
+    /// Read, change and write `<id>.app.json` in one step. The engine reads it whole: it is replaced, never written in part.
+    fn app_json<T>(&self, id: &str, f: impl FnOnce(&mut Map<String, Value>) -> T) -> T {
+        let _one = lock(&APP_JSON);
+        let dir = self.jobs_dir();
+        let mut v = read_plain(&dir.join(format!("{id}.app.json")), FILE_MAX).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        let out = f(&mut v);
+        let _ = Folder::open(&dir).map(|d| d.write(&format!("{id}.app.json"), Value::Object(v).to_string().as_bytes()));
+        out
     }
 
     /// The jobs whose agent may work now, with their numbers.
@@ -592,24 +641,18 @@ impl App {
         asked::keep(&self.state, id, of, s);
     }
 
-    /// The job's agent waits for the user: its tool call and its clocks stand still (practorum/desk_job.py `Clock`).
-    /// `waiting_since` is wall-clock seconds while a question is open; when it ends, the time stood still is added to `waited`.
-    /// Merged into the app.json the engine already reads, so the engine never reads half of it.
-    pub(super) fn job_waiting(&self, id: &str, waiting: bool) {
-        let dir = self.jobs_dir();
-        let mut o = fs::OpenOptions::new();
-        crate::no_follow(o.read(true));
-        let mut v = o.open(dir.join(format!("{id}.app.json"))).ok()
-            .and_then(|f| serde_json::from_reader::<_, Value>(std::io::BufReader::new(f)).ok())
-            .and_then(|v| v.as_object().cloned()).unwrap_or_default();
-        let now = seconds();
-        if waiting {
-            v.insert("waiting_since".into(), json!(now));
-        } else if let Some(since) = v.remove("waiting_since").and_then(|s| s.as_f64()) {
-            let waited = v.get("waited").and_then(Value::as_f64).unwrap_or(0.0) + (now - since).max(0.0);
-            v.insert("waited".into(), json!(waited));
-        }
-        let _ = Folder::open(&dir).map(|d| d.write(&format!("{id}.app.json"), Value::Object(v).to_string().as_bytes()));
+    /// The job's agent waits for the user: while `waiting_since` is in its answer, the clocks of the engine stand still
+    /// (practorum/desk_job.py `Clock`). `about`: the app and the act, kept with the calls that wait, for a next start of this app
+    /// should it quit meanwhile (`closed_while_asked`). None: the question is over.
+    pub(super) fn job_waiting(&self, id: &str, about: Option<(&str, &str)>) {
+        let rids: Vec<String> = lock(&self.open).iter().filter(|o| o.0 == Owner::Job(id.into())).map(|o| o.1.clone()).collect();
+        self.app_json(id, |v| match about {
+            Some((app, what)) => {
+                v.insert("waiting_since".into(), json!(seconds()));
+                v.insert("asked".into(), json!({ "app": app, "what": what, "rids": rids }));
+            }
+            None => _ = wait_ends(v),
+        });
     }
 
     /// A line in the job's log, which its agent can neither read nor write. None once the engine closed the job: it would stay.

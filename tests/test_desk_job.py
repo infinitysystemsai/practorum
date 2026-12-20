@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from practorum import desk_job, desk_mcp, sandbox
+from practorum import budget, desk_job, desk_mcp, sandbox
 from practorum.engine import cli_agent
 from practorum.engine.cli_agent import CLAUDE_CODE, CODEX, MAC, CliAgentEngine
 
@@ -83,7 +83,8 @@ class OpenTest(JobCase):
             self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o600)
             self.assertEqual(self.records, [{
                 "id": job.id, "kind": "run", **RUN, "automation": None, "outside": False, "brief_sha": "ab", "token": "", "tester": None,
-                "engine_pid": os.getpid(), "engine_started": desk_job.proc_started(os.getpid())}])
+                "engine_pid": os.getpid(), "engine_started": desk_job.proc_started(os.getpid()), "can_wait": False}])
+            self.assertEqual(job.wait, 630.0, "no Wait: today's tool limit")
             job.started(os.getpid())
             self.assertEqual(json.loads(file.read_text()), {**self.records[0], "tester": [os.getpid(), desk_job.proc_started(os.getpid())]})
             self.assertEqual(job.log(), [])
@@ -405,6 +406,137 @@ class ClosedFolderTest(JobCase):
                 self.assertEqual(one.reach(), desk)
             self.assertEqual(sorted(p.name for p in self.jobs.iterdir() if p.is_dir()), sorted([one.id, two.id]))
             self.assertFalse((self.jobs / "forged.json").exists())
+
+
+class FakeTime:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+class WaitTest(JobCase):
+    """Wait for me: the job's clocks stand still while a question waits for the user, and only then."""
+    def setUp(self):
+        super().setUp()
+        self.app_json = self.tmp / "x.app.json"
+        self.now = FakeTime()
+
+    def say(self, waiting):
+        self.app_json.write_text(json.dumps({"ok": True, **({"waiting_since": 1.0} if waiting else {})}))
+
+    def go(self, clock, seconds):
+        """Time goes on, and the engine looks at the clock each 30 s, as _call and _stream do."""
+        for _ in range(int(seconds // 30)):
+            self.now.t += 30
+            clock.left()
+
+    def test_a_question_of_two_hours_leaves_the_rest_of_thirty_minutes(self):
+        clock = desk_job.Clock(1800, self.app_json, now=self.now)
+        self.say(False)
+        self.go(clock, 600)
+        self.assertEqual(clock.left(), 1200)
+        self.say(True)
+        self.go(clock, 7200)
+        self.assertTrue(clock.waiting())
+        self.assertAlmostEqual(clock.left(), 1200, delta=30, msg="the first look after the question opened counts as running")
+        self.say(False)
+        self.go(clock, 600)
+        self.assertFalse(clock.waiting())
+        self.assertAlmostEqual(clock.left(), 600, delta=30)
+        self.go(clock, 660)
+        self.assertLess(clock.left(), 0, "without a question it ends in time, as today")
+
+    def test_a_missing_or_broken_answer_never_stops_the_clock(self):
+        for said in (None, "{", "[]", '{"waiting_since": "soon"}'):
+            if said is None:
+                self.app_json.unlink(missing_ok=True)
+            else:
+                self.app_json.write_text(said)
+            clock = desk_job.Clock(60, self.app_json, now=self.now)
+            self.go(clock, 90)
+            self.assertFalse(clock.waiting(), said)
+            self.assertLess(clock.left(), 0, said)
+
+    def test_it_stands_still_for_twelve_hours_at_most(self):
+        # Practorum crashed with the question open and never came back: the mark stays, the clock goes on after 12 h
+        clock = desk_job.Clock(1800, self.app_json, now=self.now)
+        self.say(True)
+        clock.left()
+        self.go(clock, 12 * 3600)
+        self.assertFalse(clock.waiting())
+        self.go(clock, 1830)
+        self.assertLess(clock.left(), 0)
+
+    def test_the_runs_time_stands_still_with_it_and_a_merge_that_waits_meanwhile_counts_once(self):
+        b = budget.Budget(max_seconds=1800)
+        with mock.patch.object(budget.time, "monotonic", self.now):
+            b.start()
+            clock = desk_job.Clock(1800, self.app_json, run=b, now=self.now)
+            self.say(False)
+            self.go(clock, 600)
+            self.say(True)
+            self.go(clock, 60)
+            b.hold()   # a merge waits for the user too
+            self.go(clock, 3600)
+            self.say(False)
+            self.go(clock, 30)
+            self.assertFalse(clock.waiting())
+            self.now.t += 3600
+            b.go_on()   # the merge was answered
+            clock.close()
+            self.assertAlmostEqual(b.remaining()["seconds"], 1800 - 600 - 30, delta=31)
+            b.check()
+            # a call that ends while the question waits gives the run its time back
+            self.say(True)
+            self.go(clock, 30)
+            self.now.t += 600
+            clock.close()
+            self.now.t += 60
+            self.assertAlmostEqual(b.remaining()["seconds"], 1800 - 600 - 30 - 60 - 30, delta=31)
+
+    def call(self, waiting, said=None):
+        """A fake agent whose one tool call takes 1.5 s, past its limit of 0.5 s."""
+        if said is None:
+            self.say(waiting)
+        else:
+            self.app_json.write_text(said)
+        job = mock.Mock(app_json=self.app_json, run=None)
+        code = "import time; print('a', flush=True); time.sleep(1.5); print('b')"
+        with mock.patch.object(cli_agent, "_CLOCK_SLICE", 0.1):
+            return cli_agent._call([sys.executable, "-c", code], ".", None, 0.5, None, job=job)
+
+    def test_an_agent_whose_call_waits_for_the_user_goes_on_past_its_limit(self):
+        self.assertEqual(self.call(True).stdout.split(), ["a", "b"], "the output of each slice is kept")
+        for said in (None, "{"):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.call(False, said)
+
+    def test_a_streaming_agent_whose_call_waits_goes_on_past_its_limit(self):
+        code = "import time; print('a', flush=True); time.sleep(1.5); print('b')"
+        argv = lambda model: [sys.executable, "-c", code]
+        eng = cli_agent.CliAgentEngine(cli_agent.Backend(name="stub", read_argv=argv, write_argv=argv, stream_argv=argv,
+                                                         stream_kind="text", prompt_via="arg", parse=lambda out: out), build_timeout=0.5)
+        job = mock.Mock(app_json=self.app_json, run=None, wait=630.0)
+        eng.computer = {"dir": str(self.tmp), "job": job}
+        with mock.patch.object(cli_agent, "_CLOCK_SLICE", 0.1):
+            self.say(True)
+            self.assertEqual(eng._stream(argv(""), ".", None, None, idle=0.3)[0], "b")
+            self.say(False)
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                eng._stream(argv(""), ".", None, None)
+
+    @mock.patch.object(sandbox, "kind", return_value="sandbox-exec")
+    def test_only_a_wait_job_gets_the_long_tool_limit_and_only_an_agent_program_that_keeps_the_call_open_asks_for_it(self, _):
+        self.state.mkdir()
+        self.mark.touch()
+        self.app({"ok": True, "apps": ["Notes"], "wait": True})
+        with desk_job.opened("run", **RUN, can_wait=True) as job:
+            self.assertEqual(job.wait, desk_job.WAIT_SECONDS)
+        self.assertTrue(self.records[-1]["can_wait"])
+        self.assertTrue(CliAgentEngine(CLAUDE_CODE).job_waits())
+        self.assertFalse(CliAgentEngine(CODEX).job_waits())
 
 
 if __name__ == "__main__":

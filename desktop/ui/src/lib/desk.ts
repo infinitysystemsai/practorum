@@ -64,17 +64,18 @@ export function useStopKeys() {
     signsOf: (s: Shortcut, all?: Record<string, string>) => s.everywhere && choice === keyOf(s, all) ? keySigns(keys).map(here) : signsOf(s, all) }
 }
 
-/** The newest picture of a chat's agent, in memory only; null: there is none, undefined: not read yet. `row`: its picture
- *  is read again only when that says it is another one. `about`: what it is for; one read for something else is never given. */
+/** The newest picture of a chat's or a job's agent, in memory only; null: there is none, undefined: not read yet. `row`: its
+ *  picture is read again only when that says it is another one. `about`: what it is for; one read for something else is never given. */
 export function useDeskPicture(row: DeskRow | undefined, about: string, on: boolean): DeskPicture | null | undefined {
-  const chat = row?.chat, key = JSON.stringify(row?.picture ?? null), read = on && !!chat && key !== "null"
+  const chat = row?.chat, job = row?.job, key = JSON.stringify(row?.picture ?? null), read = on && !!(chat || job) && key !== "null"
   const [got, setGot] = useState<{ about: string; pic: DeskPicture | null } | null>(null)
   useEffect(() => {
     if (!read) { setGot(null); return }
     let live = true
-    invoke<DeskPicture | null>("desk_picture", { chat }).then((p) => p || null, () => null).then((pic) => { if (live) setGot({ about, pic }) })
+    const asked = chat ? invoke<DeskPicture | null>("desk_picture", { chat }) : invoke<DeskPicture | null>("desk_wait_picture", { job })
+    asked.then((p) => p || null, () => null).then((pic) => { if (live) setGot({ about, pic }) })
     return () => { live = false }
-  }, [chat, about, read, key])
+  }, [chat, job, about, read, key])
   return !read ? (on ? null : undefined) : got?.about === about ? got.pic : undefined
 }
 

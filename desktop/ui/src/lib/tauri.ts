@@ -188,9 +188,10 @@ export type ChatData = { id: string; meta?: { title?: string; engine?: string; c
   msgGen?: number; msgFrom?: number   // messages from msgFrom on; 0: the whole chat (read_chat in lib.rs)
   tail?: string }   // the reply being written while a turn is open (tail.json)
 export type Computer = { on?: boolean; apps?: string[] }   // computer use: off unless the user turned it on (computer.rs)
-// desk_status: a chat that has one of the user's apps now; `question` waits for a yes or no (desktop/src-tauri/src/desk)
-export type DeskQuestion = { id: string; text: string; why: string; answers: string[]; mouse: boolean }
-export type DeskRow = { chat: string; app: string; mode: "background" | "front"; waiting: boolean; question: DeskQuestion | null
+// desk_status: a chat, or a job of a run or an automation, that has one of the user's apps now; `question` waits for a yes or no
+// (desktop/src-tauri/src/desk). A job's question waits for you ("Wait for me"), answered from the Inbox; no_picture: why there is none
+export type DeskQuestion = { id: string; text: string; why: string; answers: string[]; mouse: boolean; no_picture?: string | null }
+export type DeskRow = { chat?: string; job?: string; app: string; mode: "background" | "front"; waiting: boolean; question: DeskQuestion | null
   picture?: unknown }   // another value for each picture and place of the arrow; null: there is no picture
 export type DeskPicture = { jpeg_base64: string; arrow: [number, number] | null; app: string }   // arrow: a pixel of the picture
 export type DeskKnown = { on: boolean; apps: string[]; open: string[]; more: number   // open: apps in the chat's list that the user did not confirm; more: how many of them are not named
@@ -246,13 +247,14 @@ export type ImportSource = { source: string; label: string; path: string; server
 // A project: a repo and the run defaults saved for it (missing keys fall back to Settings).
 export type Project = { name: string; repo: string; defaults?: Record<string, string | number | boolean | null>; archived?: boolean }
 export type SkippedAct = { job: string; n: number; times: number; app: string; what: string; says: string; why: string; no_picture: string | null }
-export type InboxItem = { id: string; kind: "plan" | "merge" | "paused" | "failed" | "done" | "chat" | "question" | "review" | "automation" | "proposal" | "track_message" | "desk"; project: string; title: string
+export type InboxItem = { id: string; kind: "plan" | "merge" | "paused" | "failed" | "done" | "chat" | "question" | "review" | "automation" | "proposal" | "track_message" | "desk" | "desk-wait"; project: string; title: string
                           merge?: MergeWait
-                          time: number; seen: boolean; done?: boolean; space?: string; chat?: string; automation?: string
+                          time: number; seen: boolean; done?: boolean; space?: string; chat?: string; automation?: string; job?: string
                           track?: string; text?: string   // track_message: what its orchestrator told the user
                           acts?: SkippedAct[]   // desk: what an agent skipped in other apps while nobody was there
                           repo?: string; number?: number; count?: number   // review: new comments on a PR waiting for a fix
-                          question?: { id: string; text: string; options: string[]; permission: boolean; in_chat?: boolean } }   // in_chat: answered only in its chat
+                          // desk-wait: a job's agent waits for a yes to one act in another app; its card is the live one of desk_status
+                          question?: { id: string; text: string; options: string[]; permission: boolean; in_chat?: boolean } }
 // list_sessions: one row of the All runs and chats page (updated in unix ms; costUsd null when nothing was priced)
 export type SessionRow = { kind: "run" | "chat"; id: string; title: string; status: string; project: string; engine: string
                            updated: number; costUsd: number | null; features?: number; done?: number }   // a run's features, and those merged

@@ -81,6 +81,8 @@ pub struct Known {
 /// Time, files and what the app knows; a fake in the tests.
 pub trait World: Send + Sync {
     fn now(&self) -> Duration;
+    /// The wall clock, since 1970. Unlike `now` it goes on while the computer sleeps.
+    fn wall(&self) -> Duration;
     fn sleep(&self, d: Duration);
     /// The chats in which this app runs a turn now and the open jobs, each with a number no other turn has.
     fn turns(&self) -> Vec<(Owner, u64)>;
@@ -95,8 +97,9 @@ pub trait World: Send + Sync {
     fn skips_before(&self, owner: &Owner) -> Before;
     /// An act of a job nobody was there to allow, for the Inbox. When it cannot be kept, the act is skipped all the same.
     fn skipped(&self, owner: &Owner, what: &Skipped);
-    /// A job's question opened (`true`) or ended (`false`): while open, the Inbox shows it and the job's clocks stand still.
-    fn waiting(&self, owner: &Owner, waiting: bool);
+    /// A job's question opened, with the app's name and what the act is (`Some`), or ended (`None`): while open, the job's
+    /// clocks stand still, and should this app quit meanwhile, its next start records the act as skipped.
+    fn waiting(&self, owner: &Owner, about: Option<(&str, &str)>);
 }
 
 /// What is known of the skips of a job from an earlier start of this app.
@@ -445,6 +448,14 @@ struct Question {
     act: Option<(Act, Effect, bool)>,
     /// The kinds of risk the user saw, so a yes never covers an act that later has a new kind.
     kinds: Kinds,
+    /// A "wait for me" question also ends by the wall clock: its 12 hours go on while the computer sleeps.
+    wall_until: Option<Duration>,
+}
+
+impl Question {
+    fn open(&self, now: Duration, wall: Duration) -> bool {
+        self.answer.is_none() && now < self.until && self.wall_until.is_none_or(|w| wall < w)
+    }
 }
 
 /// What the window shows of an app, and the point where the agent acts.
@@ -484,6 +495,12 @@ impl Vain {
         let thing = |t: &Target| t.control.as_ref().map(|c| (c.role.clone(), c.name.clone(), c.frame));
         act_same(&self.act, act) && same(&self.app, app) && self.front_mode == front_mode && self.target.dialog == target.dialog && thing(&self.target) == thing(target)
     }
+}
+
+/// The text with its first letter as a capital.
+fn first_up(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().into_iter().flat_map(char::to_uppercase).chain(c).collect()
 }
 
 /// The same act, by its bare form; a click within 8 points is the same place. `bare`: an act already put through `Vain::bare`.
@@ -678,7 +695,7 @@ impl Desk {
     /// What time ends: the holds of a turn that is over and of one that asked for nothing for a while.
     pub fn tidy(&self) {
         let (now, turns) = (self.world.now(), self.world.turns());
-        let (mut gone, mut over) = (vec![], vec![]);
+        let (mut gone, mut over, mut waited) = (vec![], vec![], vec![]);
         let works;
         {
             let mut st = self.lock();
@@ -691,6 +708,10 @@ impl Desk {
             works = turns.iter().any(|t| st.sessions.contains_key(&t.0));
             for (chat, s) in &mut st.sessions {
                 if s.turn != 0 && !turns.iter().any(|t| (&t.0, t.1) == (chat, s.turn)) {
+                    // a question that waited ends with its job (Stop, a pause, the end of the run): the engine's clocks run again
+                    if s.question.as_ref().is_some_and(|q| q.answers == WAIT_ANSWERS) {
+                        waited.push(chat.clone());
+                    }
                     gone.extend(s.end_turn());
                     over.push(chat.clone());
                 } else if s.question.is_none() {
@@ -699,6 +720,7 @@ impl Desk {
             }
             over.iter().filter(|o| matches!(o, Owner::Job(_))).for_each(|o| _ = st.sessions.remove(o));
         }
+        waited.iter().for_each(|o| self.world.waiting(o, None));
         if let Some(app) = works.then(|| self.driver.front()).flatten() {
             self.lock().in_front(&app, now);
         }
@@ -944,7 +966,7 @@ impl Desk {
     #[allow(clippy::too_many_arguments)]
     fn ask(&self, job: &mut Job, app: AppId, target: Option<Target>, text: String, kept: String, why: String, answers: &'static [&'static str]) -> Result<Step, Reply> {
         let id = crate::account::random_token().map_err(no)?;
-        self.lock().mine(job)?.question = Some(Question { id: id.clone(), app, target, text, kept, why, answers, answer: None, until: job.until, act: None, kinds: Kinds::default() });
+        self.lock().mine(job)?.question = Some(Question { id: id.clone(), app, target, text, kept, why, answers, answer: None, until: job.until, act: None, kinds: Kinds::default(), wall_until: None });
         job.question = Some(id);
         self.driver.asks();
         self.world.changed();
@@ -954,11 +976,11 @@ impl Desk {
     /// Whether the question of this request still waits. An answer is taken here, once; only a yes goes on.
     fn is_open(&self, job: &mut Job) -> Result<bool, Reply> {
         let Some(id) = job.question.clone() else { return Ok(false) };
-        let now = self.world.now();
+        let (now, wall) = (self.world.now(), self.world.wall());
         let q = {
             let mut st = self.lock();
             let s = st.mine(job)?;
-            if s.question.as_ref().is_some_and(|q| q.id == id && q.answer.is_none() && now < q.until) {
+            if s.question.as_ref().is_some_and(|q| q.id == id && q.open(now, wall)) {
                 return Ok(true);
             }
             let q = s.question.take_if(|q| q.id == id).ok_or_else(|| no(CHANGED))?;
@@ -992,11 +1014,11 @@ impl Desk {
 
     /// The user's answer to a question. Only the app's own window may call this.
     pub fn answer(&self, id: &str, answer: &str) -> Result<(), String> {
-        let (now, turns) = (self.world.now(), self.world.turns());
+        let (now, wall, turns) = (self.world.now(), self.world.wall(), self.world.turns());
         {
             let mut st = self.lock();
             let mut live = st.sessions.iter_mut().filter(|(c, s)| turns.iter().any(|t| (&t.0, t.1) == (*c, s.turn))).map(|(_, s)| s);
-            let s = live.find(|s| s.question.as_ref().is_some_and(|q| q.id == id && q.answer.is_none() && now < q.until));
+            let s = live.find(|s| s.question.as_ref().is_some_and(|q| q.id == id && q.open(now, wall)));
             let s = s.ok_or("this question is not open any more")?;
             let q = s.question.as_mut().ok_or("this question is not open any more")?;
             q.answer = Some(q.answers.iter().find(|a| **a == answer).ok_or("this answer was not offered")?);
@@ -1008,7 +1030,7 @@ impl Desk {
 
     /// Who works in which app: the id of a `chat` or of a `job`. `picture` changes with what `picture` gives; null: there is none.
     pub fn status(&self) -> Vec<Value> {
-        let now = self.world.now();
+        let (now, wall) = (self.world.now(), self.world.wall());
         let st = self.lock();
         let mut out = vec![];
         let qjson = |q: &Question| json!({ "id": q.id, "text": q.text, "why": q.why, "answers": q.answers, "mouse": q.target.is_none() && q.answers != APP });
@@ -1017,7 +1039,7 @@ impl Desk {
                 Owner::Chat(id) => ("chat", id),
                 Owner::Job(id) => ("job", id),
             };
-            let open = s.question.as_ref().filter(|q| q.answer.is_none() && now < q.until);
+            let open = s.question.as_ref().filter(|q| q.open(now, wall));
             for (app, _) in &s.holds {
                 let q = open.filter(|q| same(&q.app, app));
                 let waits = q.is_some() || s.waits.as_ref().is_some_and(|w| same(w, app));
@@ -1028,7 +1050,10 @@ impl Desk {
             // a "wait for me" question whose app was let go so a chat may use it: still shown, so the user can answer
             if let Some(q) = open.filter(|q| !s.holds.iter().any(|(a, _)| same(&q.app, a))) {
                 let picture = s.shown().map(|(l, arrow)| json!([l.n, arrow]));
-                out.push(json!({ key: id, "app": label(&q.app.name), "mode": "background", "waiting": true, "question": qjson(q), "picture": picture }));
+                let mut question = qjson(q);
+                // the card can be answered even with no picture; it says why there is none
+                question["no_picture"] = json!(s.seen.iter().find(|l| same(&l.app, &q.app)).and_then(|l| l.unkept.clone()));
+                out.push(json!({ key: id, "app": label(&q.app.name), "mode": "background", "waiting": true, "question": question, "picture": picture }));
             }
         }
         out.sort_by_key(|s| s["chat"].as_str().or(s["job"].as_str()).unwrap_or("").to_string());
@@ -1357,8 +1382,7 @@ impl Desk {
             s.acts[i].1.times += 1;
             (s.acts[i].0, s.acts[i].1.times, s.before.count)
         };
-        let mut first = what.chars();
-        let what: String = first.next().into_iter().flat_map(char::to_uppercase).chain(first).collect();
+        let what = first_up(&what);
         let picture = {
             let st = self.lock();
             match st.sessions.get(&job.owner).and_then(|s| s.seen.iter().find(|l| same(&l.app, app))) {
@@ -1402,7 +1426,11 @@ impl Desk {
         if self.lock().mine(job)?.question.is_some() {
             return Err(no("A question about this job is already waiting for the user. Wait for that answer first."));
         }
-        let now = self.world.now();
+        let (now, wall) = (self.world.now(), self.world.wall());
+        let kept_what = first_up(&match &what {
+            Some((a, t, e, _)) => describe(self.sys, a, t, *e, &app, true),
+            None => format!("use the mouse in {}", quoted(&app.name)),
+        });
         let (target, act) = match &what {
             Some((a, t, e, fm)) => (Some(t.clone()), Some((a.clone(), *e, *fm))),
             None => (None, None),
@@ -1421,7 +1449,7 @@ impl Desk {
             let mut st = self.lock();
             let s = st.mine(job)?;
             let id = crate::account::random_token().map_err(no)?;
-            s.question = Some(Question { id: id.clone(), app: app.clone(), target, text, kept, why: why.into(), answers: WAIT_ANSWERS, answer: None, until: now + WAIT_FOR_USER, act, kinds });
+            s.question = Some(Question { id: id.clone(), app: app.clone(), target, text, kept, why: why.into(), answers: WAIT_ANSWERS, answer: None, until: now + WAIT_FOR_USER, act, kinds, wall_until: Some(wall + WAIT_FOR_USER) });
             job.question = Some(id);
             // let go of the app so a chat may use it; its look stays for the picture and the re-try
             s.holds.retain(|h| !same(&h.0, &app));
@@ -1430,7 +1458,7 @@ impl Desk {
         if !self.held(&app) {
             self.driver.release(&app);
         }
-        self.world.waiting(&job.owner, true);
+        self.world.waiting(&job.owner, Some((&clean(&app.name, 100), &cut(kept_what, TYPE_MAX))));
         self.driver.asks();
         self.world.changed();
         Ok(Step::Ask)
@@ -1439,7 +1467,7 @@ impl Desk {
     /// A "wait for me" question was answered or ran out. A yes lets the act be redone once; anything else records a skip.
     fn resolve_wait(&self, job: &mut Job, q: Question) -> Result<bool, Reply> {
         job.question = None;
-        self.world.waiting(&job.owner, false);   // the clocks run again
+        self.world.waiting(&job.owner, None);   // the clocks run again
         let (act, effect, front_mode) = q.act.clone().unwrap_or((Act::Open, Effect::None, true));
         if q.answer == Some("do_it_once") {
             match &q.target {

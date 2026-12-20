@@ -105,8 +105,9 @@ export function migrateChatDefault(s: Settings): Settings {
   return { ...s, chat, chatDefaultSet: true }
 }
 export type NotifyKind = "plan" | "merge" | "question" | "paused" | "done" | "failed" | "chat" | "automation"
-export type InboxKind = "plan" | "merge" | "paused" | "failed" | "done" | "chat" | "question" | "review" | "automation" | "proposal" | "track_message" | "desk"
-export const INBOX_KINDS: InboxKind[] = ["plan", "merge", "question", "desk", "review", "automation", "proposal", "paused", "failed", "done", "chat", "track_message"]
+export type InboxKind = "plan" | "merge" | "paused" | "failed" | "done" | "chat" | "question" | "review" | "automation" | "proposal" | "track_message" | "desk" | "desk-wait"
+// desk-wait is a job's agent blocked on your yes in another app; always fetched (no Settings switch), so a waiting job is never hidden
+export const INBOX_KINDS: InboxKind[] = ["plan", "merge", "question", "desk-wait", "desk", "review", "automation", "proposal", "paused", "failed", "done", "chat", "track_message"]
 /** The kinds Settings → Inbox lets in. */
 export const inboxKinds = (s: Settings) => INBOX_KINDS.filter((k) => s.inboxKinds?.[k] !== false)
 const KEY = "practorum.settings"

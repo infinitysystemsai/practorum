@@ -11,16 +11,20 @@ import { invoke, notify, type DeskPicture, type DeskQuestion, type DeskRow } fro
 import { cn } from "@/lib/utils"
 import { t } from "@/lib/i18n"
 
-const ANSWERS: Record<string, string> = { allow_app: "Allow in this app", allow_once: "Allow once", allow_unnamed: "Allow unclear clicks and keys", deny: "Deny" }
+const ANSWERS: Record<string, string> = { allow_app: "Allow in this app", allow_once: "Allow once", allow_unnamed: "Allow unclear clicks and keys", deny: "Deny",
+  do_it_once: "Do it once", dont: "Don't" }   // the last two: a job's question that waits for you
+const isNo = (a: string) => a === "deny" || a === "dont"
 const asks = (app: string) => t("The agent asks for your OK in “{app}”", { app })
 
 const told = new Set<string>()
-/** One system notification per question: the app and the chat, never what the agent wants to type. A click opens the chat. */
+/** One system notification per question, when it opens: the app and the chat, never what the agent wants to type. A click opens
+ *  the chat; for a job of a run or an automation, the Inbox, where its question waits. */
 export function notifyDesk(rows: DeskRow[], title: (chat: string) => string) {
   for (const { chat, app, question } of rows) {
     if (!question || told.has(question.id)) continue
     told.add(question.id)
-    notify("question", t("The agent asks for your OK"), t("“{app}”, in the chat “{title}”. Open the chat to answer.", { app, title: title(chat) }), { chat }, question.id)
+    if (chat) notify("question", t("The agent asks for your OK"), t("“{app}”, in the chat “{title}”. Open the chat to answer.", { app, title: title(chat) }), { chat }, question.id)
+    else notify("question", t("The agent asks for your OK"), t("“{app}”, in a run or an automation. Open the Inbox to answer.", { app }), { inbox: true }, question.id)
   }
 }
 
@@ -88,8 +92,8 @@ export function DeskCard({ row, q, visible }: { row: DeskRow; q: DeskQuestion; v
   const { armed, read, now } = useArmed(JSON.stringify([q, state, row.picture]), card, visible)
   const off = busy || !armed, early = useRef(false)   // early: the press began while the buttons were off
   // what must be in sight for each yes; No needs nothing but itself
-  const needs = (a: string) => a === "deny" ? [] : a === "allow_unnamed" ? ["question", "session"] : ["question"]
-  const held = (a: string) => off || (a !== "deny" && state === "reading") || !needs(a).every((x) => read.includes(x))
+  const needs = (a: string) => isNo(a) ? [] : a === "allow_unnamed" ? ["question", "session"] : ["question"]
+  const held = (a: string) => off || (!isNo(a) && state === "reading") || !needs(a).every((x) => read.includes(x))
   async function answer(a: string) {
     if (held(a) || sent.current || !now(...needs(a))) return
     sent.current = true; setBusy(true)
@@ -125,7 +129,8 @@ export function DeskCard({ row, q, visible }: { row: DeskRow; q: DeskQuestion; v
             <div className="flex min-w-0 flex-1 flex-col gap-2">
               <p className="desk-text text-sm wrap-anywhere whitespace-break-spaces"><Said text={q.text} /></p>
               <p className="desk-why text-xs wrap-anywhere whitespace-pre-wrap text-muted-foreground"><Said text={q.why} /></p>
-              {state !== "there" && <p className="desk-no-picture text-xs text-muted-foreground">{state === "reading" ? t("Reading the picture…") : t("No picture of this app.")}</p>}
+              {state !== "there" && <p className="desk-no-picture text-xs text-muted-foreground">{state === "reading" ? t("Reading the picture…")
+                : q.no_picture ? t("No picture: {why}.", { why: q.no_picture }) : t("No picture of this app.")}</p>}
             </div>
             {pic && came !== false && <div className="top-3 min-w-0 self-start @lg:sticky @lg:max-w-1/2"><Picture pic={pic} className="max-h-48" onShown={onShown} />
               <p className="desk-last mt-1 text-xs text-muted-foreground">{t("What the agent saw last. It may have acted since then.")}</p></div>}
@@ -135,9 +140,9 @@ export function DeskCard({ row, q, visible }: { row: DeskRow; q: DeskQuestion; v
         <p className={cn("-mt-1 [@container_(max-height:31rem)]:mt-0 text-xs font-medium", more ? "desk-more" : "hidden [@container_(max-height:31rem)]:invisible [@container_(max-height:31rem)]:block")}>{t("Scroll to see all of it.")}</p>
         <div className="flex flex-col gap-2 [@container_(max-height:31rem)]:gap-1">
           <div className="flex flex-wrap gap-2 [@container_(max-height:31rem)]:gap-1" onPointerDownCapture={() => { early.current = off }}>
-            {[...q.answers].sort((a, b) => Number(b === "deny") - Number(a === "deny")).map((a) => (
-              <Button key={a} data-answer={a} data-yes size="sm" className="h-auto min-h-8 max-w-full whitespace-normal [@container_(max-height:31rem)]:min-h-6 [@container_(max-height:31rem)]:px-1.5 [@container_(max-height:31rem)]:text-xs" variant={a === "allow_app" || a === "allow_once" ? "default" : "outline"} disabled={held(a)} onClick={(e) => { if (!early.current || !e.detail) answer(a) }}>
-                {a === "deny" ? <X /> : a !== "allow_unnamed" && <Check />}{q.mouse && a === "allow_once" ? t("Let it use the mouse") : t(ANSWERS[a] ?? a)}</Button>
+            {[...q.answers].sort((a, b) => Number(isNo(b)) - Number(isNo(a))).map((a) => (
+              <Button key={a} data-answer={a} data-yes size="sm" className="h-auto min-h-8 max-w-full whitespace-normal [@container_(max-height:31rem)]:min-h-6 [@container_(max-height:31rem)]:px-1.5 [@container_(max-height:31rem)]:text-xs" variant={a === "allow_app" || a === "allow_once" || a === "do_it_once" ? "default" : "outline"} disabled={held(a)} onClick={(e) => { if (!early.current || !e.detail) answer(a) }}>
+                {isNo(a) ? <X /> : a !== "allow_unnamed" && <Check />}{q.mouse && (a === "allow_once" || a === "do_it_once") ? t("Let it use the mouse") : t(ANSWERS[a] ?? a)}</Button>
             ))}
           </div>
           {q.answers.includes("allow_unnamed") && <p data-read="session" className="desk-session text-xs wrap-anywhere text-muted-foreground">

@@ -1068,15 +1068,33 @@ TOKEN_VAR = providers.TOKEN_VAR
 TOKEN_UNREAD = "The Claude sign-in token in the environment is empty: sign in to Claude Code with `claude` instead"
 
 
+_CLOCK_SLICE = 30.0   # how often _call and _stream re-read the job's clock, so a wait that begins or ends is seen
+
+
 def _call(argv: list[str], cwd: str, stdin: str | None, timeout: float, env: dict | None, job=None) -> subprocess.CompletedProcess:
     """subprocess.run for one unstreamed agent call, in its own session: it and all it started end with the call.
-    `job`: the one it runs for (practorum/desk_job.py)."""
+    `job`: the one it runs for (practorum/desk_job.py). For a job, `timeout` is running time only: it stands still while
+    the app waits for the user's yes, so the call may stay open far longer. Retrying communicate keeps the output."""
     proc = _start(argv, cwd=cwd, env=env, stdin=subprocess.PIPE if stdin is not None else None)
+    clock = desk_job.Clock(timeout, job.app_json, job.run) if job else None
     try:
         if job:
             job.started(proc.pid)
-        out, err = proc.communicate(stdin, timeout=timeout)
+        if clock is None:
+            out, err = proc.communicate(stdin, timeout=timeout)
+        else:
+            while True:
+                left = clock.left()
+                if left <= 0:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                try:
+                    out, err = proc.communicate(stdin, timeout=min(_CLOCK_SLICE, left))
+                    break
+                except subprocess.TimeoutExpired:
+                    stdin = None   # written on the first slice; the next keeps what it printed
     finally:
+        if clock:
+            clock.close()
         _stop(proc)   # a timeout or an interrupt; or a child it left running in its session
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 _CODEX_APP = Path(__file__).with_name("codex_app.py")   # a chat turn through `codex app-server` (needs only the stdlib)
@@ -1241,6 +1259,11 @@ class CliAgentEngine:
     def no_job(self) -> str:
         """Why the tester of this engine may not use the user's apps ("": it may), for desk_job.opened."""
         return CODEX_TOO_OLD if self.backend.name == "codex" and not _codex_closes(desk_job.root()) else ""
+
+    def job_waits(self) -> bool:
+        """Whether this engine's agent keeps a tool call open while the user is asked, for desk_job.opened (`can_wait`). The
+        other agent program hands the turn back about every 33 s and asks again: for it "Wait for me" acts as "Skip"."""
+        return self.backend.name == "claude-code"
 
     def _ask_server(self) -> dict:
         """The ask-the-user MCP server; it holds no secret. Half the turn's time may go to waiting for an answer."""
@@ -1714,22 +1737,29 @@ class CliAgentEngine:
                             if stdin_data is not None else []):
             t.start()
         deadline = time.monotonic() + self.build_timeout
+        job = (self.computer or {}).get("job")   # a job's clock stands still while the app waits for the user's yes
+        clock = desk_job.Clock(self.build_timeout, job.app_json, job.run) if job else None
+        left = clock.left if clock else (lambda: deadline - time.monotonic())
+        # with a clock, looked at each slice: a question that begins or ends is seen
+        part = (lambda: min(left(), _CLOCK_SLICE)) if clock else left
         kind = self.backend.stream_kind
         final, sid, last, err_result = "", "", "", ""
         mac_calls: set[str] = set()
         seen = time.monotonic()
         try:
             while True:
-                wait = deadline - time.monotonic()
+                wait = part()
                 if idle:
                     wait = min(wait, seen + idle - time.monotonic())
                 try:
                     line = lines.get(timeout=max(0.0, wait))
                 except queue.Empty:
-                    if not idle or time.monotonic() >= deadline:
+                    if left() <= 0:
                         raise
-                    if self.ask and self._asking():
+                    if (self.ask and self._asking()) or (clock and clock.waiting()):   # it waits for the user: no idling
                         seen = time.monotonic()
+                        continue
+                    if not idle or time.monotonic() < seen + idle:   # only a slice of the clock ended
                         continue
                     raise RuntimeError(f"no progress for {idle / 60:g} minutes: {self.name} wrote nothing "
                                        "in that time and was stopped") from None
@@ -1776,12 +1806,20 @@ class CliAgentEngine:
                     sid = s
                 if f is not None:
                     final = f
-            proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+            while True:
+                try:
+                    proc.wait(timeout=max(0.0, part()))
+                    break
+                except subprocess.TimeoutExpired:
+                    if left() <= 0:
+                        raise
         except (queue.Empty, subprocess.TimeoutExpired):
             raise RuntimeError(f"{self.name} timed out after {self.build_timeout:.0f}s "
                                "and was stopped") from None
         finally:
             ended.set()
+            if clock:
+                clock.close()
             # timeout, a sink error or an interrupt; or a child it left running in its session (a dev server)
             _stop(proc)
             for t, pipe in zip(readers, (proc.stdout, proc.stderr)):

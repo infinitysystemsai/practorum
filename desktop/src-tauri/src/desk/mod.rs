@@ -404,6 +404,9 @@ impl World for App {
     fn now(&self) -> Duration {
         self.start.elapsed()
     }
+    fn wall(&self) -> Duration {
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
+    }
     fn sleep(&self, d: Duration) {
         std::thread::sleep(d);
     }
@@ -462,9 +465,9 @@ impl World for App {
             self.job_skips(id, what);
         }
     }
-    fn waiting(&self, owner: &Owner, waiting: bool) {
+    fn waiting(&self, owner: &Owner, about: Option<(&str, &str)>) {
         if let Owner::Job(id) = owner {
-            self.job_waiting(id, waiting);
+            self.job_waiting(id, about);
         }
     }
 }
@@ -714,6 +717,13 @@ pub fn desk_skipped_picture(job: String, n: u8) -> Option<String> {
 #[tauri::command(async)]
 pub fn desk_picture(chat: String) -> Option<Value> {
     let p = DESK.as_ref()?.picture(&Owner::Chat(chat))?;
+    Some(json!({ "jpeg_base64": crate::run_settings::base64(&p.jpeg), "arrow": p.arrow, "app": p.app }))
+}
+
+/// The picture of the app a job's "wait for me" question is about, for the Inbox card. Kept in memory only.
+#[tauri::command(async)]
+pub fn desk_wait_picture(job: String) -> Option<Value> {
+    let p = DESK.as_ref()?.picture(&Owner::Job(job))?;
     Some(json!({ "jpeg_base64": crate::run_settings::base64(&p.jpeg), "arrow": p.arrow, "app": p.app }))
 }
 

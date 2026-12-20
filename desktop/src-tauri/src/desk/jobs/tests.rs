@@ -56,6 +56,13 @@ fn record(id: &str) -> Value {
             "sandbox": true, "brief_sha": "", "engine_pid": 4242, "engine_started": 77, "tester": null })
 }
 
+/// The record of an engine whose agent program keeps a tool call open.
+fn can_wait(id: &str) -> Value {
+    let mut v = record(id);
+    v["can_wait"] = json!(true);
+    v
+}
+
 fn notes() -> AppId {
     AppId { name: "Notes".into(), id: "com.apple.Notes".into(), pid: 100, started: 7 }
 }
@@ -205,11 +212,122 @@ fn a_job_opens_only_with_the_mark() {
 }
 
 #[test]
+fn a_wait_job_gets_the_longer_tool_limit_only_when_its_agent_program_keeps_the_call_open() {
+    let p = place();   // the default rule is Skip: a tool call is never held open
+    p.job(ID);
+    p.round();
+    assert_eq!((p.says(ID)["ok"].clone(), p.says(ID)["wait"].clone()), (json!(true), json!(false)), "{}", p.says(ID));
+    let q = place();
+    q.waits();
+    q.file(ID, &can_wait(ID));
+    q.round();
+    assert_eq!((q.says(ID)["ok"].clone(), q.says(ID)["wait"].clone()), (json!(true), json!(true)), "{}", q.says(ID));
+    // the second agent program does not keep a call open: Wait acts as Skip for it, also when the record does not say
+    let r = place();
+    r.waits();
+    r.job(ID);
+    r.round();
+    assert_eq!(r.says(ID)["wait"], false);
+    assert!(text(&r.done(ID, 1, "see", json!({"app": "Notes"}))).contains("window"));
+    let a = r.done(ID, 2, "press", json!({"id": "1-2"}));
+    assert!(text(&a).starts_with("Skipped (s1)") && text(&a).contains("Nobody is there"), "{a}");
+    assert!(r.desk.status().iter().all(|s| s["question"].is_null()));
+}
+
+impl Place {
+    /// The user chose Wait, and Notes has a Send button.
+    fn waits(&self) {
+        self.app.rules.with(|l| l.rules.nobody = Nobody::Wait);
+        let send = Control { id: "1-2".into(), role: "AXButton".into(), name: "Send".into(), secure: false, can_press: true, frame: [0.0, 0.0, 9.0, 9.0] };
+        self.d.set_seen(&notes(), Seen { jpeg: vec![1, 2, 3], scale: 1.0, controls: vec![send], covered: false, left_out: false, no_page: false, no_picture: None });
+    }
+    /// A job whose agent program waits, with a question open about pressing Send: request 2 waits for the user. It is given back.
+    fn asking(&self) -> Vec<Request> {
+        self.waits();
+        self.file(ID, &can_wait(ID));
+        fs::create_dir_all(self.jobs.join(ID).join("desk/requests")).unwrap();
+        fs::create_dir_all(self.jobs.join(ID).join("desk/responses")).unwrap();
+        self.round();
+        assert_eq!(self.done(ID, 1, "see", json!({"app": "Notes"}))["ok"], true);
+        self.ask(ID, 2, "press", json!({"id": "1-2"}));
+        let open = self.work();
+        assert_eq!(open.len(), 1, "it waits for the user");
+        assert!(self.says(ID)["waiting_since"].is_f64(), "{}", self.says(ID));
+        open
+    }
+    /// A round of the requests that wait.
+    fn again(&self, open: &mut Vec<Request>) {
+        work(&self.desk, &self.app, open);
+        assert!(open.is_empty(), "answered");
+    }
+    /// This app quits and starts again, on the same files.
+    fn restart(self) -> Place {
+        let state = self.jobs.parent().unwrap().to_path_buf();
+        let app = Arc::new(App::new(System::Mac, state.parent().unwrap().join("chats"), state));
+        app.rules.with(|l| l.rules = self.app.rules.rules());
+        let desk = Arc::new(Desk::new(System::Mac, self.d.clone(), app.clone()));
+        Place { app, desk, ..self }
+    }
+}
+
+#[test]
+fn a_question_open_when_practorum_quits_is_skipped_at_the_next_start_and_the_clock_runs_again() {
+    let p = place();
+    let _gone = p.asking();
+    let qid = p.desk.status().iter().find_map(|s| s["question"]["id"].as_str().map(String::from)).unwrap();
+    assert!(p.answer(ID, 2).is_none());
+    let p = p.restart();
+    p.round();
+    let a = p.answer(ID, 2).expect("the call that waited gets an answer");
+    assert!(a["ok"] == false && text(&a).starts_with("Skipped (s1): Press “Send” in “Notes”. Practorum was closed"), "{a}");
+    assert!(p.says(ID)["waiting_since"].is_null() && p.says(ID)["ok"] == true, "{}", p.says(ID));
+    assert!(p.log(ID).iter().any(|l| l.0 == "skipped"), "{:?}", p.log(ID));
+    let kept = crate::desk::asked::all(p.jobs.parent().unwrap());
+    assert!(kept.iter().any(|k| k["why"] == "Practorum was closed"), "{kept:?}");
+    // a late answer to the old card counts for nothing
+    assert!(p.desk.answer(&qid, "do_it_once").is_err());
+    // the next skip of the job goes on counting
+    assert!(text(&p.done(ID, 3, "see", json!({"app": "Notes"}))).contains("window"));
+    p.app.rules.with(|l| l.rules.nobody = Nobody::Skip);
+    assert!(text(&p.done(ID, 4, "press", json!({"id": "1-2"}))).starts_with("Skipped (s2)"));
+}
+
+#[test]
+fn stop_and_pause_close_a_question_and_the_clock_runs_again() {
+    // Stop
+    let p = place();
+    let mut open = p.asking();
+    p.app.jobs_stop();
+    p.round();
+    p.again(&mut open);
+    assert!(p.answer(ID, 2).unwrap()["stop"] == true);
+    assert!(p.says(ID)["waiting_since"].is_null(), "{}", p.says(ID));
+    p.desk.tidy();
+    assert!(p.desk.status().iter().all(|s| s["question"].is_null()));
+    // the run is paused
+    let p = place();
+    let mut open = p.asking();
+    p.w.state.set("paused");
+    p.round();
+    p.again(&mut open);
+    assert_eq!(text(&p.answer(ID, 2).unwrap()), "The run was paused.");
+    assert!(p.says(ID)["waiting_since"].is_null(), "{}", p.says(ID));
+    // an answer closes it as well
+    let p = place();
+    let mut open = p.asking();
+    let qid = p.desk.status().iter().find_map(|s| s["question"]["id"].as_str().map(String::from)).unwrap();
+    p.desk.answer(&qid, "dont").unwrap();
+    p.again(&mut open);
+    assert!(text(&p.answer(ID, 2).unwrap()).contains("The user said no"));
+    assert!(p.says(ID)["waiting_since"].is_null() && p.says(ID)["asked"].is_null(), "{}", p.says(ID));
+}
+
+#[test]
 fn each_mode_says_which_apps_a_job_gets() {
     let app = |n: &str| (n.to_string(), format!("com.example.{n}"));
     let mut r = rules(Path::new("/r"));
     r.all = vec![app("all")];
-    let file = |kind: &str, name: Value| { let mut v = record(ID); (v["kind"], v["automation"]) = (json!(kind), name); serde_json::from_value::<JobFile>(v).unwrap() };
+    let file = |kind: &str, name: Value| { let mut v = can_wait(ID); (v["kind"], v["automation"]) = (json!(kind), name); serde_json::from_value::<JobFile>(v).unwrap() };
     let got = |r: &Rules, j: &JobFile| apps_of(r, j, Path::new("/r")).map(|a| a.into_iter().map(|a| a.0).collect::<Vec<_>>().join(","));
     r.automations = [("a".to_string(), Auto { apps: vec![app("its own")], nobody: None })].into();
     for (lists, run, task) in [(Lists::Own, "Notes", "its own"), (Lists::Project, "Notes", "Notes"), (Lists::All, "all", "all")] {
@@ -228,6 +346,10 @@ fn each_mode_says_which_apps_a_job_gets() {
     for (kind, name, want) in [("run", json!("a"), Nobody::Wait), ("task", json!("a"), Nobody::Allow(vec![])), ("task", json!("b"), Nobody::Wait), ("qa", json!("a"), Nobody::Skip)] {
         assert_eq!(nobody_of(&r, &file(kind, name)), want, "{kind}");
     }
+    // an agent program that does not keep a call open: Wait acts as Skip, other choices stay
+    let no_wait = |kind: &str, name: Value| JobFile { can_wait: false, ..file(kind, name) };
+    assert_eq!(nobody_of(&r, &no_wait("run", json!("a"))), Nobody::Skip);
+    assert_eq!(nobody_of(&r, &no_wait("task", json!("a"))), Nobody::Allow(vec![]));
     let damaged = Rules { closed: Some(1), ..Default::default() };
     assert!(got(&damaged, &file("run", Value::Null)).is_err() && got(&damaged, &file("task", json!("a"))).is_err());
 }
@@ -279,7 +401,7 @@ fn the_engine_gets_an_answer_and_what_the_record_asks_for_counts_for_nothing() {
     v["kind"] = json!("chat");
     p.file(OTHER, &v);
     p.round();
-    assert_eq!(p.says(ID), json!({ "ok": true, "why": "", "apps": ["Notes"] }));
+    assert_eq!(p.says(ID), json!({ "ok": true, "why": "", "apps": ["Notes"], "wait": false }));
     assert_eq!(p.says(OTHER)["ok"], false);
     assert_eq!(p.app.turns().iter().map(|t| t.0.clone()).collect::<Vec<_>>(), [Owner::Job(ID.into())]);
     let k = p.app.known(&Owner::Job(ID.into()));

@@ -54,7 +54,8 @@ RULES = ("These tools let you look at and work in the apps the user listed for t
          "above all after sending something. Make one call at a time, and release the apps when you are done.")
 # in a job what needs a yes does not happen, or waits, as the user chose; the app decides
 NOBODY = (" Nobody is there to answer you. An act that needs the user's yes may be skipped, and its answer says so: go on without it, do "
-          "not try to do it in another way, and name it in your report.")
+          "not try to do it in another way, and name it in your report. Or, when the user chose so, the call waits for them, even for "
+          "hours: wait for its answer, and after a yes do exactly that one act, once.")
 TOOLS = [{"name": name, "description": about, "inputSchema": {"type": "object", "required": required, "properties": props}}
          for name, about, required, props in (
     ("see", "Look at an app: a picture of its window, and its controls with an id, a kind and a name. Always look before you "
