@@ -460,6 +460,53 @@ fn a_job_that_opens_while_the_user_stops_everything_does_not_go_on() {
     assert!(p.app.turns().is_empty(), "nor later");
 }
 
+#[test]
+fn a_job_that_opens_while_a_stop_reads_the_notes_is_ended() {
+    /// Something happens while the job is judged.
+    struct Meanwhile<'a>(&'a Place, &'a dyn Fn());
+    impl Facts for Meanwhile<'_> {
+        fn alive(&self, pid: i32, started: u64) -> bool { self.0.w.alive(pid, started) }
+        fn own(&self, j: &JobFile) -> Option<Own> { self.0.w.own(j) }
+        fn run_state(&self, space: &str) -> &'static str { self.0.w.run_state(space) }
+        fn trusted(&self, repo: &Path) -> bool { self.0.w.trusted(repo) }
+        fn about(&self) -> Option<About> { self.0.w.about() }
+        fn locked(&self) -> bool {
+            (self.1)();
+            false
+        }
+    }
+    let p = place();
+    p.app.pass_starts("t", &p.w.repo, false);
+    p.job(ID);
+    let notes = p.app.stops.lock().unwrap();
+    let stop = Cell::new(None);
+    p.app.jobs_round(&Meanwhile(&p, &|| {
+        let (app, desk) = (p.app.clone(), p.desk.clone());
+        stop.set(Some(std::thread::spawn(move || stop_with(&desk, &app, None))));
+        let end = Instant::now() + Duration::from_secs(20);
+        while p.app.halts.load(Ordering::Relaxed) == 0 {
+            assert!(Instant::now() < end, "the notes come first");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }));
+    assert_eq!(p.says(ID)["why"], STOPPED, "judged before it, so it does not open");
+    assert!(lock(&p.app.passes)["t"].own.stopped);
+    // judged without the notes, in the middle of it
+    p.job(OTHER);
+    p.app.jobs_round(&p.w);
+    assert_eq!(p.says(OTHER)["ok"], true);
+    // and one whose judging ends after it
+    let third = "00000000000c";
+    p.job(third);
+    let notes = Cell::new(Some(notes));
+    p.app.jobs_round(&Meanwhile(&p, &|| {
+        drop(notes.take());
+        assert_eq!(stop.take().unwrap().join().unwrap(), Ok(1));
+    }));
+    assert_eq!((p.says(OTHER)["why"].clone(), p.says(third)["why"].clone()), (json!(STOPPED), json!(STOPPED)));
+    assert!(p.app.turns().is_empty());
+}
+
 /// A run of this app with a live engine, as its own notes say it. Gives its folder and the record of a job it opens.
 #[cfg(unix)]
 fn real_run(p: &Place, name: &str, id: &str, settings: &str) -> (PathBuf, JobFile) {
@@ -699,6 +746,9 @@ fn the_facts_come_from_this_computer() {
     assert!(here.trusted(&real));
     crate::permissions::set_trust_in(&p.app.state, repo.to_str().unwrap(), Some(false)).unwrap();
     assert!(!here.trusted(&real));
-    assert_eq!(here.run_state(mine.to_str().unwrap()), "failed", "no engine");
+    // asked only for a run whose engine was just seen: no process is looked for again
+    assert_eq!(here.run_state(mine.to_str().unwrap()), "running");
+    fs::write(mine.join("run.pause"), "").unwrap();
+    assert_eq!(here.run_state(mine.to_str().unwrap()), "paused");
     assert!(here.about().is_some() && Here(&p.app, None).about().is_none());
 }

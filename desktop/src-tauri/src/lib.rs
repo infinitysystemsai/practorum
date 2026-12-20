@@ -693,16 +693,9 @@ fn engine_alive(pid: i32) -> bool {
     if unsafe { libc::kill(pid, 0) } != 0 {
         return false;
     }
-    let mut ps = Command::new("ps");
-    ps.args(["-p", &pid.to_string(), "-o", "command="]);
-    names_engine(ps)
-}
-
-/// Whether what `ps` prints is an engine's command line. No answer in time is a no.
-#[cfg(unix)]
-fn names_engine(ps: Command) -> bool {
-    codehost::output_within(ps, None, Duration::from_secs(3)).ok().flatten()
-        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("practorum.cli"))
+    Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).no_grants().output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains("practorum.cli"))
+        .unwrap_or(false)
 }
 
 /// Stop the engine named by a pid file (its whole process group), and only if it still is an engine.
@@ -868,13 +861,13 @@ fn keep_awake(pid: u32) {
 /// A run's status, by one rule: the last terminal record, else stopped, else is the engine alive.
 fn run_state(space: &Path) -> &'static str {
     let _guard = state_lock();
-    run_state_unlocked(space)
+    run_state_unlocked(space, engine_alive)
 }
 
-/// `run_state` for a caller that already holds the state lock.
-fn run_state_unlocked(space: &Path) -> &'static str {
+/// `run_state` for a caller that already holds the state lock, or that only looks. `alive`: whether an engine is this process.
+fn run_state_unlocked(space: &Path, alive: impl Fn(i32) -> bool) -> &'static str {
     // liveness before the log: a run that ends between the two reads still shows its terminal record
-    let alive = read_pid(&space.join("run.pid")).is_some_and(engine_alive);
+    let alive = read_pid(&space.join("run.pid")).is_some_and(alive);
     match terminal(space).as_deref() {
         Some("run_done") => "done",
         Some("run_failed") if !space.join("run.stopped").exists() => "failed",   // a stopped engine records "interrupted"
@@ -1226,7 +1219,7 @@ fn begin_run(
 fn approve(home: &Path, space: &Path) -> Result<(), String> {
     let env = engine_env(None);
     let _guard = state_lock();
-    if run_state_unlocked(space) != "awaiting" {
+    if run_state_unlocked(space, engine_alive) != "awaiting" {
         return Err("this run is not waiting for approval".into());
     }
     fs::write(space.join("run.approved"), "1").map_err(|e| e.to_string())?;
@@ -1280,7 +1273,7 @@ fn resume(home: &Path, space: &Path, proceed: bool, steps: Option<u64>) -> Resul
 }
 
 fn resume_unlocked(home: &Path, space: &Path, proceed: bool, steps: Option<u64>, env: EngineEnv) -> Result<(), String> {
-    if !matches!(run_state_unlocked(space), "stopped" | "failed" | "acknowledge") {
+    if !matches!(run_state_unlocked(space, engine_alive), "stopped" | "failed" | "acknowledge") {
         return Err("only a stopped or failed run can be resumed".into());
     }
     let _ = fs::remove_file(space.join("run.stopped"));   // from now on its liveness decides
@@ -1320,7 +1313,7 @@ fn valid_note_key(key: &str) -> bool {
 /// note is acknowledged the run resumes and ends. Returns whether it resumed.
 fn ack(home: &Path, space: &Path, key: &str) -> Result<bool, String> {
     let guard = state_lock();
-    if run_state_unlocked(space) != "acknowledge" {
+    if run_state_unlocked(space, engine_alive) != "acknowledge" {
         return Err("this run is not waiting for its notes to be acknowledged".into());
     }
     if !valid_note_key(key) || !pending_notes(space).iter().any(|(k, _)| k == key) {
@@ -1347,7 +1340,7 @@ fn ack_note(space: String, key: String, home_override: Option<String>) -> Result
 fn revise(home: &Path, space: &Path, feedback: &str) -> Result<(), String> {
     let env = engine_env(None);
     let _guard = state_lock();
-    if run_state_unlocked(space) != "awaiting" {
+    if run_state_unlocked(space, engine_alive) != "awaiting" {
         return Err("only a plan that waits for approval can be changed".into());
     }
     if feedback.trim().is_empty() {
@@ -3467,11 +3460,6 @@ pub(crate) mod tests {
         engine.kill().unwrap();
         engine.wait().unwrap();
         assert!(!engine_alive(engine.id() as i32));
-        // a `ps` that does not end holds nobody up
-        let mut slow = Command::new("sh");
-        slow.args(["-c", "echo practorum.cli; exec sleep 60"]);
-        let start = std::time::Instant::now();
-        assert!(!names_engine(slow) && start.elapsed() < Duration::from_secs(30));
     }
 
     #[test]

@@ -103,7 +103,7 @@ pub trait Facts {
     fn alive(&self, pid: i32, started: u64) -> bool;
     /// What this app started and whose engine asks; None: not so.
     fn own(&self, j: &JobFile) -> Option<Own>;
-    /// As the run's page says it (`run_state`).
+    /// As the run's page says it, for a run whose engine lives.
     fn run_state(&self, space: &str) -> &'static str;
     fn trusted(&self, repo: &Path) -> bool;
     fn locked(&self) -> bool;
@@ -178,7 +178,8 @@ impl Facts for Here<'_> {
         }
     }
     fn run_state(&self, space: &str) -> &'static str {
-        crate::run_state(Path::new(&crate::wsl::from_wsl(space)))
+        // `still` and `own_run` have just seen its engine, so no `ps` runs for it
+        crate::run_state_unlocked(Path::new(&crate::wsl::from_wsl(space)), |_| true)
     }
     fn trusted(&self, repo: &Path) -> bool {
         crate::permissions::trusted(&self.0.state, repo)
@@ -301,13 +302,14 @@ impl App {
     /// The user's Stop for everything holds each run, QA pass and app task there is now. It counts also when the file cannot be
     /// written.
     pub(super) fn jobs_hold(&self) -> Result<(), String> {
+        lock(&self.passes).values_mut().for_each(|p| p.own.stopped = true);
+        self.halts.fetch_add(1, Ordering::Relaxed);   // a job that was judged until now does not open while the notes are read
         let saved = self.with_stops(|file, s| {
             s.at = seconds();
             s.read(&self.state);
             s.save(file)
         });
-        lock(&self.passes).values_mut().for_each(|p| p.own.stopped = true);
-        self.halts.fetch_add(1, Ordering::Relaxed);   // last: a job judged before any of this is one of before it
+        self.halts.fetch_add(1, Ordering::Relaxed);   // nor one that was judged without them
         saved
     }
 
