@@ -555,10 +555,15 @@ impl Snap {
     }
     /// A press on it opens a menu or a list over the window. On X11 that takes all keys of the user until it is closed.
     pub fn opens_menu(&self, i: usize) -> bool {
-        // what a web page opens is in the page, but for the list of a drop-down
-        let menu = |n: &Node| n.role == "AXPopUpButton" || (!n.web && (n.role == "AXMenuBarItem" || n.menu || n.states & state::HAS_POPUP != 0));
-        // the part of a drop-down that is pressed may be a button in it
-        menu(&self.nodes[i]) || self.nodes[i].up.is_some_and(|u| matches!(self.nodes[u].role, "AXPopUpButton" | "AXComboBox"))
+        let n = &self.nodes[i];
+        if n.web || n.role == "AXPopUpButton" {
+            return n.role == "AXPopUpButton";   // what else a web page opens is in the page
+        }
+        // GTK 4: the button that is pressed is in the drop-down or in the menu button, which up to 4.6 does not say what it is
+        let in_button = n.role == "AXButton" && n.up.is_some_and(|u| self.nodes[u].role == "AXButton");
+        let ups = std::iter::successors(n.up, |u| self.nodes[*u].up).map(|u| &self.nodes[u]);
+        n.role == "AXMenuBarItem" || n.menu || in_button || n.states & state::HAS_POPUP != 0
+            || ups.into_iter().any(|u| matches!(u.role, "AXPopUpButton" | "AXComboBox") || u.states & state::HAS_POPUP != 0)
     }
     pub fn is_unsaid(&self, i: usize) -> bool {
         self.nodes[i].unsaid || self.nodes[i].long

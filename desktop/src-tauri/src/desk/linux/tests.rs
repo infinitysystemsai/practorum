@@ -772,8 +772,14 @@ fn a_menu_is_not_opened_on_x11_where_it_takes_the_keys() {
         bus.st().add("/box", &format!("/m{i}"), said(role, &format!("M{i}"), states, [300, 10, 20, 20], &["press"], &["Action"]));
         is_mouse(run(&d, &app, &format!("M{i}"), Act::Press));
     }
-    bus.st().add("/m0", "/arrow", button("Arrow", [300, 10, 20, 20]));
-    is_mouse(run(&d, &app, "Arrow", Act::Press));
+    // GTK 4: the button is somewhere in it
+    for (i, (role, states)) in [("combo box", ON), ("button", ON | state::HAS_POPUP), ("button", ON)].into_iter().enumerate() {
+        bus.st().add("/box", &format!("/o{i}"), said(role, "", states, [300, 10, 20, 20], &[], &[]));
+        bus.st().add(&format!("/o{i}"), &format!("/g{i}"), said("generic", "", ON, [300, 10, 20, 20], &[], &[]));
+        let up = if i == 2 { "/o2".into() } else { format!("/g{i}") };
+        bus.st().add(&up, &format!("/b{i}"), button(&format!("B{i}"), [300, 10, 20, 20]));
+        is_mouse(run(&d, &app, &format!("B{i}"), Act::Press));
+    }
     assert!(bus.touched().is_empty());
     // in a web page it is a part of the page, and on Wayland it takes nothing
     bus.st().kit = Some(Kit::Firefox);

@@ -298,7 +298,6 @@ fn opens_menus(kit: &str, cmd: &[&str]) {
     let pressable: Vec<Control> = d.see(&app).unwrap().controls.into_iter().filter(|c| c.can_press).collect();
     let alone: Vec<String> = pressable.into_iter().filter(|c| matches!(d.target(&app, &Act::Press(c.id.clone())), Err(Fail::NeedsMouse(_)))).map(|c| format!("{} {:?}", c.role, c.name)).collect();
     println!("  left alone: {alone:?}");
-    dump(&d, app.pid);
     assert!(!alone.is_empty());
     assert!(run(&d, &app, "Count", Act::Press).is_ok());
     typist.all_arrived();
@@ -333,6 +332,9 @@ fn opens_menus(kit: &str, cmd: &[&str]) {
             Command::new("xdotool").args(["key", "Escape"]).status().unwrap();
             sleep(Duration::from_millis(200));
         }
+    }
+    if !bad.is_empty() {
+        dump(&d, app.pid);
     }
     assert!(bad.is_empty(), "{bad:?}");
     d.release(&app);
