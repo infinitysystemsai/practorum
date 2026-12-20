@@ -9,7 +9,7 @@ use super::rules::{has_caret, is_edit, kind, letters, masked, needs_mouse, pages
 use super::*;
 use crate::desk::driver::{undisturbed, Control};
 use crate::desk::evidence::{at_rest, bare, evidence, one_break, renamed, set_changed, shows, typed_changed, Lines};
-use crate::desk::risk::{is_text, line_break, presses};
+use crate::desk::risk::{is_text, line_break};
 use crate::desk::system::System;
 
 /// For a change to show. A change of nothing but numbers must hold for `TICK`: a clock ticks again by then.
@@ -91,7 +91,7 @@ impl Acting<'_> {
             "its window takes no input now"
         } else if windows::user_focus() == h {
             "the user types there now"
-        } else if false {
+        } else if stranger(self.app, r.win.hwnd) {
             "another app shows something in this window"
         } else if !answers(h) {
             return Err(no_answer(self.app));
@@ -213,8 +213,13 @@ impl Acting<'_> {
         let refused = || Fail::Other("Windows did not let the app have it".into());
         // the gate looked at the user before the reading, which took time
         self.may(r)?;
-        if matches!(way, Way::Ask(..) | Way::Replace(..) | Way::Button(..)) && (!judged.under.is_empty() || !judged.dialog.is_empty()) {
-            self.same(act, judged, r)?;   // more than the control itself was judged
+        let more = !judged.under.is_empty() || !judged.dialog.is_empty() || judged.default.is_some();   // than the control itself was judged
+        match way {
+            Way::Click(..) => (),   // asks with its point
+            Way::Key(h, _) => self.same_keys(act, judged, r, *h)?,
+            Way::Type(h, _) if more => self.same_keys(act, judged, r, *h)?,
+            _ if more => self.same(act, judged, r).map(|_| ())?,
+            _ => (),
         }
         if let Some(i) = way.at(r) {
             self.still(i, r)?;
@@ -241,9 +246,6 @@ impl Acting<'_> {
                 return if self.go.send(None, || input::button(*h))? { Ok((Said::Yes, None)) } else { Err(refused()) };
             }
             Way::Key(h, k) => {
-                if presses(act) {
-                    self.same_keys(act, judged, r, *h)?;
-                }
                 self.may_post(r, *h, |t| t.keys)?;
                 return if self.go.send(None, || input::key(*h, *k))? { Ok((Said::Yes, None)) } else { Err(refused()) };
             }
@@ -271,6 +273,7 @@ impl Acting<'_> {
                 if i > 0 {
                     self.took(r)?;
                 }
+                self.same_keys(act, judged, r, h)?;
                 self.may_post(r, h, |t| t.text)?;
             }
             let sent = self.go.send(Some((i + 1, n)), || input::key(h, if c == '\n' { RETURN } else { Stroke::Char(c) }))?;

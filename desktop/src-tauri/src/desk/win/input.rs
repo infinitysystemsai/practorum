@@ -69,7 +69,7 @@ pub fn button(h: isize) -> bool {
 
 fn ask(h: isize, message: u32, w: usize, l: isize) -> Option<usize> {
     let mut r = 0;
-    let LRESULT(there) = unsafe { SendMessageTimeoutW(hwnd(h), message, WPARAM(w), LPARAM(l), SMTO_ABORTIFHUNG, 1500, Some(&mut r)) };
+    let LRESULT(there) = unsafe { SendMessageTimeoutW(hwnd(h), message, WPARAM(w), LPARAM(l), SMTO_ABORTIFHUNG, 800, Some(&mut r)) };
     (there != 0).then_some(r)
 }
 

@@ -356,7 +356,7 @@ impl Driver for WinDriver {
         let typed = if let Act::Type(t) = act { t.as_str() } else { "" };
         let limit = ACT + typed.chars().map(|c| if line_break(c) { LINE } else { CHARACTER }).sum::<Duration>().min(ACT_MAX);
         let (act, target, since) = (act.clone(), target.clone(), Instant::now());
-        self.run(app, true, limit, move |user, app, ended, go| act::Acting { user, app, ended, go, since }.act(&act, &target))
+        self.run(app, false, limit, move |user, app, ended, go| act::Acting { user, app, ended, go, since }.act(&act, &target))
     }
 
     fn release(&self, app: &AppId) {
