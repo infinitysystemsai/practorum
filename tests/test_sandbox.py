@@ -934,6 +934,11 @@ class LinuxBwrapTest(unittest.TestCase):
                 a = sandbox.wrap(["x"], [tmp / "tree"])
             self.assertNotIn(["--tmpfs", str(tmp)], [a[i:i + 2] for i in range(len(a))])
             self.assertIn(str(tmp / "bus"), a)
+            # also when it is the writable folder itself, with a "/" at its end or no Wayland name
+            for folder, screen in ((f"{tmp}/session/", "wayland-0"), (f"{tmp}/session", "")):
+                with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": folder, "WAYLAND_DISPLAY": screen}):
+                    a = sandbox.wrap(["x"], [tmp / "session"])
+                self.assertFalse([a[i:i + 2] for i in range(len(a)) if a[i] == "--tmpfs" and a[i + 1].rstrip("/") == f"{tmp}/session"], (folder, screen))
 
     def test_the_kernel_rule_goes_before_bwrap_where_the_kernel_has_it(self):
         with mock.patch.object(sandbox, "kind", return_value="bwrap"):

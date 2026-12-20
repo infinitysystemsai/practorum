@@ -135,6 +135,14 @@ class QaTest(unittest.TestCase):
         os.symlink(Path(tempfile.mkdtemp()), repo / ".claude" / "skills" / "qa-linked")
         self.assertEqual(qa.repo_rules(str(repo))[0].count("##"), 1)
 
+    def test_the_summary_says_what_the_sandbox_cannot_close(self):
+        for doors, said in (["the windows on your screen (X11)"], True), ([], False):
+            with mock.patch.object(qa.sandbox, "kind", return_value="bwrap"), mock.patch.object(qa.sandbox, "scoped", return_value=False), \
+                    mock.patch.object(qa.sandbox, "open_doors", return_value=doors):
+                out = qa.check(StubEngine(REPLY), "t", "", DIFF, "/r", browser="")
+            self.assertEqual("The sandbox cannot close the windows on your screen (X11) on this system" in out["summary"], said)
+            self.assertEqual("this QA pass" in out["summary"], said)
+
     def test_no_sandbox_no_qa(self):
         with mock.patch.object(qa.sandbox, "kind", return_value=""):
             with self.assertRaisesRegex(RuntimeError, "only in the sandbox"):

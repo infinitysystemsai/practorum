@@ -139,7 +139,7 @@ boundary: do not run work you do not trust with the sandbox as your only guard.
 ### Linux: your desktop session
 
 No sandboxed command of a run or a QA pass (the agent CLI, checks, the setup command, services) reaches your desktop session, whatever the
-agent signs in with. A chat with Claude Code does not run in this sandbox. The run needs no setting for it.
+agent signs in with, except for what the last line of the table and "What stays open" say. A chat with Claude Code does not run in this sandbox. The run needs no setting for it.
 
 | Closed | From |
 |---|---|
@@ -148,8 +148,9 @@ agent signs in with. A chat with Claude Code does not run in this sandbox. The r
 | Sockets that have a name but no file, as X servers and some buses also open | Linux 6.12 or later, where its Landlock is on |
 
 Where the last line does not hold and an X server or a bus listens on such a socket, the run records a `warning` once, in the same place
-as the one for a missing `bwrap`: "the sandbox cannot close the windows on your screen (X11) on this system". Ubuntu 22.04, and WSL with an
-older kernel, are such systems. A newer kernel closes it. The warning also comes for a session bus on a network address, which no kernel closes.
+as the one for a missing `bwrap`: "the sandbox cannot close the windows on your screen (X11) on this system". A QA pass says it in its summary.
+Every system with a kernel before 6.12 is like this: Ubuntu 22.04, Ubuntu 24.04 with its first kernel (6.8), Debian 12, and WSL with an older
+kernel. `uname -r` shows yours. A newer kernel closes it. The warning also comes for a session bus on a network address, which no kernel closes.
 
 What this stops inside a run, on purpose:
 
@@ -158,6 +159,9 @@ What this stops inside a run, on purpose:
   known while the agent is also kept from your secret files (`~/.ssh`). The run does not need it: Practorum merges, pushes and opens the pull request outside the sandbox.
 - A window on your screen. A headless browser works, and so does a program on a screen of its own (`xvfb-run`).
   A bus of its own (`dbus-run-session`) starts on Ubuntu 22.04 but not on 26.04, where it asks AppArmor in a way the read-only tree refuses.
+
+The sandbox closes what is there when a command starts. A key file of the X server that is replaced while the command runs, or a `tmux` with a
+socket in a place of its own (`tmux -S`), is not covered.
 
 What stays open: the network with the ports on this computer, the Docker socket (but not in a run with a hidden secret), the services of the
 system itself, and a program of yours that takes commands on a socket somewhere else, such as an ssh agent in `/tmp`.

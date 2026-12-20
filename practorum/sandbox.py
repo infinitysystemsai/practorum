@@ -478,7 +478,7 @@ def _shut(paths: list[str], folders: list[str]) -> list[str]:
     the sockets in it that have a variable of their own are closed one by one. A link inside such a folder may be a command's own work and
     is not followed: it would close, for the commands after it, the place it names."""
     out = []
-    for p in filter(None, paths):
+    for p in filter(None, (p.rstrip("/") for p in paths)):   # "/tmp/" is "/tmp": it must be seen as one that holds a folder
         here = os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
         p = here if any(_within(here, f) for f in folders) else os.path.realpath(p)
         if not any(_within(f, p) for f in folders):
@@ -497,6 +497,13 @@ def open_doors() -> list[str]:
     here = lambda start: not scoped() and b" @" + start in names   # noqa: E731
     return (["the windows on your screen (X11)"] if here(b"/tmp/.X11-unix/X") else []) + (
         ["the bus of your desktop session"] if session_bus()[1] or here(b"/tmp/dbus-") else [])
+
+
+def open_note(work: str) -> str:
+    """One sentence for the user on what stays open to `work` ("run", "QA pass"); "" when nothing does."""
+    doors = open_doors()
+    return (f"the sandbox cannot close {' and '.join(doors)} on this system, so a command of this {work} could use your other programs"
+            + ("" if scoped() else ". Linux 6.12 or later closes it")) if doors else ""
 
 
 _temp = ""
