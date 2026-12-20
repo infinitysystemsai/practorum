@@ -181,6 +181,20 @@ impl Rules {
         }).collect::<Vec<_>>().join(", ")
     }
 
+    /// Who gets which apps, for the dialog: those who get the same in one paragraph.
+    fn together(&self, one: &str, many: &str, owners: Vec<(String, Vec<App>)>) -> Vec<String> {
+        let mut groups: Vec<(Vec<App>, Vec<String>)> = vec![];
+        for (who, mut apps) in owners.into_iter().filter(|o| !o.1.is_empty()) {
+            apps.sort_by(|a, b| a.1.cmp(&b.1));
+            apps.dedup_by(|a, b| same(a, b));
+            match groups.iter_mut().find(|g| g.0 == apps) {
+                Some(g) => g.1.push(who),
+                None => groups.push((apps, vec![who])),
+            }
+        }
+        groups.iter().map(|(apps, who)| format!("{} {} may also use: {}.", if who.len() == 1 { one } else { many }, who.join(", "), self.names(apps))).collect()
+    }
+
     fn list(&mut self, project: Option<PathBuf>) -> &mut Vec<App> {
         match project {
             Some(p) => &mut self.projects.entry(p).or_default().apps,
@@ -192,18 +206,43 @@ impl Rules {
 // ---------- what is wider ----------
 
 /// A chat with computer use on: its title, and the app's own copy of its switch and list.
+#[derive(Clone)]
 pub struct Chat {
+    pub id: String,
     pub title: String,
     pub copy: Value,
 }
 
-fn own_of(copy: &Value) -> Vec<App> {
+impl Chat {
+    /// What it gets by another mode, or when a damaged file does not close it any more.
+    fn gains(&self, old: &Rules, new: &Rules) -> Vec<App> {
+        if new.lists == old.lists && new.closed == old.closed { return vec![] }
+        let apps = |r: &Rules| {
+            let k = r.chat(&self.copy, "", Known { on: true, apps: own_of(&self.copy), ..Default::default() });
+            if k.on { k.apps } else { vec![] }
+        };
+        gains(&apps(old), &apps(new))
+    }
+}
+
+pub(super) fn own_of(copy: &Value) -> Vec<App> {
     let field = |a: &Value, key: &str| a[key].as_str().unwrap_or("").to_string();
     copy["apps"].as_array().into_iter().flatten().map(|a| (field(a, "name"), field(a, "id"))).collect()
 }
 
 fn same(a: &App, b: &App) -> bool {
     a.1.eq_ignore_ascii_case(&b.1)
+}
+
+fn gains(old: &[App], new: &[App]) -> Vec<App> {
+    new.iter().filter(|a| !a.1.is_empty() && !old.iter().any(|o| same(a, o))).cloned().collect()
+}
+
+/// The app a name stands for: its own name, and the id. A name the user confirmed before (`had`) stays that app as long as it is
+/// there, whatever else has the name now.
+pub(super) fn app_by(name: &str, had: &[App], find: impl Fn(&str) -> Option<App>) -> Option<App> {
+    let before = had.iter().find(|a| !a.1.is_empty() && a.0.to_lowercase() == name.to_lowercase());
+    before.and_then(|a| find(&a.1).filter(|f| same(f, a))).or_else(|| find(name)).filter(|f| !f.1.is_empty())
 }
 
 /// A project for the dialog: nothing in its path is hidden, and a long one is cut in the middle.
@@ -233,41 +272,37 @@ fn wider_nobody(old: &Nobody, new: &Nobody) -> Vec<String> {
 /// What agents get with `new` that they do not have with `old`, in words for the dialog. Empty: nothing, so nobody is asked.
 pub fn wider(sys: System, old: &Rules, new: &Rules, chats: &[Chat]) -> Vec<String> {
     let mut out = vec![];
-    let new_names = |apps: &[App]| new.names(apps);
-    let more = |old: &[App], new: &[App]| new.iter().filter(|a| !a.1.is_empty() && !old.iter().any(|o| same(a, o))).cloned().collect::<Vec<_>>();
-    let mut added = |who: String, old: &[App], new: &[App]| {
-        let more = more(old, new);
-        if !more.is_empty() { out.push(format!("{who}: {}.", new_names(&more))) }
-        !more.is_empty()
+    let mut added = |who: String, had: &[App], now: &[App]| {
+        let more = gains(had, now);
+        if !more.is_empty() { out.push(format!("{who}: {}.", new.names(&more))) }
     };
     let project = |r: &Rules, p: &Path| r.projects.get(p).cloned().unwrap_or_default();
-    let mut any = added("New on the list for everything".into(), &old.all, &new.all);
+    added("New on the list for everything".into(), &old.all, &new.all);
     for (p, now) in &new.projects {
-        any |= added(format!("New on the list of the project {}", named(p)), &project(old, p).apps, &now.apps);
+        added(format!("New on the list of the project {}", named(p)), &project(old, p).apps, &now.apps);
     }
     for (n, now) in &new.automations {
-        any |= added(format!("New on the list of the automation “{}”", label(n)), &old.automations.get(n).cloned().unwrap_or_default().apps, &now.apps);
+        added(format!("New on the list of the automation “{}”", label(n)), &old.automations.get(n).cloned().unwrap_or_default().apps, &now.apps);
     }
-    if new.lists != old.lists || new.closed != old.closed {
-        for c in chats {
-            let apps = |r: &Rules| {
-                let k = r.chat(&c.copy, "", Known { on: true, apps: own_of(&c.copy), ..Default::default() });
-                if k.on { k.apps } else { vec![] }
-            };
-            any |= added(format!("The chat “{}” may also use", label(&c.title)), &apps(old), &apps(new));
-        }
-        // the project of an automation is not known here, so any of them counts
-        for (p, now) in &new.projects {
+    if new.lists != old.lists {
+        let runs = new.projects.iter().filter(|p| p.1.testers).map(|(p, _)| {
             let run = Scope::Run { project: p };
-            if now.testers || (new.lists == Lists::Project && !new.automations.is_empty()) {
-                any |= added(format!("Runs and automations of the project {} may also use", named(p)), &old.apps_for(&run), &new.apps_for(&run));
-            }
-        }
-        for (n, a) in new.automations.iter().filter(|_| new.lists != Lists::Project) {
-            let of = |r: &Rules| match r.lists { Lists::Own => a.apps.clone(), Lists::All => r.all.clone(), Lists::Project => vec![] };
-            any |= added(format!("The automation “{}” may also use", label(n)), &of(old), &of(new));
-        }
+            (named(p), gains(&old.apps_for(&run), &new.apps_for(&run)))
+        });
+        // the project of an automation is not known here: what it would get in any of them, or in one without a rule, counts
+        let places: Vec<&Path> = new.projects.keys().map(PathBuf::as_path).chain([Path::new("")]).collect();
+        let automations = new.automations.keys().map(|n| {
+            let more = places.iter().flat_map(|p| {
+                let it = Scope::Automation { name: n, project: p };
+                gains(&old.apps_for(&it), &new.apps_for(&it))
+            });
+            (format!("“{}”", label(n)), more.collect())
+        });
+        out.extend(new.together("Runs of the project", "Runs of the projects", runs.collect()));
+        out.extend(new.together("The automation", "The automations", automations.collect()));
     }
+    out.extend(new.together("The chat", "The chats", chats.iter().map(|c| (format!("“{}”", label(&c.title)), c.gains(old, new))).collect()));
+    let any = !out.is_empty();
     if any { out.push(EDITOR.into()) }
     if any && new.lists > old.lists {
         out.insert(0, match new.lists {
@@ -299,6 +334,21 @@ pub fn wider(sys: System, old: &Rules, new: &Rules, chats: &[Chat]) -> Vec<Strin
         });
     }
     out
+}
+
+/// What the dialog says, and the chats it has no room for: nobody says yes to what is not shown, so these must be closed.
+fn fitting(sys: System, old: &Rules, new: &Rules, chats: &[Chat]) -> Result<(Vec<String>, Vec<Chat>), String> {
+    const LINES: usize = 40;   // what fits on a small screen, with lines of about 50 characters and one between two paragraphs
+    let more: Vec<Chat> = chats.iter().filter(|c| !c.gains(old, new).is_empty()).cloned().collect();
+    let says = |n: usize| {
+        let mut text = wider(sys, old, new, &more[..n]);
+        if n < more.len() { text.push(format!("Chats that do not fit here: {}. Computer use is off in them until you confirm it there.", more.len() - n)) }
+        text
+    };
+    let fits = |n: &usize| says(*n).iter().map(|p| p.chars().count().div_ceil(50) + 1).sum::<usize>() <= LINES;
+    let sizes: Vec<usize> = (0..=more.len()).collect();
+    let n = sizes.partition_point(fits).checked_sub(1).ok_or("this gives agents more than one dialog can show, so nothing changed: first take apps off a list, or turn testers off in some projects")?;
+    Ok((says(n), more[n..].to_vec()))
 }
 
 // ---------- projects ----------
@@ -377,12 +427,12 @@ impl Store {
             return start(self.bad().exists().then_some("broken"));
         }
         let Some(mut v) = read_plain(&self.file, META_MAX) else { return start(Some("broken")) };
-        match v.as_object_mut().and_then(|o| o.remove("version")).and_then(|n| n.as_u64()) {
-            Some(VERSION | 2) => {}
+        let version = match v.as_object_mut().and_then(|o| o.remove("version")).and_then(|n| n.as_u64()) {
+            Some(n @ (VERSION | 2)) => n,
             Some(n) if n > VERSION => return start(Some("new")),
             _ => return start(Some("broken")),
-        }
-        let Ok(mut rules) = serde_json::from_value::<Rules>(v) else { return start(Some("broken")) };
+        };
+        let Ok(mut rules) = serde_json::from_value::<Rules>(v) else { return start(Some(if version > VERSION { "new" } else { "broken" })) };
         rules.projects.values_mut().for_each(|p| p.windows_programs &= self.sys == System::Windows);
         Loaded { rules, problem: None }
     }
@@ -434,14 +484,15 @@ impl Store {
             Change::Add { project, app } => {
                 let name = app_name(&app)?;
                 if name.is_empty() { return Err("type the name of an app".into()) }
-                let found = find(&name).filter(|f| !f.1.is_empty());
+                let project = project.map(key).transpose()?;
+                let found = app_by(&name, new.list(project.clone()), find);
                 if never(self.sys, &name, &name) || found.as_ref().is_some_and(|f| never(self.sys, &name, &f.1) || never(self.sys, &f.0, &f.1)) {
                     return Err(format!("{name} is on the deny list: the agent never operates it"));
                 }
                 let Some((real, id)) = found else { return Err(format!("“{name}” was not found on this {}", self.sys.computer())) };
                 new.found.insert(id.clone(), real);
                 let app = (name.clone(), id);
-                let list = new.list(project.map(key).transpose()?);
+                let list = new.list(project);
                 if !list.iter().any(|a| same(a, &app)) {
                     list.retain(|a| a.0.to_lowercase() != name.to_lowercase());   // the name means another app now
                     list.push(app);
@@ -463,15 +514,17 @@ impl Store {
         Ok(new)
     }
 
-    /// `ask`: the user's yes to what gets wider, which no page can give. Nothing is locked while it is open.
-    fn set(&self, change: Change, chats: &[Chat], find: impl Fn(&str) -> Option<App>, ask: impl FnOnce(&[String]) -> bool) -> Result<(), String> {
+    /// `ask`: the user's yes to what gets wider, which no page can give. Nothing is locked while it is open. `close`: turns
+    /// computer use off in a chat that the dialog had no room for.
+    fn set(&self, change: Change, chats: &[Chat], find: impl Fn(&str) -> Option<App>, close: impl Fn(&str) -> Result<(), String>, ask: impl FnOnce(&[String]) -> bool) -> Result<(), String> {
         let old = self.rules();
         let new = self.changed(&old, change, find)?;
         if new == old { return Ok(()) }
-        let more = wider(self.sys, &old, &new, chats);
+        let (more, left) = fitting(self.sys, &old, &new, chats)?;
         if !more.is_empty() && !ask(&more) {
             return Err("nothing changed: the user did not agree".into());
         }
+        left.iter().try_for_each(|c| close(&c.id))?;   // before anything gets wider
         self.with(|l| {
             if l.rules != old { return Err("the rules changed in the meantime, so nothing was saved: try again".into()) }
             if more.is_empty() { l.rules = Rules { closed: old.closed, ..new.clone() } }   // less counts also when the file cannot be written
@@ -555,13 +608,10 @@ pub fn desk_rules(chat: Option<String>) -> Value {
 
 #[tauri::command(async)]
 pub fn set_desk_rules(app: AppHandle, change: Change) -> Result<Value, String> {
-    let chats: Vec<Chat> = super::APP.confirmed().into_iter().filter(|c| is_on(&c.1)).map(|(id, copy)| Chat { title: super::chat_title(&id), copy }).collect();
+    let chats: Vec<Chat> = super::APP.confirmed().into_iter().filter(|c| is_on(&c.1)).map(|(id, copy)| Chat { title: super::chat_title(&id), id, copy }).collect();
     let find = |name: &str| super::DESK.as_ref()?.app_of(name);
-    STORE.set(change, &chats, find, |more| {
-        const MOST: usize = 12;   // what still fits on a small screen
-        let mut text = more.to_vec();
-        if more.len() > MOST { text.splice(MOST - 2..more.len() - 1, [format!("And {} more like these.", more.len() - MOST + 1)]); }
-        crate::permissions::ask_native(&app, "Give agents more access?", &text.join("\n\n"), "Allow", None) == Some(true)
+    STORE.set(change, &chats, find, |chat| super::switched_off(chat, false), |more| {
+        crate::permissions::ask_native(&app, "Give agents more access?", &more.join("\n\n"), "Allow", None) == Some(true)
     })?;
     super::APP.changed();
     Ok(desk_rules(None))

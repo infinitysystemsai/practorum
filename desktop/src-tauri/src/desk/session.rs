@@ -491,11 +491,6 @@ impl Desk {
         Desk { sys, driver, world, state: Mutex::default() }
     }
 
-    /// The id of an app by its name; "" when it is not on this computer.
-    pub fn id_of(&self, name: &str) -> String {
-        self.driver.resolve(name).map(|a| a.id).unwrap_or_default()
-    }
-
     /// The app a name stands for: its own name, and the id.
     pub fn app_of(&self, name: &str) -> Option<(String, String)> {
         self.driver.resolve(name).map(|a| (a.name, a.id))

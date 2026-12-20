@@ -480,10 +480,16 @@ pub(crate) fn offs() -> u64 {
     APP.offs.load(Ordering::Relaxed)
 }
 
+/// Each name with the id of its app; "" when it is not on this computer. `had`: the list until now.
+fn with_ids(desk: &Desk, had: &[(String, String)], names: &[String]) -> Vec<(String, String)> {
+    names.iter().map(|n| (n.clone(), rules::app_by(n, had, |n| desk.app_of(n)).map_or(String::new(), |a| a.1))).collect()
+}
+
 /// The user saved the switch and these apps for a chat, in the app. Every yes of the old list ends.
 pub(crate) fn saved(chat: &str, on: bool, names: &[String], offs: u64) -> Result<(), String> {
     let Some(desk) = DESK.as_ref() else { return Ok(()) };
-    let apps: Vec<(String, String)> = names.iter().map(|n| (n.clone(), desk.id_of(n))).collect();
+    let had = APP.confirmed().get(chat).map(rules::own_of).unwrap_or_default();
+    let apps = with_ids(desk, &had, names);
     let saved = APP.allow(chat, on, &apps, offs);
     desk.reset(Some(chat));
     saved
