@@ -143,7 +143,8 @@ fn return_is_a_send_only_where_it_is_known_to_send() {
 
 #[test]
 fn handing_in_a_form_may_be_more_than_sending() {
-    for n in ["Submit", "Submit order", "Submitting", "Submission", "Soumettre", "Soumettez", "Einreichen", "सबमिट करें", "提交", "提出する", "제출"] {
+    for n in ["Submit", "Submit order", "Submitting", "Submission", "Soumettre", "Soumettez", "Einreichen", "सबमिट करें", "提交", "提出する", "제출",
+              "Presentar", "Submeter", "Подать"] {
         let k = of(press(n));
         assert!(k.contains(&Kind::Send) && k.contains(&Kind::Other), "{n}: {k:?}");
     }

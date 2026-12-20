@@ -74,12 +74,12 @@ static WORDS: LazyLock<[(Kind, Regex); 5]> = LazyLock::new(|| {
         table(Kind::Send, concat!(
             r"send(?:s|ing)?|sent|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|",
             r"publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|resend(?:s|ing)?|",
-            "envía|enviar|envia|manda|mandar|publica|publicar|enviando|envío|envíos|", // es
+            "envía|enviar|envia|manda|mandar|publica|publicar|presentar|enviando|envío|envíos|", // es
             "envoie|envoyer|publie|publier|soumettre|envoyez|envoyant|envoi|publiez|soumettez|", // fr
             "sende|senden|schick|schicke|schicken|veröffentliche|veröffentlichen|absenden|abschicken|einreichen|",
             "sendet|versenden|versende|verschicken|", // de
-            "envie|publique|enviando|envio|", // pt
-            "отправь|отправить|опубликуй|опубликовать|отправка|отправки|отправляю|отправлять|отправляет|отправьте", // ru
+            "envie|enviar|submeter|publique|enviando|envio|", // pt
+            "отправь|отправить|подать|подай|опубликуй|опубликовать|отправка|отправки|отправляю|отправлять|отправляет|отправьте", // ru
         ), concat!(
             "أرسل|ارسل|انشر|إرسال|ارسال|نشر|يرسل|ترسل|", // ar
             "भेज|सबमिट|", // hi
@@ -133,12 +133,12 @@ static WORDS: LazyLock<[(Kind, Regex); 5]> = LazyLock::new(|| {
             r"confirm(?:s|ing)?|approv(?:e|es|ing|al)|merg(?:e|es|ing)|deploy(?:s|ing|ment)?|subscrib(?:e|es|ing)|",
             r"reset(?:s|ting)?|shar(?:e|es|ing)|install(?:s|ing)?|accept(?:s|ing)?|allow(?:s|ing)?|",
             r"discard(?:s|ing)?|(?:don'?t|do\s+not)\s+save|",
-            "transfiere|transferir|iniciar sesión|darse de baja|darme de baja|cancelar (?:la )?suscripción|", // es
+            "transfiere|transferir|presentar|enviar formulario|iniciar sesión|darse de baja|darme de baja|cancelar (?:la )?suscripción|", // es
             "soumettre|soumettez|transfère|transférer|retirer|se connecter|connexion|se désabonner|désabonner|se désinscrire|désinscrire|",
             "connectez-vous|désabonnez-vous|", // fr
             "einreichen|anmelden|einloggen|abbestellen|anmeldung|", // de
-            "transfira|cancelar inscrição|", // pt
-            "переведи|перевести|войти|вход|отписаться|войдите|отпишитесь|отписка", // ru
+            "submeter|enviar formulário|transfira|cancelar inscrição|", // pt
+            "переведи|перевести|подать|подай|отправить форму|отправь форму|войти|вход|отписаться|войдите|отпишитесь|отписка", // ru
         ), concat!(
             "تسجيل الدخول|إلغاء الاشتراك|الغاء الاشتراك|اشترا?ك|", // ar; the last one is "subscribe", which begins like "buy"
             "सबमिट|लॉग इन|लॉगिन|साइन इन|सदस्यता रद्द|अनसब्सक्राइब|जमा करें|", // hi; the last one is also "pay in"
