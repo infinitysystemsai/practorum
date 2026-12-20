@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, windows-11-arm]   # the second is what users have: its Notepad and Calculator are Store apps
+        os: [windows-2025, windows-11-arm]   # the second is what users have, with apps from the Store
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:

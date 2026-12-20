@@ -15,7 +15,7 @@ use ::windows::Win32::System::Threading::*;
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_MENU};
 use ::windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::windows::hwnd;
+use super::windows::{hwnd, thread_and_pid};
 use super::*;
 use crate::desk::driver::{Control, Effect};
 use crate::desk::risk::{risk, Risk};
@@ -75,7 +75,7 @@ fn live() {
     say(&format!("### The driver for Windows looks\n\nThis process has the rights {:#x?}.\n", rights(std::process::id() as i32)));
     let high = TestApp::start("high", &[]);
     let mut bad = vec![];
-    let mut go = |test: &str, seconds| match as_normal_app(test, seconds) {
+    let mut go = |test: &str, seconds| match { lend_front(); as_normal_app(test, seconds) } {
         0 => say(&format!("- `{test}`: ok")),
         code => {
             say(&format!("- `{test}`: **failed** ({code})"));
@@ -87,6 +87,7 @@ fn live() {
     go("it_sees_a_covered_app_and_moves_nothing", 120);
     go("it_gives_up_on_an_app_that_hangs", 60);
     go("it_knows_the_real_apps", 400);
+    it_sees_an_app_in_a_frame_of_windows();
     assert!(bad.is_empty(), "failed: {bad:?}, see {}", out().join("look.md").display());
 }
 
@@ -155,6 +156,15 @@ fn place(h: isize, [x, y, w, h_]: [i32; 4]) {
     sleep(Duration::from_millis(400));
 }
 
+/// What is in front here may be an app of the administrator, which takes no key of a normal app: then that cannot help itself.
+fn lend_front() {
+    unsafe {
+        keybd_event(VK_MENU.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
+        keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+}
+
 /// For the tests only: an Alt key lets a process in the background bring a window forward.
 fn force_front(h: isize) {
     for _ in 0..10 {
@@ -168,7 +178,8 @@ fn force_front(h: isize) {
             return;
         }
     }
-    panic!("the app for the user does not come to the front");
+    let f = unsafe { GetForegroundWindow() };
+    panic!("the app for the user does not come to the front, where {:?} is", windows::list().iter().find(|w| w.hwnd == f.0 as isize));
 }
 
 /// The window in front, the one with the focus there, and the pointer.
@@ -319,6 +330,24 @@ fn new_app(old: &[Win], seconds: u64, fits: impl Fn(&Win) -> bool) -> Option<(Wi
     })
 }
 
+/// Called by `live`, with the rights of the administrator: here the frames of all Store apps belong to it, and such a window gives
+/// a normal app no picture. On the computer of a user both are normal.
+fn it_sees_an_app_in_a_frame_of_windows() {
+    let (d, old) = (WinDriver::new(), windows::list());
+    let _ = Command::new("explorer.exe").arg(r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App").status();
+    let Some((w, app)) = new_app(&old, 20, |w| w.class == "ApplicationFrameWindow" && w.root != w.hwnd) else {
+        return say("    **the calculator is not on this system**");
+    };
+    sleep(Duration::from_secs(2));
+    let seen = d.see(&app).unwrap();
+    std::fs::write(out().join("live-calculator.jpg"), &seen.jpeg).unwrap();
+    say(&format!("    calculator: {app:?}, its frame {:#x?}, itself {:#x?}; {} controls, picture {:?}", rights(thread_and_pid(w.hwnd).1), rights(app.pid), seen.controls.len(), seen.no_picture));
+    assert_eq!((app.name.as_str(), app.id.as_str(), never(System::Windows, &app.name, &app.id)), ("Calculator", "Microsoft.WindowsCalculator_8wekyb3d8bbwe", false));
+    assert_eq!(d.resolve("calculator").as_ref(), Some(&app));
+    assert!(seen.no_picture.is_none() && control(&seen, "Seven").can_press);
+    unsafe { let _ = PostMessageW(Some(hwnd(w.hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+}
+
 #[test]
 fn it_knows_the_real_apps() {
     if !normal() {
@@ -409,22 +438,17 @@ fn it_knows_the_real_apps() {
     assert_eq!(d.resolve("Visual Studio Code").map(|a| a.id), Some(app.id.clone()));
     close(&w);
 
-    // one in a frame of Windows, and those nobody may use, whatever they are called; not each system has them all
-    let store = |id: &str| format!(r"shell:AppsFolder\{id}!App");
-    let (calculator, terminal) = (store("Microsoft.WindowsCalculator_8wekyb3d8bbwe"), store("Microsoft.WindowsTerminal_8wekyb3d8bbwe"));
-    for (what, exe, args, class) in [("calculator", "explorer.exe", &[calculator.as_str()][..], "ApplicationFrameWindow"), ("console", "conhost.exe", &["cmd.exe"], "ConsoleWindowClass"),
-                                     ("terminal", "explorer.exe", &[&terminal], "CASCADIA_HOSTING_WINDOW_CLASS"), ("settings", "explorer.exe", &["ms-settings:about"], "ApplicationFrameWindow")] {
+    // nobody may use these, whatever they are called; in a console also a program that is on no list
+    for (what, exe, args, class) in [("console", "conhost.exe", &["ping.exe", "-n", "60", "127.0.0.1"][..], "ConsoleWindowClass"),
+                                     ("terminal", "explorer.exe", &[r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"], "CASCADIA_HOSTING_WINDOW_CLASS"),
+                                     ("settings", "explorer.exe", &["ms-settings:about"], "ApplicationFrameWindow")] {
         let old = windows::list();
         children.extend(start(exe, args).ok());
         // the frame is there before the app is in it
         match new_app(&old, 20, |w| w.class == class && (class != "ApplicationFrameWindow" || w.root != w.hwnd)) {
             Some((w, app)) => {
                 sleep(Duration::from_secs(2));
-                let (seen, no) = tell(what, &app, &w);
-                assert_eq!(no, what != "calculator", "{what}");
-                if what == "calculator" {
-                    assert!(seen.unwrap().controls.iter().any(|c| c.name == "Seven" && c.can_press));
-                }
+                assert!(tell(what, &app, &w).1, "{what}");
                 close(&w);
             }
             None => say(&format!("    {what}: **did not open here**")),

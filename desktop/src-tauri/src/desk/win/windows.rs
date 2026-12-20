@@ -15,14 +15,14 @@ use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
 use windows::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::*;
-use windows::Win32::Storage::Packaging::Appx::{GetPackageFamilyName, GetPackageFullName, GetPackagePathByFullName};
-use windows::Win32::System::Com::{CoCreateInstance, CoIncrementMTAUsage, CLSCTX_ALL};
+use windows::Win32::Storage::Packaging::Appx::{GetApplicationUserModelId, GetPackageFamilyName, GetPackageFullName, GetPackagePathByFullName};
+use windows::Win32::System::Com::{CoCreateInstance, CoIncrementMTAUsage, CoTaskMemFree, CLSCTX_ALL};
 use windows::Win32::System::RemoteDesktop::{WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW, WTS_CURRENT_SESSION};
 use windows::Win32::System::StationsAndDesktops::{CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, UOI_NAME};
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows::Win32::UI::Shell::{IShellWindows, IWebBrowser2, ShellWindows};
+use windows::Win32::UI::Shell::{IShellItem, IShellWindows, IWebBrowser2, SHCreateItemFromParsingName, ShellWindows, SIGDN_NORMALDISPLAY};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::rules::{id_of, is_web, owner, Package, Win, CONSOLE, FRAME_HOST};
@@ -143,6 +143,23 @@ fn package(p: &Held) -> Package {
     }
 }
 
+/// The name of an app from the Store, as the Start menu shows it.
+fn store_name(p: &Held) -> Option<String> {
+    let (mut b, mut n) = ([0u16; 256], 256);
+    if unsafe { GetApplicationUserModelId(p.0, &mut n, Some(PWSTR(b.as_mut_ptr()))) } != ERROR_SUCCESS {
+        return None;
+    }
+    let place = HSTRING::from(format!(r"shell:AppsFolder\{}", utf16(&b)));
+    let ask = move || unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&place, None)?;
+        let name = item.GetDisplayName(SIGDN_NORMALDISPLAY)?;
+        let text = name.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(name.0.cast()));
+        windows::core::Result::Ok(text)
+    };
+    apart(CALL, ask)?.ok().filter(|t| !t.trim().is_empty())
+}
+
 /// The name a program has for itself, as the task manager shows it.
 fn description(path: &str) -> Option<String> {
     unsafe {
@@ -188,12 +205,13 @@ pub fn program_of(pid: i32, started: u64) -> Option<Program> {
     let path = program(&p);
     let file = path.as_deref().and_then(|p| p.rsplit('\\').next()).unwrap_or("").to_string();
     let stem = file.rsplit_once('.').map_or(file.as_str(), |f| f.0).to_string();
+    let package = package(&p);
     let name = match path.as_deref().and_then(|p| true_path(&format!(r"\\?\GLOBALROOT{p}"), true)) {
         _ if file.eq_ignore_ascii_case("explorer.exe") => "File Explorer".into(),   // its file says "Windows Explorer"
-        Some(p) => description(&p).unwrap_or(stem),
+        Some(at) => Some(&package).filter(|i| matches!(i, Package::In { .. })).and_then(|_| store_name(&p)).or_else(|| description(&at)).unwrap_or(stem),
         None => stem,
     };
-    let found = Program { name, file, path, package: package(&p) };
+    let found = Program { name, file, path, package };
     let mut k = known();
     let k = k.get_or_insert_default();
     if k.len() >= 500 {
@@ -230,7 +248,7 @@ pub fn class(h: isize) -> String {
     utf16(&b[..n.max(0) as usize])
 }
 
-fn thread_and_pid(h: isize) -> (u32, i32) {
+pub fn thread_and_pid(h: isize) -> (u32, i32) {
     let mut pid = 0;
     let thread = unsafe { GetWindowThreadProcessId(hwnd(h), Some(&mut pid)) };
     (thread, pid as i32)
