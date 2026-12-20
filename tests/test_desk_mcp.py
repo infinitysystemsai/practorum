@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from practorum import desk_mcp
-from practorum.chat import ChatStore, chat_turn, computer_allowed
+from practorum.chat import ChatStore, chat_tool, chat_turn, computer_allowed
 from practorum.engine.cli_agent import ASK, MAC, MAC_MARK, CliAgentEngine, CLAUDE_CODE, CODEX
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -559,14 +559,14 @@ class WiringTest(unittest.TestCase):
             cid = store.new("claude-code", cwd=str(repo))
             store.set_meta(cid, computer={"on": True, "apps": ["Notes"]})
 
-            def said(tools, servers=up):
+            def said(tools, servers=up, run=lambda eng: chat_turn(store, cid, "hello", eng)):
                 """What a turn adds to the chat whose CLI starts with these tools."""
                 lines = [{"type": "system", "subtype": "init", "tools": tools, "mcp_servers": servers}, {"type": "result", "result": "ok", "session_id": "s"}]
                 script.write_text("import sys\nsys.stdin.read()\n" + "".join(f"print({json.dumps(json.dumps(x))})\n" for x in lines))
                 eng, n = CliAgentEngine(CLAUDE_CODE), len(store.messages(cid))
                 stream = eng._stream
-                eng._stream = lambda argv, cwd, stdin, sink, **kw: stream([sys.executable, str(script), *argv[1:]], cwd, stdin, sink)
-                chat_turn(store, cid, "hello", eng)
+                eng._stream = lambda argv, cwd, stdin, sink, **kw: stream([sys.executable, str(script), *argv[1:]], cwd, stdin or "", sink)
+                run(eng)
                 return [m["text"] for m in store.messages(cid)[n:] if m.get("kind") == "hidden_tools"]
 
             self.assertEqual(said(["Read", *ours]), [])
@@ -574,6 +574,23 @@ class WiringTest(unittest.TestCase):
             no_file = "The agent did not get these tools: computer use (type, key). The likely cause is a deny rule in your own agent settings."
             self.assertEqual(said(less), [no_file])
             self.assertEqual(said(less), [], "not again in each turn")
+            store.set_meta(cid, session_id="s")
+            self.assertEqual(said(["Read"], run=lambda eng: chat_tool(store, cid, "compact", eng)), [], "a compaction needs no tools")
+            store.set_meta(cid, computer={"on": False})
+            self.assertEqual(len(said(["Read"])), 1)
+            store.set_meta(cid, computer={"on": True, "apps": ["Notes"]})
+            self.assertEqual(said(less), [], "said before")
+            # an agent with its own list of tools: nobody knows whether a deny rule is the cause, also when its file is not found
+            agents = repo / ".claude" / "agents" / "more"
+            agents.mkdir(parents=True)
+            (agents / "a.md").write_text("---\nname: short\ntools:\n- Read\n---\n")
+            (agents / "b.md").write_text("---\nname: whole\ndescription: All tools\n---\n")
+            (agents / "c.md").write_text("---\nname: without\ndisallowedTools: Bash\n---\n")
+            for agent, tool, cause in (("short", "type", False), ("without", "key", False), ("other:one", "see", False), ("whole", "press", True)):
+                store.set_meta(cid, agent=agent)
+                got = said([t for t in ours if not t.endswith(f"__{tool}")])
+                self.assertEqual(got, [f"The agent did not get these tools: computer use ({tool})." + (" The likely cause is a deny rule in your own agent settings." if cause else "")])
+            store.set_meta(cid, agent="short")
             # a server that is not up yet: only what a rule names is known to be hidden
             self.assertEqual(said(["Read"], [{"name": MAC, "status": "pending"}]), [])
             (repo / ".claude" / "settings.json").write_text("no json")
