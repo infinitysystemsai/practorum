@@ -4,6 +4,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use super::{git, git_dir, valid_ref};
+use crate::grants::NoGrants as _;
 
 /// Local branches, most recently committed first (at most 50).
 fn local_branches(dir: &Path) -> Vec<String> {
@@ -86,7 +87,7 @@ fn git_with_index(dir: &Path, index: &Path, args: &[&str], stdin: Option<&str>) 
     let mut c = super::git_plain(dir, args, super::permissions::trusted(&super::state_dir(), dir));
     c.env("GIT_INDEX_FILE", index);
     let mut c = super::wsl::inside(c);
-    let o = match stdin { Some(s) => super::run_with_stdin(c, s), None => c.output() }.map_err(|e| e.to_string())?;
+    let o = match stdin { Some(s) => super::run_with_stdin(c, s), None => c.no_grants_if_held().output() }.map_err(|e| e.to_string())?;
     if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&o.stderr).trim().to_string()) }
 }
 
@@ -196,14 +197,14 @@ fn merge_blobs(dir: &Path, base: &str, ours: &str, theirs: &str) -> Option<Strin
     std::fs::create_dir_all(&tmp).ok()?;
     let files: Vec<std::path::PathBuf> = [("o", ours), ("b", base), ("t", theirs)].iter().map(|(n, sha)| {
         let p = tmp.join(n);
-        let blob = super::git_cmd(dir, &["cat-file", "blob", sha]).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
+        let blob = super::git_cmd(dir, &["cat-file", "blob", sha]).no_grants_if_held().output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
         blob.and_then(|b| std::fs::write(&p, b).ok()).map(|_| p)
     }).collect::<Option<_>>()?;
     // in place into `ours`; exit code: the number of conflicts. Blobs in and out as they are: no line-end or filter
     // conversion (the temporary file's name is not the path's)
     let f: Vec<&str> = files.iter().filter_map(|p| p.to_str()).collect();
-    let clean = super::git_cmd(dir, &[&["merge-file", "-q", "--"], &f[..]].concat()).status().is_ok_and(|st| st.code() == Some(0));
-    let sha = clean.then(|| super::git_cmd(dir, &["hash-object", "-w", "--no-filters", "--", f[0]]).output().ok()).flatten()
+    let clean = super::git_cmd(dir, &[&["merge-file", "-q", "--"], &f[..]].concat()).no_grants_if_held().status().is_ok_and(|st| st.code() == Some(0));
+    let sha = clean.then(|| super::git_cmd(dir, &["hash-object", "-w", "--no-filters", "--", f[0]]).no_grants_if_held().output().ok()).flatten()
         .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     let _ = std::fs::remove_dir_all(&tmp);
     sha

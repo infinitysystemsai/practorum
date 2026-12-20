@@ -90,6 +90,12 @@ pub(crate) fn granted() -> (bool, bool) {
     unsafe { (CGPreflightScreenCaptureAccess(), AXIsProcessTrusted()) }
 }
 
+/// Whether the app holds one of the two. Accessibility first: macOS answers that one at once, the other takes some milliseconds.
+#[cfg(target_os = "macos")]
+pub(crate) fn any_granted() -> bool {
+    unsafe { AXIsProcessTrusted() || CGPreflightScreenCaptureAccess() }
+}
+
 /// Whether macOS lets the app record the screen and control the computer.
 #[tauri::command]
 pub fn computer_permissions() -> Value {

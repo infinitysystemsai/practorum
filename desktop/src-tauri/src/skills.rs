@@ -21,6 +21,7 @@ use std::process::Command;
 use serde_json::{json, Map, Value};
 
 use super::{files::read_capped, read_json};
+use crate::grants::NoGrants as _;
 
 pub(crate) struct Homes {
     claude: PathBuf,
@@ -481,7 +482,7 @@ pub fn set_plugin_enabled(id: String, enabled: bool, scope: String, project: Opt
         crate::permissions::require_trusted_in(&crate::state_dir(), &dir)?;
         cmd.current_dir(dir);
     }
-    let out = crate::wsl::inside(cmd).output().map_err(|e| format!("could not start claude: {e}"))?;
+    let out = crate::wsl::inside(cmd).no_grants_if_held().output().map_err(|e| format!("could not start claude: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {

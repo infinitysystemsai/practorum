@@ -134,14 +134,28 @@ boundary: do not run work you do not trust with the sandbox as your only guard.
   (`sandbox-exec`, `bwrap`, `codex` or `""`); the feature panel shows it.
 
 **macOS permissions of the app.** macOS lets a program use the Accessibility and Screen Recording permission of the app
-that started it, even in the sandbox. So the programs the engine starts (agent CLIs, checks, setup commands and
-services) start without them: they cannot click or type in other apps, or read their windows, because Practorum may.
-Their own permission, if you gave it one, still counts. If that cannot be set up, the program does not start. This is
-also so in a chat with **computer use** on (below): there the app itself acts, never the agent's programs. Other macOS
-permissions (folders such as Documents, Full Disk Access, Automation, Local Network) probably follow the same rule, so
-macOS may ask for them again in the agent's name. Not covered yet: git, with the hooks, filters and signing programs
-that a trusted repo's own config names (the engine's commits and the app's Commit button), a worktree's cleanup
-command, a model source's key helper, the Terminal panel, a connector's test, and plugin and skill commands.
+that started it, even in the sandbox. So what Practorum starts gives them up first, and everything such a program starts
+goes without them too: they cannot click or type in other apps, or read their windows, because Practorum may. Their own
+permission, if you gave it one, still counts. If that cannot be set up, the program does not start.
+
+- **Always**: the engine of a run, a chat or an automation, with all it starts (agent CLIs, checks, setup commands, services, a model source's key helper, its
+  own git with a trusted repo's filters and signing), and the Terminal panel. This is also so in a chat with **computer use**
+  on (below): there the app itself acts, never the agent's programs.
+- **While Practorum holds one of the two permissions**: what the app starts for a short time. That is its own git (Commit,
+  push, pull and new worktrees, with the hooks, filters and signing programs of a trusted repo), `gh` and `glab`, a worktree's
+  cleanup command, a connector's test, plugin and skill commands, agent CLI updates, short calls of the engine and your login
+  shell when the app reads its settings.
+- **Not given up**: Apple's own programs at their fixed places (`screencapture` for the pictures of computer use, `open`,
+  `security` and the like), which no agent can change.
+- **What stays open**: a program that a hook or a cleanup command left running in the background before you gave Practorum the
+  permission can use it until it ends. Restart the Mac, or end the program, if you are not sure.
+- **Closed-app loops** are started by macOS as Practorum itself, which may have its permissions; the engine it starts does not.
+  An automation that fires on its own is started by macOS as the engine's Python, so it does not go by Practorum's.
+
+The folder questions of macOS go by the same rule. If a project is in Documents, Desktop or Downloads, macOS can ask about
+the folder again in the name of the engine's Python, of the shell in the Terminal panel, or of an agent; when Practorum holds one
+of the two permissions, also in the name of git. Allow it, or the program cannot read the project. Other permissions (Full Disk
+Access, Automation, Local Network) probably follow the same rule; that was not tested.
 
 ## Agent questions
 
@@ -282,7 +296,8 @@ each request, asks you, acts and answers. macOS only for now.
   Shift too: the dialog and Settings show the keys for your keyboard. When no key types the sign, Settings says that the
   keys do not work on this keyboard.
 - **macOS permissions**: Practorum needs Accessibility (to read and use controls) and Screen Recording (for pictures). It
-  does not need Automation any more. The agent's programs do not get these permissions. At the first picture macOS may show
+  does not need Automation any more. Neither the agent's programs nor the Terminal panel, git or its hooks
+  get these permissions ([Sandbox](#sandbox) says how, and what stays open). At the first picture macOS may show
   its own window about screen recording, also when the permission is granted. It comes in front of your app for some seconds,
   and what you type then does not reach your app. Practorum cannot prevent that.
 

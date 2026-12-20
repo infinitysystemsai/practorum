@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::keychain::{Keychain as _, SystemKeychain};
+use crate::grants::NoGrants as _;
 
 const OLD: &str = "foreman";
 const NEW: &str = "practorum";
@@ -152,7 +153,7 @@ fn repo_folder(repo: &Path) {
     let mut worktrees = Vec::new();
     find_worktrees(&new, 3, &mut worktrees);
     if !worktrees.is_empty() {
-        let _ = Command::new("git").arg("-C").arg(repo).args(["worktree", "repair"]).args(&worktrees).output();
+        let _ = Command::new("git").arg("-C").arg(repo).args(["worktree", "repair"]).args(&worktrees).no_grants_if_held().output();
     }
 }
 
@@ -194,7 +195,7 @@ fn web_storage(home: &Path) {
 
 /// The accounts of one Keychain service, read from the login keychain's item list (no secrets in it).
 fn accounts(service: &str) -> Vec<String> {
-    let Ok(out) = Command::new("security").arg("dump-keychain").output() else { return Vec::new() };
+    let Ok(out) = Command::new("/usr/bin/security").arg("dump-keychain").output() else { return Vec::new() };
     accounts_in(&String::from_utf8_lossy(&out.stdout), service)
 }
 

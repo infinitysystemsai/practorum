@@ -4,6 +4,7 @@
 
 use serde::Serialize;
 use std::path::{Component, Path, PathBuf};
+use crate::grants::NoGrants as _;
 
 /// The most files a search returns.
 pub const HITS: usize = 200;
@@ -49,7 +50,7 @@ fn ignored(root: &Path, paths: &[String]) -> std::collections::HashSet<String> {
     use std::process::Stdio;
     let trusted = super::permissions::trusted(&super::state_dir(), root);
     let Ok(mut child) = super::git_cmd_in(root, &["check-ignore", "-z", "--stdin"], trusted)
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return Default::default() };
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).no_grants_if_held().spawn() else { return Default::default() };
     let input: Vec<u8> = paths.iter().flat_map(|p| p.bytes().chain([0])).collect();
     let mut stdin = child.stdin.take();
     // written on its own thread: git answers while it reads, and a full pipe would stall both sides

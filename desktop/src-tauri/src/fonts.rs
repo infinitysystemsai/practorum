@@ -45,7 +45,7 @@ pub fn list_fonts() -> Vec<String> {
     static FONTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     kept(&FONTS, || {
         if cfg!(target_os = "macos") {
-            Command::new("system_profiler").args(["SPFontsDataType", "-json"]).output().ok().filter(|o| o.status.success())
+            Command::new("/usr/sbin/system_profiler").args(["SPFontsDataType", "-json"]).output().ok().filter(|o| o.status.success())
                 .map(|o| families(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
         } else {
             Command::new("fc-list").args([":", "family"]).output().ok().filter(|o| o.status.success())

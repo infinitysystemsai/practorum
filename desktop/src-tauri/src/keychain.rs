@@ -76,7 +76,7 @@ fn security(line: &str) -> Result<(), String> {
     if line.len() > LINE_MAX {
         return Err("it is too long for the Keychain (about 4000 characters at most)".into());
     }
-    let mut child = Command::new("security").arg("-i")
+    let mut child = Command::new("/usr/bin/security").arg("-i")
         .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped())
         .spawn().map_err(|e| format!("could not run security: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -101,7 +101,7 @@ fn set_item(service: &str, file: Option<&str>, account: &str, secret: &str) -> R
 
 #[cfg(target_os = "macos")]
 fn get_item(service: &str, file: Option<&str>, account: &str) -> Result<Option<String>, String> {
-    let out = Command::new("security")
+    let out = Command::new("/usr/bin/security")
         .args(["find-generic-password", "-s", service, "-a", account, "-g"]).args(file)
         .stdin(Stdio::null()).output().map_err(|e| format!("could not run security: {e}"))?;
     if out.status.code() == Some(44) {
@@ -117,7 +117,7 @@ fn get_item(service: &str, file: Option<&str>, account: &str) -> Result<Option<S
 
 #[cfg(target_os = "macos")]
 fn delete_item(service: &str, file: Option<&str>, account: &str) -> Result<(), String> {
-    let out = Command::new("security")
+    let out = Command::new("/usr/bin/security")
         .args(["delete-generic-password", "-s", service, "-a", account]).args(file)
         .stdin(Stdio::null()).output().map_err(|e| format!("could not run security: {e}"))?;
     match out.status.code() {
@@ -355,6 +355,9 @@ mod tests {
         let file = folder.canonicalize().unwrap().join("keys.keychain-db");
         security(&format!("lock-keychain {}\n", quoted(file.to_str().unwrap()))).unwrap();
         assert_eq!(kc.get("A_KEY").unwrap().as_deref(), Some(secret));
+        // an item is read by who signed `security`, not by who answers for it: the engine reads its keys without the app's permissions
+        let read = crate::grants::NoGrants::no_grants(Command::new("/usr/bin/security").args(["find-generic-password", "-s", HIDDEN_SERVICE, "-a", "B_KEY", "-w"]).arg(&file)).output().unwrap();
+        assert_eq!(read.stdout, b"other\n", "{}", String::from_utf8_lossy(&read.stderr));
         assert!(!std::fs::read(&file).unwrap().windows(8).any(|w| w == b"sk_test_"));
         kc.delete("A_KEY").unwrap();
         assert_eq!((kc.get("A_KEY").unwrap(), kc.get("B_KEY").unwrap().as_deref()), (None, Some("other")));

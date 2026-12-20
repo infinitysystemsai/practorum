@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 
 use super::{chat_dir, chats_root, default_branch, dir_mtime, engine_alive, event, practorum_py, git, git_dir, launch_chat,
             read_json, read_messages, read_pid, spawn_engine, state_dir, state_lock, stop_engine, valid_chat_id};
+use crate::grants::NoGrants as _;
 
 const SEARCH_CAP: usize = 50;
 const SEARCH_TIME: Duration = Duration::from_secs(2);   // one page of the palette's search; "Search older" goes on
@@ -754,7 +755,7 @@ fn setup_worktree(home: &Path, state: &Path, wt: &Path, profile: &str) -> Result
     if !profile.is_empty() {
         cmd.arg(format!("--profile={profile}"));   // one argument: a name can never pass for a flag
     }
-    let out = cmd.output().map_err(|e| format!("its setup could not start: {e}"))?;
+    let out = cmd.no_grants_if_held().output().map_err(|e| format!("its setup could not start: {e}"))?;
     if out.status.success() {
         return Ok(());
     }

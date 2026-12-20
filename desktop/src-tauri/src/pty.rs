@@ -8,7 +8,7 @@ use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtyPair, PtySize};
 use serde_json::json;
 use tauri::{AppHandle, Emitter};
 
@@ -62,6 +62,40 @@ fn take_utf8(buf: &mut Vec<u8>) -> String {
     text
 }
 
+#[cfg(not(target_os = "macos"))]
+fn start(pair: &PtyPair, cmd: CommandBuilder) -> Result<Box<dyn Child + Send + Sync>, String> {
+    pair.slave.spawn_command(cmd).map_err(|e| e.to_string())
+}
+
+/// `cmd` on the terminal, without the app's macOS permissions (grants.rs), also when they are given later: a shell runs on
+/// for days. portable_pty leaves no way in for that, so this does what its spawn_command does.
+#[cfg(target_os = "macos")]
+fn start(pair: &PtyPair, cmd: CommandBuilder) -> Result<Box<dyn Child + Send + Sync>, String> {
+    use std::os::unix::{fs::OpenOptionsExt as _, process::CommandExt as _};
+    let shell = cmd.get_shell();
+    let (program, name, args) = match cmd.get_argv().split_first() {
+        Some((p, args)) => (p.clone(), p.clone(), args),
+        None => (shell.clone().into(), format!("-{}", shell.rsplit('/').next().unwrap_or(&shell)).into(), &[][..]),   // `-zsh`: a login shell
+    };
+    let path = pair.master.tty_name().ok_or("the terminal has no name")?;
+    let tty = || std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOCTTY).open(&path).map_err(|e| e.to_string());
+    let mut c = std::process::Command::new(program);
+    c.args(args).envs(cmd.iter_extra_env_as_str()).stdin(tty()?).stdout(tty()?).stderr(tty()?);
+    if let Some(d) = cmd.get_cwd() { c.current_dir(d); }
+    if std::env::var_os("SHELL").is_none() { c.env("SHELL", &shell); }
+    // SAFETY: only async-signal-safe calls between fork and exec
+    unsafe {
+        c.pre_exec(|| {
+            for s in [libc::SIGCHLD, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGALRM] { libc::signal(s, libc::SIG_DFL); }
+            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 { return Err(std::io::Error::last_os_error()) }
+            // files the system's frameworks left open for children. shortcut: the first 10240 (an app has 256 unless raised)
+            for fd in 3..libc::getdtablesize().min(10_240) { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC); }
+            Ok(())
+        });
+    }
+    Ok(Box::new(crate::grants::give_up(&mut c, Some(&name)).spawn().map_err(|e| format!("could not start {}: {e}", c.get_program().display()))?))
+}
+
 /// Start `cmd` on a new PTY in `cwd`. Output goes to `on_output` with each chunk's number (1, 2, …); `on_exit` runs once
 /// the program has exited.
 fn spawn(
@@ -84,7 +118,7 @@ fn spawn(
         cmd.env("LANG", "en_US.UTF-8"); // an app started from Finder has no locale; shells then mangle UTF-8
     }
     let pair = native_pty_system().openpty(size(cols, rows)).map_err(|e| e.to_string())?;
-    let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+    let mut child = start(&pair, cmd)?;
     drop(pair.slave); // only the child holds the slave, so reads end when it is gone
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
@@ -362,10 +396,26 @@ mod tests {
         let job: i32 = out.split("pid=").last().unwrap().chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap();
         let shell = session(id).unwrap().pid.unwrap();
         assert!(alive(shell) && alive(job));
+        #[cfg(target_os = "macos")]
+        assert_eq!([shell, job].map(crate::grants::probe::answers_for), [shell; 2], "they do not go by the app's macOS permissions");
         pty_close(id);
         assert!(wait_for(|| !alive(shell) && !alive(job)), "shell and its job are gone");
         assert_eq!(exit_rx.recv_timeout(Duration::from_secs(3)), Ok(id));
         assert!(pty_write(id, "x".into()).is_err());
+    }
+
+    #[test]
+    fn the_users_shell_is_a_login_shell_with_the_terminal_as_its_own() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let (tx, rx) = mpsc::channel::<String>();
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.env("SHELL", "/bin/sh");
+        cmd.env("HOME", "/var/empty");   // no profile of the user's
+        let id = spawn(cmd, "/", 80, 24, "main", move |_, d, _| { let _ = tx.send(d); }, |_| {}).unwrap();
+        pty_write(id, "echo \"[$0 $PWD $TERM]\" > /dev/tty\n".into()).unwrap();
+        let mut out = String::new();
+        while !out.contains("[-sh / xterm-256color]") { out.push_str(&rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| panic!("{out}"))); }
+        pty_close(id);
     }
 
     #[test]
