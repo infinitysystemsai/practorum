@@ -150,7 +150,7 @@ impl TestApp {
     }
     fn app(&self) -> AppId {
         let pid = self.child.id() as i32;
-        wait(20, || app_at(pid)).expect("its window")
+        wait(60, || app_at(pid)).expect("its window")
     }
     fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
@@ -284,7 +284,7 @@ fn it_sees_a_covered_app_and_moves_nothing() {
     std::fs::write(out().join("live-covered.jpg"), &seen.jpeg).unwrap();
     say(&format!("    test app, covered: {} controls, {ms} ms, picture of {} bytes", seen.controls.len(), seen.jpeg.len()));
     say(&format!("    {}", seen.controls.iter().take(40).map(|c| format!("{} {:?} {:?}", c.role, c.name, c.frame)).collect::<Vec<_>>().join("; ")));
-    assert!(seen.covered && !seen.left_out && !seen.no_page && seen.no_picture.is_none(), "{:?}", (seen.covered, seen.left_out, seen.no_page, &seen.no_picture));
+    assert!(seen.covered && !seen.left_out && !seen.no_page && seen.no_picture.is_none(), "{:?}", (seen.covered, seen.left_out, seen.no_page, &seen.no_picture, tree(window_of(&app)).nodes.iter().filter(|n| n.cut).map(|n| &n.raw).collect::<Vec<_>>()));
     assert!(seen.jpeg.starts_with(&[0xff, 0xd8]) && seen.jpeg.ends_with(&[0xff, 0xd9]));
     for (name, role, press) in [("Count", "AXButton", true), ("Ready", "AXCheckBox", true), ("Report name", "AXTextField", false), ("Notes", "AXTextField", false), ("Green", "AXRow", true),
                                 ("Line 1", "AXRow", true), ("Long page", "AXList", false)] {

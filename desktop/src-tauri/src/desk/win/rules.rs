@@ -439,6 +439,8 @@ pub struct Tree {
     pub nodes: Vec<Node>,
     /// Not all of it was read.
     pub partial: bool,
+    /// A part did not answer, or went while it was read: another reading may have it.
+    pub unread: bool,
     /// Something the app does not show here keeps the window from taking input.
     pub disabled: bool,
     /// The control that takes the keys of this window.

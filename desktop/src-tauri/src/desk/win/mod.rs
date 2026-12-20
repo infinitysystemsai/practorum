@@ -141,13 +141,18 @@ impl Inner {
         // nobody else's controls count
         let known = RefCell::new(HashMap::from([(app.pid, true)]));
         let ours = |pid: i32| *known.borrow_mut().entry(pid).or_insert_with(|| draws_for(app, pid));
-        let (mut tree, mut els) = uia::read(win.root, MAX_NODES, &clock, ours)?;
+        // a window may change between two questions about it
+        let read = || match uia::read(win.root, MAX_NODES, &clock, ours)? {
+            (t, _) if t.unread && !clock.left().is_zero() => uia::read(win.root, MAX_NODES, &clock, ours),
+            r => Ok(r),
+        };
+        let (mut tree, mut els) = read()?;
         if web && !self.note(app, ended, |n| n.woke)? {
             let until = Instant::now() + WAKE;
             while tree.wakes() && Instant::now() < until && clock.left() > Duration::from_secs(1) {
                 sleep(Duration::from_millis(300));
                 clock.stopped()?;
-                (tree, els) = uia::read(win.root, MAX_NODES, &clock, ours)?;
+                (tree, els) = read()?;
             }
             self.note(app, ended, |n| n.woke = tree.has_page())?;
         }

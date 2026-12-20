@@ -158,7 +158,7 @@ pub fn read(root: isize, max: usize, clock: &Clock, mine: impl Fn(i32) -> bool) 
             let (kids, whole) = if whole && kids.is_err() && !clock.left().is_zero() { (ask(&el, &u.one), false) } else { (kids, whole) };
             match kids {
                 Ok(kids) => queue.extend(kids.into_iter().map(|k| (k, els.len(), whole))),
-                Err(_) => (t.partial, n.cut) = (true, true),
+                Err(_) => (t.partial, t.unread, n.cut) = (true, true, true),
             }
         }
         t.nodes.push(n);
