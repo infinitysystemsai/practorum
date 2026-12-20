@@ -1,0 +1,118 @@
+#!/usr/bin/python3
+"""The GTK app the live tests of desk/linux look at and act in: desk-app-gtk.py 3|4 [front]. It prints one line for each thing
+that happens to it. With "front" it is the app the user works in: one text area."""
+import sys
+
+import gi
+
+V = sys.argv[1]
+gi.require_version("Gtk", V + ".0")
+from gi.repository import GLib, Gtk  # noqa: E402
+
+FRONT = "front" in sys.argv[2:]
+TITLE = f"Desk {'front' if FRONT else 'test'} gtk{V}"
+presses = 0
+
+
+def say(what: str) -> None:
+    print(what, flush=True)
+
+
+def put(box, child, name: str, fill: bool = False):
+    if V == "4":
+        child.update_property([Gtk.AccessibleProperty.LABEL], [name])
+        keys, focus = Gtk.EventControllerKey(), Gtk.EventControllerFocus()
+        keys.connect("key-pressed", lambda _c, key, *_: say(f"key {key} in {name}"))
+        focus.connect("enter", lambda _c: say(f"focus {name}"))
+        child.add_controller(keys)
+        child.add_controller(focus)
+        child.set_vexpand(fill)
+        box.append(child)
+    else:
+        child.get_accessible().set_name(name)
+        child.connect("key-press-event", lambda _w, e: say(f"key {e.keyval} in {name}"))
+        child.connect("focus-in-event", lambda *_: say(f"focus {name}"))
+        box.pack_start(child, fill, fill, 0)
+    return child
+
+
+def scrolled(child, name: str):
+    s = Gtk.ScrolledWindow()
+    s.set_child(child) if V == "4" else s.add(child)
+    s.get_vadjustment().connect("value-changed", lambda a: say(f"scrolled {name} to {int(a.get_value())}"))
+    return s
+
+
+def text_of(buffer) -> str:
+    return buffer.get_text(*buffer.get_bounds(), False).replace("\n", "|")
+
+
+def build(win) -> None:
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    win.set_child(box) if V == "4" else win.add(box)
+    win.set_title(TITLE)
+    win.set_default_size(560, 560)
+    win.connect("notify::is-active", lambda w, _p: say(f"active {w.is_active()}"))
+    area = Gtk.TextView()
+    area.get_buffer().connect("changed", lambda b: say(f"text {'Typing' if FRONT else 'Notes'}={text_of(b)}"))
+    if FRONT:
+        put(box, area, "Typing", True)
+        return
+
+    def count(_b):
+        global presses
+        presses += 1
+        say(f"pressed name=Count {presses}")
+
+    button = put(box, Gtk.Button(label="Count"), "Count")
+    button.connect("clicked", count)
+    ready = put(box, Gtk.CheckButton(label="Ready"), "Ready")
+    ready.connect("toggled", lambda b: say(f"checked {b.get_active()}"))
+    name = put(box, Gtk.Entry(), "Report name")
+    name.connect("changed", lambda e: say(f"text Report name={e.get_text()}"))
+    secret = Gtk.Entry()
+    secret.set_visibility(False)
+    secret.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+    secret.set_text("open-sesame-42")
+    secret.connect("changed", lambda e: say(f"password has {len(e.get_text())}"))
+    put(box, secret, "Password")
+    area.set_size_request(-1, 60)
+    put(box, area, "Notes")
+    colours = Gtk.ListBox()
+    for c in ("Red", "Green", "Blue"):
+        label = Gtk.Label(label=c)
+        colours.append(label) if V == "4" else colours.add(label)
+    colours.connect("row-selected", lambda _l, row: say(f"selected {row.get_child().get_text() if row else ''}"))
+    put(box, colours, "Colours")
+    lines = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    for i in range(1, 201):
+        b = Gtk.Button(label=f"Line {i}")
+        lines.append(b) if V == "4" else lines.add(b)
+    page = scrolled(lines, "Long page")
+    page.set_size_request(-1, 100)
+    put(box, page, "Long page")
+    # its colour is nowhere else, so a picture can be measured by it
+    pad = Gtk.DrawingArea()
+    pad.set_size_request(-1, 60)
+
+    def draw(_w, cr, *_size):
+        cr.set_source_rgb(1, 0, 1)
+        cr.paint()
+
+    pad.set_draw_func(draw) if V == "4" else pad.connect("draw", draw)
+    put(box, pad, "Pad")
+
+
+if V == "4":
+    loop = GLib.MainLoop()
+    window = Gtk.Window()
+    build(window)
+    window.connect("close-request", lambda _w: loop.quit())
+    window.present()
+    loop.run()
+else:
+    window = Gtk.Window()
+    build(window)
+    window.connect("destroy", Gtk.main_quit)
+    window.show_all()
+    Gtk.main()

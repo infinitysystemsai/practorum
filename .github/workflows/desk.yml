@@ -1,0 +1,215 @@
+name: desk
+
+# What an app can do in other apps on Windows and Linux while the user keeps the mouse, the keyboard and the app in front:
+# each job writes a table with one line for each question. It runs on machines made for it and touches no real desktop.
+on:
+  push:
+    branches: [background-mode-2]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SPIKE: desktop/src-tauri/tests-live/spike
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ env.SPIKE }}
+      - name: Build the spike and the test app, fetch VS Code
+        shell: pwsh
+        run: |
+          cargo build --locked --manifest-path $env:SPIKE/Cargo.toml
+          New-Item -ItemType Directory C:\desk\out | Out-Null
+          & C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /out:C:\desk\desk-app.exe desktop\src-tauri\tests-live\desk-app.cs
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item desktop\src-tauri\tests-live\page.html C:\desk\page.html
+          Copy-Item $env:SPIKE\target\debug\desk-spike.exe C:\desk\
+          curl.exe -sSL --retry 3 -o C:\desk\code.zip https://update.code.visualstudio.com/latest/win32-x64-archive/stable
+          Expand-Archive C:\desk\code.zip C:\desk\code
+      - name: Ask
+        shell: pwsh
+        env:
+          OUT: C:\desk\out
+          DESK_APP: C:\desk\desk-app.exe
+          DESK_PAGE: C:\desk\page.html
+          DESK_CODE: C:\desk\code\Code.exe
+        run: |
+          C:\desk\desk-spike.exe
+          Get-Content C:\desk\out\results.md
+      - name: The table
+        if: always()
+        shell: pwsh
+        run: Get-Content C:\desk\out\results.md | Add-Content $env:GITHUB_STEP_SUMMARY
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desk-windows
+          path: C:\desk\out
+
+  wsl:
+    runs-on: windows-2025   # this image runs WSL 2 distributions
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: WSL 2 with Ubuntu
+        shell: pwsh
+        env:
+          WSL_UTF8: 1
+        run: |
+          wsl --install -d Ubuntu-24.04 --no-launch
+          wsl -d Ubuntu-24.04 -u root -- sh -c "useradd -m -s /bin/bash dev && printf '\n[user]\ndefault=dev\n' >> /etc/wsl.conf"
+          wsl --terminate Ubuntu-24.04
+      - name: Ask
+        shell: pwsh
+        env:
+          WSL_UTF8: 1
+        run: |
+          New-Item -ItemType Directory C:\desk | Out-Null
+          wsl -- sh -c 'python3 -B $SPIKE_DIR/wsl_files.py . /mnt/c/desk'.Replace('$SPIKE_DIR', $env:SPIKE)
+          "### Windows: the file steps from WSL`n`n| Question | Answer |`n|---|---|" | Add-Content $env:GITHUB_STEP_SUMMARY
+          Get-Content C:\desk\results.md | Add-Content $env:GITHUB_STEP_SUMMARY
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desk-wsl
+          path: C:\desk\results.md
+
+  x11:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ env.SPIKE }}
+      - name: Build the spike, fetch the apps
+        run: |
+          cargo build --locked --manifest-path $SPIKE/Cargo.toml
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends xvfb openbox wmctrl xdotool at-spi2-core dbus dbus-x11 python3-gi \
+            gir1.2-gtk-3.0 gir1.2-gtk-4.0 python3-gi-cairo python3-pyqt5 python3-pyqt6 gsettings-desktop-schemas >/dev/null
+          curl -sSL --retry 3 -o "$RUNNER_TEMP/code.tar.gz" https://update.code.visualstudio.com/latest/linux-x64/stable
+          tar -xzf "$RUNNER_TEMP/code.tar.gz" -C "$RUNNER_TEMP"
+      - name: Ask
+        run: |
+          export OUT=$RUNNER_TEMP/out DESK_APPS=$PWD/desktop/src-tauri/tests-live DESK_CODE=$RUNNER_TEMP/VSCode-linux-x64/code
+          mkdir -p "$OUT"
+          xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" dbus-run-session -- sh -c "openbox & sleep 1; $SPIKE/target/debug/desk-spike x11"
+      - name: The table
+        if: always()
+        run: cat "$RUNNER_TEMP/out/results.md" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desk-x11-${{ matrix.os }}
+          path: ${{ runner.temp }}/out
+
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: Build the spike, fetch an app as Flatpak and one as Snap
+        run: |
+          cargo build --locked --manifest-path $SPIKE/Cargo.toml
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends xvfb openbox wmctrl at-spi2-core dbus dbus-x11 flatpak gsettings-desktop-schemas >/dev/null
+          sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          sudo flatpak install -y --noninteractive flathub org.gnome.TextEditor | tail -3
+          sudo snap install gnome-calculator || true
+      - name: Ask
+        run: |
+          export OUT=$RUNNER_TEMP/out XDG_RUNTIME_DIR=/run/user/$(id -u)
+          mkdir -p "$OUT"
+          xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" dbus-run-session -- sh -c "openbox & sleep 1; $SPIKE/target/debug/desk-spike packages"
+      - name: The table
+        if: always()
+        run: cat "$RUNNER_TEMP/out/results.md" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desk-packages
+          path: ${{ runner.temp }}/out
+
+  gnome:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ env.SPIKE }}
+      - name: Build the spike, install GNOME
+        run: |
+          cargo build --locked --manifest-path $SPIKE/Cargo.toml
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gnome-shell xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk \
+            pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good at-spi2-core dbus \
+            python3-gi gir1.2-gtk-3.0 gir1.2-gtk-4.0 python3-gi-cairo python3-pyqt6 qt6-wayland >/dev/null
+      - name: Ask
+        run: |
+          export OUT=$RUNNER_TEMP/out DESK_APPS=$PWD/desktop/src-tauri/tests-live
+          mkdir -p "$OUT"
+          export XDG_RUNTIME_DIR=$RUNNER_TEMP/run XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME WAYLAND_DISPLAY=desk-0 GDK_BACKEND=wayland QT_QPA_PLATFORM=wayland
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          dbus-run-session -- sh -c "pipewire >$OUT/pipewire.log 2>&1 & wireplumber >$OUT/wireplumber.log 2>&1 &
+            gnome-shell --headless --virtual-monitor 1280x800 --wayland-display desk-0 >$OUT/shell.log 2>&1 &
+            $SPIKE/target/debug/desk-spike gnome"
+      - name: The table
+        if: always()
+        run: cat "$RUNNER_TEMP/out/results.md" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desk-gnome
+          path: ${{ runner.temp }}/out
+
+  pipewire-name:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:22.04", "ubuntu:24.04", "fedora:latest"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: ${{ matrix.image }}
+    steps:
+      - name: Which package has libpipewire-0.3.so.0
+        run: |
+          {
+            echo "| Package of libpipewire-0.3.so.0 on ${{ matrix.image }} | Answer |"; echo "|---|---|"
+            if command -v apt-get >/dev/null; then
+              apt-get update -qq
+              if apt-get install -s libpipewire-0.3-0 >/tmp/a 2>&1; then a=yes; else a=no; fi
+              echo "| libpipewire-0.3-0 can be installed | $a: $(grep '^Inst libpipewire' /tmp/a | tr '\n' ' ') |"
+            else
+              echo "| package | yes: $(dnf -q repoquery --whatprovides 'libpipewire-0.3.so.0()(64bit)' 2>/dev/null | tr '\n' ' ') |"
+            fi
+          } > /tmp/t
+          cat /tmp/t; cat /tmp/t >> "$GITHUB_STEP_SUMMARY"
