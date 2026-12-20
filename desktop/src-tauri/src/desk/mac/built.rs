@@ -390,9 +390,9 @@ impl Files for Disk {
 }
 
 /// Folders of a bundle that the system finds and keeps on its own once the app has run: app extensions and plug-ins, Quick Look and
-/// Spotlight plug-ins, login items, launchd jobs, privileged helpers, system extensions. As `Contents/<one>` of any bundle in it.
-const KEPT: &[&str] = &["plugins", "extensions", "library/quicklook", "library/spotlight", "library/loginitems", "library/systemextensions",
-                        "library/launchagents", "library/launchdaemons", "library/launchservices"];
+/// Spotlight plug-ins, login items, launchd jobs, privileged helpers, system extensions. In the Contents folder of any bundle in it.
+const KEPT: &[&str] = &["PlugIns", "Extensions", "Library/QuickLook", "Library/Spotlight", "Library/LoginItems", "Library/SystemExtensions",
+                        "Library/LaunchAgents", "Library/LaunchDaemons", "Library/LaunchServices"];
 /// Bundles of that kind wherever they are in it.
 const KEPT_KINDS: &[&str] = &["appex", "qlgenerator", "mdimporter", "systemextension", "dext", "kext"];
 /// What an Info.plist declares that lets the system open the app or a part of it later: a URL scheme, a document or file type, a
@@ -402,16 +402,48 @@ const DECLARED: &[&str] = &["CFBundleURLTypes", "CFBundleDocumentTypes", "UTExpo
 /// A bundle with more files is not looked through, so it is refused.
 const MOST_FILES: usize = 100_000;
 
+/// The same file: what the disk says, which folds case as it does.
+fn same(a: &Path, b: &Path) -> bool {
+    matches!((fs::symlink_metadata(a), fs::symlink_metadata(b)), (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino()))
+}
+
+/// The Contents folder of a bundle at `d`, found by the disk; not a link.
+fn contents(d: &Path) -> Option<PathBuf> {
+    let c = d.join("Contents");
+    fs::symlink_metadata(&c).is_ok_and(|m| m.is_dir()).then_some(c)
+}
+
+/// One of a framework's own links: `Versions/Current` to a version beside it, or one at its top into `Versions/Current`. What it
+/// leads to is in the bundle, and looked through there.
+fn frameworks_own(link: &Path) -> bool {
+    let (Some(dir), Ok(to)) = (link.parent(), fs::read_link(link)) else { return false };
+    let framework = |d: &Path| d.extension().is_some_and(|x| x == "framework");
+    let plain = |p: &Path| p.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    let to_version = link.file_name().is_some_and(|n| n == "Current") && dir.file_name().is_some_and(|n| n == "Versions")
+        && dir.parent().is_some_and(framework) && to.components().count() == 1 && plain(&to);
+    to_version || framework(dir) && plain(&to) && to.strip_prefix("Versions/Current").is_ok_and(|r| r.components().count() == 1)
+}
+
 /// What in the app bundle around `program` (its real path, in `wt`) the system would keep and could start after the test (Files::kept).
-/// The whole bundle is looked through, bundles in it too, without following a link; the disk ignores case, so this does too. What
-/// cannot be read, a link out of the bundle and too many files count as such a part. None: nothing, or no bundle.
+/// The whole bundle is looked through, bundles in it too. Fail closed: a link (but for a framework's own), a name the disk would read
+/// as another plain one, what cannot be read and too many files count as such a part. Whether a kept folder is there is asked of
+/// the disk, which folds case by its own rules. None: nothing, or no bundle.
 pub fn kept(program: &Path, wt: &Path) -> Option<String> {
-    // the outermost folder in the worktree whose next step towards the program is Contents
-    let next_is_contents = |d: &Path| program.strip_prefix(d).ok().and_then(|r| r.iter().next()).is_some_and(|c| c.eq_ignore_ascii_case("Contents"));
+    // the outermost folder in the worktree whose next step towards the program is its Contents folder
+    let next_is_contents = |d: &Path| match (program.strip_prefix(d).ok().and_then(|r| r.iter().next()), contents(d)) {
+        (Some(next), Some(c)) => same(&d.join(next), &c),
+        _ => false,
+    };
     let root = program.ancestors().skip(1).take_while(|d| d.starts_with(wt)).filter(|d| next_is_contents(d)).last()?;
     let name = |p: &Path| p.strip_prefix(wt).unwrap_or(p).display().to_string();
+    let folds = |c: char| !c.is_ascii() && c.to_lowercase().chain(c.to_uppercase()).any(|u| u.is_ascii());
     let (mut todo, mut files) = (vec![root.to_path_buf()], 0);
     while let Some(dir) = todo.pop() {
+        if let Some(c) = contents(&dir) {
+            if let Some(k) = KEPT.iter().map(|k| c.join(k)).find(|k| fs::symlink_metadata(k).is_ok()) {
+                return Some(name(&k));
+            }
+        }
         let Some(entries) = fs::read_dir(&dir).ok().and_then(|d| d.collect::<Result<Vec<_>, _>>().ok()) else {
             return Some(format!("{}, a folder that could not be read", name(&dir)));
         };
@@ -421,15 +453,16 @@ pub fn kept(program: &Path, wt: &Path) -> Option<String> {
                 return Some(format!("more than {MOST_FILES} files, too many to look through"));
             }
             let p = e.path();
-            let inside = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().to_lowercase();
-            let kind = p.extension().is_some_and(|x| KEPT_KINDS.iter().any(|k| x.eq_ignore_ascii_case(k)));
-            if kind || KEPT.iter().any(|k| inside == format!("contents/{k}") || inside.ends_with(&format!("/contents/{k}"))) {
+            if p.extension().is_some_and(|x| KEPT_KINDS.iter().any(|k| x.eq_ignore_ascii_case(k))) {
                 return Some(name(&p));
+            }
+            if e.file_name().to_string_lossy().chars().any(folds) {
+                return Some(format!("{}, a name with a letter that the disk reads as a plain one", name(&p)));
             }
             let Ok(t) = e.file_type() else { return Some(format!("{}, a file that could not be read", name(&p))) };
             if t.is_symlink() {
-                if !p.canonicalize().is_ok_and(|r| r.starts_with(root)) {
-                    return Some(format!("{}, a link that leads out of it", name(&p)));
+                if !frameworks_own(&p) || !p.canonicalize().is_ok_and(|r| r.starts_with(root)) {
+                    return Some(format!("{}, a link, which only a framework's own may be here", name(&p)));
                 }
             } else if t.is_dir() {
                 todo.push(p);
@@ -437,7 +470,7 @@ pub fn kept(program: &Path, wt: &Path) -> Option<String> {
                 let Some(dict) = plist_at(&p) else { return Some(format!("{}, an Info.plist that could not be read", name(&p))) };
                 let has = |k: &str| dict.objectForKey(&NSString::from_str(k)).is_some();
                 // a helper inside that runs in the background only may be one that the system starts
-                let own = inside == "contents/info.plist";
+                let own = p.parent().is_some_and(|c| c.parent() == Some(root) && contents(root).is_some_and(|rc| same(c, &rc)));
                 if let Some(k) = DECLARED.iter().copied().chain((!own).then_some("LSBackgroundOnly")).find(|k| has(k)) {
                     return Some(format!("{k} in {}", name(&p)));
                 }
