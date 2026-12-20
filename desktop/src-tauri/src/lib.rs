@@ -605,8 +605,16 @@ fn own_run_in(state: &Path, space: &str) -> Result<(), String> {
 
 /// A line is `<real path>` or `<real path>\t<the run's settings as JSON>` (practorum/space.py remember_run).
 fn own_runs(state: &Path) -> std::collections::HashSet<PathBuf> {
-    fs::read_to_string(state.join("own-runs.txt")).unwrap_or_default().lines()
-        .map(|l| PathBuf::from(wsl::from_wsl(l.split('\t').next().unwrap_or(l)))).collect()
+    read_own_runs(state).unwrap_or_default()
+}
+
+/// None: the file is there and cannot be read.
+fn read_own_runs(state: &Path) -> Option<std::collections::HashSet<PathBuf>> {
+    let notes = match fs::read_to_string(state.join("own-runs.txt")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        notes => notes.ok()?,
+    };
+    Some(notes.lines().map(|l| PathBuf::from(wsl::from_wsl(l.split('\t').next().unwrap_or(l)))).collect())
 }
 
 fn read_pid(file: &Path) -> Option<i32> {
@@ -685,9 +693,16 @@ fn engine_alive(pid: i32) -> bool {
     if unsafe { libc::kill(pid, 0) } != 0 {
         return false;
     }
-    Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).no_grants().output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains("practorum.cli"))
-        .unwrap_or(false)
+    let mut ps = Command::new("ps");
+    ps.args(["-p", &pid.to_string(), "-o", "command="]);
+    names_engine(ps)
+}
+
+/// Whether what `ps` prints is an engine's command line. No answer in time is a no.
+#[cfg(unix)]
+fn names_engine(ps: Command) -> bool {
+    codehost::output_within(ps, None, Duration::from_secs(3)).ok().flatten()
+        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("practorum.cli"))
 }
 
 /// Stop the engine named by a pid file (its whole process group), and only if it still is an engine.
@@ -3452,6 +3467,11 @@ pub(crate) mod tests {
         engine.kill().unwrap();
         engine.wait().unwrap();
         assert!(!engine_alive(engine.id() as i32));
+        // a `ps` that does not end holds nobody up
+        let mut slow = Command::new("sh");
+        slow.args(["-c", "echo practorum.cli; exec sleep 60"]);
+        let start = std::time::Instant::now();
+        assert!(!names_engine(slow) && start.elapsed() < Duration::from_secs(30));
     }
 
     #[test]

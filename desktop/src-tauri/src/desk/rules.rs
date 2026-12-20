@@ -140,6 +140,14 @@ impl Rules {
         automation.and_then(|a| self.automations.get(a)?.nobody.clone()).unwrap_or_else(|| self.nobody.clone())
     }
 
+    /// Whether a run, a QA pass or an automation gets an app. (Also an automation that has no rule of its own.)
+    fn beyond_chats(&self) -> bool {
+        let some = |o: Scope| !self.apps_for(&o).is_empty();
+        let (none, nameless) = (Path::new(""), "".to_string());
+        self.projects.iter().any(|(project, p)| p.testers && some(Scope::Run { project }) || some(Scope::Automation { name: "", project }))
+            || self.automations.keys().chain([&nameless]).any(|name| some(Scope::Automation { name, project: none }))
+    }
+
     /// What a chat may use. `k`: by its own switch and list. `copy`: the app's own copy of them, with what `beside` gave when the
     /// user saved it. `cwd`: the folder in the chat's file; an agent can write it, so it only shows what a yes would give.
     pub fn chat(&self, copy: &Value, cwd: &str, k: Known) -> Known {
@@ -445,6 +453,15 @@ impl Store {
         self.with(|l| l.rules.clone())
     }
 
+    /// The engine closes the folder of the jobs to every agent from when this file is there (practorum/desk_job.py `wanted`), and
+    /// opens no job before. It costs the agents something, so it is made when jobs get their first app. It is never removed: a
+    /// job may still run when the last app goes.
+    fn mark(&self, rules: &Rules) -> Result<(), String> {
+        let file = self.file.with_file_name("desk-jobs-on");
+        if !rules.beyond_chats() || file.exists() { return Ok(()) }
+        fs::write(&file, "").map_err(|e| format!("{}: {e}", file.display()))
+    }
+
     fn bad(&self) -> PathBuf {
         self.file.with_extension("json.bad")
     }
@@ -527,7 +544,9 @@ impl Store {
         left.iter().try_for_each(|c| close(&c.id))?;   // before anything gets wider
         self.with(|l| {
             if l.rules != old { return Err("the rules changed in the meantime, so nothing was saved: try again".into()) }
-            if more.is_empty() { l.rules = Rules { closed: old.closed, ..new.clone() } }   // less counts also when the file cannot be written
+            let marked = self.mark(&new);   // before they count
+            if more.is_empty() && (marked.is_ok() || old.beyond_chats()) { l.rules = Rules { closed: old.closed, ..new.clone() } }   // less counts also when the file cannot be written
+            marked?;
             self.write(&new, l.problem.is_some())?;
             *l = Loaded { rules: new, problem: None };
             Ok(())
@@ -539,7 +558,7 @@ static STORE: LazyLock<Store> = LazyLock::new(|| Store::new(System::here(), &cra
 
 /// Called before any agent runs: from then on the file counts for nothing.
 pub fn load() {
-    STORE.rules();
+    let _ = STORE.mark(&STORE.rules());   // a start that cannot write it opens no job
 }
 
 #[allow(dead_code)] // for chats and jobs

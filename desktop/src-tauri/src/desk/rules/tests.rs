@@ -158,6 +158,60 @@ fn a_damaged_file_closes_each_chat_until_it_is_confirmed_again_or_the_page_is_sa
 }
 
 #[test]
+fn the_first_app_beyond_the_chats_is_marked_before_it_counts_and_the_mark_stays() {
+    let marked = |s: &Store| s.file.with_file_name("desk-jobs-on").exists();
+    let (a, b) = (repo("mark-a"), repo("mark-b"));
+    let s = Store::new(MAC, &tmp("mark"));
+    // the list for everything counts for chats only, or for nobody; so does the one of a project without testers
+    asked(&s, add(None, "Notes"));
+    asked(&s, add(Some(&a), "Notes"));
+    asked(&s, Change::Testers { project: text(&b), on: true });
+    asked(&s, Change::Nobody(Nobody::Wait));
+    assert!(!marked(&s));
+    let before = s.rules();
+    let saved = Store::new(MAC, &tmp("mark-less"));
+    for (n, c) in [Change::Testers { project: text(&a), on: true }, add(Some(&b), "Mail"), Change::Lists(Lists::Project), Change::Lists(Lists::All)].into_iter().enumerate() {
+        let s = Store::new(MAC, &tmp(&format!("mark-{n}")));
+        s.with(|l| l.rules = before.clone());
+        // it cannot be written: nothing is saved, and nothing counts
+        let file = s.file.with_file_name("desk-jobs-on");
+        let dir = s.file.parent().unwrap().to_path_buf();
+        fs::remove_dir(&dir).unwrap();
+        assert!(s.set(c.clone(), &[], find, keep, |_| true).is_err(), "{n}");
+        assert!(s.rules() == before && !s.file.exists() && !file.exists(), "{n}");
+        fs::create_dir_all(&dir).unwrap();
+        // it is there before the rules are written
+        fs::create_dir(&s.file).unwrap();
+        assert!(s.set(c.clone(), &[], find, keep, |_| true).is_err() && marked(&s), "{n}");
+        s.with(|l| l.rules = before.clone());
+        fs::remove_dir(&s.file).unwrap();
+        fs::remove_file(&file).unwrap();
+        s.set(c, &[], find, keep, |_| true).unwrap();
+        assert!(marked(&s), "{n}");
+        for p in [&a, &b] {
+            quiet(&s, Change::Forget { project: text(p) });
+        }
+        quiet(&s, Change::Remove { project: None, app: "Notes".into() });
+        assert!(marked(&s) && !s.rules().beyond_chats(), "{n}: it is never removed");
+    }
+    // an automation with a list of its own
+    let auto = Rules { automations: [("n".to_string(), Auto { apps: vec![app("Notes")], nobody: None })].into(), ..Default::default() };
+    assert!(auto.beyond_chats() && !Rules { automations: [("n".to_string(), Auto::default())].into(), ..Default::default() }.beyond_chats());
+    // less counts also where it is missing and cannot be written
+    saved.with(|l| l.rules = auto);
+    saved.with(|l| l.rules.all = vec![app("Notes")]);
+    fs::remove_dir(saved.file.parent().unwrap()).unwrap();
+    assert!(saved.set(Change::Remove { project: None, app: "Notes".into() }, &[], find, keep, |_| panic!()).is_err());
+    assert!(saved.rules().all.is_empty());
+    // a start with rules of before there was a mark
+    fs::create_dir_all(saved.file.parent().unwrap()).unwrap();
+    saved.mark(&Rules::default()).unwrap();
+    assert!(!marked(&saved));
+    saved.mark(&saved.rules()).unwrap();
+    assert!(marked(&saved));
+}
+
+#[test]
 fn a_damaged_file_that_is_gone_or_was_moved_by_a_failed_save_stops_no_save() {
     let state = tmp("gone-file");
     let s = Store::new(MAC, &state);

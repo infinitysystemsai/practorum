@@ -28,6 +28,7 @@ KINDS = ("run", "qa", "task")
 APP_WAIT = 10.0   # seconds the app has to answer: it looks every 0.1 s
 NO_SANDBOX = "Using apps on this computer needs the sandbox."
 NOT_OPEN = "Practorum was not open."
+NOT_WANTED = "Only chats may use apps on this computer."
 
 
 def root() -> Path:
@@ -35,9 +36,10 @@ def root() -> Path:
 
 
 def wanted() -> bool:
-    """Whether there may be jobs on this computer: the user saved rules for them (desktop/src-tauri/src/desk/rules.rs), without
-    which the app refuses each one. It only closes more (cli_agent.py `_codex_network`)."""
-    return (root().parent / "desk-rules.json").exists()
+    """Whether there may be jobs on this computer: the user's rules gave an app to a run, a QA pass or an automation at some time
+    (desktop/src-tauri/src/desk/rules.rs `mark`). From then on the folder is closed to Codex's commands too, at a cost
+    (cli_agent.py `_codex_network`); before, no job opens."""
+    return (root().parent / "desk-jobs-on").exists()
 
 
 def proc_started(pid: int) -> int | None:
@@ -149,8 +151,8 @@ def opened(kind: str, *, space, repo, worktree="", automation: str | None = None
     job = Job({"kind": kind, "space": str(space or ""), "repo": str(repo), "worktree": str(worktree or ""), "automation": automation,
                "outside": bool(outside), "sandbox": bool(sandbox), "brief_sha": brief_sha, "token": token,
                "engine_pid": os.getpid(), "engine_started": proc_started(os.getpid()), "tester": None})
-    if why_not or not (sandbox and sandboxing.kind()):
-        job.why = why_not or NO_SANDBOX
+    if why_not or not (sandbox and sandboxing.kind()) or not wanted():
+        job.why = why_not or (NOT_WANTED if sandbox and sandboxing.kind() else NO_SANDBOX)
         yield job
         return
     try:

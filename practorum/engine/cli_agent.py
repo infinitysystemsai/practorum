@@ -1340,7 +1340,7 @@ class CliAgentEngine:
         the app (630 s, or what the job says), also when the user set a shorter MCP_TOOL_TIMEOUT."""
         c = self.computer or {}
         job = c.get("job")
-        return {"command": sys.executable, "args": ["-I", "-B", str(_DESK_SCRIPT), "--dir", str(c["dir"])] + (["--wait", str(job.wait)] if job else []),
+        return {"command": sys.executable, "args": ["-I", "-B", str(_DESK_SCRIPT), "--dir", str(c["dir"])] + (["--wait", str(job.wait), "--job"] if job else []),
                 "timeout": int((job.wait if job else 630) + 30) * 1000}
 
     def _browser_server(self) -> dict:

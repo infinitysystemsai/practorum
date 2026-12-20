@@ -501,6 +501,11 @@ impl Desk {
         self.driver.about()
     }
 
+    #[cfg(test)]
+    pub fn sessions(&self) -> usize {
+        self.lock().sessions.len()
+    }
+
     pub fn locked(&self) -> bool {
         self.driver.locked()
     }
@@ -542,6 +547,7 @@ impl Desk {
                     gone.extend(s.let_go(|last| now.saturating_sub(*last) >= HOLD_MAX));
                 }
             }
+            over.iter().filter(|o| matches!(o, Owner::Job(_))).for_each(|o| _ = st.sessions.remove(o));
         }
         if let Some(app) = works.then(|| self.driver.front()).flatten() {
             self.lock().in_front(&app, now);
@@ -879,7 +885,12 @@ impl Desk {
 
     /// A turn is over. What still runs of it stops; a yes for work in the background stays.
     pub fn turn_ended(self: &Arc<Self>, turn: u64) {
-        let ended = self.lock().sessions.iter_mut().find(|(_, s)| s.turn == turn).map(|(c, s)| (c.clone(), s.end_turn()));
+        let mut st = self.lock();
+        let ended = st.sessions.iter_mut().find(|(_, s)| s.turn == turn).map(|(c, s)| (c.clone(), s.end_turn()));
+        if let Some((o @ Owner::Job(_), _)) = &ended {
+            st.sessions.remove(o);   // it has no next turn
+        }
+        drop(st);
         if let Some((chat, apps)) = ended {
             self.release_soon(apps);
             self.world.over(&chat);

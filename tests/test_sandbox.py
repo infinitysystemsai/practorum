@@ -631,6 +631,12 @@ class UserPathsTest(unittest.TestCase):
                 argv = CliAgentEngine(CODEX, sandbox=True)._codex_network(["codex", "exec", "-"], True, notes.append)
             self.assertEqual(argv, ["codex", "exec", "-"], "the user's choice stays")
             self.assertEqual(len([n for n in notes if "network_access" in n["text"]]), said, (text, platform))
+            # where its profile closes the folder of the jobs, the network is off
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(codex)}), mock.patch.object(sandbox.sys, "platform", platform), \
+                    mock.patch.object(cli_agent.desk_job, "wanted", return_value=True), mock.patch.object(cli_agent, "_codex_closes", return_value=True):
+                closed = []
+                CliAgentEngine(CODEX, sandbox=True)._codex_network(["codex", "exec", "-"], True, closed.append)
+            self.assertTrue(closed and not any("network_access" in n["text"] for n in closed), closed)
 
     def test_the_keychain_is_the_agent_clis_alone(self):
         kc = self.home / "Library/Keychains"

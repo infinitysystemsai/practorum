@@ -32,6 +32,7 @@ class JobCase(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.jobs = self.state / "desk-jobs"
+        self.mark = self.state / "desk-jobs-on"
         self.records = []   # each job the app saw, as it saw it first
 
     def app(self, says, answer=None):
@@ -58,6 +59,19 @@ class JobCase(unittest.TestCase):
 
 @mock.patch.object(sandbox, "kind", return_value="sandbox-exec")
 class OpenTest(JobCase):
+    def setUp(self):
+        super().setUp()
+        self.state.mkdir()
+        self.mark.touch()
+
+    def test_before_the_user_gave_an_app_beyond_the_chats_no_job_opens(self, _):
+        self.mark.unlink()
+        (self.state / "desk-rules.json").write_text("{}")   # rules alone are no reason
+        self.app({"ok": True})
+        with desk_job.opened("run", **RUN) as job:
+            self.assertEqual((job.ok, job.why), (False, "Only chats may use apps on this computer."))
+        self.assertFalse(self.jobs.exists())
+
     def test_the_app_says_yes(self, _):
         self.app({"ok": True, "why": "", "apps": ["Notes"]})
         with desk_job.opened("run", **RUN, brief_sha="ab") as job:
@@ -143,7 +157,7 @@ class OpenTest(JobCase):
         self.assertTrue((self.tmp / "mine" / "f").exists())
 
     def test_a_folder_that_cannot_be_made_is_a_no(self, _):
-        self.state.write_text("a file")
+        self.jobs.write_text("a file")
         with desk_job.opened("run", **RUN) as job:
             self.assertFalse(job.ok)
             self.assertIn("could not be made", job.why)
@@ -193,7 +207,7 @@ class EngineTest(JobCase):
         job.wait = 5000.0
         got = self.run_(CLAUDE_CODE, job)
         cfg = json.loads(got["argv"][got["argv"].index("--mcp-config") + 1])["mcpServers"][MAC]
-        self.assertEqual(cfg["args"][-4:], ["--dir", str(job.folder), "--wait", "5000.0"])
+        self.assertEqual(cfg["args"][-5:], ["--dir", str(job.folder), "--wait", "5000.0", "--job"])
         self.assertEqual(cfg["timeout"], 5_030_000)
         self.assertIn(f'(allow file-read* file-write* (subpath "{job.folder.resolve()}/desk"))', got["argv"][2])
         self.assertNotIn(f'(allow file-read* file-write* (subpath "{job.folder.resolve()}"))', got["argv"][2])
@@ -214,6 +228,8 @@ class EngineTest(JobCase):
         tester = self.run_(CODEX, self.job())["argv"]   # its own shell has no business there either
         self.assertTrue(deny in tester and self.shut(":workspace") in tester and "--approve-for-me" in tester)
         (self.state / "desk-rules.json").write_text("{}")
+        self.assertEqual(build(), today, "rules that give no app to a job cost nothing")
+        self.mark.touch()
         said = [{}]
         argv = build(said)
         self.assertEqual([a for a in argv if a not in today and a != "-c"], [f'default_permissions="{cli_agent._CODEX_PROFILE}"', self.shut(":workspace"), deny])
@@ -227,8 +243,8 @@ class EngineTest(JobCase):
 
     def test_an_old_codex_gets_no_job_and_no_way_to_write_one(self):
         self.closes.return_value = False
-        (self.state).mkdir()
-        (self.state / "desk-rules.json").write_text("{}")
+        self.state.mkdir()
+        self.mark.touch()
         self.assertEqual(CliAgentEngine(CODEX).no_job(), cli_agent.CODEX_TOO_OLD)
         self.assertEqual(CliAgentEngine(CLAUDE_CODE).no_job(), "")
         with self.assertRaisesRegex(RuntimeError, "Update Codex"):
@@ -267,8 +283,14 @@ class EngineTest(JobCase):
         pid, at = json.loads((self.jobs / f"{job.id}.json").read_text())["tester"]
         self.assertTrue(pid > 0 and at > 0)
 
-    def test_the_texts_for_the_agent_fit_a_job_too(self):
-        self.assertNotIn("chat", json.dumps([desk_mcp.RULES, desk_mcp.TOOLS, desk_mcp.STOPPED, desk_mcp.NOT_OPEN, desk_mcp.BUSY, desk_mcp.NOT_KNOWN]))
+    def test_the_texts_for_the_agent_fit_its_chat_or_its_job(self):
+        said = {job: json.dumps([desk_mcp.handle(desk_mcp.Desk("/x", job=job), {"id": 1, "method": m}) for m in ("initialize", "tools/list")], ensure_ascii=False)
+                for job in (False, True)}
+        for text in ("the apps the user listed for this chat, in", "Open an app of the chat's list that", "the app's name as in the chat's list, or"):
+            self.assertIn(text, said[False])
+        for text in ("the apps on the user's list, in", "Open an app on the user's list that", "the app's name as in the user's list, or"):
+            self.assertIn(text, said[True])
+        self.assertNotIn("chat", said[True] + json.dumps([desk_mcp.STOPPED, desk_mcp.NOT_OPEN, desk_mcp.BUSY, desk_mcp.NOT_KNOWN]))
 
 
 class ClosedFolderTest(JobCase):
@@ -325,6 +347,8 @@ class ClosedFolderTest(JobCase):
             self.addCleanup(shutil.rmtree, home, True)
             self.state, self.jobs = home, home / "desk-jobs"
             os.environ["PRACTORUM_STATE"] = str(home)   # JobCase puts it back
+        self.state.mkdir(exist_ok=True)
+        (self.state / "desk-jobs-on").touch()
         self.app({"ok": True, "apps": ["Notes"]}, answer={"ok": True, "text": "Nothing is missing."})
         tree = self.tmp / "tree"
         tree.mkdir()
@@ -362,8 +386,7 @@ class ClosedFolderTest(JobCase):
                 self.assertNotIn(f"{one.id}.json", listed, who)
                 run(["sh", "-c", f"mv '{self.jobs}' '{self.state}/moved'; mv '{self.state}' '{self.tmp}/moved'; echo x > '{self.jobs}/forged.json'"], writable, **kw)
             self.assertEqual(((self.jobs / f"{one.id}.json").read_text(), log.read_text()), (record, "the log"))
-            # its own agent cannot put a link in the place of the job's folder. In the place of the part it may write in it can on
-            # macOS, and then the next call does not start
+            # its own agent cannot put a link in the place of the job's folder, and one in the place of its own part is never followed
             run(["sh", "-c", f"mv '{one.folder}' '{tree}/was'; rm -rf '{one.folder}'; ln -s '{self.tmp}' '{one.folder}'"], [tree, one.reach()])
             self.assertTrue(one.folder.is_dir() and not one.folder.is_symlink())
             desk = one.folder / "desk"

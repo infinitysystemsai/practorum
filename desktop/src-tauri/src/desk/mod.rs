@@ -92,6 +92,8 @@ struct App {
     /// The QA passes this app started, by token.
     passes: Mutex<BTreeMap<String, jobs::Pass>>,
     stops: Mutex<Option<jobs::Stops>>,
+    /// How often the user stopped everything, since the app started.
+    halts: AtomicU64,
     window: OnceLock<AppHandle>,
 }
 
@@ -153,7 +155,7 @@ fn is_track(meta: &Value) -> bool {
 
 impl App {
     fn new(sys: System, root: PathBuf, state: PathBuf) -> App {
-        App { sys, root, state, start: Instant::now(), turns: Mutex::default(), confirmed: Mutex::default(), offs: AtomicU64::new(0), open: Mutex::default(), jobs: Mutex::default(), rules: Mutex::default(), passes: Mutex::default(), stops: Mutex::default(), window: OnceLock::new() }
+        App { sys, root, state, start: Instant::now(), turns: Mutex::default(), confirmed: Mutex::default(), offs: AtomicU64::new(0), open: Mutex::default(), jobs: Mutex::default(), rules: Mutex::default(), passes: Mutex::default(), stops: Mutex::default(), halts: AtomicU64::new(0), window: OnceLock::new() }
     }
 
     fn turn_starts(&self, chat: &str, read_only: bool, meta: &Value) -> u64 {
@@ -486,27 +488,30 @@ pub(crate) fn about() -> Option<About> {
 /// Called once, before the app starts any turn.
 pub fn start(window: AppHandle) {
     let _ = APP.window.set(window);
-    let Some(desk) = DESK.as_ref() else {
-        // an engine that opens a job still gets an answer: not here, and why
-        std::thread::spawn(|| loop {
-            let _ = catch_unwind(|| APP.jobs_round(&Here(&APP, None)));
-            std::thread::sleep(Duration::from_millis(100));
-        });
-        return;
-    };
     APP.confirmed();
     #[cfg(target_os = "macos")]
     mac::ax::watch_layout();
+    threads(&APP, DESK.as_ref(), Here(&APP, DESK.as_ref()));
+}
+
+/// `w`: what the jobs are judged by.
+fn threads(app: &'static App, desk: Option<&'static Arc<Desk>>, w: impl jobs::Facts + Send + 'static) {
+    // the jobs, also where nothing can use other apps: their engine then learns why. In a thread of their own, for which no chat
+    // waits: it looks into projects and asks for processes
+    std::thread::spawn(move || {
+        let _ = catch_unwind(AssertUnwindSafe(|| app.jobs_left(&w)));
+        loop {
+            let ended = catch_unwind(AssertUnwindSafe(|| app.jobs_round(&w))).unwrap_or_default();
+            desk.into_iter().for_each(|d| ended.iter().for_each(|n| d.turn_ended(*n)));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let Some(desk) = desk else { return };
     let (send, receive) = channel();
     std::thread::spawn(move || {
-        let _ = catch_unwind(|| APP.left_taken());   // before the first take: the files of this run are never in between
-        let here = Here(&APP, Some(desk));
-        let _ = catch_unwind(AssertUnwindSafe(|| APP.jobs_left(&here)));
+        let _ = catch_unwind(AssertUnwindSafe(|| app.left_taken()));   // before the first take: the files of this run are never in between
         loop {
-            for n in catch_unwind(AssertUnwindSafe(|| APP.jobs_round(&here))).unwrap_or_default() {
-                desk.turn_ended(n);
-            }
-            for r in catch_unwind(|| APP.take()).unwrap_or_default() {
+            for r in catch_unwind(AssertUnwindSafe(|| app.take())).unwrap_or_default() {
                 let _ = send.send(r);
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -517,7 +522,7 @@ pub fn start(window: AppHandle) {
         let mut open = vec![];
         loop {
             open.extend(receive.recv_timeout(POLL).ok().into_iter().chain(receive.try_iter()));
-            work(desk, &APP, &mut open);
+            work(desk, app, &mut open);
             if open.is_empty() {
                 let _ = catch_unwind(AssertUnwindSafe(|| desk.tidy()));
             }
@@ -579,11 +584,15 @@ pub(crate) fn stop(chat: Option<&str>) -> Result<usize, String> {
 
 fn stop_with(desk: &Arc<Desk>, app: &App, chat: Option<&str>) -> Result<usize, String> {
     let on = app.confirmed().iter().filter(|(c, copy)| is_on(copy) && chat.is_none_or(|x| x == c.as_str())).count();
-    let held = if chat.is_none() { app.jobs_hold() } else { Ok(()) };
-    let saved = app.forbid(chat, false).and(held);
+    let saved = app.forbid(chat, false);
     desk.stop(chat.map(|c| Owner::Chat(c.into())).as_ref());   // after it, so no question opens again
-    let jobs = if chat.is_none() { app.jobs_stop() } else { 0 };   // last: `Desk` tells the agent of an open one why
-    saved.map(|()| on + jobs)
+    if chat.is_some() {
+        return saved.map(|()| on);
+    }
+    // only now: agents act until `desk.stop`, the one of an open job too
+    let held = app.jobs_hold();
+    let jobs = app.jobs_stop();
+    saved.and(held).map(|()| on + jobs)
 }
 
 /// This app starts a QA pass on a pull request of `repo`: the token that its engine shows for its one job, as long as the guard

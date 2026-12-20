@@ -265,6 +265,7 @@ fn the_agent_of_a_job_works_in_its_listed_app_and_the_log_tells_it() {
 #[test]
 fn a_flood_of_refusals_does_not_fill_the_disk_nor_hide_an_act() {
     let p = place();
+    p.job(ID);
     p.app.job_log(ID, "refused", &"x".repeat(LOG_MAX as usize));
     p.app.job_log(ID, "refused", "one more");
     p.app.job_log(ID, "act", "Pressed");
@@ -291,6 +292,7 @@ fn when_the_engine_closes_the_job_all_of_it_ends() {
     for n in [2, 3] {
         assert_eq!(p.answer(ID, n).unwrap(), json!({"ok": false, "text": "This job is over."}), "{n}");
     }
+    assert!(!p.jobs.join(format!("{ID}.log.jsonl")).exists(), "the engine removed it, and it does not come back");
     // once the engine removed the folder it is forgotten, and only then
     assert_eq!(lock(&p.app.jobs).len(), 1);
     fs::remove_dir_all(p.jobs.join(ID)).unwrap();
@@ -356,6 +358,82 @@ fn the_users_stop_stops_the_jobs_too() {
         assert!(a["stop"] == true && text(&a).contains("pressed Stop"), "{n}: {a}");
     }
     assert_eq!(stop_with(&p.desk, &p.app, None), Ok(0));
+    // its engine ends without a word: an answer nobody fetched may hold a picture
+    assert!(p.answer(ID, 4).is_some());
+    p.w.alive.set(false);
+    p.round();
+    assert!(p.answer(ID, 4).is_none());
+}
+
+#[test]
+fn a_stop_ends_what_agents_do_before_it_looks_at_any_job() {
+    let p = place();
+    for id in [ID, OTHER] {
+        p.job(id);
+    }
+    p.round();
+    assert_eq!(p.done(ID, 1, "see", json!({"app": "Notes"}))["ok"], true);
+    let slow = p.app.stops.lock().unwrap();   // what the app notes of the jobs takes its time
+    let (app, desk) = (p.app.clone(), p.desk.clone());
+    let stop = std::thread::spawn(move || stop_with(&desk, &app, None));
+    let end = Instant::now() + Duration::from_secs(20);
+    while !p.desk.status().is_empty() {
+        assert!(Instant::now() < end, "it waits for the jobs");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(p.app.turns().len(), 2, "the jobs are not looked at yet");
+    for id in [ID, OTHER] {
+        let a = p.done(id, 2, "see", json!({"app": "Notes"}));
+        assert!(a["stop"] == true && text(&a).contains("pressed Stop"), "{a}");
+    }
+    drop(slow);
+    assert_eq!(stop.join().unwrap(), Ok(2));
+    assert!(p.app.turns().is_empty());
+}
+
+#[test]
+fn a_job_whose_check_hangs_holds_up_no_chat() {
+    /// Asked whose job it is, it says that it was asked, and then waits.
+    struct Hangs(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+    impl Facts for Hangs {
+        fn alive(&self, _: i32, _: u64) -> bool { true }
+        fn own(&self, _: &JobFile) -> Option<Own> {
+            let _ = self.0.send(());
+            let _ = self.1.recv();
+            None
+        }
+        fn run_state(&self, _: &str) -> &'static str { "failed" }
+        fn trusted(&self, _: &Path) -> bool { false }
+        fn about(&self) -> Option<About> { None }
+        fn locked(&self) -> bool { false }
+    }
+    let p = place();
+    let chat = p.app.root.join("ab12");
+    fs::create_dir_all(chat.join("desk/requests")).unwrap();
+    fs::write(chat.join("meta.json"), json!({"cwd": "", "computer": {"on": true, "apps": ["Notes"]}}).to_string()).unwrap();
+    p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], 0).unwrap();
+    p.app.turn_starts("ab12", false, &json!({"cwd": ""}));
+    let (says, hangs) = channel();
+    let (go, wait) = channel();
+    p.job(ID);
+    // the threads run until the tests end
+    let (app, desk): (&'static Arc<App>, &'static Arc<Desk>) = (Box::leak(Box::new(p.app.clone())), Box::leak(Box::new(p.desk.clone())));
+    super::super::threads(app, Some(desk), Hangs(says, wait));
+    hangs.recv_timeout(Duration::from_secs(20)).unwrap();
+    let r = json!({ "tool": "see", "args": {"app": "Notes"}, "at": seconds() });
+    fs::write(chat.join("desk/requests/d-000000000001.json"), r.to_string()).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while !chat.join("desk/responses/d-000000000001.json").exists() && p.desk.status().is_empty() {
+        assert!(Instant::now() < end, "nobody took the request of the chat");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(p.says(ID).is_null(), "the job still waits");
+    assert_eq!(stop_with(&p.desk, &p.app, None), Ok(1), "nor does it hold up the Stop");
+    drop(go);
+    while p.says(ID).is_null() {
+        assert!(Instant::now() < end + Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]
@@ -416,6 +494,20 @@ fn a_stop_holds_for_each_run_until_the_user_allows_it_again() {
     assert!(again.run_allowed("/elsewhere/.practorum/run-1").is_err() && again.run_allowed(p.w.repo.to_str().unwrap()).is_err());
     let again = App::new(System::Mac, p.app.root.clone(), p.app.state.clone());
     assert!(!stopped(&again, &j1) && stopped(&again, &j2));
+    // runs that cannot be listed at a Stop: all are held, those held before too, also after a start, until they can be
+    let notes = p.app.state.join("own-runs.txt");
+    let had = fs::read(&notes).unwrap();
+    fs::write(&notes, [0xff]).unwrap();
+    stop_with(&p.desk, &again, None).unwrap();
+    let next = App::new(System::Mac, p.app.root.clone(), p.app.state.clone());
+    for app in [&again, &next] {
+        assert!(app.run_stopped(one.to_str().unwrap()) && lock(&app.stops).as_ref().unwrap().unread);
+    }
+    assert!(!lock(&again.stops).as_ref().unwrap().runs.is_empty(), "nothing is let go");
+    fs::write(&notes, had).unwrap();
+    assert!(stopped(&next, &j1) && stopped(&next, &j2) && stopped(&next, &j3));
+    next.run_allowed(one.to_str().unwrap()).unwrap();
+    assert!(!stopped(&next, &j1) && stopped(&next, &j2) && stopped(&next, &j3));
     // a file that cannot be read holds all of them
     fs::write(p.app.state.join("desk-stopped.json"), "{").unwrap();
     let again = App::new(System::Mac, p.app.root.clone(), p.app.state.clone());
@@ -498,10 +590,20 @@ fn an_app_task_is_known_by_the_saved_automation_and_the_process_that_works_for_i
     fs::write(&lock_file, "4243").unwrap();
     assert_eq!(here.own(&mine), None, "another process works for it");
     fs::write(&lock_file, "4242").unwrap();
-    for (kind, outside) in [("webhook", true), ("github", true), ("slack", true), ("later", true), ("watch", false), ("git-hook", false), ("after", false)] {
+    for (kind, outside) in [("webhook", true), ("github", true), ("slack", true), ("later", true), ("watch", false), ("git-hook", false), ("after", true)] {
         saved(json!({ "kind": kind, "repo": repo, "does": "app-task" }));
         assert_eq!(here.own(&mine).unwrap().outside, outside, "{kind}");
     }
+    // one that follows others has the text of the first
+    let chain = |of: &[(&str, &str, &str)]| {
+        let all: Map<String, Value> = of.iter().map(|(n, kind, after)| (n.to_string(), json!({ "kind": kind, "after": after, "repo": repo, "does": "app-task" }))).collect();
+        fs::write(p.app.state.join("automations.json"), Value::Object(all).to_string()).unwrap();
+        here.own(&mine).unwrap().outside
+    };
+    let (a, b) = (("a", "after", "b"), ("b", "after", "c"));
+    assert!(!chain(&[a, ("b", "cron", "")]) && !chain(&[a, b, ("c", "watch", "")]));
+    assert!(chain(&[a, ("b", "webhook", "")]) && chain(&[a, b, ("c", "github", "")]));
+    assert!(chain(&[a]) && chain(&[a, b]) && chain(&[a, b, ("c", "after", "a")]), "one that is gone, and a ring");
     saved(json!({ "kind": "cron", "repo": repo }));
     assert_eq!(here.own(&mine), None, "an automation that builds");
     // a Stop holds what works now, and not the next time it starts
@@ -512,6 +614,21 @@ fn an_app_task_is_known_by_the_saved_automation_and_the_process_that_works_for_i
     std::thread::sleep(Duration::from_millis(20));
     fs::write(&lock_file, "4242").unwrap();
     assert!(!here.own(&mine).unwrap().stopped);
+}
+
+#[test]
+fn nothing_of_a_job_stays_in_memory() {
+    let sessions = |p: &Place| p.desk.sessions();
+    for ends in [|p: &Place| p.w.state.set("done"), |p: &Place| { lock(&p.app.jobs).clear(); p.desk.tidy() }] {
+        let p = place();
+        p.job(ID);
+        p.round();
+        assert_eq!(p.done(ID, 1, "see", json!({"app": "Notes"}))["ok"], true);
+        assert_eq!(sessions(&p), 1);
+        ends(&p);
+        p.round();
+        assert_eq!(sessions(&p), 0);
+    }
 }
 
 #[test]

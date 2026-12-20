@@ -225,11 +225,11 @@ pub(super) struct Pass {
 /// it again, and each automation that worked then, until it ends.
 #[derive(Default)]
 pub(super) struct Stops {
-    /// How often, since the app started.
-    n: u64,
     /// Seconds since 1970.
     at: f64,
     runs: HashSet<PathBuf>,
+    /// The notes on the runs could not be read: each one is held, and they come into `runs` when they can be.
+    unread: bool,
 }
 
 /// Ends with the QA pass.
@@ -250,7 +250,7 @@ impl App {
         let note = notes.lines().rev().map(|l| l.split_once('\t').unwrap_or((l, ""))).find(|l| Path::new(&crate::wsl::from_wsl(l.0)) == real)?.1;
         let note: Value = serde_json::from_str(note).unwrap_or_default();
         crate::read_pid(&real.join("run.pid")).filter(|pid| pid.checked_abs() == Some(j.engine_pid))?;
-        let stopped = self.with_stops(|_, s| s.runs.contains(&real));
+        let stopped = self.with_stops(|_, s| s.holds(&real));
         Some(Own { repo: real.parent()?.parent()?.into(), sandbox: note["sandbox"] == true, outside: note["automation"]["outside"] == true, stopped })
     }
 
@@ -264,14 +264,14 @@ impl App {
     /// The process that holds the lock of an automation works for it (practorum/automations.py `_take_lock`).
     fn own_task(&self, j: &JobFile) -> Option<Own> {
         let name = j.automation.as_deref()?;
-        let entry = crate::automations(&self.state).remove(name).filter(|e| e["does"] == "app-task")?;
+        let saved = crate::automations(&self.state);
+        let entry = saved.get(name).filter(|e| e["does"] == "app-task")?;
         let file = self.state.join("automations").join(format!("{name}.lock"));
         crate::number_in(&file).filter(|pid| *pid == j.engine_pid)?;
         let began = fs::metadata(&file).and_then(|m| m.modified()).ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs_f64();
         let repo = Path::new(entry["repo"].as_str()?).canonicalize().ok()?;
-        let outside = !matches!(entry["kind"].as_str(), Some("cron" | "watch" | "git-hook" | "after"));
         // the sandbox: an app task has no switch for it, and its engine starts no agent without one
-        Some(Own { repo, sandbox: true, outside, stopped: self.with_stops(|_, s| began <= s.at) })
+        Some(Own { repo, sandbox: true, outside: from_outside(&saved, name), stopped: self.with_stops(|_, s| began <= s.at) })
     }
 
     pub(super) fn pass_starts(&self, token: &str, repo: &Path, outside: bool) {
@@ -282,26 +282,32 @@ impl App {
     fn with_stops<T>(&self, f: impl FnOnce(&Path, &mut Stops) -> T) -> T {
         let file = self.state.join("desk-stopped.json");
         let mut s = lock(&self.stops);
-        f(&file, s.get_or_insert_with(|| {
+        let s = s.get_or_insert_with(|| {
             let v = match fs::symlink_metadata(&file) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Stops::default(),
                 _ => read_plain(&file, META_MAX).filter(|v| v["runs"].is_array()),
             };
             match v {
-                Some(v) => Stops { n: 0, at: v["at"].as_f64().unwrap_or(0.0), runs: v["runs"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect() },
-                None => Stops { n: 0, at: seconds(), runs: crate::own_runs(&self.state) },   // damaged: as if the user had just pressed it
+                Some(v) => Stops { at: v["at"].as_f64().unwrap_or(0.0), runs: v["runs"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect(), unread: false },
+                None => Stops { at: seconds(), unread: true, ..Default::default() },   // damaged: as if the user had just pressed it
             }
-        }))
+        });
+        if s.unread && s.read(&self.state) {
+            let _ = s.save(&file);
+        }
+        f(&file, s)
     }
 
     /// The user's Stop for everything holds each run, QA pass and app task there is now. It counts also when the file cannot be
     /// written.
     pub(super) fn jobs_hold(&self) -> Result<(), String> {
         let saved = self.with_stops(|file, s| {
-            (s.n, s.at, s.runs) = (s.n + 1, seconds(), crate::own_runs(&self.state));
+            s.at = seconds();
+            s.read(&self.state);
             s.save(file)
         });
         lock(&self.passes).values_mut().for_each(|p| p.own.stopped = true);
+        self.halts.fetch_add(1, Ordering::Relaxed);   // last: a job judged before any of this is one of before it
         saved
     }
 
@@ -331,14 +337,39 @@ impl App {
     }
 
     pub(super) fn run_stopped(&self, space: &str) -> bool {
-        Path::new(space).canonicalize().is_ok_and(|real| self.with_stops(|_, s| s.runs.contains(&real)))
+        Path::new(space).canonicalize().is_ok_and(|real| self.with_stops(|_, s| s.holds(&real)))
     }
 }
 
 impl Stops {
-    fn save(&self, file: &Path) -> Result<(), String> {
-        crate::permissions::write_json(file, &json!({ "at": self.at, "runs": self.runs }))
+    fn holds(&self, run: &Path) -> bool {
+        self.unread || self.runs.contains(run)
     }
+    /// Holds each run there is now, beside those held already. Whether the notes could be read.
+    fn read(&mut self, state: &Path) -> bool {
+        let runs = crate::read_own_runs(state);
+        self.unread = runs.is_none();
+        self.runs.extend(runs.into_iter().flatten());
+        !self.unread
+    }
+    /// Without `runs` the next start takes the file as damaged, which holds all.
+    fn save(&self, file: &Path) -> Result<(), String> {
+        crate::permissions::write_json(file, &json!({ "at": self.at, "runs": (!self.unread).then_some(&self.runs) }))
+    }
+}
+
+/// Whether text from outside may start this automation. One that follows another has the text of that one.
+fn from_outside(saved: &Map<String, Value>, name: &str) -> bool {
+    let mut at = name;
+    for _ in 0..20 {   // a chain is as long as the user made it, and a damaged file may hold a ring
+        let Some(entry) = saved.get(at) else { return true };
+        match entry["kind"].as_str() {
+            Some("cron" | "watch" | "git-hook") => return false,
+            Some("after") => at = entry["after"].as_str().unwrap_or(""),
+            _ => return true,
+        }
+    }
+    true
 }
 
 // ---------- the jobs of this app ----------
@@ -350,6 +381,8 @@ pub(super) struct Open {
     since: f64,
     /// When it is judged again, in the time of `World::now`.
     next: Duration,
+    /// Its process, and when that started. None: the record could not be read.
+    engine: Option<(i32, u64)>,
     /// Err: why its agent may do nothing (more).
     is: Result<Live, String>,
 }
@@ -399,16 +432,23 @@ impl App {
     /// Only one thread calls it, and no lock is held while `w` is asked.
     pub(super) fn jobs_round(&self, w: &dyn Facts) -> Vec<u64> {
         let (there, now, rules) = (self.job_records(), self.now(), lock(&self.rules).clone());
-        let known: Vec<(String, u64, Option<JobFile>, bool)> = lock(&self.jobs).iter()
-            .map(|(id, o)| (id.clone(), o.n, o.is.as_ref().ok().map(|l| l.file.clone()), now >= o.next)).collect();
+        let known: Vec<_> = lock(&self.jobs).iter()
+            .map(|(id, o)| (id.clone(), o.n, o.is.as_ref().ok().map(|l| l.file.clone()), now >= o.next, o.engine)).collect();
         for id in there.iter().filter(|id| !known.iter().any(|k| k.0 == **id)) {
             self.job_opens(id, &rules, w);
         }
         let mut ended = vec![];
-        for (id, n, file, due) in known {
+        for (id, n, file, due, engine) in known {
             let Some(file) = file else {
                 if !there.contains(&id) && fs::symlink_metadata(self.jobs_dir().join(&id)).is_err() {
                     lock(&self.jobs).remove(&id);
+                } else if due {
+                    if let Some(o) = lock(&self.jobs).get_mut(&id) {
+                        o.next = now + AGAIN;
+                    }
+                    if !there.contains(&id) || engine.is_some_and(|(pid, at)| !w.alive(pid, at)) {   // nobody waits for an answer any more
+                        self.clear_answers(&Owner::Job(id));
+                    }
                 }
                 continue;
             };
@@ -451,9 +491,11 @@ impl App {
     }
 
     fn job_opens(&self, id: &str, rules: &Rules, w: &dyn Facts) {
-        let stops = || self.with_stops(|_, s| s.n);
+        let stops = || self.halts.load(Ordering::Relaxed);
         let before = stops();
-        let mut is = match self.job_file(id) {
+        let file = self.job_file(id);
+        let engine = file.as_ref().map(|f| (f.engine_pid, f.engine_started));
+        let mut is = match file {
             None => Err(UNREADABLE.into()),
             Some(file) => check(&file, rules, w).map(|repo| {
                 let title = if file.kind == "run" { crate::run_title(Path::new(&crate::wsl::from_wsl(&file.space))) } else { file.automation.clone().unwrap_or_default() };
@@ -467,7 +509,7 @@ impl App {
             is = Err(STOPPED.into());
         }
         let says = is.as_ref().map(|_| ()).map_err(String::clone);
-        jobs.insert(id.into(), Open { n: number(), since: seconds(), next: self.now() + AGAIN, is });
+        jobs.insert(id.into(), Open { n: number(), since: seconds(), next: self.now() + AGAIN, engine, is });
         drop(jobs);
         let says = says.map(|()| self.known(&owner).apps.iter().map(|a| label(&a.0)).collect());
         self.job_answer(id, &says);
@@ -502,8 +544,11 @@ impl App {
         Known { title: live.title, trusted: crate::permissions::trusted(&self.state, &live.repo), on: apps.is_ok(), apps: apps.unwrap_or_default(), ..Default::default() }
     }
 
-    /// A line in the job's log, which its agent can neither read nor write.
+    /// A line in the job's log, which its agent can neither read nor write. None once the engine closed the job: it would stay.
     pub(super) fn job_log(&self, id: &str, kind: &str, text: &str) {
+        if fs::symlink_metadata(self.jobs_dir().join(format!("{id}.json"))).is_err() {
+            return;
+        }
         let mut o = fs::OpenOptions::new();
         crate::no_follow(o.append(true).create(true));
         #[cfg(unix)]
