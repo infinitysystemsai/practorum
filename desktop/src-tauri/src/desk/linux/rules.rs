@@ -67,7 +67,7 @@ impl Kit {
     /// Why nothing of an app can be read that should show its controls.
     pub fn no_tree(self) -> &'static str {
         match self {
-            Kit::Chromium => "this app shows its controls only when it is started with --force-renderer-accessibility, so computer use cannot work in it now",
+            Kit::Chromium => "this app shows its controls only when it is started with --force-renderer-accessibility while computer use is on, so computer use cannot work in it now",
             Kit::Qt => "this app was open before computer use was on, so it shows no controls. Ask the user to close it and open it again",
             _ => "this app shows no controls to other programs. If it was open before computer use was on, closing it and opening it again may help: ask the user",
         }

@@ -153,7 +153,7 @@ fn way(act: &Act, at: Option<usize>, s: &Snap) -> Result<Way, Fail> {
             (i, _) => Ok(Way::SetText(i)),
         },
         Act::Scroll(..) => {
-            let (i, _) = node.filter(|(_, n)| n.states & state::SHOWING == 0).ok_or_else(|| needs_mouse("only a control out of sight can be scrolled to"))?;
+            let (i, _) = node.filter(|(i, _)| s.out_of_sight(*i)).ok_or_else(|| needs_mouse("only a control out of sight can be scrolled to"))?;
             Ok(Way::Show(i))
         }
         Act::Type(_) | Act::Key(_) | Act::Open => Err(Fail::LookAgain),

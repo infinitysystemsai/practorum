@@ -238,8 +238,6 @@ fn it_works_in_firefox() {
     let r = run(&d, &app, "Report name", set("hello there")).unwrap();
     println!("  its title after that: {}", title());
     assert_eq!(r == Outcome::Done, title().starts_with("field: hello there"), "{r:?}");
-    println!("  {:?}", seen.controls.iter().filter(|c| ["Count", "Rows", "Load again"].contains(&c.name.as_str())).collect::<Vec<_>>());
-    dump(&d, app.pid, 2);
     let below = run(&d, &app, "Rows", |id| Act::Scroll(Some(id), crate::desk::driver::Dir::Down, 1));
     assert_eq!(below, Ok(Outcome::Done));
     wait("the title", || title().starts_with("scrolled to").then_some(()));
@@ -250,34 +248,44 @@ fn it_works_in_firefox() {
 #[test]
 fn chrome_says_what_it_needs_and_works_with_it() {
     let Some(_one) = live() else { return };
-    for flag in [None, Some("--force-renderer-accessibility")] {
-        let (d, temp) = (driver(), std::env::temp_dir().join(format!("desk-live-chrome-{}", flag.is_some())));
+    let d = driver();
+    let start = |temp: &str, flag: &[&str]| {
+        let temp = std::env::temp_dir().join(temp);
         let (dir, page) = (format!("--user-data-dir={}", temp.display()), format!("file://{}", file("page.html")));
-        let cmd: Vec<&str> = ["google-chrome", "--no-first-run", "--no-default-browser-check", "--password-store=basic", &dir].into_iter().chain(flag).chain([page.as_str()]).collect();
+        let cmd = [&["google-chrome", "--no-first-run", "--no-default-browser-check", "--password-store=basic", &dir], flag, &[&page]].concat();
         let chrome = App::start(&cmd);
         let app = wait("Chrome", || d.resolve("chrome").filter(|a| a.pid == chrome.pid()));   // the process that has the windows
         println!("chrome {flag:?}\n  {app:?}");
         assert!(system().browser(&app.id) && !never(system(), &app.name, &app.id));
-        sleep(Duration::from_secs(5));
-        if flag.is_none() {
-            match d.see(&app) {
-                Err(Fail::Other(why)) => assert!(why.contains("--force-renderer-accessibility"), "{why}"),
-                r => panic!("{r:?}"),
-            }
-        } else {
-            let seen = d.see(&app);
-            if seen.is_err() {
-                dump(&d, app.pid, 5);
-            }
-            let seen = seen.unwrap();
-            println!("  {} controls", seen.controls.len());
-            assert!(!format!("{seen:?}").contains(SECRET) && seen.controls.iter().any(|c| c.name == "Password" && c.secure));
-            let front = App::start(&["python3", &file("desk-app-gtk.py"), "3", "front"]);
-            front.says("focus Typing");
-            assert_eq!(d.idle_in(&app), Some(Duration::ZERO), "it never says that it is not in front");
-        }
-        d.release(&app);
+        sleep(Duration::from_secs(4));
+        (chrome, app)
+    };
+    let (chrome, app) = start("desk-live-chrome", &[]);
+    match d.see(&app) {
+        Err(Fail::Other(why)) => assert!(why.contains("--force-renderer-accessibility"), "{why}"),
+        r => panic!("{r:?}"),
     }
+    drop(chrome);
+    // it asks only at its start whether the controls are wanted
+    assert_eq!(d.bus.switched(), Some(true));
+    let (_chrome, app) = start("desk-live-chrome-flag", &["--force-renderer-accessibility"]);
+    let front = App::start(&["python3", &file("desk-app-gtk.py"), "3", "front"]);
+    front.says("focus Typing");
+    sleep(Duration::from_secs(1));
+    let before = lock(&front.said).len();
+    let seen = d.see(&app);
+    if seen.is_err() {
+        dump(&d, app.pid, 5);
+    }
+    let seen = seen.unwrap();
+    println!("  {} controls, left out: {}", seen.controls.len(), seen.left_out);
+    assert!(!format!("{seen:?}").contains(SECRET) && seen.controls.iter().any(|c| c.name == "Password" && c.secure));
+    assert_eq!(d.idle_in(&app), Some(Duration::ZERO), "it never says that it is not in front");
+    let press = Act::Press(seen.controls.iter().find(|c| c.name == "Count").unwrap().id.clone());
+    let t = d.target(&app, &press).unwrap();
+    assert!(matches!(d.act(&app, &press, &t, false), Err(Fail::Other(_))), "the user may be in it");
+    assert_eq!(lock(&front.said)[before..], [] as [String; 0]);
+    d.release(&app);
 }
 
 #[test]

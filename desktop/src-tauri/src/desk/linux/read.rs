@@ -411,6 +411,14 @@ impl Snap {
         }
         within(&self.nodes, i).filter(|n| n.role == "AXImage" || n.unsaid || !n.name.is_empty()).collect()
     }
+    /// It can be scrolled into sight. Firefox says that what is below the edge of its window is in sight.
+    pub fn out_of_sight(&self, i: usize) -> bool {
+        let below = self.nodes[i].place.zip(self.nodes[self.first].place).is_some_and(|(p, w)| {
+            let (x, y) = (p[0] + p[2] / 2.0 - w[0], p[1] + p[3] / 2.0 - w[1]);
+            x < 0.0 || y < 0.0 || x >= w[2] || y >= w[3]
+        });
+        below || self.nodes[i].states & state::SHOWING == 0
+    }
     pub fn is_unsaid(&self, i: usize) -> bool {
         self.nodes[i].unsaid
     }

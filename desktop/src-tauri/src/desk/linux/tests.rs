@@ -340,6 +340,12 @@ fn only_a_page_can_be_scrolled_to_something() {
     let scroll = |id| Act::Scroll(Some(id), Dir::Down, 1);
     bus.when("/below", |w| (w.el("/below").states, w.el("/below").place) = (ON, (Some([0, 100, 50, 20]), Some([0, 100, 50, 20]))));
     assert_eq!(run(&d, &app, "Below", scroll), Ok(Outcome::Done));
+    // Firefox says "in sight" of what is below the edge
+    (bus.st().el("/below").states, bus.st().el("/below").place) = (ON, (Some([0, 420, 50, 20]), Some([0, 420, 50, 20])));
+    assert_eq!(run(&d, &app, "Below", scroll), Ok(Outcome::Done));
+    assert_eq!(bus.touched().len(), 2);
+    is_mouse(run(&d, &app, "Below", scroll));   // now it is there
+    assert_eq!(bus.touched().len(), 2);
     // GTK says no, or ends the call with an error
     for no in [Ok(false), Err(Miss::Gone)] {
         bus.st().el("/below").states &= !state::SHOWING;
