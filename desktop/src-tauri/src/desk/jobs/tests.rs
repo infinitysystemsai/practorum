@@ -254,8 +254,11 @@ impl Place {
     }
     /// A job whose agent program waits, with a question open about pressing Send: request 2 waits for the user. It is given back.
     fn asking(&self) -> Vec<Request> {
+        self.asking_as(&can_wait(ID))
+    }
+    fn asking_as(&self, record: &Value) -> Vec<Request> {
         self.waits();
-        self.file(ID, &can_wait(ID));
+        self.file(ID, record);
         fs::create_dir_all(self.jobs.join(ID).join("desk/requests")).unwrap();
         fs::create_dir_all(self.jobs.join(ID).join("desk/responses")).unwrap();
         self.round();
@@ -301,6 +304,73 @@ fn a_question_open_when_practorum_quits_is_skipped_at_the_next_start_and_the_clo
     assert!(text(&p.done(ID, 3, "see", json!({"app": "Notes"}))).contains("window"));
     p.app.rules.with(|l| l.rules.nobody = Nobody::Skip);
     assert!(text(&p.done(ID, 4, "press", json!({"id": "1-2"}))).starts_with("Skipped (s2)"));
+}
+
+#[test]
+fn while_a_question_waits_the_other_calls_of_the_job_are_refused_at_once() {
+    let p = place();
+    let mut open = p.asking();
+    p.ask(ID, 3, "see", json!({"app": "Notes"}));
+    p.ask(ID, 4, "set_text", json!({"id": "1-3", "text": "x"}));
+    open.extend(p.app.take());
+    work(&p.desk, &p.app, &mut open);
+    assert_eq!(open.len(), 1, "only the question waits");
+    for n in [3, 4] {
+        let a = p.answer(ID, n).unwrap_or_else(|| panic!("no answer to {n}"));
+        assert!(a["ok"] == false && text(&a).contains("is waiting for the user"), "{a}");
+    }
+    assert!(p.answer(ID, 2).is_none());
+}
+
+#[test]
+fn skip_widened_to_wait_during_a_job_stays_skip_for_it() {
+    let p = place();   // Skip when the job opens: its calls get the short limit
+    p.file(ID, &can_wait(ID));
+    fs::create_dir_all(p.jobs.join(ID).join("desk/requests")).unwrap();
+    fs::create_dir_all(p.jobs.join(ID).join("desk/responses")).unwrap();
+    p.round();
+    assert_eq!(p.says(ID)["wait"], false);
+    p.waits();
+    p.round();
+    assert!(text(&p.done(ID, 1, "see", json!({"app": "Notes"}))).contains("window"));
+    let a = p.done(ID, 2, "press", json!({"id": "1-2"}));
+    assert!(text(&a).starts_with("Skipped (s1)") && text(&a).contains("Nobody is there"), "{a}");
+    assert!(p.says(ID)["waiting_since"].is_null(), "{}", p.says(ID));
+}
+
+#[test]
+fn a_question_is_over_when_the_agent_process_of_the_job_changes() {
+    let p = place();
+    let me = std::process::id() as i32;
+    let mut v = can_wait(ID);
+    v["tester"] = json!([me, super::started(me).unwrap()]);
+    p.file(ID, &v);
+    let mut open = p.asking_as(&v);
+    // the engine started another agent: nobody waits on the question any more
+    v["tester"] = json!([me, super::started(me).unwrap() + 1]);
+    p.file(ID, &v);
+    p.round();
+    p.again(&mut open);
+    let a = p.answer(ID, 2).unwrap();
+    assert!(text(&a).starts_with("Skipped (s1)") && text(&a).contains("ended first"), "{a}");
+    assert!(p.says(ID)["waiting_since"].is_null(), "{}", p.says(ID));
+}
+
+#[test]
+fn when_practorum_quits_a_question_that_waits_is_a_skip_at_once() {
+    let p = place();
+    let _open = p.asking();
+    // the engine counts the wait only while this app lives
+    #[cfg(not(windows))]
+    assert_eq!(p.says(ID)["app"], json!([std::process::id(), super::started(std::process::id() as i32).unwrap()]), "{}", p.says(ID));
+    p.app.jobs_quit();
+    let a = p.answer(ID, 2).expect("the call that waited gets an answer");
+    assert!(a["ok"] == false && text(&a).starts_with("Skipped (s1): Press “Send” in “Notes”. Practorum was closed"), "{a}");
+    assert!(p.says(ID)["waiting_since"].is_null() && p.says(ID)["app"].is_null() && p.says(ID)["ok"] == true, "{}", p.says(ID));
+    // the next start finds nothing more to skip
+    let p = p.restart();
+    p.round();
+    assert_eq!(p.log(ID).iter().filter(|l| l.0 == "skipped").count(), 1, "{:?}", p.log(ID));
 }
 
 #[test]

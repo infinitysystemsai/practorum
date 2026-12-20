@@ -459,6 +459,14 @@ class WaitTest(JobCase):
             self.assertFalse(clock.waiting(), said)
             self.assertLess(clock.left(), 0, said)
 
+    def test_it_stands_still_only_while_the_app_that_asked_lives(self):
+        me = [os.getpid(), desk_job.proc_started(os.getpid())]
+        for app, waits in ((me, True), ([os.getpid(), me[1] + 1], False), ([2 ** 22 + 7, 1], False)):
+            self.app_json.write_text(json.dumps({"ok": True, "waiting_since": 1.0, "app": app}))
+            clock = desk_job.Clock(60, self.app_json, now=self.now)
+            self.go(clock, 90)
+            self.assertEqual(clock.waiting(), waits, app)
+
     def test_it_stands_still_for_twelve_hours_at_most(self):
         # Practorum crashed with the question open and never came back: the mark stays, the clock goes on after 12 h
         clock = desk_job.Clock(1800, self.app_json, now=self.now)
@@ -496,13 +504,41 @@ class WaitTest(JobCase):
             self.now.t += 60
             self.assertAlmostEqual(b.remaining()["seconds"], 1800 - 600 - 30 - 60 - 30, delta=31)
 
+    def test_the_twelve_hours_are_for_all_calls_of_a_job_together(self):
+        job = desk_job.Job({})
+        self.say(True)
+        first = desk_job.Clock(1800, self.app_json, job=job, now=self.now)
+        first.left()
+        self.go(first, 8 * 3600)
+        first.close()
+        second = desk_job.Clock(1800, self.app_json, job=job, now=self.now)
+        second.left()
+        self.go(second, 4 * 3600 + 60)
+        self.assertFalse(second.waiting(), "eight hours stood still in the first call")
+        self.assertAlmostEqual(second.left(), 1800 - 60, delta=31)
+
+    def test_the_runs_time_does_not_run_out_while_it_is_held(self):
+        b = budget.Budget(max_seconds=1800, max_steps=100)
+        with mock.patch.object(budget.time, "monotonic", self.now):
+            b.start()
+            self.now.t += 600
+            b.hold()
+            self.now.t += 7200
+            # a parallel build checks meanwhile, and the status line shows what is left
+            self.assertEqual(b.remaining()["seconds"], 1200)
+            b.check()
+            b.spend()
+            b.go_on()
+            self.now.t += 60
+            self.assertEqual(b.remaining()["seconds"], 1140)
+
     def call(self, waiting, said=None):
         """A fake agent whose one tool call takes 1.5 s, past its limit of 0.5 s."""
         if said is None:
             self.say(waiting)
         else:
             self.app_json.write_text(said)
-        job = mock.Mock(app_json=self.app_json, run=None)
+        job = mock.Mock(app_json=self.app_json, run=None, stood=0.0)
         code = "import time; print('a', flush=True); time.sleep(1.5); print('b')"
         with mock.patch.object(cli_agent, "_CLOCK_SLICE", 0.1):
             return cli_agent._call([sys.executable, "-c", code], ".", None, 0.5, None, job=job)
@@ -518,7 +554,7 @@ class WaitTest(JobCase):
         argv = lambda model: [sys.executable, "-c", code]
         eng = cli_agent.CliAgentEngine(cli_agent.Backend(name="stub", read_argv=argv, write_argv=argv, stream_argv=argv,
                                                          stream_kind="text", prompt_via="arg", parse=lambda out: out), build_timeout=0.5)
-        job = mock.Mock(app_json=self.app_json, run=None, wait=630.0)
+        job = mock.Mock(app_json=self.app_json, run=None, wait=630.0, stood=0.0)
         eng.computer = {"dir": str(self.tmp), "job": job}
         with mock.patch.object(cli_agent, "_CLOCK_SLICE", 0.1):
             self.say(True)

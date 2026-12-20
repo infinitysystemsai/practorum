@@ -470,6 +470,12 @@ impl World for App {
             self.job_waiting(id, about);
         }
     }
+    fn asker(&self, owner: &Owner) -> Option<(i32, u64)> {
+        match owner {
+            Owner::Job(id) => self.job_asker(id),
+            Owner::Chat(_) => None,
+        }
+    }
 }
 
 impl App {
@@ -496,7 +502,8 @@ struct Request {
 fn work(desk: &Arc<Desk>, app: &App, open: &mut Vec<Request>) {
     let mut seen = HashSet::new();
     open.retain_mut(|r| {
-        if !seen.insert(r.job.owner.clone()) {
+        // one request of an owner at a time, but nothing waits in line behind a question to the user that may take hours
+        if !seen.insert(r.job.owner.clone()) && !desk.waits_for_user(&r.job.owner) {
             return true;
         }
         let step = catch_unwind(AssertUnwindSafe(|| desk.step(&mut r.job))).unwrap_or_else(|_| {
@@ -537,6 +544,11 @@ fn driver() -> Option<Arc<dyn Driver>> {
 /// What an agent can do in other apps on this computer. None: nothing.
 pub(crate) fn about() -> Option<About> {
     DESK.as_ref().map(|d| d.about())
+}
+
+/// The app quits: no agent waits on for an answer.
+pub fn quit() {
+    APP.jobs_quit();
 }
 
 /// Called once, before the app starts any turn.
@@ -697,7 +709,14 @@ pub fn desk_run_stopped(space: String) -> bool {
 /// Which chat (`chat`) or job (`job`) works in which app, how, and what it waits for: `question` is what the user must answer, if anything.
 #[tauri::command(async)]
 pub fn desk_status() -> Vec<Value> {
-    DESK.as_ref().map(|d| d.status()).unwrap_or_default()
+    let mut rows = DESK.as_ref().map(|d| d.status()).unwrap_or_default();
+    // whose a job is: the Inbox card of its question names the run or automation that asks
+    for r in &mut rows {
+        if let Some(of) = r["job"].as_str().and_then(|id| APP.job_of(id)) {
+            r["of"] = of;
+        }
+    }
+    rows
 }
 
 /// What of a chat's switch and app list the user confirmed in the app: `{on, apps, open, more, shared}`; `open` waits for a confirmation;
@@ -723,7 +742,7 @@ pub fn desk_picture(chat: String) -> Option<Value> {
 /// The picture of the app a job's "wait for me" question is about, for the Inbox card. Kept in memory only.
 #[tauri::command(async)]
 pub fn desk_wait_picture(job: String) -> Option<Value> {
-    let p = DESK.as_ref()?.picture(&Owner::Job(job))?;
+    let p = DESK.as_ref()?.wait_picture(&Owner::Job(job))?;
     Some(json!({ "jpeg_base64": crate::run_settings::base64(&p.jpeg), "arrow": p.arrow, "app": p.app }))
 }
 

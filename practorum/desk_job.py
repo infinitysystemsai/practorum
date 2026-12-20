@@ -62,13 +62,14 @@ def proc_started(pid: int) -> int | None:
 class Clock:
     """The running time a job's agent has left: it stands still while the app says a question of the job waits for the user
     (`waiting_since` in `<id>.app.json`). Counted here, on the same clock as the time run, so a sleep of the computer counts
-    as neither. At most 12 h stand still for one clock; a missing or broken file never stops it. `run`: the run's Budget, whose
+    as neither. At most 12 h stand still for one clock, or for all of a job; a missing or broken file never stops it. `run`: the run's Budget, whose
     time stands still with it (runner.py, where a merge that waits does the same: hours of both at once count once). Looked at
-    each time `left` or `waiting` is asked: cli_agent.py `_call` and `_stream` do so at least every `_CLOCK_SLICE` seconds."""
+    each time `left` or `waiting` is asked: cli_agent.py `_call` and `_stream` do so at least every `_CLOCK_SLICE` seconds.
+    `job`: its `stood` is the time all clocks of the job stood still, so the 12 h are for the job, not for each call."""
     MAX_WAIT = 12 * 3600.0
 
-    def __init__(self, budget: float, app_json: Path | None = None, run=None, now=time.monotonic):
-        self.budget, self._app_json, self._run, self._now = budget, app_json, run, now
+    def __init__(self, budget: float, app_json: Path | None = None, run=None, now=time.monotonic, job=None):
+        self.budget, self._app_json, self._run, self._now, self._job = budget, app_json, run, now, job
         self._start = self._last = now()
         self._stood = 0.0
         self._waits = False   # at the last look
@@ -78,17 +79,28 @@ class Clock:
             said = json.loads(Path(self._app_json).read_text(encoding="utf-8")) if self._app_json else None
         except (OSError, ValueError):
             return False
-        return isinstance(said, dict) and isinstance(said.get("waiting_since"), (int, float))
+        if not (isinstance(said, dict) and isinstance(said.get("waiting_since"), (int, float))):
+            return False
+        # the app that asked: should it end without quitting, nobody answers. Not said on Windows, whose app WSL does not see
+        app = said.get("app")
+        return app is None or (isinstance(app, list) and len(app) == 2 and all(type(n) is int for n in app)
+                               and proc_started(app[0]) == app[1])
 
     def _look(self) -> None:
         now = self._now()
         if self._waits:
-            self._stood = min(self.MAX_WAIT, self._stood + now - self._last)
+            step = min(now - self._last, self._may_stand())
+            self._stood += step
+            if self._job is not None:
+                self._job.stood += step
         self._last = now
-        waits = self._stood < self.MAX_WAIT and self._says_waiting()
+        waits = self._may_stand() > 0 and self._says_waiting()
         if waits != self._waits and self._run:
             (self._run.hold if waits else self._run.go_on)()
         self._waits = waits
+
+    def _may_stand(self) -> float:
+        return self.MAX_WAIT - (self._job.stood if self._job is not None else self._stood)
 
     def waiting(self) -> bool:
         self._look()
@@ -109,6 +121,7 @@ class Clock:
 class Job:
     wait = 630.0   # seconds a tool waits for the app's answer (practorum/desk_mcp.py --wait); WAIT_SECONDS for a Wait job
     run = None     # the run's Budget, when a run's agent works in this job: its time stands still while a question waits
+    stood = 0.0    # seconds its clocks stood still, all calls together (Clock)
 
     def __init__(self, record: dict):
         self.id = secrets.token_hex(6)

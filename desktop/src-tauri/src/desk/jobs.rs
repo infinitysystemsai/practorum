@@ -109,6 +109,7 @@ static APP_JSON: Mutex<()> = Mutex::new(());
 /// A question that waited is over: the clocks of the engine run again. What it was about, when one was open.
 fn wait_ends(v: &mut Map<String, Value>) -> Option<Value> {
     v.remove("waiting_since")?;
+    v.remove("app");
     v.remove("asked")
 }
 
@@ -361,6 +362,17 @@ impl App {
     }
 
     /// Then the open jobs end. A job that opens from `jobs_hold` on sees the Stop itself (`job_opens`). Gives how many there were.
+    /// This app quits: what waits for the user ends as it would at the next start, so no agent waits for hours meanwhile.
+    pub(super) fn jobs_quit(&self) {
+        let ids: Vec<String> = lock(&self.jobs).keys().cloned().collect();
+        for id in ids {
+            let waits = read_plain(&self.jobs_dir().join(format!("{id}.app.json")), FILE_MAX).is_some_and(|v| !v["waiting_since"].is_null());
+            if let Some(asked) = waits.then(|| self.app_json(&id, wait_ends)).flatten() {
+                self.closed_while_asked(&id, &asked);
+            }
+        }
+    }
+
     pub(super) fn jobs_stop(&self) -> usize {
         let open = self.jobs_open();
         for (owner, _) in &open {
@@ -442,6 +454,8 @@ struct Live {
     repo: PathBuf,
     project: PathBuf,
     title: String,
+    /// It got the longer tool limit when it opened: only then may a question wait for the user, for the limit stays.
+    waits: bool,
 }
 
 pub(super) fn valid_id(id: &str) -> bool {
@@ -554,7 +568,8 @@ impl App {
             None => Err(UNREADABLE.into()),
             Some(file) => self.jobs_may().and_then(|()| check(&file, rules, w)).map(|repo| {
                 let title = if file.kind == "run" { crate::run_title(Path::new(&crate::wsl::from_wsl(&file.space))) } else { file.automation.clone().unwrap_or_default() };
-                Live { title: if title.is_empty() { file.kind.clone() } else { title }, file, project: project_for_rules(&repo), repo }
+                let waits = nobody_of(rules, &file) == Nobody::Wait;
+                Live { title: if title.is_empty() { file.kind.clone() } else { title }, file, project: project_for_rules(&repo), repo, waits }
             }),
         };
         let owner = Owner::Job(id.into());
@@ -568,7 +583,7 @@ impl App {
         drop(jobs);
         let says = says.map(|()| self.known(&owner).apps.iter().map(|a| label(&a.0)).collect());
         // a Wait job may hold a tool call open for the user, so the engine gives it the longer tool limit (desk_job.py)
-        let waits = self.job_known(id).nobody == Nobody::Wait;
+        let waits = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok()).is_some_and(|l| l.waits);
         if let Some(asked) = self.job_answer(id, &says, waits) {
             self.closed_while_asked(id, &asked);
         }
@@ -629,7 +644,12 @@ impl App {
         let Some(live) = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok().cloned()) else { return Known::default() };
         let rules = self.rules.rules();
         let apps = apps_of(&rules, &live.file, &live.project);
-        Known { nobody: nobody_of(&rules, &live.file), title: live.title, trusted: crate::permissions::trusted(&self.state, &live.repo), on: apps.is_ok(), apps: apps.unwrap_or_default(), ..Default::default() }
+        // Skip widened to Wait during the job: its calls keep the short limit, so a question would outlive the call that asked it
+        let nobody = match nobody_of(&rules, &live.file) {
+            Nobody::Wait if !live.waits => Nobody::Skip,
+            n => n,
+        };
+        Known { nobody, title: live.title, trusted: crate::permissions::trusted(&self.state, &live.repo), on: apps.is_ok(), apps: apps.unwrap_or_default(), ..Default::default() }
     }
 
     /// What the log and the records say this job skipped before this app started. The log has each skip, but may have been lost.
@@ -652,9 +672,20 @@ impl App {
     /// The log first: its numbers go on after a restart. Then for the Inbox. The job is known still: its agent just asked.
     pub(super) fn job_skips(&self, id: &str, s: &super::session::Skipped) {
         self.job_writes(id, json!({ "at": seconds(), "kind": "skipped", "n": s.n, "text": s.what }));
-        let Some(live) = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok().cloned()) else { return };
-        let of = json!({ "kind": live.file.kind, "space": crate::wsl::from_wsl(&live.file.space), "repo": live.repo, "title": live.title });
+        let Some(of) = self.job_of(id) else { return };
         asked::keep(&self.state, id, of, s);
+    }
+
+    /// Whose a job is, for the Inbox: its kind, the run's folder, the repo and the run's or automation's title.
+    pub(super) fn job_of(&self, id: &str) -> Option<Value> {
+        let live = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok().cloned())?;
+        Some(json!({ "kind": live.file.kind, "space": crate::wsl::from_wsl(&live.file.space), "repo": live.repo, "title": live.title }))
+    }
+
+    /// Its agent's process, while it lives.
+    pub(super) fn job_asker(&self, id: &str) -> Option<(i32, u64)> {
+        let tester = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok()).and_then(|l| l.file.tester)?;
+        (started(tester.0) == Some(tester.1)).then_some(tester)
     }
 
     /// The job's agent waits for the user: while `waiting_since` is in its answer, the clocks of the engine stand still
@@ -665,6 +696,12 @@ impl App {
         self.app_json(id, |v| match about {
             Some((app, what)) => {
                 v.insert("waiting_since".into(), json!(seconds()));
+                // the engine counts the wait only while this app lives, should it end without quitting. The engine of Windows runs
+                // in WSL, where this process is not seen
+                #[cfg(not(windows))]
+                if let Some(at) = started(std::process::id() as i32) {
+                    v.insert("app".into(), json!([std::process::id(), at]));
+                }
                 v.insert("asked".into(), json!({ "app": app, "what": what, "rids": rids }));
             }
             None => _ = wait_ends(v),

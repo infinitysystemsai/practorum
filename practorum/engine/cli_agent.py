@@ -1076,7 +1076,7 @@ def _call(argv: list[str], cwd: str, stdin: str | None, timeout: float, env: dic
     `job`: the one it runs for (practorum/desk_job.py). For a job, `timeout` is running time only: it stands still while
     the app waits for the user's yes, so the call may stay open far longer. Retrying communicate keeps the output."""
     proc = _start(argv, cwd=cwd, env=env, stdin=subprocess.PIPE if stdin is not None else None)
-    clock = desk_job.Clock(timeout, job.app_json, job.run) if job else None
+    clock = desk_job.Clock(timeout, job.app_json, job.run, job=job) if job else None
     try:
         if job:
             job.started(proc.pid)
@@ -1742,7 +1742,7 @@ class CliAgentEngine:
             t.start()
         deadline = time.monotonic() + self.build_timeout
         job = (self.computer or {}).get("job")   # a job's clock stands still while the app waits for the user's yes
-        clock = desk_job.Clock(self.build_timeout, job.app_json, job.run) if job else None
+        clock = desk_job.Clock(self.build_timeout, job.app_json, job.run, job=job) if job else None
         left = clock.left if clock else (lambda: deadline - time.monotonic())
         # with a clock, looked at each slice: a question that begins or ends is seen
         part = (lambda: min(left(), _CLOCK_SLICE)) if clock else left
