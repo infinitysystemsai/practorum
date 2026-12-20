@@ -367,6 +367,7 @@ fn came_to(result: &Result<Outcome, Fail>) -> String {
     match result {
         Ok(Outcome::Done) => "The last act was done.".into(),
         Ok(Outcome::NoVisibleChange) => "The last act changed nothing visible.".into(),
+        Ok(Outcome::AlreadyOpen) => "The app was open already.".into(),
         Ok(Outcome::NotKnown) | Err(Fail::Partly(_, None)) => "It is not known if the last act worked.".into(),
         Err(Fail::Partly(_, Some((n, of)))) => format!("The last act typed {n} of {of} characters."),
         Err(_) => "The last act was not done.".into(),
@@ -1090,6 +1091,7 @@ impl Desk {
         let line = match &result {
             Ok(Outcome::Done) => format!("{}: done", did(&what)),
             Ok(Outcome::NoVisibleChange) => format!("{}: nothing visible changed", did(&what)),
+            Ok(Outcome::AlreadyOpen) => format!("Tried to {what}: it was open already"),
             Ok(Outcome::NotKnown) => format!("{}: not known if it worked", did(&what)),
             Err(Fail::Partly(_, Some((n, of)))) => format!("Tried to {what}: stopped after {n} of {of} characters"),
             Err(Fail::Partly(..)) => format!("Tried to {what}: it did not work, or only in part"),
@@ -1099,6 +1101,7 @@ impl Desk {
         let mut reply = match result {
             Ok(Outcome::Done) => yes("Done."),
             Ok(Outcome::NoVisibleChange) => yes("Nothing visible changed. Look with see before you try again."),
+            Ok(Outcome::AlreadyOpen) => yes("It is open already. Look at it with see."),
             Ok(Outcome::NotKnown) => yes("It is not known if this worked. Look with see before you send or press again."),
             Err(f) => failed(&app, f),
         };
@@ -1114,9 +1117,10 @@ impl Desk {
         }
     }
 
-    /// An app that did not run was opened: the yes and the hold go to its new process.
+    /// An app that did not run was opened: the yes and the hold go to its new process. Not when several copies run: which one
+    /// was opened is not known then.
     fn opened(&self, job: &Job, was: AppId) -> AppId {
-        let now = self.driver.resolve(&was.id).filter(|a| a.pid > 0);
+        let now = self.driver.resolve(&was.id).filter(|a| a.pid > 0 && self.driver.copies(&was.id).len() < 2);
         if let Ok(s) = self.lock().mine(job) {
             s.gate.opened(&was, now.as_ref());
             s.holds.retain(|h| !same(&h.0, &was));

@@ -27,6 +27,8 @@ pub enum Outcome {
     Done,
     NoVisibleChange,
     NotKnown,
+    /// Only for `Open`: it has a window already, and nothing was done.
+    AlreadyOpen,
 }
 
 #[derive(Clone, Debug, PartialEq)]

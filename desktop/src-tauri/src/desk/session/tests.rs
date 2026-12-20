@@ -854,6 +854,22 @@ fn a_yes_for_an_app_that_does_not_run_is_for_opening_it_and_moves_to_the_new_pro
 }
 
 #[test]
+fn a_yes_for_an_app_that_does_not_run_goes_to_none_of_several_copies() {
+    let r = rig();
+    r.d.set_app(app("Notes", 0));
+    let mut j = r.job("a", "open_app", json!({"name": "Notes"}));
+    assert_eq!(r.desk.step(&mut j), Step::Ask);
+    r.say("a", "allow_app").unwrap();
+    r.d.on("act", |d| {
+        d.set_app(notes());
+        d.add_app(AppId { pid: 150, started: 9, ..notes() });
+    });
+    r.d.push_result(Err(Fail::Other("more than one copy".into())));
+    assert!(!r.reply(&mut j).ok);
+    assert_eq!(r.step("a", "see", json!({"app": "Notes"})), Step::Ask);
+}
+
+#[test]
 fn a_yes_for_an_app_that_does_not_run_is_not_for_a_process_the_user_started() {
     let r = rig();
     r.d.set_app(app("Notes", 0));
@@ -888,6 +904,7 @@ fn every_outcome_says_what_to_do_next() {
     for (result, ok, what) in [
         (Ok(Outcome::Done), true, "Done"),
         (Ok(Outcome::NoVisibleChange), true, "Nothing visible changed"),
+        (Ok(Outcome::AlreadyOpen), true, "It is open already"),
         (Ok(Outcome::NotKnown), true, "before you send or press again"),
         (Err(Fail::LookAgain), false, "Look again"),
         (Err(Fail::NeedsMouse("no press".into())), false, "ask_for_mouse"),

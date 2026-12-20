@@ -73,6 +73,18 @@ fn same_process(started: u64, now: Option<u64>) -> bool {
     now == Some(started)
 }
 
+const SEVERAL: &str = "more than one copy of it runs, so it is not known which one would open";
+
+/// Whether `open` can only reach this app: it names no process, and macOS picks one of several copies. `now`: when the process
+/// with its pid started. `runs`: the copies that run.
+fn alone(app: &AppId, now: Option<u64>, runs: &[AppId]) -> Result<bool, Fail> {
+    if app.pid > 0 && !same_process(app.started, now) {
+        return Err(Fail::LookAgain);
+    }
+    let others = runs.iter().filter(|a| a.pid != app.pid).count();
+    Ok(others == 0 || (app.pid == 0 && others == 1))
+}
+
 /// The characters as a reader sees them, so an emoji or an accented letter arrives in one event.
 fn clusters(t: &str) -> Vec<String> {
     let s = NSString::from_str(t);
@@ -926,6 +938,10 @@ impl MacDriver {
         let left = |max: Duration| PROGRAM.saturating_sub(t.elapsed()).min(max);
         let off = || ended.load(Relaxed);
         let count = |pid: i32| ax::windows().iter().filter(|w| w.pid == pid && w.layer == 0).count();
+        if !alone(app, ax::started(app.pid), &copies(&app.id))? {
+            let seen = |w: &ax::CgWin| w.pid == app.pid && w.layer == 0 && w.alpha > 0.0 && w.frame[2] > 1.0 && w.frame[3] > 1.0;
+            return if ax::windows().iter().any(seen) { Ok(Outcome::AlreadyOpen) } else { Err(Fail::Other(SEVERAL.into())) };
+        }
         let was = Some(app.pid).filter(|pid| *pid > 0).or_else(|| Some(copies(&app.id).first()?.pid)).map(|pid| (pid, count(pid)));
         run("/usr/bin/open", &["-g", "-b", &app.id], left(PROGRAM), ended).map_err(|e| Fail::Other(e).began(None))?;
         let done = match was {
@@ -958,6 +974,9 @@ fn bring(app: &AppId, ended: &AtomicBool) -> Result<(), Fail> {
     }
     if in_time(1)? {
         return Ok(());
+    }
+    if !alone(app, ax::started(app.pid), &copies(&app.id))? {
+        return Err(Fail::Other(format!("{} did not come to the front: {SEVERAL}", app.name)));
     }
     run("/usr/bin/open", &["-b", &app.id], PROGRAM, ended).map_err(Fail::Other)?;
     if in_time(2)? { Ok(()) } else { Err(Fail::Other(format!("{} did not come to the front", app.name))) }

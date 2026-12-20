@@ -272,6 +272,20 @@ fn stop_ends_a_program_that_runs() {
 }
 
 #[test]
+fn an_app_is_opened_by_its_id_only_when_that_can_reach_no_other_copy() {
+    let a = |pid: i32| AppId { name: "Notes".into(), id: "x.notes".into(), pid, started: pid as u64 };
+    let on = |app: i32, now: Option<u64>, runs: &[i32]| alone(&a(app), now, &runs.iter().map(|p| a(*p)).collect::<Vec<_>>());
+    assert_eq!(on(5, Some(5), &[5]), Ok(true));
+    for runs in [&[5, 6][..], &[6, 5], &[6], &[5, 6, 7]] {   // also when the list does not have it yet
+        assert_eq!(on(5, Some(5), runs), Ok(false), "{runs:?}");
+    }
+    for (now, runs) in [(None, &[][..]), (None, &[6]), (Some(9), &[5]), (Some(9), &[5, 6])] {
+        assert_eq!(on(5, now, runs), Err(Fail::LookAgain), "it ended, or its pid is another process now");
+    }
+    assert_eq!((on(0, None, &[]), on(0, None, &[6]), on(0, None, &[6, 7])), (Ok(true), Ok(true), Ok(false)), "it did not run");
+}
+
+#[test]
 fn a_restarted_or_ended_process_is_not_the_same() {
     assert!(same_process(5, Some(5)));
     assert!(!same_process(5, Some(6)), "the pid belongs to another start");
@@ -693,6 +707,20 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     // a second copy covers the first; the first hangs; the second still answers
     let other = t.launch(&[]);
     assert!(d.see(&app).unwrap().covered, "both open at the same place");
+    // opening one of them reaches neither: macOS would pick one
+    for one in [&app, &other] {
+        assert_eq!(go(&d, one, &Act::Open), Ok(Outcome::AlreadyOpen));
+    }
+    assert_eq!(go(&d, &AppId { started: 1, ..app.clone() }, &Act::Open), Err(Fail::LookAgain));
+    Ax::app(other.pid).unwrap().set_flag("AXHidden", true);
+    let windows = || ax::windows().iter().map(|w| w.pid).filter(|p| [app.pid, other.pid].contains(p)).collect::<Vec<_>>();
+    assert!(wait(Duration::from_secs(2), || windows() == [app.pid]), "it is hidden");
+    assert!(matches!(go(&d, &other, &Act::Open), Err(Fail::Other(why)) if why.contains("more than one copy")));
+    sleep(Duration::from_millis(500));
+    assert_eq!(windows(), [app.pid], "nothing was opened");
+    Ax::app(other.pid).unwrap().set_flag("AXHidden", false);
+    shown(&other);
+    assert_eq!(windows(), [other.pid, app.pid], "the second one still covers the first");
     let s = d.see(&app).unwrap();
     let press = press_of(&s, "Count");
     let old = d.target(&app, &press).unwrap();
@@ -719,6 +747,8 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     t.quit();
     assert_eq!(d.see(&app), Err(Fail::LookAgain));
     assert_eq!(d.target(&app, &press_of(&s, "Count")), Err(Fail::LookAgain));
+    assert_eq!(go(&d, &app, &Act::Open), Err(Fail::LookAgain));
+    assert!(copies(&t.id).is_empty(), "and no new one was started");
     let off = d.resolve(&t.id).expect("installed");
     assert_eq!((off.pid, off.started), (0, 0));
     assert!(matches!(d.see(&off), Err(Fail::Other(_))));
