@@ -7,6 +7,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use tungstenite::client::IntoClientRequest as _;
+use tungstenite::handshake::client::Request;
 use tungstenite::http::{HeaderName, HeaderValue};
 use tungstenite::WebSocket;
 
@@ -33,16 +34,25 @@ fn tls() -> Result<Arc<rustls::ClientConfig>, String> {
     CFG.clone()
 }
 
+/// The headers are marked, so that a debug text of the request does not show a key. The socket library still writes the whole
+/// request at its log level `trace`: never switch that on.
+fn request(url: &url::Url, headers: &[(&str, String)]) -> Result<Request, String> {
+    let mut req = url.as_str().into_client_request().map_err(|e| e.to_string())?;
+    for (name, value) in headers {
+        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| "a header has a bad name")?;
+        let mut value = HeaderValue::from_str(value).map_err(|_| "a key or session holds characters that cannot be sent")?;
+        value.set_sensitive(true);
+        req.headers_mut().insert(name, value);
+    }
+    Ok(req)
+}
+
 /// An open socket to a wss or ws address. A read of it waits a second at most.
 pub fn connect(url: &url::Url, headers: &[(&str, String)]) -> Result<WebSocket<Box<dyn Stream>>, String> {
     let host = url.host_str().ok_or("bad server address")?.to_string();
     let addr = (host.as_str(), url.port_or_known_default().unwrap_or(443)).to_socket_addrs().map_err(|e| e.to_string())?
         .next().ok_or("the server has no address")?;
-    let mut req = url.as_str().into_client_request().map_err(|e| e.to_string())?;
-    for (name, value) in headers {
-        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| "a header has a bad name")?;
-        req.headers_mut().insert(name, HeaderValue::from_str(value).map_err(|_| "a key or session holds characters that cannot be sent")?);
-    }
+    let req = request(url, headers)?;
     let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(10)).map_err(|e| e.to_string())?;
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(20)));   // the handshake
     let stream: Box<dyn Stream> = if url.scheme() == "wss" {
@@ -54,4 +64,14 @@ pub fn connect(url: &url::Url, headers: &[(&str, String)]) -> Result<WebSocket<B
     let (ws, _) = tungstenite::client(req, stream).map_err(|e| format!("could not connect: {e}"))?;
     let _ = ws.get_ref().tcp().set_read_timeout(Some(Duration::from_secs(1)));   // from now on a read waits a second at most
     Ok(ws)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_key_is_not_in_the_debug_text_of_the_request() {
+        let req = super::request(&url::Url::parse("wss://voice.example/talk").unwrap(), &[("x-key", "made-up-1".into())]).unwrap();
+        assert_eq!(req.headers()["x-key"], "made-up-1");
+        assert!(!format!("{req:?}").contains("made-up-1"), "{req:?}");
+    }
 }

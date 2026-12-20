@@ -70,16 +70,16 @@ fn list_in(st: &Stores) -> Result<Vec<Value>, String> {
         }
     }
     for s in voice::Service::ALL {
-        if voice::saved_key(st.voice, s).ok().flatten().is_some() {
-            out.push(row(format!("voice:{}", s.id()), "API key", "voice", format!("Voice ({})", s.name()), true));
-        }
+        let unread = match voice::saved_key(st.voice, s) { Ok(None) => continue, Ok(Some(_)) => "", Err(_) => ": cannot be read now" };
+        out.push(row(format!("voice:{}", s.id()), "API key", "voice", format!("Voice ({}){unread}", s.name()), true));
     }
     Ok(out)
 }
 
 /// The voice service of a secret id; its key must be saved.
 fn voice_of(st: &Stores, id: &str) -> Result<voice::Service, String> {
-    voice::Service::ALL.into_iter().find(|s| s.id() == id && voice::saved_key(st.voice, *s).ok().flatten().is_some()).ok_or_else(|| "no such secret".into())
+    let s = voice::Service::ALL.into_iter().find(|s| s.id() == id).ok_or("no such secret")?;
+    voice::saved_key(st.voice, s)?.map(|_| s).ok_or_else(|| "no such secret".into())
 }
 
 /// The server and key of a connector secret id, checked against the file (the key must point at the Keychain).
@@ -228,6 +228,25 @@ mod tests {
         assert_eq!(voice::saved_key(&vk, voice::Service::OpenAi).unwrap(), None);
         let ids: Vec<String> = list_in(&st).unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()).collect();
         assert_eq!(ids, ["connector:github:GITHUB_TOKEN"]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_voice_key_that_cannot_be_read_is_listed_and_says_why() {
+        struct Locked;
+        impl Keychain for Locked {
+            fn set(&self, _: &str, _: &str) -> Result<(), String> { Err("the store is locked".into()) }
+            fn get(&self, _: &str) -> Result<Option<String>, String> { Err("the store is locked".into()) }
+            fn delete(&self, _: &str) -> Result<(), String> { Err("the store is locked".into()) }
+        }
+        let d = tmp("locked");
+        let k = MemKeychain::default();
+        let st = Stores { connectors: (d.join("connectors.json"), &k), providers: (d.join("providers.json"), &k), intake: &k, voice: &Locked };
+        let list = list_in(&st).unwrap();
+        assert_eq!(list.iter().map(|r| r["used"].as_str().unwrap()).collect::<Vec<_>>(), ["Voice (Gemini): cannot be read now", "Voice (OpenAI): cannot be read now"]);
+        assert_eq!(delete_in(&st, "voice:openai").unwrap_err(), "the store is locked");
+        assert_eq!(replace_in(&st, "voice:openai", "x").unwrap_err(), "the store is locked");
+        assert_eq!(delete_in(&st, "voice:other").unwrap_err(), "no such secret");
         let _ = std::fs::remove_dir_all(d);
     }
 }
