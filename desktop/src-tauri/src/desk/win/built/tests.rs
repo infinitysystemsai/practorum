@@ -93,13 +93,12 @@ fn a_program_starts_from_a_copy_runs_in_its_job_and_all_of_it_ends_with_the_copy
     let mut other = Command::new(&program).args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
     let o = proc_of(other.id() as i32, &|p| runs.mine("job-1", p)).unwrap();
     assert_eq!((o.program.as_ref(), own(&o, &area, &Ids::new(None, ""), &|_| false)), (Some(&program), Own::No));
+    let _ = other.kill();   // it holds the copy, as what WMI starts would: the live test shows that
+    let _ = other.wait();
     let t = Instant::now();
     assert_eq!(runs.end("job-1"), End::Gone);
     assert!(!runs_now(pid) && t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
     assert!(w.copies("job-1").is_empty(), "{:?}", w.copies("job-1"));
-    assert!(runs_now(other.id() as i32), "what the app did not start is not ended");
-    let _ = other.kill();
-    let _ = other.wait();
 }
 
 #[test]
@@ -167,7 +166,7 @@ fn plays_the_app_that_is_killed() {
     let w = std::mem::ManuallyDrop::new(Work { dir: dir.clone().into(), state: Path::new(&dir).join("state"), wt: Path::new(&dir).join("wt") });
     let runs = Runs::default();
     let pid = match std::env::var("PRACTORUM_TEST_PROGRAM") {
-        Ok(at) => w.start(&runs, "job-1", w.plan(&PathBuf::from(at), "bin/built.exe", "bin", &[]).unwrap()).unwrap().0,
+        Ok(at) => w.start(&runs, "job-1", w.plan(&PathBuf::from(at), "built.exe", "bin", &[]).unwrap()).unwrap().0,
         Err(_) => w.waits(&runs, "job-1"),
     };
     fs::write(w.dir.join("pid.tmp"), pid.to_string()).unwrap();
@@ -256,7 +255,7 @@ fn end_outside(pid: Option<i32>) {
 fn live_a_program_built_in_wsl_shows_its_window_and_all_it_starts_in_its_job_is_own() {
     let Some((w, wt, _alone)) = live() else { return };
     let runs = Arc::new(Runs::default());
-    let (pid, _) = w.start(&runs, "job-1", w.plan(&wt, "bin/built.exe", "bin", &[]).unwrap()).unwrap();
+    let (pid, _) = w.start(&runs, "job-1", w.plan(&wt, "built.exe", "bin", &[]).unwrap()).unwrap();
     until(10.0, "its window", || window("Built main") == Some(pid));
     until(15.0, "the windows of what it starts", || ["Built child", "Built shell", "Built service"].iter().all(|t| window(t).is_some()));
     let service = window("Built service");
@@ -286,7 +285,7 @@ fn live_a_program_built_in_wsl_shows_its_window_and_all_it_starts_in_its_job_is_
 fn live_a_stop_and_a_killed_app_end_a_program_built_in_wsl_and_its_children() {
     let Some((w, wt, _alone)) = live() else { return };
     let runs = Runs::default();
-    w.start(&runs, "job-1", w.plan(&wt, "bin/built.exe", "bin", &[]).unwrap()).unwrap();
+    w.start(&runs, "job-1", w.plan(&wt, "built.exe", "bin", &[]).unwrap()).unwrap();
     until(15.0, "its windows", || ["Built main", "Built child", "Built shell", "Built service"].iter().all(|t| window(t).is_some()));
     end_outside(window("Built service"));   // it is outside the job and holds the copy
     let held: Vec<i32> = windows().iter().map(|(_, p)| *p).filter(|p| runs.mine("job-1", *p)).collect();

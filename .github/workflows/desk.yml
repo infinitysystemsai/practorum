@@ -332,7 +332,8 @@ jobs:
           # the app embeds the built UI, which these tests never show
           New-Item -ItemType Directory -Force desktop/ui/dist | Out-Null
           Set-Content desktop/ui/dist/index.html ""
-          cargo test --locked --lib --manifest-path desktop/src-tauri/Cargo.toml -- desk::built desk::own desk::win --nocapture
+          # desk::built::tests are the macOS rules, with paths as macOS writes them
+          cargo test --locked --lib --manifest-path desktop/src-tauri/Cargo.toml -- desk::built::win_tests desk::own desk::win --nocapture
 
   built-x11:
     if: github.ref_name == 'background-mode-3'
