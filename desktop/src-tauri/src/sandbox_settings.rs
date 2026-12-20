@@ -179,6 +179,10 @@ mod tests {
         std::os::unix::fs::symlink(home.join("work/a\"b"), home.join("work/plain")).unwrap();
         let err = user_folder(&home.join("work/plain").to_string_lossy(), true, &home, &state).unwrap_err();
         assert!(err.contains("quote"), "{err}");
+        std::fs::create_dir_all(home.join("work/real")).unwrap();
+        std::os::unix::fs::symlink(home.join("work/real"), home.join("work/link")).unwrap();
+        assert_eq!(user_folder(&home.join("work/link").to_string_lossy(), true, &home, &state).unwrap(), home.join("work/real").to_string_lossy(),
+            "saved is where it leads: practorum/sandbox.py _as_saved refuses one that leads elsewhere later");
     }
 
     #[test]

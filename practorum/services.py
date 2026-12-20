@@ -138,7 +138,7 @@ def _stop(proc: subprocess.Popen, s: dict, wt: Path, env: dict, sandbox: bool, o
                 p.wait()
                 raise
             out.write(runsecrets.mask(got.decode("utf-8", "replace")).encode())
-        except (OSError, RuntimeError, subprocess.TimeoutExpired):   # RuntimeError: refused to start; the service ends below
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):   # refused to start: the service ends below
             pass
         finally:
             if p:

@@ -272,6 +272,19 @@ class LinuxFoldersTest(unittest.TestCase):
                     sandbox.wrap(["true"], [root])
         self.assertEqual(list(self.victim.iterdir()), [])
 
+    def test_no_mount_in_a_tmp_of_the_runs_own_follows_a_link_a_command_left_there(self):
+        state = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp", prefix="t-"))).resolve()
+        with mock.patch.object(runsecrets, "HIDING", {"KEY"}), mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(state)}):
+            run = lambda *a: subprocess.run(sandbox.wrap([*a], [self.tree]), capture_output=True, text=True, timeout=60)   # noqa: E731
+            own = Path(sandbox.run_temp()) / state.name   # the places of the keys and recordings that are closed
+            self.assertEqual(run("true").returncode, 0)
+            shutil.rmtree(own, ignore_errors=True)
+            own.symlink_to(f"/oldroot{self.victim}")
+            self.addCleanup(own.unlink)
+            with self.assertRaises(gitutil.Moved):
+                run("true")
+        self.assertEqual(list(self.victim.iterdir()), [])
+
     def test_a_default_folder_that_is_not_there_is_not_made_by_a_command(self):
         self.assertEqual(self.swaps(self.home / ".npm"), [])
         self.assertFalse(os.path.lexists(self.home / ".npm"))

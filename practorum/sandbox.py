@@ -263,24 +263,14 @@ def _on_the_way(p: str, roots: list[str], prefixes: list[str]) -> list[str]:
     return out
 
 
-def _through_a_link(p: str, folders: list[str]) -> bool:
-    """Does the absolute path `p` go through a link that lies inside one of `folders` (resolved), also when another link leads
-    to that one? Walked as the system does, one name at a time; a path with too many links counts as one."""
-    folded = [f.casefold() for f in folders]   # as _user_folder: this Mac's disk takes another letter case
-    at, names, links = "/", p.split("/")[::-1], 0
-    while names:
-        name = names.pop()
-        step = os.path.dirname(at) if name == ".." else os.path.join(at, name) if name not in ("", ".") else at
-        if step == at or name == ".." or not os.path.islink(step):
-            at = step
-            continue
-        links += 1
-        if links > 40 or any(_within(at.casefold(), f) for f in folded):
-            return True
-        target = os.readlink(step)
-        at = "/" if target.startswith("/") else at
-        names += target.split("/")[::-1]
-    return False
+def _as_saved(p) -> str:
+    """An extra writable folder, "" when it is not there. The app saves where it really was, so one that leads elsewhere now
+    went through a link made since, maybe by a command: ValueError."""
+    real = _user_folder(p, True)
+    to = os.path.realpath(p)
+    if to != os.path.normpath(p):
+        raise ValueError(f"{p}: it leads to {to}, not to the folder that was saved. If that is right, save that folder in Settings instead")
+    return real
 
 
 def settings() -> dict:
@@ -295,11 +285,8 @@ def settings() -> dict:
         net = data.get("network", "open")
         if net not in ("open", "limited"):
             raise ValueError(f"network is {net!r}, not open or limited")
-        named = [(x, f) for x in data.get("writable") or [] if (f := _user_folder(x, True))]
-        open_ = [f for _, f in named] + (_defaults(Path.home())[0] if named else [])
         return {"network": net, "hosts": [host_port(x) for x in data.get("hosts") or []],
-                # a link where a command may write may be its own work (the folder was not there before): not followed
-                "writable": [f for x, f in named if not _through_a_link(str(x), open_)],
+                "writable": [f for f in map(_as_saved, data.get("writable") or []) if f],
                 "hidden": [_user_folder(x, False) for x in data.get("hidden") or []]}
     except (ValueError, AttributeError, TypeError, OSError) as e:
         raise ValueError(f"{p} is not valid: {e}") from None
@@ -697,9 +684,6 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     for f in sorted({*folders, *above}):
         if f == "/dev" or f in temps or not any(_within(b, f) or _within(f, b) for b in back):
             continue
-        for t in temps:   # a command before this one may have left a link there, which the mount would follow
-            if _within(f, t):
-                gitutil.real(os.path.join(run_temp(), os.path.relpath(f, t)))
         # one that does not exist is skipped; one that is there only for the folder in it is empty, not the computer's own
         out += ["--tmpfs", f] if gone(f) else ["--bind-try", f, f]
     if opening and temps:   # it may be in one of them
@@ -744,5 +728,10 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     # exists, and a pass may start while this command runs
     os.makedirs(qa, mode=0o700, exist_ok=True)
     out += ["--tmpfs", qa] + [x for f in own if _within(f, qa) for x in ("--bind", f, f)]
+    # bwrap follows a link at the place of a mount, and makes what is missing there: in the run's own temp folder a command
+    # before this one may have left such a link. shortcut: one that still runs could after this look; then an empty folder is made
+    for t in temps:
+        for p in {p for p in out if _within(p, t)}:
+            gitutil.real(os.path.join(run_temp(), os.path.relpath(p, t)))
     out += ["--unshare-pid", "--proc", "/proc"]   # another process's /proc/<pid>/root would still show what is hidden
     return [*(_scope() if scoped() else []), *out, "--die-with-parent", "--", *argv]

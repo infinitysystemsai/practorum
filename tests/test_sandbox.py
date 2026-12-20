@@ -688,37 +688,21 @@ class UserPathsTest(unittest.TestCase):
         self.assertIn(str(self.home / "work/cache"), argv[argv.index("--bind-try", 8):])
         self.assertEqual(argv[argv.index(str(self.home / "private")) - 1], "--tmpfs")
 
-    def test_a_link_where_an_extra_folder_was_not_there_yet_is_not_followed(self):
+    def test_an_extra_folder_that_leads_elsewhere_than_when_it_was_saved_is_refused(self):
         cache, other = self.home / "work/cache", self.home / "other"
-        other.mkdir()
-        self.save(writable=[str(cache), str(cache / "deep/new")])
-        self.assertEqual(sandbox.settings()["writable"], [str(cache)], "not there yet")
+        (other / "new").mkdir(parents=True)
+        self.save(writable=[str(cache), str(cache / "deep/new")])   # the app saves real paths
+        self.assertEqual(sandbox.settings()["writable"], [str(cache)], "not there yet: skipped")
         (cache / "deep/new").mkdir(parents=True)
         self.assertEqual(sandbox.settings()["writable"], [str(cache), str(cache / "deep/new")])
         shutil.rmtree(cache / "deep")
-        for link in (cache / "deep/new", cache / "deep"):
+        for link, to in ((cache / "deep/new", other), (cache / "deep", other), (cache / "deep", self.home / "nowhere")):
             link.parent.mkdir(exist_ok=True)
-            link.symlink_to(other)
-            (other / "new").mkdir(exist_ok=True)
-            self.assertEqual(sandbox.settings()["writable"], [str(cache)])
+            link.symlink_to(to)
+            with self.assertRaisesRegex(ValueError, "it leads to .*, not to the folder that was saved"):
+                sandbox.settings()
             link.unlink()
             shutil.rmtree(cache / "deep", ignore_errors=True)
-        (self.home / "mine").symlink_to(other)
-        self.save(writable=[str(self.home / "mine")])
-        self.assertEqual(sandbox.settings()["writable"], [str(other)], "a link of the user's own, where no command may write")
-        # the user's own link leads through a second one, which lies where a command may write
-        for at in (cache, self.home / ".cache"):
-            at.mkdir(exist_ok=True)
-            (at / "second").symlink_to(other)
-            (self.home / "mine").unlink()
-            (self.home / "mine").symlink_to(os.path.relpath(at / "second", self.home))
-            self.save(writable=[str(cache), str(self.home / "mine")])
-            self.assertEqual(sandbox.settings()["writable"], [str(cache)], at.name)
-        (self.home / "Case").symlink_to(str(cache / "second").replace("/work/", "/WORK/"))   # on a disk that ignores letter case
-        self.assertTrue(sandbox._through_a_link(str(self.home / "Case"), [str(cache)]) or not (self.home / "WORK").exists())
-        (self.home / "a").symlink_to(self.home / "b")
-        (self.home / "b").symlink_to(self.home / "a")
-        self.assertTrue(sandbox._through_a_link(str(self.home / "a"), [str(cache)]), "links in a circle")
 
     def test_folders_that_would_weaken_the_sandbox_are_refused(self):
         for d in (".gradle", "bin", "Applications", "Library/Preferences"):
