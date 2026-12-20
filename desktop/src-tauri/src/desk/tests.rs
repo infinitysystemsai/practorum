@@ -596,7 +596,7 @@ fn a_chat_is_served_in_order_and_a_panic_ends_only_its_request() {
     let p = place();
     let notes = AppId { name: "Notes".into(), id: "com.apple.Notes".into(), pid: 100, started: 7 };
     let d = Arc::new(FakeDriver::default().with_app(notes.clone()));
-    d.set_seen(&notes, Seen { jpeg: vec![1], controls: vec![], covered: false, left_out: false, no_page: false, no_picture: None });
+    d.set_seen(&notes, Seen { jpeg: vec![1], scale: 1.0, controls: vec![], covered: false, left_out: false, no_page: false, no_picture: None });
     let desk = Arc::new(Desk::new(System::Mac, d.clone(), p.app.clone()));
     p.ask(1, "see", json!({"app": "Notes"}));
     p.ask(2, "setup", json!({}));
@@ -623,7 +623,7 @@ fn a_stop_needs_no_folder() {
     for chat in [Some("ab12"), None] {
         let p = place();
         let d = Arc::new(FakeDriver::default().with_app(notes.clone()));
-        d.set_seen(&notes, Seen { jpeg: vec![1], controls: vec![], covered: false, left_out: false, no_page: false, no_picture: None });
+        d.set_seen(&notes, Seen { jpeg: vec![1], scale: 1.0, controls: vec![], covered: false, left_out: false, no_page: false, no_picture: None });
         let desk = Arc::new(Desk::new(System::Mac, d, p.app.clone()));
         p.ask(1, "see", json!({"app": "Notes"}));
         let mut open = p.app.take();

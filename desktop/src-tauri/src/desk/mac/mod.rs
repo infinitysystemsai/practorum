@@ -17,7 +17,7 @@ use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorks
 use objc2_foundation::{NSBundle, NSString, NSURL};
 
 use super::arrow;
-use super::driver::{parse_combo, undisturbed, went_to, About, Act, AppId, Combo, Control, Dir, Driver, Fail, Outcome, Seen, Target};
+use super::driver::{parse_combo, picture_width, undisturbed, went_to, About, Act, AppId, Combo, Control, Dir, Driver, Fail, Outcome, Seen, Target};
 use super::evidence::{at_rest, bare, differ, evidence, one_break, outcome, renamed, set_changed, shows, typed_changed, Lines};
 use super::risk::{is_text, line_break, presses, returns};
 use super::system::System;
@@ -260,14 +260,16 @@ impl Drop for Temp {
     }
 }
 
-/// A picture of one window (with its sheets), in points, so a point in it plus the window's corner is a point on the screen.
-fn picture(w: &Win, n: u64, ended: &AtomicBool) -> Result<Vec<u8>, Fail> {
+/// A picture of one window (with its sheets), and how many of its pixels one point of the window is.
+fn picture(w: &Win, n: u64, ended: &AtomicBool) -> Result<(Vec<u8>, f64), Fail> {
     let file = Temp(std::env::temp_dir().join(format!("practorum-desk-{}-{n}.jpg", std::process::id())));
     let path = file.0.to_string_lossy().into_owned();
-    let (wid, width) = (w.wid.to_string(), (w.frame[2] as u32).to_string());
+    let wide = picture_width(w.frame[2], w.frame[3]);
+    let (wid, width) = (w.wid.to_string(), wide.to_string());
     run("/usr/sbin/screencapture", &["-x", "-o", "-l", &wid, "-t", "jpg", &path], PROGRAM, ended)
         .and_then(|()| run("/usr/bin/sips", &["--resampleWidth", &width, "-s", "format", "jpeg", &path, "--out", &path], PROGRAM, ended))
         .and_then(|()| std::fs::read(&file.0).map_err(|e| e.to_string()))
+        .map(|jpeg| (jpeg, f64::from(wide) / w.frame[2]))
         .map_err(|e| Fail::Other(format!("no picture of the window: {e}")))
 }
 
@@ -1123,9 +1125,10 @@ impl Driver for MacDriver {
                     controls.push((c, node.el));
                 }
             }
-            let jpeg = picture(&w, n, &o.ended);
+            let shot = picture(&w, n, &o.ended);
             o.alive()?;
-            let seen = Seen { jpeg: jpeg?, controls: controls.iter().map(|(c, _)| c.clone()).collect(), covered: w.covered, left_out, no_page: no_page && w.covered, no_picture: None };
+            let (jpeg, scale) = shot?;
+            let seen = Seen { jpeg, scale, controls: controls.iter().map(|(c, _)| c.clone()).collect(), covered: w.covered, left_out, no_page: no_page && w.covered, no_picture: None };
             self.note(&o, |x| (x.controls, x.win, x.other, x.lines) = (controls, Some(w), vec![], lines))?;
             Ok(seen)
         })
