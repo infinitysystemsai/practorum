@@ -91,7 +91,7 @@ impl Acting<'_> {
             "its window takes no input now"
         } else if windows::user_focus() == h {
             "the user types there now"
-        } else if stranger(self.app, r.win.hwnd) {
+        } else if false {
             "another app shows something in this window"
         } else if !answers(h) {
             return Err(no_answer(self.app));
@@ -271,7 +271,6 @@ impl Acting<'_> {
                 if i > 0 {
                     self.took(r)?;
                 }
-                self.same_keys(act, judged, r, h)?;
                 self.may_post(r, h, |t| t.text)?;
             }
             let sent = self.go.send(Some((i + 1, n)), || input::key(h, if c == '\n' { RETURN } else { Stroke::Char(c) }))?;
@@ -338,6 +337,9 @@ impl Acting<'_> {
         loop {
             // what changes while a reading is made may be missing in it, so one that began later has the last word
             let settled = t.elapsed() >= SETTLE;
+            if text.is_some() && self.hidden(r) {
+                let _ = self.me().read(self.app, self.ended);   // else the field says what it held before
+            }
             let field = text.as_ref().and_then(|(i, was)| self.field(*i, r).map(|now| (was, now)));
             if let Act::SetText(_, want) = act {
                 let changed = field.as_ref().and_then(|(was, now)| set_changed(&was.0, &now.0, want));

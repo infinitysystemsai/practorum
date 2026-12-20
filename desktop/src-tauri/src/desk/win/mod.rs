@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use super::driver::{About, Act, AppId, Driver, Fail, Outcome, Seen, Target};
 use super::evidence::Lines;
 use super::look::{covered, Frame};
-use super::risk::returns;
+use super::risk::{line_break, returns};
 use super::session::PICTURE_MAX;
 use super::system::System;
 use rules::{above, again, is_named, locked, pick, same_rights, windows_of, Go, Looked, Tree, Win};
@@ -36,9 +36,10 @@ const READ: Duration = Duration::from_secs(5);
 const WAKE: Duration = Duration::from_secs(3);
 const SHOWN: Duration = Duration::from_millis(200);
 const WHOLE: Duration = Duration::from_secs(12);
-/// An act with what it reads before and after, and more for each character that is typed.
+/// An act with what it reads before and after, and more for each character that is typed; before a Return all is read again.
 const ACT: Duration = Duration::from_secs(18);
 const CHARACTER: Duration = Duration::from_millis(20);
+const LINE: Duration = Duration::from_millis(500);
 const ACT_MAX: Duration = Duration::from_secs(120);
 const MAX_NODES: usize = 4000;
 const MAX_CONTROLS: usize = 500;
@@ -352,9 +353,10 @@ impl Driver for WinDriver {
         if *act == Act::Open {
             return Err(Fail::Other("Practorum cannot open an app on Windows yet".into()));
         }
-        let limit = ACT + if let Act::Type(t) = act { (CHARACTER * t.chars().count().min(100_000) as u32).min(ACT_MAX) } else { Duration::ZERO };
+        let typed = if let Act::Type(t) = act { t.as_str() } else { "" };
+        let limit = ACT + typed.chars().map(|c| if line_break(c) { LINE } else { CHARACTER }).sum::<Duration>().min(ACT_MAX);
         let (act, target, since) = (act.clone(), target.clone(), Instant::now());
-        self.run(app, false, limit, move |user, app, ended, go| act::Acting { user, app, ended, go, since }.act(&act, &target))
+        self.run(app, true, limit, move |user, app, ended, go| act::Acting { user, app, ended, go, since }.act(&act, &target))
     }
 
     fn release(&self, app: &AppId) {

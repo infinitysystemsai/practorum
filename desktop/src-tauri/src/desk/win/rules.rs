@@ -1427,6 +1427,8 @@ mod tests {
         assert_eq!(how(RADIO_BUTTON, Can { select: true, ..old }, "x", false), Ok(Some(Ask::Select)));
         assert_eq!(how(COMBO_BOX, Can { expand: true, ..old }, "x", false), Ok(Some(Ask::Expand)));
         assert_eq!(how(BUTTON, old, "x", false), Ok(Some(Ask::Default)));
+        let drop = Node::new(Raw { class: "WindowsForms10.COMBOBOX.app.0.1".into(), ..raw(COMBO_BOX, "Size") }, None);
+        assert!(drop.press() && !drop.is_text() && takes(&drop.raw.class, false).button, "it does not say that it opens");
         assert!(matches!(how(TEXT, old, "x", false), Err(Fail::NeedsMouse(_))));
         assert!(matches!(press(&Node::new(Raw { can: all, enabled: false, ..raw(BUTTON, "x") }, None), "x", false), Err(Fail::NeedsMouse(_))));
     }

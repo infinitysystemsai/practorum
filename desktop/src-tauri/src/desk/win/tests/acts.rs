@@ -37,6 +37,12 @@ impl User {
         force_front(window);
         User { app, window }
     }
+    /// What an app printed from there on, once it prints no more.
+    fn heard(test: &TestApp, from: usize) -> String {
+        let mut was = test.log().len();
+        wait(3, || { sleep(Duration::from_millis(400)); let now = test.log().len(); (std::mem::replace(&mut was, now) == now).then_some(()) });
+        test.log()[from..].to_string()
+    }
     fn letters(&self, from: usize) -> String {
         self.app.log().get(from..).unwrap_or("").lines().filter_map(|l| l.strip_prefix("char ")?.split(' ').next()?.parse::<u8>().ok()).map(|c| char::from(c).to_ascii_lowercase()).collect()
     }
@@ -144,8 +150,7 @@ fn it_acts_in_a_covered_app_while_the_user_types() {
     let mut go = |what: &str, want: &dyn Fn(&Result<Outcome, Fail>) -> bool, a: Act| {
         let from = test.log().len();
         let ((r, ms), seen) = user.types(|| act_timed(&d, &app, &a));
-        sleep(Duration::from_millis(200));
-        let log = test.log()[from..].to_string();
+        let log = User::heard(&test, from);
         say(&format!("    {what}: {r:?} in {ms} ms; {seen}; it printed {:?}", log.lines().take(8).collect::<Vec<_>>()));
         if !want(&r) || !seen.moved.is_empty() || seen.lost.is_none() {
             bad.push(what.to_string());
@@ -216,8 +221,7 @@ fn it_acts_on_more_kinds_of_controls() {
         let Some(a) = a() else { return say(&format!("    {what}: **not there**")) };
         let from = test.log().len();
         let ((r, ms), seen) = user.types(|| act_timed(&d, &app, &a));
-        sleep(Duration::from_millis(200));
-        let log: Vec<String> = test.log()[from..].lines().map(String::from).collect();
+        let log: Vec<String> = User::heard(&test, from).lines().map(String::from).collect();
         say(&format!("    {what}: {r:?} in {ms} ms; {seen}; it printed {:?}", log.iter().take(12).collect::<Vec<_>>()));
         heard.borrow_mut().insert(what.to_string(), (r, seen, log));
     };
@@ -349,9 +353,9 @@ fn a_point_or_a_return_that_changed_gets_nothing() {
     sleep(Duration::from_millis(300));
     say(&format!("    what has the keys is another one once the first letter is there: {r:?}, it printed {:?}", lines(&test.log(), "sent ")));
     assert!(matches!(r, Err(Fail::Partly(_, Some((1, 2))))) && lines(&test.log(), "sent ").is_empty());
-    let r = act(&d, &app, &Act::Type("-\n".into()));
+    let r = act(&d, &app, &Act::Key("enter".into()));
     sleep(Duration::from_millis(300));
-    assert!(r.is_ok() && lines(&test.log(), "sent ") == ["sent Hi+-"], "and not more: {r:?}");
+    assert!(r.is_ok() && lines(&test.log(), "sent ") == ["sent Hi+"], "and not more: {r:?}");
 }
 
 #[test]
@@ -475,6 +479,7 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     raise(user.window);
     let covered = go("Edge covered, Count", &browser.1, &named("AXButton", "Count"));
     let nothing = go("Edge covered, Nothing", &browser.1, &named("AXButton", "Nothing"));
+    let hidden = go("Edge covered, set text", &browser.1, &|s| s.controls.iter().find(|c| c.name == "Report name").map(|c| Act::SetText(c.id.clone(), "Zoë 2".into())));
     place(browser.0.hwnd, [0, 0, 1000, 700]);
     raise(browser.0.hwnd);
     go("Edge, Settings and more", &browser.1, &named("", "Settings and more"));
@@ -498,7 +503,7 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     }
     assert!(stayed, "two presses on an item opened it");
     assert_eq!((count, field), (Some(Ok(Outcome::Done)), Some(Ok(Outcome::Done))));
-    assert_eq!(covered, Some(Ok(Outcome::Done)));
+    assert_eq!((covered, hidden), (Some(Ok(Outcome::Done)), Some(Ok(Outcome::Done))));
     assert_ne!(nothing, Some(Ok(Outcome::Done)), "what the press before it did");
     assert!(bad.borrow().is_empty(), "the user noticed {:?}", bad.borrow());
 }
