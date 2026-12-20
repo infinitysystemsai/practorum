@@ -176,7 +176,7 @@ class RequestTest(DeskCase):
         d = desk_mcp.Desk(self.dir)
         self.assertEqual((d.wait, d.pickup), (630, 10))
         desk = ROOT / "desktop" / "src-tauri" / "src" / "desk"
-        old = float(re.search(r"^const OLD: f64 = ([0-9.]+);", (desk / "mod.rs").read_text(), re.M)[1])
+        old = float(re.search(r"^pub\(crate\) const OLD: f64 = ([0-9.]+);", (desk / "mod.rs").read_text(), re.M)[1])
         deadline = int(re.search(r"^pub const DEADLINE: Duration = Duration::from_secs\((\d+)\);", (desk / "session.rs").read_text(), re.M)[1])
         self.assertLess(d.queue + d.pickup, old, "the app refuses an older request")
         self.assertGreater(d.wait, deadline, "the app gives up first, so its answer comes through")
