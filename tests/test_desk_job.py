@@ -459,6 +459,14 @@ class WaitTest(JobCase):
             self.assertFalse(clock.waiting(), said)
             self.assertLess(clock.left(), 0, said)
 
+    def test_it_stands_still_only_while_the_app_that_asked_lives(self):
+        me = [os.getpid(), desk_job.proc_started(os.getpid())]
+        for app, waits in ((me, True), ([os.getpid(), me[1] + 1], False), ([2 ** 22 + 7, 1], False)):
+            self.app_json.write_text(json.dumps({"ok": True, "waiting_since": 1.0, "app": app}))
+            clock = desk_job.Clock(60, self.app_json, now=self.now)
+            self.go(clock, 90)
+            self.assertEqual(clock.waiting(), waits, app)
+
     def test_it_stands_still_for_twelve_hours_at_most(self):
         # Practorum crashed with the question open and never came back: the mark stays, the clock goes on after 12 h
         clock = desk_job.Clock(1800, self.app_json, now=self.now)

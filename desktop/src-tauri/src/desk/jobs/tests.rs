@@ -346,6 +346,23 @@ fn a_question_is_over_when_the_agent_process_of_the_job_changes() {
 }
 
 #[test]
+fn when_practorum_quits_a_question_that_waits_is_a_skip_at_once() {
+    let p = place();
+    let _open = p.asking();
+    // the engine counts the wait only while this app lives
+    #[cfg(not(windows))]
+    assert_eq!(p.says(ID)["app"], json!([std::process::id(), super::started(std::process::id() as i32).unwrap()]), "{}", p.says(ID));
+    p.app.jobs_quit();
+    let a = p.answer(ID, 2).expect("the call that waited gets an answer");
+    assert!(a["ok"] == false && text(&a).starts_with("Skipped (s1): Press “Send” in “Notes”. Practorum was closed"), "{a}");
+    assert!(p.says(ID)["waiting_since"].is_null() && p.says(ID)["app"].is_null() && p.says(ID)["ok"] == true, "{}", p.says(ID));
+    // the next start finds nothing more to skip
+    let p = p.restart();
+    p.round();
+    assert_eq!(p.log(ID).iter().filter(|l| l.0 == "skipped").count(), 1, "{:?}", p.log(ID));
+}
+
+#[test]
 fn stop_and_pause_close_a_question_and_the_clock_runs_again() {
     // Stop
     let p = place();

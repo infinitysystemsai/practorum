@@ -546,6 +546,11 @@ pub(crate) fn about() -> Option<About> {
     DESK.as_ref().map(|d| d.about())
 }
 
+/// The app quits: no agent waits on for an answer.
+pub fn quit() {
+    APP.jobs_quit();
+}
+
 /// Called once, before the app starts any turn.
 pub fn start(window: AppHandle) {
     let _ = APP.window.set(window);

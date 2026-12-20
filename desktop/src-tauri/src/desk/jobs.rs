@@ -107,6 +107,7 @@ static APP_JSON: Mutex<()> = Mutex::new(());
 /// A question that waited is over: the clocks of the engine run again. What it was about, when one was open.
 fn wait_ends(v: &mut Map<String, Value>) -> Option<Value> {
     v.remove("waiting_since")?;
+    v.remove("app");
     v.remove("asked")
 }
 
@@ -345,6 +346,17 @@ impl App {
     }
 
     /// Then the open jobs end. A job that opens from `jobs_hold` on sees the Stop itself (`job_opens`). Gives how many there were.
+    /// This app quits: what waits for the user ends as it would at the next start, so no agent waits for hours meanwhile.
+    pub(super) fn jobs_quit(&self) {
+        let ids: Vec<String> = lock(&self.jobs).keys().cloned().collect();
+        for id in ids {
+            let waits = read_plain(&self.jobs_dir().join(format!("{id}.app.json")), FILE_MAX).is_some_and(|v| !v["waiting_since"].is_null());
+            if let Some(asked) = waits.then(|| self.app_json(&id, wait_ends)).flatten() {
+                self.closed_while_asked(&id, &asked);
+            }
+        }
+    }
+
     pub(super) fn jobs_stop(&self) -> usize {
         let open = self.jobs_open();
         for (owner, _) in &open {
@@ -663,6 +675,12 @@ impl App {
         self.app_json(id, |v| match about {
             Some((app, what)) => {
                 v.insert("waiting_since".into(), json!(seconds()));
+                // the engine counts the wait only while this app lives, should it end without quitting. The engine of Windows runs
+                // in WSL, where this process is not seen
+                #[cfg(not(windows))]
+                if let Some(at) = started(std::process::id() as i32) {
+                    v.insert("app".into(), json!([std::process::id(), at]));
+                }
                 v.insert("asked".into(), json!({ "app": app, "what": what, "rids": rids }));
             }
             None => _ = wait_ends(v),

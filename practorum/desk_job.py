@@ -78,7 +78,12 @@ class Clock:
             said = json.loads(Path(self._app_json).read_text(encoding="utf-8")) if self._app_json else None
         except (OSError, ValueError):
             return False
-        return isinstance(said, dict) and isinstance(said.get("waiting_since"), (int, float))
+        if not (isinstance(said, dict) and isinstance(said.get("waiting_since"), (int, float))):
+            return False
+        # the app that asked: should it end without quitting, nobody answers. Not said on Windows, whose app WSL does not see
+        app = said.get("app")
+        return app is None or (isinstance(app, list) and len(app) == 2 and all(type(n) is int for n in app)
+                               and proc_started(app[0]) == app[1])
 
     def _look(self) -> None:
         now = self._now()
