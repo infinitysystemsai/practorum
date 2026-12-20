@@ -3,7 +3,11 @@ import { errorText } from "@/lib/errors"
 import { t } from "@/lib/i18n"
 
 const RATE = 24_000
-const TAIL_S = 0.3   // "closed": how long after the agent's last sound the room may still carry it
+const TAIL_S = 0.3   // "closed": room tail after the agent's last sound, when the speaker delay (outputLatency) is known
+// WebKitGTK reports outputLatency 0, so the page's clock runs ahead of the speaker. The try's CI run cross-correlated the
+// played speech against the loop recordings: the voice ran 215–267 ms past the page's "played". 0.6 s covers that, the
+// 100 ms sink buffer and room reverb, with margin. Re-measure with the try's "closed" row on real hardware.
+const TAIL_BLIND_S = 0.6
 const QUIET = 250    // pieces without any sound after the microphone opens, 10 s, until the window says so
 const FAINT = 3      // of 32,767: what a dead or muted microphone gives; any room is louder
 
@@ -31,7 +35,9 @@ const why = (e: unknown) => {
 
 /** Opens the microphone at once. `closed`: no piece goes out while the agent's sound plays, for systems that do not take it out. */
 export function openSound(on: On, mode: "open" | "closed") {
-  const ctx = new AudioContext({ sampleRate: RATE })
+  let ctx: AudioContext
+  try { ctx = new AudioContext({ sampleRate: RATE }) }
+  catch (e) { queueMicrotask(() => on.failed(why(e))); return { play() {}, hush: () => 0, mute() {}, close() {} } }
   const ready = ctx.audioWorklet?.addModule("/voice-worklet.js")
   let mic: Mic | null = null, over = false, turn = 0, told = false   // turn: a microphone that opens after a later mute is closed at once
   let waits: { from: number; to: number; node: AudioBufferSourceNode }[] = []
@@ -43,12 +49,14 @@ export function openSound(on: On, mode: "open" | "closed") {
   const speak = (v: boolean) => { if (speaking !== v) { speaking = v; on.speaking(v) } }
 
   function shut() {
-    turn++; if (told) { told = false; on.quiet("") }
+    turn++
     const m = mic; mic = null
-    if (!m) return
-    m.node.port.onmessage = null; m.node.port.postMessage("end"); m.source.disconnect(); m.node.disconnect()
-    m.stream.getTracks().forEach((x) => x.stop())
-    on.level(0)
+    if (m) {   // stop the tracks first: a callback below throwing must not leave the microphone open
+      m.stream.getTracks().forEach((x) => x.stop())
+      m.node.port.onmessage = null; m.node.port.postMessage("end"); m.source.disconnect(); m.node.disconnect()
+    }
+    if (told) { told = false; on.quiet("") }
+    if (m) on.level(0)
   }
 
   function listen(stream: MediaStream) {
@@ -61,7 +69,7 @@ export function openSound(on: On, mode: "open" | "closed") {
         told = true
         on.quiet(t("{name} gives no sound. Check that it is not muted, or choose another one in your system's sound settings.", { name: name(stream) }))
       }
-      if (mode === "closed" && heard() < next + TAIL_S + 0.04) { on.level(0); return }   // 0.04: the piece itself began that long ago
+      if (mode === "closed" && heard() < next + (ctx.outputLatency ? TAIL_S : TAIL_BLIND_S) + 0.04) { on.level(0); return }   // 0.04: the piece itself began that long ago
       on.level(top / 32767); on.piece(data)
     }
     // its output is silence: a node that leads nowhere is not run everywhere
@@ -72,12 +80,14 @@ export function openSound(on: On, mode: "open" | "closed") {
 
   async function open() {
     const mine = ++turn
+    let stream: MediaStream | undefined
     try {
       await ready
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } })
+      if (mine !== turn) return   // a mute while the worklet loads must not open the microphone at all
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } })
       if (mine !== turn) { stream.getTracks().forEach((x) => x.stop()); return }
       listen(stream)
-    } catch (e) { if (mine === turn) fail(why(e)) }
+    } catch (e) { stream?.getTracks().forEach((x) => x.stop()); if (mine === turn) fail(why(e)) }   // a throw after the microphone opened leaves no track live
   }
 
   function hush() {

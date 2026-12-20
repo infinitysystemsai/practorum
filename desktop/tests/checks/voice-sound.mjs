@@ -78,4 +78,38 @@ export default () => [
     mic(async () => dead); const s = open(); await runs(s, 1); mic(async () => low); const q = open(); await runs(q, 10); const got = peak(q.pieces.slice(-5)); r.asItIs = got > 55 && got < 75; r.got = got;
     await __sleep(8000); r.early = !s.quiet.length; r.says = await __until(() => s.quiet[0]?.includes("Desk Mic")); r.goesOn = await runs(s) && !s.failed.length && dead.getAudioTracks()[0].readyState === "live";
     dead.gains[0].gain.value = 0.3; r.back = await __until(() => s.quiet.length === 2 && s.quiet[1] === ""); r.low = !q.quiet.length; s.close(); q.close();`),
+  check("a start that throws after the microphone opened leaves no track live", `
+    const Real = window.AudioWorkletNode; window.AudioWorkletNode = function () { throw new Error("no worklet"); };
+    const s = open(); r.failed = await __until(() => s.failed.length === 1); await __sleep(300);
+    r.ended = tracks.length === 1 && tracks[0].readyState === "ended"; r.state = tracks[0]?.readyState;
+    window.AudioWorkletNode = Real; s.close();`),
+  check("clean-up stops the microphone even if the window's quiet handler throws", `
+    const dead = made(0); mic(async () => dead); const track = dead.getAudioTracks()[0]; let boom = 0;
+    const h = openSound({ piece() {}, speaking() {}, level() {}, failed() {}, quiet(w) { if (w === "") { boom++; throw new Error("x"); } } }, "open");
+    r.live = await __until(() => track.readyState === "live");
+    await __sleep(10500);   // 10 s of digital silence sets the "no sound" notice, so close() will call quiet("")
+    try { h.close(); } catch { /* the handler throws */ }
+    r.threw = boom === 1; await __sleep(150); r.ended = track.readyState === "ended";`),
+  check("mute while the microphone is still starting never opens it", `
+    let calls = 0; const real0 = media.getUserMedia.bind(media);
+    media.getUserMedia = async (c) => { calls++; return real0(c); };
+    const s = open(); s.mute(true);   // mute before the worklet finished loading
+    await __sleep(500); r.none = calls === 0 && !tracks.length; media.getUserMedia = real0; s.close();`),
+  check("closed: with the speaker delay unknown the gate stays shut well past 300 ms", `
+    Object.defineProperty(AudioContext.prototype, "outputLatency", { configurable: true, get: () => 0 });
+    const s = open("closed"); await runs(s); for (let i = 0; i < 20; i++) s.play(tone(40)); const had = s.pieces.length;
+    await __until(() => s.speaking.length === 2); const off = s.speaking[1][1]; r.none = s.pieces.length === had;
+    r.back = await runs(s); r.tail = s.at[had] - off >= 540; r.gap = Math.round(s.at[had] - off); s.close();`),
+  check("hush stops the sound that is playing, not only the counter", `
+    const started = new Set(), stopped = new Set(), start0 = AudioBufferSourceNode.prototype.start, stop0 = AudioBufferSourceNode.prototype.stop;
+    AudioBufferSourceNode.prototype.start = function () { started.add(this); return start0.apply(this, arguments); };
+    AudioBufferSourceNode.prototype.stop = function () { stopped.add(this); return stop0.apply(this, arguments); };
+    const s = open(); await runs(s); for (let i = 0; i < 10; i++) s.play(tone(300)); await __until(() => s.speaking.at(-1)?.[0] === true);
+    const playing = started.size; s.hush(); AudioBufferSourceNode.prototype.start = start0; AudioBufferSourceNode.prototype.stop = stop0;
+    r.playing = playing === 10; r.stopped = playing > 0 && [...started].every((n) => stopped.has(n)); r.silent = s.speaking.at(-1)?.[0] === false; s.close();`),
+  check("a sound context that can not be made ends in a failure, and the handle stays safe", `
+    const Real = window.AudioContext; window.AudioContext = function () { throw new DOMException("x", "NotSupportedError"); };
+    const s = open(); r.failed = await __until(() => s.failed.length === 1);
+    r.safe = (() => { try { s.play(tone(40)); const h = s.hush(); s.mute(false); s.close(); return h === 0; } catch { return false; } })();
+    window.AudioContext = Real;`),
 ]
