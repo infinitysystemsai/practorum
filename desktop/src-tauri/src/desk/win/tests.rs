@@ -354,7 +354,6 @@ fn it_knows_the_real_apps() {
     if !normal() {
         return;
     }
-    const NO_WINDOW: u32 = 0x0800_0000;
     let d = WinDriver::new();
     let files = out().join("files");
     std::fs::create_dir_all(files.join("alpha")).unwrap();
@@ -376,7 +375,7 @@ fn it_knows_the_real_apps() {
             match &seen { Ok(s) => format!("{} controls, covered {}, left out {}, no page {}, picture {:?}", s.controls.len(), s.covered, s.left_out, s.no_page, s.no_picture.as_deref().unwrap_or("yes")), Err(f) => format!("{f:?}") }));
         (seen, no)
     };
-    let start = |exe: &str, args: &[&str]| Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(NO_WINDOW).spawn();
+    let start = |exe: &str, args: &[&str]| Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     let mut children = vec![];
 
     let old = windows::list();
@@ -444,7 +443,8 @@ fn it_knows_the_real_apps() {
                                      ("terminal", "explorer.exe", &[r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"], "CASCADIA_HOSTING_WINDOW_CLASS"),
                                      ("settings", "explorer.exe", &["ms-settings:about"], "ApplicationFrameWindow")] {
         let old = windows::list();
-        children.extend(start(exe, args).ok());
+        // with its own input and output: a console is not shown for a program that writes elsewhere
+        children.extend(if what == "console" { Command::new(exe).args(args).creation_flags(CREATE_NEW_CONSOLE.0).spawn() } else { start(exe, args) }.ok());
         // the frame is there before the app is in it
         match new_app(&old, 20, |w| w.class == class && (class != "ApplicationFrameWindow" || w.root != w.hwnd)) {
             Some((w, app)) => {
