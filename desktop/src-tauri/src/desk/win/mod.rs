@@ -136,8 +136,10 @@ impl Inner {
         }
         let web = windows::web(&[&win]) == Some(true);
         let clock = Clock { app, ended, until: Instant::now() + READ };
-        // the part of a window that a web engine draws has a process of its own; nobody else's controls count
-        let ours = |pid: i32| pid == app.pid || started(pid).and_then(|t| program_of(pid, t)).is_some_and(|p| p.file.eq_ignore_ascii_case("msedgewebview2.exe"));
+        // a web engine draws its part of a window in a process of its own; nobody else's controls count
+        let program = |pid: i32| started(pid).and_then(|t| program_of(pid, t));
+        let own = program(app.pid);
+        let ours = |pid: i32| pid == app.pid || program(pid).is_some_and(|p| p.file.eq_ignore_ascii_case("msedgewebview2.exe") || own.as_ref().is_some_and(|o| p.is(o)));
         let (mut tree, mut els) = uia::read(win.root, MAX_NODES, &clock, ours)?;
         if web && !self.note(app, ended, |n| n.woke)? {
             let until = Instant::now() + WAKE;

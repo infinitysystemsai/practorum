@@ -171,6 +171,13 @@ pub struct Program {
     package: Package,
 }
 
+impl Program {
+    /// From the same file.
+    pub fn is(&self, other: &Program) -> bool {
+        self.path.is_some() && self.path == other.path
+    }
+}
+
 pub fn program_of(pid: i32, started: u64) -> Option<Program> {
     static KNOWN: Mutex<Option<HashMap<(i32, u64), Program>>> = Mutex::new(None);
     let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());

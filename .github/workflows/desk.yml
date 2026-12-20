@@ -19,7 +19,11 @@ env:
 
 jobs:
   windows:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]   # the second is what users have: its Notepad and Calculator are Store apps
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -58,7 +62,7 @@ jobs:
           if (Test-Path C:\desk\out\look.md) { Get-Content C:\desk\out\look.md; Get-Content C:\desk\out\look.md | Add-Content $env:GITHUB_STEP_SUMMARY }
           exit $code
       - name: Ask
-        if: ${{ !endsWith(github.ref, '-win') }}   # the old questions: not again for each change of the driver
+        if: ${{ matrix.os == 'windows-2025' && !endsWith(github.ref, '-win') }}   # the old questions: not again for each change of the driver
         shell: pwsh
         env:
           OUT: C:\desk\out
@@ -69,13 +73,13 @@ jobs:
           C:\desk\desk-spike.exe
           Get-Content C:\desk\out\results.md
       - name: The table
-        if: ${{ always() && !endsWith(github.ref, '-win') }}
+        if: ${{ always() && matrix.os == 'windows-2025' && !endsWith(github.ref, '-win') }}
         shell: pwsh
         run: Get-Content C:\desk\out\results.md | Add-Content $env:GITHUB_STEP_SUMMARY
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: desk-windows
+          name: desk-${{ matrix.os }}
           path: C:\desk\out
 
   wsl:

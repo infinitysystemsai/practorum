@@ -393,7 +393,9 @@ fn it_knows_the_real_apps() {
     let (seen, no) = tell("edge", &app, &w);
     assert!(!no && System::Windows.browser(&app.id) && d.is_web(&app));
     let seen = seen.unwrap();
-    assert!(!seen.no_page && control(&seen, "Password").secure && control(&seen, "Count").role == "AXButton");
+    assert!(!seen.no_page && !seen.left_out && control(&seen, "Password").secure && control(&seen, "Count").role == "AXButton");
+    let c = control(&seen, "Count").frame;
+    assert_eq!(d.target(&app, &Act::Click(c[0] + c[2] / 2.0, c[1] + c[3] / 2.0)).unwrap().control.as_ref(), Some(control(&seen, "Count")), "a point of the page");
     close(&w);
 
     let old = windows::list();
@@ -407,16 +409,22 @@ fn it_knows_the_real_apps() {
     assert_eq!(d.resolve("Visual Studio Code").map(|a| a.id), Some(app.id.clone()));
     close(&w);
 
-    // nobody may use these, whatever they are called
-    for (what, exe, args, class) in [("console", "conhost.exe", &["cmd.exe"][..], "ConsoleWindowClass"), ("terminal", "cmd.exe", &["/c", "start", "wt.exe"], "CASCADIA_HOSTING_WINDOW_CLASS"),
-                                     ("settings", "explorer.exe", &["ms-settings:about"], "ApplicationFrameWindow")] {
+    // one in a frame of Windows, and those nobody may use, whatever they are called; not each system has them all
+    let store = |id: &str| format!(r"shell:AppsFolder\{id}!App");
+    let (calculator, terminal) = (store("Microsoft.WindowsCalculator_8wekyb3d8bbwe"), store("Microsoft.WindowsTerminal_8wekyb3d8bbwe"));
+    for (what, exe, args, class) in [("calculator", "explorer.exe", &[calculator.as_str()][..], "ApplicationFrameWindow"), ("console", "conhost.exe", &["cmd.exe"], "ConsoleWindowClass"),
+                                     ("terminal", "explorer.exe", &[&terminal], "CASCADIA_HOSTING_WINDOW_CLASS"), ("settings", "explorer.exe", &["ms-settings:about"], "ApplicationFrameWindow")] {
         let old = windows::list();
         children.extend(start(exe, args).ok());
-        match new_app(&old, 20, |w| w.class == class) {
+        // the frame is there before the app is in it
+        match new_app(&old, 20, |w| w.class == class && (class != "ApplicationFrameWindow" || w.root != w.hwnd)) {
             Some((w, app)) => {
-                sleep(Duration::from_secs(1));
-                let app = app_of(w.pid, &windows::list()).map_or(app, |a| a.0);
-                assert!(tell(what, &app, &w).1, "{what}");
+                sleep(Duration::from_secs(2));
+                let (seen, no) = tell(what, &app, &w);
+                assert_eq!(no, what != "calculator", "{what}");
+                if what == "calculator" {
+                    assert!(seen.unwrap().controls.iter().any(|c| c.name == "Seven" && c.can_press));
+                }
                 close(&w);
             }
             None => say(&format!("    {what}: **did not open here**")),
