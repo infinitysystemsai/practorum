@@ -251,7 +251,7 @@ mod tests {
     fn a_linked_request_is_dropped_without_reading_it() {
         let (root, d) = setup();
         let secret = root.join("secret.json");
-        fs::write(&secret, json!({"tool": "snapshot", "args": {}}).to_string()).unwrap();
+        fs::write(&secret, json!({"tool": "snapshot", "args": {}, "at": seconds()}).to_string()).unwrap();   // new enough to run, were it read
         std::os::unix::fs::symlink(&secret, d.join("browser/requests/b-00000000000a.json")).unwrap();
         assert!(take(&root, "abc123").is_empty());
         assert!(secret.is_file(), "what a link points to stays");
