@@ -410,6 +410,9 @@ the end of each part.
 | With the mouse | The app comes to the front, the act goes out as real input, the pointer goes back, and your app comes back when nothing was done. While the agent types with your keyboard, Practorum notes that a key was pressed (above). A real key combination may also start a hotkey of another program |
 | The installed app | A press after "Allow in this app", a Delete that asks again and is denied, and the Stop key |
 
+Known on Windows: in an Edge page whose script did not run, a press on a button that was not covered was once said as
+done while the page did nothing; what the app saw change there is not known.
+
 Nobody has tried on Windows: a person's PC with a real keyboard and mouse (the machines have no mouse, and the keys came
 from another program), sleep and wake, the locked screen, two screens with another scale each, Firefox, Office, Qt, Java
 and WPF apps, an input method, an app as administrator in front while the agent types, and security software that
