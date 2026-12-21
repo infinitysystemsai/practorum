@@ -15,7 +15,7 @@ What protects you is the **approval step** and, after it, a **sandbox** for file
   permission checks off, so the sandbox confines it: the `claude` builder, the worktree
   setup command and the plan's `tests_pass` commands (chosen by a model; one program with
   arguments, no shell, with a timeout) may write only in the feature's worktree, the temp
-  folders and the tool caches. Reads stay open, and so does the network unless you turn on
+  folders and tool caches of its own. Reads stay open, and so does the network unless you turn on
   the limit (Settings → Advanced → Network in the sandbox, macOS). Codex builds in its own
   workspace-write sandbox. See [Sandbox](#sandbox) below.
 - **A plain `run` does not ask; an automation asks unless you turn it off.** A new
@@ -34,10 +34,10 @@ What protects you is the **approval step** and, after it, a **sandbox** for file
 
 | Writable | Why |
 |---|---|
-| `$TMPDIR`, `/tmp`, `/private/tmp`, `/private/var/folders` | temp files of every tool and test runner |
+| `$TMPDIR` (a folder of the run's own), `/tmp`, `/private/tmp` | temp files of every tool and test runner |
+| `TemporaryItems` and `TemporaryDirectory.*` in your own temp folder (macOS) | where Foundation stages a save (Swift and Xcode builds) |
 | `/dev` | `/dev/null` and terminals |
-| `~/.cache`, `~/Library/Caches` | pip, uv, go build, Yarn, pnpm caches; the CLI's MCP logs |
-| `~/.npm`, `~/.cargo/registry`, `~/.cargo/git` | npm / npx and cargo downloads |
+| tool caches of its own, in `~/.practorum/caches` | npm / npx, pip, uv, Yarn, Bun, Deno, cargo, Go, Playwright, Puppeteer, Cypress, Electron, clang modules, ccache, Composer, and what follows `XDG_CACHE_HOME` |
 | `~/Library/Keychains/login.keychain-db` (macOS), the agent CLI only, not when `CLAUDE_CODE_OAUTH_TOKEN` is set | the `claude` CLI saves a refreshed sign-in there |
 
 Checks, setup commands and services (everything but the agent CLI) may not write the login keychain, read
@@ -119,10 +119,24 @@ not read it.
 
 `~/.claude` and `~/.claude.json` are not writable on purpose: a real sandboxed `claude -p` build runs without
 them, and the settings and hooks there would run unsandboxed later. Things this list leaves out (a pnpm
-store in `~/Library/pnpm`, Go modules in `~/go`) fail inside the sandbox: turn it off for such repos.
-The caches are shared with your other tools, so the sandbox stops stray writes, not a determined attack. It also keeps
+store in `~/Library/pnpm`, Gradle and Maven in `~/.gradle` and `~/.m2`) fail inside the sandbox: turn it off for such repos.
+
+**Tool caches.** The caches your own programs share (`~/.cache`, `~/Library/Caches`, `~/.npm`, `~/.cargo`) and the rest of
+`/private/var/folders` (your cache folder, xcrun's list of where each developer tool is, clang's modules) are read-only in the
+sandbox: what a command planted there would run later outside it, as a shell start file in `~/.cache`, an `npx` package, an
+unpacked crate or a compiler's module does. Each worktree gets cache folders of its own instead, in `~/.practorum/caches`, and
+each tool is sent there by its variable (`npm_config_cache`, `PIP_CACHE_DIR`, `CARGO_HOME`, `XDG_CACHE_HOME` and the others in
+`CACHE_VARS` in `practorum/sandbox.py`). Every command of that worktree shares them, so its second install is warm. They go
+when the worktree is removed, or after 30 days with no command; while it lives they grow as each tool's cache does for that one
+project (its downloads: tens to hundreds of MB for a Node or Rust project). A new worktree downloads its packages again.
+Browsers Playwright has already downloaded, and cargo's `config.toml`, are used read-only from where they are (no new download,
+no sign-in). npm's native builds (node-gyp) find the headers they downloaded before, but cannot download those of a Node
+version new to this computer: run that install once outside. A tool with a cache folder and no variable for it may warn that it
+cannot save there (SwiftPM does) or fail. Each run's commands also get a `TMPDIR` of the run's own, removed when it ends.
+
+The sandbox also keeps
 the worktree's `.git` pointer read-only (the runner checks it again before it commits), and it blocks
-starting apps and sending Apple events, which would run outside it. On macOS it also refuses changes to any app's settings
+starting apps, sending Apple events and giving launchd a job, which would run outside it. On macOS it also refuses changes to any app's settings
 (its preferences, as `defaults write` makes them), which that app would act on later, outside: a program in it still reads
 back what it sets while it runs, but nothing is saved. It is a guard, not a full security
 boundary: do not run work you do not trust with the sandbox as your only guard.

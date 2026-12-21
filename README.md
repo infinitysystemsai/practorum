@@ -48,7 +48,7 @@ Agents say "done" too early. Their own tests pass, and the code is still wrong.
 - **Nothing merges red.** A merge gate runs the checks again on the merged result, not only on the feature alone.
 - **You approve first.** The run stops after the plan and shows every feature and every command it will run.
 - **Two agents, not one.** Pick a reviewer, let one build and the other review, so a second model looks at every change.
-- **Builders stay in their folder.** A sandbox lets a builder write only to its worktree, temp folders and tool caches.
+- **Builders stay in their folder.** A sandbox lets a builder write only to its worktree, temp folders and tool caches of its own.
 - **Your accounts.** Use your own subscription, an API key, Amazon Bedrock or Google Vertex.
 
 ## How a run goes
