@@ -465,7 +465,8 @@ fn chrome_says_what_it_needs_and_works_with_it() {
     assert!(system() != System::X11 || seen.no_picture.is_none(), "{:?}", seen.no_picture);
     assert!(!format!("{seen:?}").contains(SECRET) && seen.controls.iter().any(|c| c.name == "Password" && c.secure));
     // the controls never say that its window is not in front; the X server does
-    assert_eq!(d.idle_in(&app), None);
+    // which window the X server called active, and its process, when this fails: Chrome, the test app or nothing known
+    assert_eq!(d.idle_in(&app), None, "in front: {:?}, Chrome {}, the test app {}", d.front_pid(), app.pid, front.pid());
     assert!(matches!(run(&d, &app, "Count", Act::Press), Ok(Outcome::Done)));
     typist.all_arrived();
     assert_eq!(front_noticed(&front, before), [] as [String; 0]);
