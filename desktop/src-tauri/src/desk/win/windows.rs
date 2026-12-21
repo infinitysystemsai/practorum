@@ -207,8 +207,8 @@ fn store_name(p: &Held) -> Option<String> {
     }
 }
 
-/// The name a program has for itself, as the task manager shows it.
-fn description(path: &str) -> Option<String> {
+/// A text of a program's file: `FileDescription`, the name the task manager shows, or `OriginalFilename`.
+fn version_text(path: &str, key: &str) -> Option<String> {
     unsafe {
         let path = HSTRING::from(path);
         // a file says itself how much that is; what cannot be had ends the program
@@ -223,7 +223,7 @@ fn description(path: &str) -> Option<String> {
         };
         let pair = ask(&HSTRING::from(r"\VarFileInfo\Translation")).filter(|t| t.1 >= 4).and_then(|t| b.get(t.0..)?.get(..4));
         let [lang, page] = pair.map_or([0x409, 0x4b0], |p| [u16::from_le_bytes([p[0], p[1]]), u16::from_le_bytes([p[2], p[3]])]);
-        let (at, n) = ask(&HSTRING::from(format!(r"\StringFileInfo\{lang:04x}{page:04x}\FileDescription")))?;
+        let (at, n) = ask(&HSTRING::from(format!(r"\StringFileInfo\{lang:04x}{page:04x}\{key}")))?;
         Some(text_in(&b, at, n).trim().to_string()).filter(|t| !t.is_empty())
     }
 }
@@ -236,6 +236,8 @@ pub struct Program {
     pub file: String,
     path: Option<String>,
     package: Package,
+    /// The file name it has in its own file, which a renamed copy keeps.
+    original: Option<String>,
 }
 
 pub fn program_of(pid: i32, started: u64) -> Option<Program> {
@@ -266,12 +268,14 @@ fn read_program(pid: i32) -> Option<(Program, bool)> {
     let package = package(&p);
     let store = matches!(package, Package::In { .. }).then(|| store_name(&p)).flatten();
     let sure = is_sure(path.as_deref(), &package, store.is_some());
-    let name = match path.as_deref().and_then(|p| true_path(&format!(r"\\?\GLOBALROOT{p}"), true)) {
+    let at = path.as_deref().and_then(|p| true_path(&format!(r"\\?\GLOBALROOT{p}"), true));
+    let name = match &at {
         _ if file.eq_ignore_ascii_case("explorer.exe") => "File Explorer".into(),   // its file says "Windows Explorer"
-        Some(at) => store.or_else(|| description(&at)).unwrap_or(stem),
+        Some(at) => store.or_else(|| version_text(at, "FileDescription")).unwrap_or(stem),
         None => stem,
     };
-    Some((Program { name, file, path, package }, sure))
+    let original = at.and_then(|at| version_text(&at, "OriginalFilename"));
+    Some((Program { name, file, path, package, original }, sure))
 }
 
 /// Whether that process draws a part of a window of the app: the app started it, and it runs the same file, as the graphics process
@@ -287,7 +291,7 @@ pub fn app_of(pid: i32, all: &[Win]) -> Option<(AppId, Program)> {
     let started = started(pid)?;
     let p = program_of(pid, started)?;
     let console = all.iter().any(|w| w.pid == pid && w.class == CONSOLE);
-    Some((AppId { id: id_of(&p.name, p.path.as_deref(), &p.package, console), name: p.name.clone(), pid, started }, p))
+    Some((AppId { id: id_of(&p.name, p.path.as_deref(), &p.package, console, p.original.as_deref()), name: p.name.clone(), pid, started }, p))
 }
 
 // ---------- windows ----------

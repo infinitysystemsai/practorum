@@ -326,12 +326,14 @@ less than the Mac: the dialog lists what it cannot do there, and on Linux it mar
 - **Code editors.** A code editor has a terminal inside: an agent that may use it can run commands there,
   outside its sandbox.
 - **A never list that wins over it**: terminals, System Settings, Keychain Access, Passwords and other password managers,
-  Script Editor, Automator, Shortcuts, the Installer, the windows in which macOS asks you something, and Practorum itself. On Windows: terminals (also Command Prompt and
-  PowerShell), Settings, Control Panel, Task Manager, Registry Editor, password managers, remote shells and desktops,
+  Script Editor, Automator, Shortcuts, the Installer, the windows in which macOS asks you something, virtual machines, remote desktops and Practorum itself. On Windows: terminals (also Command Prompt and
+  PowerShell), Settings, Control Panel, Task Manager, Registry Editor, password managers, remote shells and desktops, virtual machines,
   installers, the windows in which Windows asks for a password, apps that run as administrator and Practorum itself. On
   Linux: terminals, Settings, System Monitor, disk tools, remote shells and desktops, virtual machines, keyrings and
   password managers, software stores, app launchers, automation tools, installers, the windows in which Linux asks for a
   password, apps run by an interpreter and Practorum itself.
+- **On Windows, a program outside the system's folders is known by its file and its folder.** Another file with the same
+  name in another folder is another app, and asks again. A renamed copy of a program on the never list stays on it.
 - **The first use of each app asks you**, also for a look. A yes counts until you press Stop, change the settings or quit
   Practorum, and only until that app quits. When another copy of the app has a window on the screen, the question says so
   and names the window of the copy it asks about; the copy you allow stays the one that is used. If the agent has
@@ -369,7 +371,7 @@ less than the Mac: the dialog lists what it cannot do there, and on Linux it mar
   per call with the app's own short answer; with Codex the row of a turn has no answer at all (an imported Codex session: as with Claude Code). Not kept: pictures, the names and texts
   a look showed, what a Codex script got from these tools, a text that is secret or went to an unknown place, and the
   arguments of a call (a permission card for these tools says that it shows none; Practorum asks about each risky act itself).
-  A connector with a name of Practorum's own servers, such as `practorum_mac`, cannot be saved; one that was there before is left out of the turn, and the chat says so (a run or an
+  A connector with a name of Practorum's own servers, such as `practorum_computer` (or `practorum_mac`, its name up to 0.2.0), cannot be saved; one that was there before is left out of the turn, and the chat says so (a run or an
   automation says it only in the engine's error output). What the agent itself writes in the chat about an app
   stays there.
 - **What others keep**: pictures and texts of the apps go to the AI provider of the chat. The agent's CLI also keeps its own

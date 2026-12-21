@@ -337,7 +337,7 @@ fn it_opens_an_app_from_the_start_menu() {
     let all = start_menu::all();
     say(&format!("    the Start menu: {}", all.iter().map(|e| format!("{:?} {} ({})", e.name, e.id, e.place)).collect::<Vec<_>>().join("; ")));
     let app = found.expect("the new app");
-    assert_eq!(app, AppId { name: "Desk menu".into(), id: "desk-menu.exe".into(), pid: 0, started: 0 });
+    assert!(app.name == "Desk menu" && app.id.starts_with("desk-menu.exe#") && (app.pid, app.started) == (0, 0), "{app:?}");
     for no in ["Desk letter", &exe.display().to_string(), r"\\localhost\c$\desk\desk-menu.exe", "desk-menu.exe /x", "ms-settings:", "https://a.example"] {
         assert_eq!(d.resolve(no), None, "{no}");
     }

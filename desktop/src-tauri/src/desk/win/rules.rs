@@ -93,18 +93,44 @@ pub enum Package {
 /// The file name of a program, from the path of the device it is on: only a disk of this computer counts. A network drive
 /// and the files of WSL have another device, whatever letter they have.
 pub fn file_name(path: &str) -> Option<String> {
+    on_disk(path)?.rsplit('\\').next().map(String::from)
+}
+
+/// The path of a program on a disk of this computer, lower case and without the disk: `\windows\notepad.exe`.
+fn on_disk(path: &str) -> Option<String> {
     const DISK: &str = r"\device\harddiskvolume";
     let path = path.to_lowercase();
-    let name = path.strip_prefix(DISK)?.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix('\\')?.rsplit('\\').next()?;
-    (!name.is_empty()).then(|| name.to_string())
+    let rest = path.strip_prefix(DISK)?.trim_start_matches(|c: char| c.is_ascii_digit());
+    (rest.starts_with('\\') && !rest.ends_with('\\')).then(|| rest.to_string())
+}
+
+/// The id of a program that is in no package, from `on_disk`. In a folder only an administrator may change, its file name is
+/// enough. Anywhere else anybody may put a file of that name, so the id also says the folder: `code.exe#1a2b3c4d`.
+// shortcut: the disk is not part of the id, so the same path on another disk gets the same id; add it if that ever matters.
+fn file_id(rest: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let (folder, file) = rest.rsplit_once('\\').unwrap_or(("", rest));
+    let admin = [r"\windows", r"\windows\system32", r"\windows\syswow64"].contains(&folder)
+        || [r"\program files\", r"\program files (x86)\"].iter().any(|p| rest.starts_with(p));
+    if admin {
+        return file.to_string();
+    }
+    let at: String = Sha256::digest(folder.as_bytes())[..4].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{file}#{at}")
 }
 
 /// The id of an app, "" when it is not sure. `path`: of its program, as `file_name` takes it. `console`: it has a window of a
-/// console, where every program looks the same.
-pub fn id_of(name: &str, path: Option<&str>, package: &Package, console: bool) -> String {
-    let Some((path, file)) = path.and_then(|p| Some((p, file_name(p)?))).filter(|_| !console) else { return String::new() };
+/// console, where every program looks the same. `original`: the file name the program has in its own file, which a copy keeps.
+pub fn id_of(name: &str, path: Option<&str>, package: &Package, console: bool, original: Option<&str>) -> String {
+    let Some((path, rest)) = path.and_then(|p| Some((p, on_disk(p)?))).filter(|_| !console) else { return String::new() };
+    // a renamed copy of a program that is never given is that program; its file may say a .dll, as PowerShell's does
+    let first = original.map(|o| o.trim().to_lowercase()).map(|o| format!("{}.exe", o.strip_suffix(".dll").or(o.strip_suffix(".exe")).unwrap_or(&o)));
+    if let Some(o) = first.filter(|o| o != ".exe" && never(System::Windows, "x", o)) {
+        return o;
+    }
+    let file = rest.rsplit('\\').next().unwrap_or_default().to_string();
     match package {
-        Package::None => file,
+        Package::None => file_id(&rest),
         Package::Unknown => String::new(),
         Package::In { family, folder } => {
             // a package may start a program from anywhere, and may have one in it that is never used
@@ -151,7 +177,8 @@ pub fn is_part(pid: i32, app: i32, may: impl Fn(i32) -> bool, parent: impl Fn(i3
 
 /// Whether a user means this app with `wanted`. Exact, in any case.
 pub fn is_named(wanted: &str, name: &str, file: &str) -> bool {
-    let (wanted, file) = (wanted.to_lowercase(), file.to_lowercase());
+    // an id may also say the folder, `code.exe#1a2b3c4d` (`file_id`)
+    let (wanted, file) = (wanted.to_lowercase(), file.split('#').next().unwrap_or_default().to_lowercase());
     wanted == name.to_lowercase() || wanted == file || Some(wanted.as_str()) == file.strip_suffix(".exe")
 }
 
@@ -903,7 +930,7 @@ pub fn start_id(place: &str, target: Option<(&str, &str)>) -> Option<String> {
             let (drive, rest) = path.split_at_checked(2)?;
             let disk = drive.ends_with(':') && drive.starts_with(|c: char| c.is_ascii_alphabetic()) && rest.starts_with('\\');
             let file = rest.rsplit('\\').next()?.to_lowercase();
-            (disk && with.trim().is_empty() && file.len() > 4 && file.ends_with(".exe")).then_some(file)
+            (disk && with.trim().is_empty() && file.len() > 4 && file.ends_with(".exe")).then(|| file_id(&rest.to_lowercase()))
         }
         None => place.split_once('!').map(|p| p.0.to_string()).filter(|family| family.contains('_') && !family.contains(['\\', '/', ':'])),
     }
@@ -1177,23 +1204,42 @@ mod tests {
 
     #[test]
     fn the_id_is_the_package_or_the_file_on_a_disk_of_this_computer() {
-        let none = |path: &str| id_of("x", Some(path), &Package::None, false);
+        let none = |path: &str| id_of("x", Some(path), &Package::None, false, None);
         assert_eq!(none(&format!(r"{DISK}\Windows\System32\NOTEPAD.EXE")), "notepad.exe");
-        assert_eq!(none(r"\Device\HarddiskVolume12\a b\Code.exe"), "code.exe");
+        assert_eq!(none(&format!(r"{DISK}\Windows\explorer.exe")), "explorer.exe");
+        assert_eq!(none(r"\Device\HarddiskVolume12\Program Files\a b\Code.exe"), "code.exe");
+        // anybody may put a file there: the id also says the folder
+        let code = none(r"\Device\HarddiskVolume12\Users\me\AppData\Local\Programs\a b\Code.exe");
+        assert!(code.starts_with("code.exe#") && code.len() == "code.exe#".len() + 8, "{code}");
+        assert_eq!(code, none(r"\Device\HarddiskVolume3\USERS\me\AppData\Local\Programs\a b\code.EXE"));
+        let ids: Vec<String> = [r"\work", r"\Windows\System32\Tasks", r"\Windows\Temp", r"\Program Files Evil", r"\Users\me"].iter().map(|f| none(&format!(r"{DISK}{f}\notepad.exe"))).collect();
+        for (i, id) in ids.iter().enumerate() {
+            assert!(id.starts_with("notepad.exe#") && !ids[..i].contains(id), "{id}");
+            assert!(!never(System::Windows, "x", id), "{id}");
+        }
+        // a renamed copy of a program that is never given keeps its first name, and stays never given
+        for (path, original) in [(r"\work\app.exe", "Cmd.Exe"), (r"\Program Files\x\app.exe", "pwsh.dll"), (r"\work\app.exe", "python.exe")] {
+            let id = id_of("x", Some(&format!("{DISK}{path}")), &Package::None, false, Some(original));
+            assert!(never(System::Windows, "x", &id), "{path} {original} {id}");
+        }
+        assert!(id_of("x", Some(&format!(r"{DISK}\work\app.exe")), &Package::None, false, Some("app.exe")).starts_with("app.exe#"));
+        let (cmd, explorer) = (none(&format!(r"{DISK}\work\cmd.exe")), none(&format!(r"{DISK}\work\explorer.exe")));
+        assert!(never(System::Windows, "x", &cmd) && never(System::Windows, "x", &none(&format!(r"{DISK}\work\python3.12.exe"))), "judged by its file");
+        assert!(!System::Windows.files(&explorer) && System::Windows.files("explorer.exe"), "only File Explorer has the folders");
         for path in [r"\Device\Mup\wsl.localhost\Ubuntu\usr\bin\app.exe", r"\Device\Mup\;LanmanRedirector\;Z:0001\server\share\app.exe", r"\Device\CdRom0\app.exe",
                      r"C:\Windows\notepad.exe", r"\\server\share\app.exe", r"\Device\HarddiskVolume3\", r"\Device\HarddiskVolumeX\app.exe", ""] {
             assert_eq!(none(path), "", "{path}");
         }
-        assert_eq!(id_of("x", None, &Package::None, false), "", "not readable");
-        assert_eq!(id_of("x", Some(&format!(r"{DISK}\a.exe")), &Package::None, true), "", "a window of a console");
-        assert_eq!(id_of("x", Some(&format!(r"{DISK}\a.exe")), &Package::Unknown, false), "");
+        assert_eq!(id_of("x", None, &Package::None, false, None), "", "not readable");
+        assert_eq!(id_of("x", Some(&format!(r"{DISK}\a.exe")), &Package::None, true, None), "", "a window of a console");
+        assert_eq!(id_of("x", Some(&format!(r"{DISK}\a.exe")), &Package::Unknown, false, None), "");
     }
 
     #[test]
     fn a_package_vouches_only_for_what_is_in_its_folder_and_may_be_used() {
         let folder = format!(r"{DISK}\Program Files\WindowsApps\Maker.App_1.0_x64__abc");
         let p = |folder: &str| Package::In { family: "Maker.App_abc".into(), folder: folder.into() };
-        let id = |name: &str, path: String| id_of(name, Some(&path), &p(&folder), false);
+        let id = |name: &str, path: String| id_of(name, Some(&path), &p(&folder), false, None);
         assert_eq!(id("App", format!(r"{folder}\sub\App.exe")), "Maker.App_abc");
         assert_eq!(id("App", format!(r"{}\App.exe", folder.to_uppercase().replace("DEVICE", "Device"))), "Maker.App_abc");
         assert_eq!(id("App", format!(r"{DISK}\Windows\System32\App.exe")), "", "outside");
@@ -1202,7 +1248,7 @@ mod tests {
             assert_eq!(id("App", format!(r"{folder}\{file}")), "", "{file}");
         }
         assert_eq!(id("PowerShell 7", format!(r"{folder}\App.exe")), "");
-        assert_eq!(id_of("App", Some(&format!(r"{DISK}\App.exe")), &p(""), false), "", "the folder is not known");
+        assert_eq!(id_of("App", Some(&format!(r"{DISK}\App.exe")), &p(""), false, None), "", "the folder is not known");
     }
 
     #[test]
@@ -1935,6 +1981,10 @@ mod tests {
     fn only_an_app_of_the_start_menu_is_opened() {
         let of = |path: &str, with: &str| start_id("x", Some((path, with)));
         assert_eq!(of(r"C:\Windows\System32\Notepad.exe", ""), Some("notepad.exe".into()));
+        // the same id as the program gets once it runs
+        let code = r"\Users\me\AppData\Local\Programs\VS Code\Code.exe";
+        assert_eq!(of(&format!("C:{code}"), ""), Some(id_of("x", Some(&format!(r"{DISK}{code}")), &Package::None, false, None)));
+        assert!(is_named("code", "Visual Studio Code", &of(&format!("C:{code}"), "").unwrap()));
         for (path, with) in [(r"C:\a\calc.exe", "/x"), (r"\\server\a.exe", ""), (r"C:\a\letter.docx", ""), ("ms-settings:", ""), ("https://a.example/a.exe", ""), (r"C:\.exe", ""), ("", "")] {
             assert_eq!(of(path, with), None, "{path} {with}");
         }

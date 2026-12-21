@@ -199,7 +199,9 @@ const LINUX_FILES: &[&str] = &["nautilus", "org.gnome.nautilus", "dolphin", "org
 // Parts of app names the agent never operates: they run commands, change the system or hold secrets.
 const MAC_NEVER_NAMES: &[&str] = &["terminal", "iterm", "warp", "ghostty", "kitty", "alacritty", "wezterm", "system settings",
     "system preferences", "keychain", "password", "1password", "bitwarden", "lastpass", "dashlane", "keepass", "enpass",
-    "securityagent", "coreautha", "loginwindow", "script editor", "automator", "practorum"];
+    "securityagent", "coreautha", "loginwindow", "script editor", "automator", "practorum",
+    // virtual machines and remote desktops: in them, the agent would reach a whole other system
+    "virtualbox", "vmware", "parallels desktop", "anydesk", "teamviewer", "rustdesk"];
 // Bundle ids, lower case. The first block is the same apps, with every Practorum build. The second is the windows macOS opens
 // to ask the user something: Practorum's own questions are shown by them, so an agent must not answer them.
 const MAC_NEVER_IDS: &[&str] = &["com.apple.terminal", "com.googlecode.iterm2", "dev.warp.", "com.mitchellh.ghostty",
@@ -207,7 +209,8 @@ const MAC_NEVER_IDS: &[&str] = &["com.apple.terminal", "com.googlecode.iterm2", 
     "com.apple.settings", "com.apple.keychainaccess", "com.apple.passwords", "com.1password.", "com.agilebits.",
     "com.bitwarden.", "com.lastpass.", "com.dashlane.", "org.keepassxc.", "com.keepassium.", "in.sinew.enpass",
     "com.apple.securityagent", "com.apple.coreauthui", "com.apple.loginwindow", "com.apple.scripteditor2",
-    "com.apple.automator", "com.apple.shortcuts", "dev.practorum.",
+    "com.apple.automator", "com.apple.shortcuts", "dev.practorum.", "org.virtualbox.app.", "com.vmware.", "com.parallels.",
+    "com.utmapp.", "com.philandro.anydesk", "com.teamviewer.", "com.carriez.rustdesk",
     "com.apple.usernotificationcenter", "com.apple.notificationcenterui", "com.apple.accessibility.",
     "com.apple.accessibilityuiserver", "com.apple.localauthentication.", "com.apple.localauthenticationremoteservice",
     "com.apple.coreservices.uiagent",
@@ -223,7 +226,9 @@ const WINDOWS_NEVER_PARTS: &[&str] = &["terminal", "command prompt", "powershell
     "windows security", "sechealth", "securityhealth", "smartscreen", "credential", "experiencehost",
     // Linux distributions for WSL, as packages and as the programs that start them
     "ubuntu", "debian", "opensuse", "suselinux", "sles-", "kalilinux", "fedora", "archlinux", "archwsl", "alpinewsl", "almalinux", "oraclelinux", "rockylinux",
-    "pengwin", "whitewaterfoundry", "anydesk", "teamviewer", "rustdesk"];
+    "pengwin", "whitewaterfoundry", "anydesk", "teamviewer", "rustdesk",
+    // virtual machines
+    "virtualbox", "vmware", "hyper-v"];
 // ... and whole ones. The second block is what starts programs or asks the user something; the frame of a Store app is not
 // the app itself.
 const WINDOWS_NEVER: &[&str] = &["cmd", "pwsh", "wt", "conhost", "openconsole", "wsl", "wslg", "wslhost", "canonicalgrouplimited.", "kali", "arch", "alpine",
@@ -232,7 +237,7 @@ const WINDOWS_NEVER: &[&str] = &["cmd", "pwsh", "wt", "conhost", "openconsole", 
     "msiexec", "appinstaller", "microsoft.desktopappinstaller_", "consent", "creddialoghost", "microsoft.creddialoghost_", "logonui", "lockapp",
     "microsoft.lockapp_", "microsoft.aad.brokerplugin_", "microsoft.accountscontrol_", "microsoft.windows.apprep.chxapp_",
     "wscript", "cscript", "mshta", "rundll32", "regsvr32", "pad.", "searchhost", "searchapp", "searchui",
-    "microsoft.windows.search_", "microsoftwindows.client.cbs_", "powertoys.", "applicationframehost"];
+    "microsoft.windows.search_", "microsoftwindows.client.cbs_", "powertoys.", "applicationframehost", "vmconnect", "vmplayer"];
 const LINUX_NEVER_PARTS: &[&str] = &["terminal", "terminator", "terminology", "konsole", "xterm", "cool-retro-term", "rxvt", "kitty", "rioterm", "ptyxis", "tilix", "guake", "yakuake", "alacritty",
     "wezterm", "ghostty", "settings", "control-center", "control center", "dconf", "seahorse", "keyring", "kwallet",
     "pinentry", "askpass", "gcr-prompter", "polkit", "policykit", "xdg-desktop-portal", "gnome-shell", "kwin", "plasmashell", "kcmshell",
@@ -286,7 +291,8 @@ pub fn never(sys: System, name: &str, id: &str) -> bool {
         Windows => (WINDOWS_NEVER_PARTS, WINDOWS_NEVER),
         X11 | Wayland => (LINUX_NEVER_PARTS, LINUX_NEVER),
     };
-    let plain = sys.plain(id.trim());
+    // on Windows the id of a program outside the system's folders also says its folder (`code.exe#1a2b3c4d`): what it is, is its file
+    let plain = sys.plain(if sys == Windows { id.trim().split('#').next().unwrap_or_default() } else { id.trim() });
     no_name(&plain) || interpreter(&plain)
         // "…term" is what most terminals are called: xterm, mlterm, waveterm, cosmic-term
         || [name.as_str(), &plain].iter().any(|s| s.ends_with("term") || has_part(SECRETS, s) || has_part(parts, s) || sys.listed(whole, s))
@@ -322,6 +328,9 @@ mod tests {
             ("x", "com.apple.coreservices.uiagent"), ("x", "com.apple.tcc.AuthorizationPromptService"),
             ("x", "com.apple.installer"), ("x", "com.apple.Installer-Progress"),
             ("x", "com.apple.authkit.AuthKitHeadlessUIHelper"), ("x", ""), ("Script Editor", "com.apple.ScriptEditor2"),
+            ("x", "org.virtualbox.app.VirtualBoxVM"), ("VirtualBox", "x.y"), ("x", "com.vmware.fusion"), ("VMware Fusion", "x.y"),
+            ("x", "com.parallels.desktop.console"), ("Parallels Desktop", "x.y"), ("x", "com.utmapp.UTM"), ("x", "com.teamviewer.TeamViewer"),
+            ("AnyDesk", "x.y"), ("x", "com.carriez.rustdesk"),
         ] {
             assert!(never(name, id), "{name} {id}");
         }
@@ -349,7 +358,7 @@ mod tests {
             assert!(never(Windows, "x", id), "{id}");
         }
         for name in ["Terminal", "Windows PowerShell", "Command Prompt", "Settings", "Control Panel", "Task Manager", "Registry Editor",
-                     "Windows Security", "Power Automate", "Remote Desktop Connection", "cmd", "1Password", "Practorum"] {
+                     "Windows Security", "Power Automate", "Remote Desktop Connection", "cmd", "1Password", "Practorum", "Oracle VM VirtualBox", "VMware Workstation", "Hyper-V Manager"] {
             assert!(never(Windows, name, "x.exe") && never(Windows, name, name), "{name}");
         }
         for (name, id) in [("Notepad", "notepad.exe"), ("Notepad", "Microsoft.WindowsNotepad_8wekyb3d8bbwe"), ("File Explorer", "explorer.exe"),
@@ -366,7 +375,7 @@ mod tests {
                 "com.teamviewer.TeamViewer", "rustdesk", "com.rustdesk.RustDesk", "nxplayer.bin", "x2goclient", "parsecd", "com.parsecgaming.parsec", "moonlight",
                 "com.moonlight_stream.Moonlight", "remmina", "org.remmina.Remmina", "krdc", "org.kde.krdc", "vinagre", "gnome-connections",
                 "org.gnome.Connections", "xfreerdp", "wlfreerdp", "sdl-freerdp", "sdl-freerdp3", "xtigervncviewer", "remote-viewer", "virt-viewer"]),
-            ("virtual machine", &["CanonicalGroupLimited.Ubuntu_79rhkp1fndgsc", "wsl.exe"], &["virt-manager", "gnome-boxes", "org.gnome.Boxes",
+            ("virtual machine", &["CanonicalGroupLimited.Ubuntu_79rhkp1fndgsc", "wsl.exe", "VirtualBox.exe", "VirtualBoxVM.exe", "vmware.exe", "vmplayer.exe", "vmconnect.exe"], &["virt-manager", "gnome-boxes", "org.gnome.Boxes",
                 "VirtualBox", "VirtualBoxVM", "vmware", "vmplayer-vmware", "vmplayer", "appLoader", "qemu-system-x86_64"]),
             ("system", &["regedit.exe", "control.exe", "mmc.exe", "msconfig.exe"], &["gparted", "gparted-pkexec", "gnome-disks", "org.gnome.DiskUtility",
                 "partitionmanager", "org.kde.partitionmanager", "dconf-editor", "gnome-control-center"]),

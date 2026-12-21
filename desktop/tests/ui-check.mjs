@@ -4646,13 +4646,13 @@ const CHECKS = [
     const r = { alt, out, arrow, inside: !!inside, all: __q(".desk-text").textContent === text, n: q.length, body: q[1], tint, more: !!__q(".desk-more"), wide: __q(".desk-scroll").scrollWidth <= __q(".desk-scroll").clientWidth };
     return { ok: !alt.includes("arrow") && out === "The place is outside this picture." && !arrow && r.inside && r.all && r.n === 3 && r.body === "“Body”" && tint && r.more && r.wide, detail: JSON.stringify(r) };` },
   { name: "background mode: the agent's calls have a plain name in the chat, and the menu item is red only for the mouse", cfg: { chatTail: [
-      { event: "tool_call", name: "mcp__practorum_mac__set_text", id: "t1", ok: true, output: "Done." }, { event: "tool_call", name: "press", detail: "practorum_mac", id: "t2", ok: true },
+      { event: "tool_call", name: "mcp__practorum_mac__set_text", id: "t1", ok: true, output: "Done." }, { event: "tool_call", name: "press", detail: "practorum_mac", id: "t2", ok: true }, { event: "tool_call", name: "mcp__practorum_computer__click", id: "t4", ok: true }, { event: "tool_call", name: "scroll", detail: "practorum_computer", id: "t5", ok: true },
       { event: "tool_call", name: "mcp__practorum_mac_x__press", id: "t3", ok: true }] }, body: `
     ${desk}
     const names = [...document.querySelectorAll(".e-tool_call")].map((e) => e.textContent.trim()), all = __q("#chat-thread").textContent;
     const red = async () => { __q("#chat-tools").click(); const i = await __until(() => __q('[data-tool="computer"]')); const v = i.className.split(" ").includes("text-destructive"), t = i.textContent; __key(document.activeElement, "Escape"); await __until(() => !__q('[data-tool="computer"]')); return [t, v].join(); };
     await __until(() => __q("#chat-computer-bar")); const on = await red(); rows(row({ mode: "front" })); await __until(() => __q("#chat-computer-bar").className.includes("destructive")); const mouse = await red();
-    const r = { on, mouse, plain: all.includes("Computer use: set text") && all.includes("Computer use: press") && !all.includes("mcp__practorum_mac__") && all.includes("mcp__practorum_mac_x__press"), names };
+    const r = { on, mouse, plain: all.includes("Computer use: set text") && all.includes("Computer use: press") && all.includes("Computer use: click") && all.includes("Computer use: scroll") && !/mcp__practorum_(mac|computer)__/.test(all) && all.includes("mcp__practorum_mac_x__press"), names };
     return { ok: r.plain && on === "Computer use is on…,false" && mouse === "Computer use is on…,true", detail: JSON.stringify(r) };` },
   { name: "background mode: each question has its own sound, also the second one of the same chat and app", cfg: { settings: { notifySound: "/demo/ping.wav" } }, body: `
     ${desk}

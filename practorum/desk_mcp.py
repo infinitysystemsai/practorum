@@ -289,7 +289,7 @@ def handle(desk: Desk, msg: dict) -> dict:
     words = _for_a_job if desk.job else lambda w: w
     if method == "initialize":
         result = {"protocolVersion": params.get("protocolVersion") or "2025-06-18",
-                  "capabilities": {"tools": {}}, "serverInfo": {"name": "practorum_mac", "version": "1"},
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "practorum_computer", "version": "1"},
                   "instructions": words(RULES) + (NOBODY if desk.job else "")}
     elif method == "tools/list":
         result = {"tools": words(tools(desk.system))}
