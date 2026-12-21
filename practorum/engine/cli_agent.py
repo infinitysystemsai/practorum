@@ -356,8 +356,9 @@ def unseen(ev: dict, calls: set[str]) -> dict:
     hidden = False
     if ev["event"] == "tool_call":
         cell = _WAIT_CELL.search(str(ev.get("detail") or "")) if ev["name"] == "wait" else None
-        script = ev["name"] == f"mcp__{MAC}__exec" or bool(cell and f"cell:{cell[1]}" in calls)
-        if script or ev["name"].startswith(f"mcp__{MAC}__"):
+        ours = [f"mcp__{m}__" for m in (MAC, MAC_OLD)]   # also a chat from before the rename
+        script = ev["name"] in [f"{o}exec" for o in ours] or bool(cell and f"cell:{cell[1]}" in calls)
+        if script or ev["name"].startswith(tuple(ours)):
             calls.update([ev["id"]] + [f"script:{ev['id']}"] * script)
             ev = {k: v for k, v in ev.items() if k != "detail"}
     elif ev["event"] == "tool_result":

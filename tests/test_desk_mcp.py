@@ -572,6 +572,13 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(kept[5]["output"], "Script completed\nanother cell", "another cell is another script")
         self.assertEqual(kept[6]["output"], "read:\nWhat the app showed is not kept.")
 
+    def test_a_call_under_the_old_server_name_keeps_nothing_either(self):
+        from practorum.engine.cli_agent import MAC_OLD, unseen
+        calls = set()
+        for name, detail in [(f"mcp__{MAC_OLD}__type", '{"text": "s3cret"}'), (f"mcp__{MAC_OLD}__exec", "tools.type('s3cret')")]:
+            self.assertNotIn("detail", unseen({"event": "tool_call", "id": name, "name": name, "detail": detail}, calls))
+        self.assertIn(f"script:mcp__{MAC_OLD}__exec", calls)
+
     def test_a_command_that_prints_what_an_app_showed_keeps_it_not(self):
         """A live Codex command is one record: its output comes in the `tool_call` event."""
         item = {"id": "c1", "type": "command_execution", "command": "cat see.txt", "aggregated_output": f"read: {LOOK}", "exit_code": 0, "status": "completed"}
