@@ -161,9 +161,9 @@ fn it_works_in_the_background_and_shows_the_window_the_user_chose() {
     println!("the user chose: {:?} in {} ms", shown.as_ref().map(Vec::len), t.elapsed().as_millis());
     shown.unwrap();
     h.bring(&d, front.pid());
-    assert_eq!(d.shares(&app.id), Some(true));
+    assert_eq!(d.shares("c1", &app.id), Some(true));
 
-    let look = || { let t = Instant::now(); let s = d.see(&app).unwrap(); println!("  a look: {} ms", t.elapsed().as_millis()); s };
+    let look = || { let t = Instant::now(); let s = d.see_in("c1", &app).unwrap(); println!("  a look: {} ms", t.elapsed().as_millis()); s };
     let first = look();
     assert_eq!(first.no_picture, None);
     fits(&first, GTK4);
@@ -193,7 +193,7 @@ fn it_works_in_the_background_and_shows_the_window_the_user_chose() {
 
     // Stop, and the same window again without the picker
     d.stop_sharing(Some("c1"));
-    assert!(d.see(&app).unwrap().no_picture.is_some());
+    assert!(d.see_in("c1", &app).unwrap().no_picture.is_some());
     let t = Instant::now();
     d.choose_window("c1", &app.id, 1.0).unwrap();
     println!("again by its token: {} ms", t.elapsed().as_millis());
@@ -202,7 +202,7 @@ fn it_works_in_the_background_and_shows_the_window_the_user_chose() {
 
     // the window closes
     drop(test);
-    wait("it is not shared any more", || (d.shares(&app.id) == Some(false)).then_some(()));
+    wait("it is not shared any more", || (d.shares("c1", &app.id) == Some(false)).then_some(()));
     d.release(&app);
 }
 
@@ -222,7 +222,7 @@ fn the_picture_of_each_kit_shows_its_controls_where_they_are() {
             d.choose_window("c1", &app.id, 1.0)
         }).unwrap();
         println!("{kit}");
-        fits(&d.see(&app).unwrap(), if kit == "gtk4" { GTK4 } else { 4.0 });
+        fits(&d.see_in("c1", &app).unwrap(), if kit == "gtk4" { GTK4 } else { 4.0 });
         d.stop_sharing(None);
         d.release(&app);
     }

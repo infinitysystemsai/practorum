@@ -147,6 +147,8 @@ struct Open<'a> {
     /// With the mouse: where it was when the act began.
     hands: Option<Option<(f64, f64)>>,
     driver: &'a LinuxDriver,
+    /// The chat that looks (Wayland: it sees only a window the user chose for it); "" for an act, which goes by what its session read.
+    chat: &'a str,
 }
 
 impl Open<'_> {
@@ -311,7 +313,7 @@ impl LinuxDriver {
             self.switch.on();
         }
         let ended = self.notes().get(&key_of(app)).ok_or_else(stopped)?.ended.clone();
-        Ok(Open { app, ended, since, hands: None, driver: self })
+        Ok(Open { app, ended, since, hands: None, driver: self, chat: "" })
     }
 
     /// What the process has on the bus. All that is read or touched must belong to these, see `own`.
@@ -324,7 +326,7 @@ impl LinuxDriver {
     fn read(&self, o: &Open, first: bool) -> Result<Snap, Fail> {
         let (noted, known) = self.note(o, |n| (n.win.clone(), n.read))?;
         // the one the user shares is the one there are pictures of
-        let shared = self.windows.as_ref().and_then(|w| w.of(&key_of(o.app))).or(noted.map(|w| w.0));
+        let shared = self.windows.as_ref().and_then(|w| w.of(o.chat, &key_of(o.app))).or(noted.map(|w| w.0));
         let once = |clock: &Clock| {
             let roots = self.roots(o.app.pid, clock).map_err(|m| o.miss(m))?;
             if roots.is_empty() {
@@ -655,7 +657,7 @@ impl LinuxDriver {
     /// lies on it.
     fn picture(&self, o: &Open, s: &Snap) -> Result<(Vec<u8>, f64, bool, View), String> {
         if let Some(w) = &self.windows {
-            let (jpeg, scale, view) = w.picture(&key_of(o.app), &s.win, s.kit, s.size(), &o.clock(READ))?;
+            let (jpeg, scale, view) = w.picture(o.chat, &key_of(o.app), &s.win, s.kit, s.size(), &o.clock(READ))?;
             return Ok((jpeg, scale, false, view));   // nobody tells what covers it
         }
         let screen = self.screen.as_deref().ok_or("this desktop gives none")?;
@@ -775,7 +777,12 @@ impl Driver for LinuxDriver {
     }
 
     fn see(&self, app: &AppId) -> Result<Seen, Fail> {
-        let o = self.enter(app, true)?;
+        self.see_in("", app)
+    }
+
+    fn see_in(&self, chat: &str, app: &AppId) -> Result<Seen, Fail> {
+        let mut o = self.enter(app, true)?;
+        o.chat = chat;
         let s = self.read(&o, true)?;
         let n = self.next.fetch_add(1, Relaxed);
         let of_window = s.nodes[s.first..].iter().filter(|x| x.is_control());
@@ -861,8 +868,8 @@ impl Driver for LinuxDriver {
         }
     }
 
-    fn shares(&self, id: &str) -> Option<bool> {
-        self.windows.as_ref().map(|w| w.has(id))
+    fn shares(&self, chat: &str, id: &str) -> Option<bool> {
+        self.windows.as_ref().map(|w| w.has(chat, id))
     }
 
     fn choose_window(&self, chat: &str, id: &str, most: f64) -> Result<Vec<u8>, String> {

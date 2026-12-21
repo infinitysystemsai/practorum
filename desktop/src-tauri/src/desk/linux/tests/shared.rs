@@ -114,7 +114,7 @@ impl Place {
         self.d.choose_window("c1", "Notes", 1.0)
     }
     fn why(&self) -> String {
-        self.d.see(&self.app).unwrap().no_picture.unwrap_or_default()
+        self.d.see_in("c1", &self.app).unwrap().no_picture.unwrap_or_default()
     }
     fn tokens(&self) -> String {
         std::fs::read_to_string(&self.file).unwrap_or_default().split_whitespace().collect()
@@ -135,15 +135,15 @@ fn ended(one: &One) -> bool {
 #[test]
 fn an_app_has_a_picture_only_once_the_user_shares_its_window() {
     let p = place("picture", vec![yes(400, 400, "t1")]);
-    assert_eq!(p.d.shares("notes"), Some(false));
-    let seen = p.d.see(&p.app).unwrap();
+    assert_eq!(p.d.shares("c1", "notes"), Some(false));
+    let seen = p.d.see_in("c1", &p.app).unwrap();
     assert!(seen.jpeg.is_empty() && seen.controls.len() == 6, "the controls are there without it");
     assert!(seen.no_picture.unwrap().contains("“Choose its window”"));
     assert!(p.asked().is_empty(), "an agent never opens the picker");
 
     assert_eq!(p.choose(), Ok(vec![7]));
-    assert_eq!((p.asked(), p.d.shares("notes")), (vec![None], Some(true)));
-    let seen = p.d.see(&p.app).unwrap();
+    assert_eq!((p.asked(), p.d.shares("c1", "notes")), (vec![None], Some(true)));
+    let seen = p.d.see_in("c1", &p.app).unwrap();
     assert_eq!((seen.no_picture, seen.jpeg, seen.covered), (None, vec![7], false));
     // the window without its shadow, and a control where the app says it is
     assert_eq!(lock(&p.desktop.0).made, vec![([400, 400], 1.0, [200, 30, 10]); 2]);
@@ -163,7 +163,7 @@ fn an_app_has_a_picture_only_once_the_user_shares_its_window() {
     p.bus.st().el("/app").kids.pop();
     // the user ends it in the desktop
     lock(&p.desktop.0).shared[0].over.store(true, Relaxed);
-    assert_eq!(p.d.shares("notes"), Some(false));
+    assert_eq!(p.d.shares("c1", "notes"), Some(false));
     assert!(p.why().contains("chooses the window first"), "{}", p.why());
 }
 
@@ -178,7 +178,7 @@ fn a_window_counts_only_when_it_is_as_large_as_one_of_the_app() {
         } else {
             assert!(r.unwrap_err().contains("not as large"), "{w}x{h}");
             assert!(ended(&lock(&p.desktop.0).shared[0]), "and it is not shared any more");
-            assert_eq!(p.d.shares("notes"), Some(false));
+            assert_eq!(p.d.shares("c1", "notes"), Some(false));
         }
     }
     // nothing but shadow
@@ -190,7 +190,7 @@ fn a_window_counts_only_when_it_is_as_large_as_one_of_the_app() {
 fn on_a_sharp_monitor_a_control_is_where_the_app_says() {
     let p = place("sharp", vec![yes(800, 800, "t1")]);
     p.d.choose_window("c1", "notes", 2.0).unwrap();
-    let seen = p.d.see(&p.app).unwrap();
+    let seen = p.d.see_in("c1", &p.app).unwrap();
     assert_eq!((seen.scale, seen.controls[0].frame), (2.0, [10.0, 10.0, 80.0, 20.0]));
 }
 
@@ -203,15 +203,15 @@ fn of_two_windows_the_one_the_user_chose_is_the_one_that_is_read() {
     };
     let p = place("two", vec![yes(300, 200, "t1")]);
     two(&p, [300, 200]);
-    assert_eq!(p.d.see(&p.app).unwrap().controls[0].name, "Count");
+    assert_eq!(p.d.see_in("c1", &p.app).unwrap().controls[0].name, "Count");
     p.choose().unwrap();
-    let seen = p.d.see(&p.app).unwrap();
+    let seen = p.d.see_in("c1", &p.app).unwrap();
     assert_eq!((seen.controls[0].name.as_str(), seen.no_picture), ("More", None));
     // two that look the same: nobody knows which one it is
     let p = place("same", vec![yes(400, 400, "t1")]);
     two(&p, [400, 400]);
     assert!(p.choose().unwrap_err().contains("several windows of this size"));
-    assert_eq!(p.d.shares("notes"), Some(false));
+    assert_eq!(p.d.shares("c1", "notes"), Some(false));
 }
 
 #[test]
@@ -219,10 +219,10 @@ fn a_token_opens_no_picker_and_is_replaced_each_time() {
     let p = place("token", vec![yes(400, 400, "t1"), yes(400, 400, "t2"), yes(400, 400, "t3"), yes(300, 300, "t4"), yes(400, 400, "t5"), Ok((shot(400, 400), None)), Err(No::Closed)]);
     let t = |s: &str| Some(s.to_string());
     p.choose().unwrap();
-    assert_eq!(p.tokens(), r#"{"notes":"t1"}"#);
+    assert_eq!(p.tokens(), r#"{"c1":{"notes":"t1"}}"#);
     p.d.stop_sharing(Some("c1"));
     p.choose().unwrap();
-    assert_eq!((p.asked(), p.tokens().as_str()), (vec![None, t("t1")], r#"{"notes":"t2"}"#));
+    assert_eq!((p.asked(), p.tokens().as_str()), (vec![None, t("t1")], r#"{"c1":{"notes":"t2"}}"#));
     // who chooses again wants another one
     p.choose().unwrap();
     assert_eq!(p.asked()[2], None);
@@ -230,7 +230,7 @@ fn a_token_opens_no_picker_and_is_replaced_each_time() {
     // it gives a window that does not fit any more: the picker opens
     p.d.stop_sharing(None);
     p.choose().unwrap();
-    assert_eq!((p.asked()[3..].to_vec(), p.tokens().as_str()), (vec![t("t3"), None], r#"{"notes":"t5"}"#));
+    assert_eq!((p.asked()[3..].to_vec(), p.tokens().as_str()), (vec![t("t3"), None], r#"{"c1":{"notes":"t5"}}"#));
     // a desktop that gives none
     p.d.stop_sharing(None);
     p.choose().unwrap();
@@ -259,7 +259,7 @@ fn only_a_window_that_was_accepted_leaves_a_token() {
     assert!(p.choose().is_err());
     assert_eq!((p.asked(), p.tokens().as_str()), (vec![None, Some("t1".into()), None], "{}"));
     p.choose().unwrap();
-    assert_eq!((p.asked()[3].clone(), p.tokens().as_str()), (None, r#"{"notes":"t3"}"#));
+    assert_eq!((p.asked()[3].clone(), p.tokens().as_str()), (None, r#"{"c1":{"notes":"t3"}}"#));
     // another window was wanted, and none was chosen
     lock(&p.desktop.0).says = vec![Err(No::Closed)];
     assert!(p.choose().is_err());
@@ -271,7 +271,7 @@ fn the_tokens_are_for_this_user_only_and_a_broken_file_has_none() {
     let p = place("broken", vec![yes(400, 400, "t1")]);
     std::fs::write(&p.file, r#"{"notes": "t0"#).unwrap();
     p.choose().unwrap();
-    assert_eq!((p.asked(), p.tokens().as_str()), (vec![None], r#"{"notes":"t1"}"#));
+    assert_eq!((p.asked(), p.tokens().as_str()), (vec![None], r#"{"c1":{"notes":"t1"}}"#));
     #[cfg(unix)]
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&p.file).unwrap().permissions()) & 0o777, 0o600);
 }
@@ -281,10 +281,10 @@ fn what_is_shared_ends_with_its_chat() {
     let p = place("chats", vec![yes(400, 400, "t1"), Err("The picker of the desktop was not answered.".into())]);
     p.choose().unwrap();
     p.d.stop_sharing(Some("another"));
-    assert_eq!(p.d.shares("notes"), Some(true));
+    assert_eq!(p.d.shares("c1", "notes"), Some(true));
     p.d.stop_sharing(Some("c1"));
     assert!(ended(&lock(&p.desktop.0).shared[0]));
-    assert_eq!(p.d.shares("notes"), Some(false));
+    assert_eq!(p.d.shares("c1", "notes"), Some(false));
     assert!(p.why().contains("chooses the window first"));
     // and with the app
     let p = place("quit", vec![yes(400, 400, "t1")]);
@@ -295,7 +295,42 @@ fn what_is_shared_ends_with_its_chat() {
     let p = place("process", vec![yes(400, 400, "t1")]);
     p.choose().unwrap();
     p.bus.st().procs[1].started = 8;
-    assert!(p.d.see(&AppId { started: 8, ..p.app.clone() }).unwrap().no_picture.unwrap().contains("chooses the window first"));
+    assert!(p.d.see_in("c1", &AppId { started: 8, ..p.app.clone() }).unwrap().no_picture.unwrap().contains("chooses the window first"));
+}
+
+#[test]
+fn the_window_the_user_chose_belongs_to_one_chat() {
+    let p = place("perchat", vec![yes(400, 400, "t1"), yes(400, 400, "t2"), yes(400, 400, "t3"), yes(400, 400, "t4")]);
+    let w = || p.d.windows.as_ref().unwrap();
+    let key = key_of(&p.app);
+    p.d.choose_window("A", "notes", 1.0).unwrap();
+    // another chat has no picture of what was shared for A, and its reading is not of that window
+    assert_eq!((p.d.shares("A", "notes"), p.d.shares("B", "notes")), (Some(true), Some(false)));
+    assert!(w().of("A", &key).is_some() && w().of("B", &key).is_none());
+    let seen = p.d.see_in("B", &p.app).unwrap();
+    assert!(seen.jpeg.is_empty() && seen.no_picture.unwrap().contains("“Choose its window”"));
+    assert_eq!(p.d.see_in("A", &p.app).unwrap().jpeg, vec![7]);
+    // B chooses its own: A keeps its window, and the tokens are kept apart
+    p.d.choose_window("B", "notes", 1.0).unwrap();
+    assert_eq!((p.d.shares("A", "notes"), p.d.shares("B", "notes")), (Some(true), Some(true)));
+    assert!(!lock(&p.desktop.0).shared[0].over.load(Relaxed), "the one of A is still shared");
+    assert_eq!(p.asked(), vec![None, None]);
+    assert_eq!(p.tokens(), r#"{"A":{"notes":"t1"},"B":{"notes":"t2"}}"#);
+    for chat in ["A", "B"] {
+        assert_eq!(p.d.see_in(chat, &p.app).unwrap().jpeg, vec![7], "{chat}");
+    }
+    // the end of A ends A's only
+    p.d.stop_sharing(Some("A"));
+    assert!(ended(&lock(&p.desktop.0).shared[0]));
+    assert!(!lock(&p.desktop.0).shared[1].over.load(Relaxed));
+    assert_eq!((p.d.shares("A", "notes"), p.d.shares("B", "notes")), (Some(false), Some(true)));
+    assert!(p.d.see_in("A", &p.app).unwrap().no_picture.unwrap().contains("chooses the window first"));
+    assert_eq!(p.d.see_in("B", &p.app).unwrap().jpeg, vec![7]);
+    // A again gets the token of A, and a chat that never chose gets none
+    p.d.choose_window("A", "notes", 1.0).unwrap();
+    p.d.choose_window("C", "notes", 1.0).unwrap();
+    assert_eq!(p.asked()[2..].to_vec(), vec![Some("t1".to_string()), None]);
+    assert_eq!(p.tokens(), r#"{"A":{"notes":"t3"},"B":{"notes":"t2"},"C":{"notes":"t4"}}"#);
 }
 
 #[test]
@@ -312,7 +347,7 @@ fn a_stop_while_the_picker_is_open_wins() {
         }));
         let got = p.choose();
         assert!(lock(&r).take().unwrap().unwrap_err().contains("open already"), "one at a time");
-        assert_eq!((got.is_err(), p.d.shares("notes")), (stops, Some(!stops)), "{chat:?}");
+        assert_eq!((got.is_err(), p.d.shares("c1", "notes")), (stops, Some(!stops)), "{chat:?}");
         assert_eq!(ended(&lock(&p.desktop.0).shared[0]), stops);
     }
 }
@@ -326,7 +361,7 @@ fn an_app_without_a_window_opens_no_picker_and_the_switch_goes_back() {
     assert_eq!(p.bus.st().switches, [true, false]);
     // an agent works in it meanwhile: it needs the switch
     p.bus.st().el("/win").states = ON;
-    p.d.see(&p.app).unwrap();
+    p.d.see_in("c1", &p.app).unwrap();
     p.choose().unwrap();
     assert_eq!(p.bus.st().on, Some(true));
     p.d.release(&p.app);

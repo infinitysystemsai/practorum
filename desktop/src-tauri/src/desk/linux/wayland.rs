@@ -75,7 +75,7 @@ struct State {
 
 pub struct Windows {
     desktop: Arc<dyn Desktop>,
-    /// The tokens: the id of an app → the one for its window.
+    /// Where the tokens are kept, see `tokens`.
     file: PathBuf,
     state: Mutex<State>,
 }
@@ -131,14 +131,14 @@ impl Windows {
         Windows { desktop, file, state: Mutex::default() }
     }
 
-    /// Whether the user shares a window of the app with this id.
-    pub fn has(&self, id: &str) -> bool {
-        lock(&self.state).chosen.iter().any(|c| c.app.0 == id.to_lowercase() && c.shared.there())
+    /// Whether the user shares a window of the app with this id for this chat.
+    pub fn has(&self, chat: &str, id: &str) -> bool {
+        lock(&self.state).chosen.iter().any(|c| c.chat == chat && c.app.0 == id.to_lowercase() && c.shared.there())
     }
 
-    /// The window the user chose for this process.
-    pub fn of(&self, app: &Key) -> Option<Obj> {
-        lock(&self.state).chosen.iter().find(|c| c.app == *app).map(|c| c.win.clone())
+    /// The window the user chose for this process in this chat.
+    pub fn of(&self, chat: &str, app: &Key) -> Option<Obj> {
+        lock(&self.state).chosen.iter().find(|c| c.chat == chat && c.app == *app).map(|c| c.win.clone())
     }
 
     /// Ends what is shared for a chat or all (None), and a picker that is open for it.
@@ -156,13 +156,13 @@ impl Windows {
         }
     }
 
-    /// As `LinuxDriver::picture`, of the window `win` of this size.
-    pub fn picture(&self, app: &Key, win: &Obj, kit: Kit, size: Option<[f64; 2]>, clock: &Clock) -> Result<(Vec<u8>, f64, View), String> {
+    /// As `LinuxDriver::picture`, of the window `win` of this size, when the user chose a window of the app for this chat.
+    pub fn picture(&self, chat: &str, app: &Key, win: &Obj, kit: Kit, size: Option<[f64; 2]>, clock: &Clock) -> Result<(Vec<u8>, f64, View), String> {
         const AGAIN: &str = "ask the user to press “Choose its window” beside the app in the computer use window of this chat";
         let (chosen, most, shared) = {
             let mut s = lock(&self.state);
             s.chosen.retain(|c| c.app != *app || c.shared.there());
-            let c = s.chosen.iter().find(|c| c.app == *app).ok_or_else(|| format!("on this desktop the user chooses the window first, so {AGAIN}"))?;
+            let c = s.chosen.iter().find(|c| c.chat == chat && c.app == *app).ok_or_else(|| format!("on this desktop the user chooses the window first, so {AGAIN}"))?;
             (c.win.clone(), c.most, c.shared.clone())
         };
         if chosen != *win {
@@ -181,17 +181,20 @@ impl Windows {
         Ok((jpeg, scale, View { corner, size: Some([f64::from(w) / fit.scale, f64::from(h) / fit.scale]) }))
     }
 
+    /// The tokens: the id of a chat → the id of an app → the one for its window. One chat's token never opens a window for another.
     fn tokens(&self) -> serde_json::Map<String, Value> {
         crate::desk::read_plain(&self.file, 1 << 20).and_then(|v| v.as_object().cloned()).unwrap_or_default()
     }
 
-    /// Keeps the token of an app, or removes it. Whether the file says so now.
-    fn keep(&self, id: &str, token: Option<String>) -> bool {
+    /// Keeps the token of an app in a chat, or removes it. Whether the file says so now.
+    fn keep(&self, chat: &str, id: &str, token: Option<String>) -> bool {
         let mut all = self.tokens();
+        let mut mine = all.get(chat).and_then(|m| m.as_object().cloned()).unwrap_or_default();
         match token {
-            Some(t) => _ = all.insert(id.into(), json!(t)),
-            None => _ = all.remove(id),
+            Some(t) => _ = mine.insert(id.into(), json!(t)),
+            None => _ = mine.remove(id),
         }
+        if mine.is_empty() { all.remove(chat) } else { all.insert(chat.into(), Value::Object(mine)) };
         let (Some(dir), Some(name)) = (self.file.parent().and_then(Folder::open), self.file.file_name().and_then(|n| n.to_str())) else { return false };
         dir.write(name, Value::Object(all).to_string().as_bytes()).is_ok()
     }
@@ -215,8 +218,8 @@ impl Windows {
         let _asked = Asked(self);
         let id = &id.to_lowercase();
         // a token counts once, so it goes before it is used; who chooses again wants another window than the one of before
-        let token = self.tokens().get(id).and_then(|t| t.as_str().map(String::from));
-        let token = token.filter(|_| self.keep(id, None) && !self.has(id));
+        let token = self.tokens().get(chat).and_then(|m| m.get(id)).and_then(|t| t.as_str().map(String::from));
+        let token = token.filter(|_| self.keep(chat, id, None) && !self.has(chat, id));
         let mut r = self.ask(chat, id, token.as_deref(), most, &tops, &over);
         if token.is_some() && matches!(r, Err(No::Other(_))) && !over.load(Relaxed) {
             r = self.ask(chat, id, None, most, &tops, &over);
@@ -242,11 +245,11 @@ impl Windows {
         if over.load(Relaxed) {
             return Err(No::Closed);
         }
-        let old: Vec<Chosen> = s.chosen.extract_if(.., |c| c.app.0 == app.0).collect();
+        let old: Vec<Chosen> = s.chosen.extract_if(.., |c| c.chat == chat && c.app.0 == app.0).collect();
         s.chosen.push(Chosen { chat: chat.into(), app: app.clone(), win: win.clone(), most, shared });
         // only now: the next time it opens this window without the picker
         if next.is_some() {
-            self.keep(id, next);
+            self.keep(chat, id, next);
         }
         drop(s);
         drop(old);   // calls the desktop

@@ -571,7 +571,7 @@ pub fn desk_status() -> Vec<Value> {
 #[tauri::command(async)]
 pub fn desk_confirmed(chat: String) -> Value {
     let mut v = APP.list(&chat);
-    let shares = |desk: &Arc<Desk>| APP.known(&chat).apps.iter().map(|a| desk.shares(&a.1)).collect::<Option<Vec<bool>>>();
+    let shares = |desk: &Arc<Desk>| APP.known(&chat).apps.iter().map(|a| desk.shares(&chat, &a.1)).collect::<Option<Vec<bool>>>();
     if let Some(s) = DESK.as_ref().and_then(shares) {
         v["shares"] = json!(s);
     }

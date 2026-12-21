@@ -182,6 +182,10 @@ pub trait Driver: Send + Sync {
     fn front(&self) -> Option<AppId>;
     /// The ids in it are valid until the next `see` of this app.
     fn see(&self, app: &AppId) -> Result<Seen, Fail>;
+    /// `see` for a chat. Wayland: the picture is of the window the user chose for this chat, and of none other.
+    fn see_in(&self, _chat: &str, app: &AppId) -> Result<Seen, Fail> {
+        self.see(app)
+    }
     /// What this act would hit now: the control with that id, the control at the point, or the focused control.
     fn target(&self, app: &AppId, act: &Act) -> Result<Target, Fail>;
     /// After `target`, outside front mode: NeedsMouse when the driver saw then that the act cannot be done in the background, so
@@ -197,8 +201,8 @@ pub trait Driver: Send + Sync {
     fn asks(&self) {}
     /// The session ended: an act still typing stops, and what was switched on in the app to read it is put back.
     fn release(&self, app: &AppId);
-    /// Wayland: an app has a picture only once the user shares its window, see `choose_window`. Whether they do. None: not so here.
-    fn shares(&self, _id: &str) -> Option<bool> {
+    /// Wayland: an app has a picture only once the user shares its window, see `choose_window`. Whether they do for this chat. None: not so here.
+    fn shares(&self, _chat: &str, _id: &str) -> Option<bool> {
         None
     }
     /// Opens the picker of the desktop for a chat and waits for the user; gives a picture of what they chose. Only by a click of the
@@ -432,7 +436,7 @@ pub mod fake {
             self.starts("release");
             self.st().released.push(app.clone());
         }
-        fn shares(&self, id: &str) -> Option<bool> {
+        fn shares(&self, _chat: &str, id: &str) -> Option<bool> {
             Some(self.st().shared.iter().any(|s| s.1 == id))
         }
         fn choose_window(&self, chat: &str, id: &str, _: f64) -> Result<Vec<u8>, String> {

@@ -551,8 +551,8 @@ impl Desk {
     }
 
     /// As in `Driver`.
-    pub fn shares(&self, id: &str) -> Option<bool> {
-        self.driver.shares(id)
+    pub fn shares(&self, chat: &str, id: &str) -> Option<bool> {
+        self.driver.shares(chat, id)
     }
     pub fn choose_window(&self, chat: &str, id: &str, most: f64) -> Result<Vec<u8>, String> {
         self.driver.choose_window(chat, id, most)
@@ -1005,7 +1005,7 @@ impl Desk {
     }
 
     fn see(&self, job: &Job, app: &AppId) -> Result<Step, Reply> {
-        let seen = self.driver.see(app);
+        let seen = self.driver.see_in(&job.chat, app);
         self.after(job, app)?;
         let seen = seen.map_err(|f| self.failed(app, f))?;
         static N: AtomicU64 = AtomicU64::new(1);

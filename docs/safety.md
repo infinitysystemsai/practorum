@@ -462,7 +462,7 @@ without a sandbox holds there in full.
 | | |
 |---|---|
 | In the background | Press and set text in GTK 4 apps on GNOME 46 and 50, while the app in front noticed nothing; the measuring program saw the same in GTK 3 and Qt 6 apps on GNOME 46. No check boxes in GTK 4, no lists in Qt |
-| Pictures | Only of a window you choose with **Choose its window** in the dialog, in the desktop's own picker. The dialog then shows what the agent gets. Without it the agent works with the names of buttons and fields. Sharing ends with Stop, the switch, a change of the list, the window or the app |
+| Pictures | Only of a window you choose with **Choose its window** in the dialog of a chat, in the desktop's own picker; another chat gets no picture of it until you choose for that chat too. The dialog then shows what the agent gets. Without it the agent works with the names of buttons and fields. Sharing ends with Stop, the switch, a change of the list, the window or the app |
 | No mouse | Every act that needs it (typing, keys, scrolling, clicks at a point) is refused with a reason, and you are not asked |
 | Stop keys | From the desktop, which asks you (GNOME 48 or later, KDE). Not tried: the headless GNOME has the question but nobody could answer it there |
 
