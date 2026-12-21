@@ -20,11 +20,12 @@ export function useStickyScroll(ref: RefObject<HTMLElement | null>, size: number
     const box = ref.current; if (!box || !visible || !box.clientHeight) return
     box.scrollTop = stick.current ? box.scrollHeight : pos.current
   }, [ref, size, visible])
-  // the box or its last line changes size after it is drawn (a bar above it, Markdown, code): still at the tail, stay there
+  // the box or any of its rows changes size after it is drawn (a bar above it, Markdown or code that loads late, also in
+  // an earlier row): still at the tail, stay there
   useEffect(() => {
-    const box = ref.current, last = box?.lastElementChild; if (!box || !visible || typeof ResizeObserver === "undefined") return
+    const box = ref.current; if (!box || !visible || typeof ResizeObserver === "undefined") return
     const ro = new ResizeObserver(() => { if (stick.current && box.clientHeight) box.scrollTop = box.scrollHeight })
-    ro.observe(box); if (last) ro.observe(last)
+    ro.observe(box); for (const row of box.children) ro.observe(row, { box: "border-box" })
     return () => ro.disconnect()
   }, [ref, size, visible])
 }

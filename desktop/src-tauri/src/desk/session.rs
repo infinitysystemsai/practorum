@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::driver::{parse_combo, private_use, stayed, About, Act, AppId, Combo, Control, Dir, Driver, Effect, Fail, Outcome, Target};
+use super::driver::{parse_combo, private_use, stayed, About, Act, AppId, Combo, Control, Dir, Driver, Effect, Fail, Outcome, Seen, Target};
 use super::gate::{access, decide, Now, Session as Gate, Verdict};
 use super::jobs::Owner;
 use super::risk::{invisible, is_secret, line_break, returns, risk, with_amounts, Kinds, Risk};
@@ -45,9 +45,12 @@ const WAIT_FOR_USER: Duration = Duration::from_secs(12 * 3600);
 /// After a yes the agent may do that one act on that one target this long, once.
 const ONCE_GOOD: Duration = Duration::from_secs(600);
 const TEXT_MAX: usize = 8 * 1024;
-const PICTURE_MAX: usize = 1_500_000;
+/// As base64, which is what is sent.
+pub const PICTURE_MAX: usize = 1_500_000;
 const CONTROLS_MAX: usize = 500;
 const TYPE_MAX: usize = 2000;
+/// The order of the plan, for when the keyboard cannot be heard while an agent types.
+const UNHEARD: &str = "Practorum could not hear your keyboard while the agent typed. Press the stop keys to take over. A single key may not be noticed.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
@@ -590,6 +593,8 @@ struct Session {
     vain: Vec<Vain>,
     /// Front mode: where the user left the mouse to us. None after each answer, which they gave with it.
     pointer: Option<(f64, f64)>,
+    /// What the user was told in this turn that is said only once in it.
+    told: Vec<&'static str>,
     /// A job's front mode, which a "wait for me" yes gave while the user was there: each app's ends at its time. Kept with the
     /// gate, and `tidy` ends it on time on any path.
     front_until: Vec<(AppId, Duration)>,
@@ -680,6 +685,14 @@ impl Desk {
 
     pub fn about(&self) -> About {
         self.driver.about()
+    }
+
+    /// As in `Driver`. Only a chat has a window of its own to choose: a job has nobody there to choose one.
+    pub fn shares(&self, chat: &str, id: &str) -> Option<bool> {
+        self.driver.shares(chat, id)
+    }
+    pub fn choose_window(&self, chat: &str, id: &str, most: f64) -> Result<Vec<u8>, String> {
+        self.driver.choose_window(chat, id, most)
     }
 
     #[cfg(test)]
@@ -1161,8 +1174,17 @@ impl Desk {
         }
     }
 
+    pub fn changed(&self) {
+        self.world.changed();
+    }
+
     /// The list or the switch of a chat changed.
     pub fn reset(self: &Arc<Self>, owner: Option<&Owner>) {
+        match owner {
+            Some(Owner::Chat(chat)) => self.driver.stop_sharing(Some(chat)),
+            Some(Owner::Job(_)) => {}
+            None => self.driver.stop_sharing(None),
+        }
         self.release_soon(self.end(owner));
         self.world.changed();
     }
@@ -1198,6 +1220,10 @@ impl Desk {
         let turns = self.world.turns().into_iter().filter(|t| owner.is_none_or(|o| *o == t.0));
         self.lock().halted.extend(turns.map(|(c, n)| (c, (n, STOPPED))));
         self.reset(owner);
+    }
+
+    pub fn quit(&self) {
+        self.driver.quit();
     }
 
     fn release(&self, job: &Job) -> Reply {
@@ -1251,8 +1277,16 @@ impl Desk {
         Ok(Step::Answer(yes(format!("{} runs. {place} You may work in it {how}.", quoted(&app.name)))))
     }
 
+    /// A look for this owner. Wayland: a chat's pictures are of the window the user chose in it; a job has nobody to choose one.
+    fn look_for(&self, owner: &Owner, app: &AppId) -> Result<Seen, Fail> {
+        match owner {
+            Owner::Chat(chat) => self.driver.see_in(chat, app),
+            Owner::Job(_) => self.driver.see(app),
+        }
+    }
+
     fn see(&self, job: &Job, app: &AppId) -> Result<Step, Reply> {
-        let seen = self.driver.see(app);
+        let seen = self.look_for(&job.owner, app);
         self.after(job, app)?;
         let seen = seen.map_err(|f| self.failed(app, f))?;
         static N: AtomicU64 = AtomicU64::new(1);
@@ -1362,6 +1396,9 @@ impl Desk {
         let target = self.driver.target(&app, act);
         self.after(job, &app)?;
         let target = target.map_err(|f| self.failed(&app, f))?;
+        if !front_mode {
+            self.driver.background(&app).map_err(|f| self.failed(&app, f))?;
+        }
         if job.waits.as_ref().is_some_and(|(_, then)| !then.holds(&target)) {
             return Err(no(LOOK_AGAIN));
         }
@@ -1396,7 +1433,7 @@ impl Desk {
         if once_hit {
             // the window as the user saw it on the card, at the act and not only at a look: a change in the body, the recipients or
             // the selected item since then is something they did not see
-            let fresh = self.driver.see(&app);
+            let fresh = self.look_for(&job.owner, &app);
             self.after(job, &app)?;
             let shows = fresh.ok().map(|f| look_hash(if f.no_picture.is_some() { &[] } else { &f.jpeg }, &f.controls));
             once_hit = shows.is_some() && job.once.as_ref().is_some_and(|o| o.shows == shows);
@@ -1582,7 +1619,8 @@ impl Desk {
 
     /// Front mode: whether the mouse is ours. After an answer it is so once the user left it alone, at the place where it is then.
     fn settled(&self, job: &Job) -> Result<bool, Reply> {
-        if self.lock().mine(job)?.pointer.is_some() {
+        // on Windows what we send ourselves is no input of the user, so a key they press counts after that too
+        if self.lock().mine(job)?.pointer.is_some() && (self.sys != System::Windows || self.driver.idle() >= SETTLED) {
             return Ok(true);
         }
         // in this order: a move after the place was read shows as not idle
@@ -1592,6 +1630,14 @@ impl Desk {
         }
         self.lock().mine(job)?.pointer = here;
         Ok(true)
+    }
+
+    /// To the user, once in a turn; also when the act ended the turn.
+    fn note_once(&self, job: &Job, what: &'static str, text: &str) {
+        let new = self.lock().mine(job).map_or(true, |s| !s.told.contains(&what) && { s.told.push(what); true });
+        if new {
+            self.world.note(&job.owner, text);
+        }
     }
 
     /// Front mode: a mouse that was ours and is somewhere else now is the user's, and ends the turn.
@@ -1645,6 +1691,9 @@ impl Desk {
             Err(f) => self.failed(&app, f),
         };
         self.world.note(&job.owner, &line);
+        if self.driver.keys_unheard() {
+            self.note_once(job, "unheard", UNHEARD);
+        }
         let pushed = pushed.unwrap_or_default();
         reply.text += &pushed;
         // the act is over: what ended the session meanwhile must not hide what it did
@@ -1680,14 +1729,12 @@ impl Desk {
         if old.as_ref().is_some_and(|o| same(o, app)) {
             return None;
         }
-        let forward = || self.driver.front().is_some_and(|f| same(&f, app));
-        if !forward() {
-            self.world.sleep(LATE);
-            if !forward() {
-                return None;
-            }
-        }
-        if self.driver.clicked(app, old.as_ref()).is_some_and(|ago| ago <= self.world.now().saturating_sub(began)) {
+        // an act may also bring a third app, as a link does. Only where the driver is sure that the user touched nothing meanwhile:
+        // they go from app to app themselves all the time
+        let alone = || self.sys == System::Windows && self.driver.idle() > self.world.now().saturating_sub(began);
+        let forward = || self.driver.front().filter(|f| same(f, app) || (old.as_ref().is_some_and(|o| !same(o, f)) && alone()));
+        let Some(now) = forward().or_else(|| { self.world.sleep(LATE); forward() }) else { return None };
+        if self.driver.clicked(&now, old.as_ref()).is_some_and(|ago| ago <= self.world.now().saturating_sub(began)) {
             return None;   // the user brought it
         }
         let back = old.is_some_and(|o| self.driver.activate(&o).is_ok());
@@ -1702,9 +1749,19 @@ impl Desk {
             f.1 += 1;
             f.1
         };
-        let done = if back { "the app of the user was put back" } else { "the app of the user could not be put back" };
+        let who = if same(&now, app) { quoted(&app.name) } else { "Another app".into() };
+        // the front stays locked there, and only the program in front, or one that it started, may change it
+        let windows = !back && self.sys == System::Windows;
+        if windows {
+            self.note_once(job, "put back", &format!("{who} came to the front, and {} did not let Practorum put your app back", self.sys.name()));
+        }
+        let done = match (back, windows) {
+            (true, _) => "the app of the user was put back".into(),
+            (false, true) => format!("the app of the user could not be put back: {} does not let Practorum take the front from an app that Practorum did not start", self.sys.name()),
+            (false, false) => "the app of the user could not be put back".into(),
+        };
         let next = if times < 2 { String::new() } else { format!(" {}", self.needs_mouse(app, "it comes to the front")) };
-        Some(format!(" {} came to the front, and {done}.{next}", quoted(&app.name)))
+        Some(format!(" {who} came to the front, and {done}.{next}"))
     }
 }
 

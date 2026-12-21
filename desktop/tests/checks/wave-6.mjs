@@ -78,15 +78,15 @@ export default (h) => [
     const sel = await __until(() => __q("#chat-claude-code-model"));
     const shown = await __until(() => __q("#chat-claude-code-model").textContent.includes("Opus 5.5"));
     return { ok: !!sel && !!shown, detail: JSON.stringify(sel && sel.textContent) };` },
-  { name: "model list: a saved retired model runs as its replacement with a note, and the Codex picker lists its known models with a new mark", cfg: { settings: { chat: { "claude-code": { model: "claude-opus-4-5" } } } }, body: `
+  { name: "model list: a saved retired model runs as its replacement with a note, and the Codex picker lists its known models", cfg: { settings: { chat: { "claude-code": { model: "claude-opus-4-5" } } } }, body: `
     ${h.toChat} await __until(() => __q("#model-upgraded"));
     const note = __q("#model-upgraded").textContent, upgraded = note.includes("Opus 4.5") && note.includes("Opus 5.5") && __q("#chat-model").textContent.startsWith("Opus 5.5");
     const two = [...document.querySelectorAll("#chatlist .run")].find((r) => r.textContent.includes("chat two")); two.click();
     await __until(() => __q("#chat-title") && __q("#chat-title").textContent === "chat two"); __q("#chat-model").click();
-    await __until(() => [...document.querySelectorAll('[role="menuitemradio"]')].length > 1);
-    const items = [...document.querySelectorAll('[role="menuitemradio"]')].map((r) => r.textContent);
-    const luna = [...document.querySelectorAll('[role="menuitemradio"]')].find((r) => r.textContent.startsWith("GPT-6-Luna"));
-    return { ok: upgraded && !!luna && !!luna.querySelector(".model-new") && items.length > 2, detail: JSON.stringify({ note, items }) };` },
+    await __until(() => [...document.querySelectorAll('.model-item')].length > 1);
+    const items = [...document.querySelectorAll('.model-item')].map((r) => r.textContent);
+    const luna = [...document.querySelectorAll('.model-item')].find((r) => r.textContent.startsWith("GPT-6-Luna"));
+    return { ok: upgraded && !!luna && !document.querySelector(".model-new") && items.length > 2, detail: JSON.stringify({ note, items }) };` },
   { name: "model source JSON: the form's values show as JSON, an edit there comes back to the form, and a Bedrock source asks for its region", cfg: { axe: true }, body: `
     ${h.axeScan}
     __click('.mtab[data-mode="settings"]'); await __until(() => __q('[data-tab="models"]')); __q('[data-tab="models"]').click();
@@ -417,12 +417,13 @@ export default (h) => [
     const w = __calls.find((x) => x.cmd === "write_permissions").args;
     return { ok: waitOff && !!late && !!proj && w.repo === "/demo" && JSON.stringify(w.allow) === '["git push"]' && JSON.stringify(w.block) === "[]",
              detail: JSON.stringify({ waitOff, late: !!late, proj: !!proj, json: __q("#perm-json").value, w }) };` },
-  { name: "models: the Claude picker offers xhigh and max effort and shows a relative cost on each named model", cfg: {}, body: `
-    ${h.toChat} __q("#chat-model").click(); await __until(() => document.querySelector('[role="menuitemradio"]'));
-    const items = [...document.querySelectorAll('[role="menuitemradio"]')].map((x) => x.textContent);
-    const efforts = ["Extra high effort", "Max effort"].every((e) => items.includes(e)) && !items.includes("Minimal effort");
-    const named = items.filter((x) => /Opus|Sonnet|Haiku/.test(x)), costed = named.length === 3 && named.every((x) => /\\$+$/.test(x));
-    return { ok: efforts && costed, detail: JSON.stringify(items) };` },
+  { name: "models: the Claude effort slider goes from Low to Max, starts on High, and no model shows a cost", cfg: {}, body: `
+    ${h.toChat} __q("#chat-model").click(); const th = await __until(() => __q('#model-effort input[type="range"]'));
+    const items = [...document.querySelectorAll(".model-item")].map((x) => x.textContent);
+    const start = __q(".model-effort-name").textContent; __key(th, "End"); const max = await __until(() => __q(".model-effort-name").textContent === "Max");
+    __key(th, "Home"); const low = await __until(() => __q(".model-effort-name").textContent === "Low");
+    return { ok: start === "High" && !!max && !!low && th.max === "4" && !items.some((x) => x.includes("$")) && __q("#chat-model").textContent.includes("Low effort"),
+             detail: JSON.stringify({ start, items, button: __q("#chat-model").textContent }) };` },
   { name: "models: fallback models for Claude are saved per role from Model sources", cfg: {}, body: `
     __q('.mtab[data-mode="settings"]').click(); await __until(() => __q('[data-tab="models"]')); __q('[data-tab="models"]').click();
     await __until(() => __q("#fallback-chat"));

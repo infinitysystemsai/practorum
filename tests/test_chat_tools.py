@@ -835,9 +835,10 @@ class ChatPreambleTest(unittest.TestCase):
             cid = store.new("claude-code")
             store.set_meta(cid, computer={"on": True, "apps": ["Notes"]})
             eng.computer = None
-            chat_turn(store, cid, "go", eng, autonomy="high")
-            self.assertEqual(eng.computer, {"dir": str(store._dir(cid))})
-            chat_turn(store, cid, "go", eng, autonomy="high", shared_apps=True)
+            with mock.patch("practorum.chat.app_system", return_value="mac"):
+                chat_turn(store, cid, "go", eng, autonomy="high")
+                self.assertEqual(eng.computer, {"dir": str(store._dir(cid)), "system": "mac"})
+                chat_turn(store, cid, "go", eng, autonomy="high", shared_apps=True)
             own, shared = (c["prompt"] for c in eng.calls)
             self.assertIn("work in these apps on the user's Mac: Notes. You work", own)
             self.assertNotIn("setup", own)

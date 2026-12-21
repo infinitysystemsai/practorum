@@ -323,7 +323,7 @@ fn two_paths_and_a_worktree_are_one_project_and_a_folder_cannot_claim_another() 
     let (a, out) = (repo("project"), tmp("outside"));
     fs::create_dir_all(a.join("src/deep")).unwrap();
     git(&a, &["worktree", "add", "-q", ".practorum/run-1/w"]);
-    git(&a, &["worktree", "add", "-q", &text(&out.join("tree"))]);
+    git(&a, &["worktree", "add", "-q", text(&out.join("tree")).trim_start_matches(r"\\?\")]);   // git takes no `\\?\` path, which canonicalize gives on Windows
     for p in [a.clone(), a.join("src/deep"), a.join("src/.."), a.join(".practorum/run-1/w"), out.join("tree")] {
         assert_eq!(project_of(&p), Some(a.clone()), "{}", p.display());
     }

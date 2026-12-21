@@ -33,7 +33,7 @@ from pathlib import Path
 
 from . import runsecrets
 from .engine.cli_agent import _MSG
-from .wsl import MARK, from_wsl, to_wsl
+from .wsl import MARK, app_system, from_wsl, to_wsl
 
 
 def _now() -> str:
@@ -421,10 +421,12 @@ def _point_computer(store: ChatStore, cid: str, engine, spec: bool, autonomy: st
     if not computer_allowed(meta, spec, autonomy):
         engine.computer = None
         return ""
-    engine.computer = {"dir": str(store._dir(cid))}
+    system = app_system()
+    engine.computer = {"dir": str(store._dir(cid)), "system": system}
     apps = ", ".join(meta["computer"].get("apps") or []) or "none yet"
-    return ("\n\n(You may use the practorum_mac tools to see and work in "
-            + ("the apps on a list of the user's Mac: setup names them" if shared else "these apps on the user's Mac: " + apps)
+    where = "Mac" if system == "mac" else "computer"
+    return ("\n\n(You may use the practorum_computer tools to see and work in "
+            + (f"the apps on a list of the user's {where}: setup names them" if shared else f"these apps on the user's {where}: " + apps)
             + ". You work in the background, so the user keeps the mouse and the app in front. Practorum asks the user at "
             "the first use of each app and before each risky act, and some apps are never allowed.)")
 

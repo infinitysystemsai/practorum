@@ -33,6 +33,7 @@ pub(crate) mod files;
 pub mod gate;
 pub mod hotkey;
 mod jobs;
+mod look;
 #[cfg(target_os = "macos")]
 pub mod mac;
 pub mod risk;
@@ -40,13 +41,10 @@ pub mod rules;
 pub mod session;
 pub mod system;
 // the drivers of the other systems; their pure rules are tested on every system
-#[cfg(target_os = "linux")]
+// (of the Linux driver everything but the calls to the system)
+#[cfg(any(test, target_os = "linux"))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]   // elsewhere only its tests use it
 mod linux;
-#[cfg(all(test, not(target_os = "linux")))]
-#[allow(dead_code)]
-mod linux {
-    mod rules;
-}
 #[cfg(windows)]
 mod win;
 #[cfg(all(test, not(windows)))]
@@ -541,14 +539,17 @@ fn driver() -> Option<Arc<dyn Driver>> {
     None
 }
 
-/// What an agent can do in other apps on this computer. None: nothing.
-pub(crate) fn about() -> Option<About> {
-    DESK.as_ref().map(|d| d.about())
-}
-
 /// The app quits: no agent waits on for an answer.
 pub fn quit() {
     APP.jobs_quit();
+    if let Some(d) = DESK.as_ref() {
+        d.quit();
+    }
+}
+
+/// What an agent can do in other apps on this computer. None: nothing.
+pub(crate) fn about() -> Option<About> {
+    DESK.as_ref().map(|d| d.about())
 }
 
 /// Called once, before the app starts any turn.
@@ -674,6 +675,34 @@ pub(crate) fn qa_starts(repo: &Path, outside: bool) -> Result<jobs::PassGuard, S
     Ok(jobs::PassGuard(token))
 }
 
+/// The user's click on "Choose its window" beside an app in the list of a chat, `app` as it is shown there: opens the picker of the
+/// desktop and gives a picture of what they chose. `most`: as in `Driver::choose_window`.
+pub(crate) fn choose_window(chat: &str, app: &str, most: f64) -> Result<Vec<u8>, String> {
+    choose_with(DESK.as_ref().ok_or("Computer use does not work here.")?, &APP, chat, app, most)
+}
+
+fn choose_with(desk: &Arc<Desk>, app: &App, chat: &str, name: &str, most: f64) -> Result<Vec<u8>, String> {
+    const OFF: &str = "Turn computer use on for this chat, with this app in its list, then choose its window.";
+    let owner = Owner::Chat(chat.into());
+    let may = || {
+        let k = app.known(&owner);
+        k.apps.into_iter().find(|a| k.on && label(&a.0) == name)
+    };
+    let (typed, id) = may().ok_or(OFF)?;
+    let id = if id.is_empty() { desk.app_of(&typed).map(|a| a.1).unwrap_or_default() } else { id };
+    if id.is_empty() {
+        return Err(format!("{name} is not on this computer."));
+    }
+    let picture = desk.choose_window(chat, &id, most)?;
+    // a Stop from before the picker was open
+    if may().is_none() {
+        desk.reset(Some(&owner));
+        return Err(OFF.into());
+    }
+    desk.changed();
+    Ok(picture)
+}
+
 /// A chat's title for a place outside the windows: cleaned and cut like the names in a question.
 pub(crate) fn chat_title(chat: &str) -> String {
     let title = label(&APP.known(&Owner::Chat(chat.into())).title);
@@ -681,9 +710,9 @@ pub(crate) fn chat_title(chat: &str) -> String {
 }
 
 /// Whether Stop has something to stop: a chat with computer use on, a job, or an agent that has an app.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 fn in_use() -> bool {
-    APP.confirmed().values().any(is_on) || !APP.jobs_open().is_empty() || !desk_status().is_empty()
+    DESK.is_some() && (APP.confirmed().values().any(is_on) || !APP.jobs_open().is_empty() || !desk_status().is_empty())
 }
 
 // ---------- commands ----------
@@ -719,11 +748,17 @@ pub fn desk_status() -> Vec<Value> {
     rows
 }
 
-/// What of a chat's switch and app list the user confirmed in the app: `{on, apps, open, more, shared}`; `open` waits for a confirmation;
-/// `shared`: null, or whose list it is: `{project, ids}` (project null: the one for everything).
+/// What of a chat's switch and app list the user confirmed in the app: `{on, apps, open, more, shared, shares}`; `open` waits for a
+/// confirmation; `shared`: null, or whose list it is: `{project, ids}` (project null: the one for everything). `shares`: for each
+/// of `apps`, whether the user shares a window of it for pictures; not there where they need not.
 #[tauri::command(async)]
 pub fn desk_confirmed(chat: String) -> Value {
-    APP.list(&chat)
+    let mut v = APP.list(&chat);
+    let shares = |desk: &Arc<Desk>| APP.known(&Owner::Chat(chat.clone())).apps.iter().map(|a| desk.shares(&chat, &a.1)).collect::<Option<Vec<bool>>>();
+    if let Some(s) = DESK.as_ref().and_then(shares) {
+        v["shares"] = json!(s);
+    }
+    v
 }
 
 /// The picture of an act of a job that was skipped, as base64.

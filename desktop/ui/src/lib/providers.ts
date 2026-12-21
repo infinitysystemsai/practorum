@@ -41,4 +41,4 @@ export const useProviders = () => useSyncExternalStore(subscribe, () => cache)
 /** The providers that work with an engine, as model picker groups. */
 export const providerGroups = (engine: string, list: Provider[]) =>
   list.filter((p) => kindInfo(p.kind)[2] === engine)
-    .map((p) => ({ id: p.id, name: p.name, models: p.models.map((m): [string, string] => [modelId(p, m), m]) }))
+    .map((p) => ({ id: p.id, name: p.name, kind: kindInfo(p.kind)[1], models: p.models.map((m): [string, string] => [modelId(p, m), m]) }))

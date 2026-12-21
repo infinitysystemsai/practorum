@@ -76,6 +76,25 @@ pub(crate) fn set_in(root: &Path, state: &Path, id: &str, on: bool, apps: Vec<St
     Ok(c)
 }
 
+/// What computer use can do on this computer, for its dialog: `available` (there is a driver), `mouse` (an agent can get it),
+/// `limited` (what does not work on this system) and `missing` (what the user must do first), each a sentence.
+#[tauri::command(async)]
+pub fn computer_here() -> Value {
+    here(System::here(), desk::about())
+}
+
+fn here(sys: System, about: Option<desk::driver::About>) -> Value {
+    let missing = about.as_ref().map_or_else(|| vec![format!("Computer use does not work on {} yet.", sys.name())], |a| a.missing.clone());
+    json!({ "available": about.is_some(), "mouse": about.is_some_and(|a| a.mouse), "limited": sys.limits(), "missing": missing })
+}
+
+/// Wayland: the user chooses, in the picker of the desktop, the window of an app that its agent gets pictures of. Gives one of them.
+#[tauri::command(async)]
+pub fn pick_window(window: tauri::Window, chat: String, app: String) -> Result<String, String> {
+    let most = window.available_monitors().unwrap_or_default().iter().map(|m| m.scale_factor()).fold(1.0, f64::max);
+    desk::choose_window(&chat, &app, most).map(|jpeg| super::run_settings::base64(&jpeg))
+}
+
 #[cfg(target_os = "macos")]
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
@@ -200,6 +219,13 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn here_says_what_works_on_this_system_and_what_the_user_must_do() {
+        let about = desk::driver::About { look: true, act: true, mouse: false, missing: vec!["Turn on the bus.".into()] };
+        assert_eq!(here(System::Windows, Some(about)), json!({ "available": true, "mouse": false, "limited": System::Windows.limits(), "missing": ["Turn on the bus."] }));
+        assert_eq!(here(System::X11, None), json!({ "available": false, "mouse": false, "limited": System::X11.limits(), "missing": ["Computer use does not work on Linux yet."] }));
+    }
+
     fn chat(name: &str, meta: Value) -> (PathBuf, PathBuf) {
         let root = std::env::temp_dir().join(format!("practorum-computer-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -212,9 +238,13 @@ mod tests {
 
     #[test]
     #[cfg(not(target_os = "macos"))]
-    fn elsewhere_it_never_turns_on_and_says_why() {
+    fn elsewhere_it_turns_on_only_where_there_is_a_driver_and_says_why_not() {
         let (root, state) = chat("off", json!({"id": "ab12", "cwd": ""}));
-        assert!(set_in(&root, &state, "ab12", true, vec!["Notes".into()]).unwrap_err().contains(&format!("not work on {}", System::here().name())));
+        let r = set_in(&root, &state, "ab12", true, vec!["Notes".into()]);
+        match desk::about() {
+            None => assert!(r.unwrap_err().contains(&format!("not work on {}", System::here().name()))),
+            Some(_) => assert_eq!(r.unwrap(), json!({"on": true, "apps": ["Notes"]})),
+        }
         assert_eq!(set_in(&root, &state, "ab12", false, vec![]).unwrap(), json!({"on": false, "apps": []}));
         assert!(open_privacy_pane("screen".into()).unwrap_err().contains("macOS only"));
     }

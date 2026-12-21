@@ -10,6 +10,8 @@ import { invoke } from "@/lib/tauri"
 import { Section } from "@/views/settings-view"
 import { RunSecrets } from "@/views/run-secrets"
 import { toastError, errorText } from "@/lib/errors"
+import { KEYCHAIN_OPEN } from "@/lib/keychain-note"
+import { MAC } from "@/lib/platform"
 
 // list_secrets (src-tauri/src/secrets.rs): names and where they are used, never a value
 type Secret = { id: string; name: string; kind: string; used: string; replace: boolean }
@@ -31,6 +33,7 @@ export function SecretsSettings() {
   }
   return (
     <Section title="Secrets">
+      {MAC && <p id="secrets-keychain-open" role="note" className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-xs">{t(KEYCHAIN_OPEN)}</p>}
       {err && <p role="alert" className="text-sm text-destructive">{err}</p>}
       {list && list.length === 0 && <p id="secrets-none" className="rounded-lg border border-dashed px-6 py-8 text-center text-sm text-muted-foreground">{t("No secrets saved yet.")}</p>}
       {!!list?.length && (

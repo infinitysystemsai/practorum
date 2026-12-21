@@ -18,6 +18,7 @@ from unittest import mock
 from practorum import budget, desk_job, desk_mcp, sandbox
 from practorum.engine import cli_agent
 from practorum.engine.cli_agent import CLAUDE_CODE, CODEX, MAC, CliAgentEngine
+from practorum.wsl import app_system
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN = {"space": "/r/.practorum/run-1", "repo": "/r", "worktree": "/r/wt", "sandbox": True}
@@ -208,7 +209,7 @@ class EngineTest(JobCase):
         job.wait = 5000.0
         got = self.run_(CLAUDE_CODE, job)
         cfg = json.loads(got["argv"][got["argv"].index("--mcp-config") + 1])["mcpServers"][MAC]
-        self.assertEqual(cfg["args"][-5:], ["--dir", str(job.folder), "--wait", "5000.0", "--job"])
+        self.assertEqual(cfg["args"][-7:], ["--dir", str(job.folder), "--system", app_system(), "--wait", "5000.0", "--job"])
         self.assertEqual(cfg["timeout"], 5_030_000)
         self.assertIn(f'(allow file-read* file-write* (subpath "{job.folder.resolve()}/desk"))', got["argv"][2])
         self.assertNotIn(f'(allow file-read* file-write* (subpath "{job.folder.resolve()}"))', got["argv"][2])
@@ -285,18 +286,19 @@ class EngineTest(JobCase):
         self.assertTrue(pid > 0 and at > 0)
 
     def test_the_texts_for_the_agent_fit_its_chat_or_its_job(self):
-        said = {job: json.dumps([desk_mcp.handle(desk_mcp.Desk("/x", job=job), {"id": 1, "method": m}) for m in ("initialize", "tools/list")], ensure_ascii=False)
-                for job in (False, True)}
-        for text in ("the apps the user listed for this chat, in", "Open an app of the chat's list that", "the app's name as in the chat's list, or"):
-            self.assertIn(text, said[False])
-        for text in ("the apps on the user's list, in", "Open an app on the user's list that", "the app's name as in the user's list, or"):
-            self.assertIn(text, said[True])
-        # nobody is there: no tool asks, and the agent learns what "skipped" means
-        self.assertIn("and may ask the user", said[False])
-        self.assertNotIn("and may ask the user", said[True])
-        self.assertIn("name it in your report", said[True])
-        self.assertNotIn("name it in your report", said[False])
-        self.assertNotIn("chat", said[True] + json.dumps([desk_mcp.STOPPED, desk_mcp.NOT_OPEN, desk_mcp.BUSY, desk_mcp.NOT_KNOWN]))
+        for system in ("mac", "windows", "linux"):
+            said = {job: json.dumps([desk_mcp.handle(desk_mcp.Desk("/x", system=system, job=job), {"id": 1, "method": m}) for m in ("initialize", "tools/list")],
+                                    ensure_ascii=False) for job in (False, True)}
+            for text in ("the apps the user listed for this chat, in", "Open an app of the chat's list that", "the app's name as in the chat's list, or"):
+                self.assertIn(text, said[False], system)
+            for text in ("the apps on the user's list, in", "Open an app on the user's list that", "the app's name as in the user's list, or"):
+                self.assertIn(text, said[True], system)
+            # nobody is there: no tool asks, and the agent learns what "skipped" means
+            self.assertIn("and may ask the user", said[False], system)
+            self.assertNotIn("and may ask the user", said[True], system)
+            self.assertIn("name it in your report", said[True], system)
+            self.assertNotIn("name it in your report", said[False], system)
+            self.assertNotIn("chat", said[True] + json.dumps([desk_mcp.STOPPED, desk_mcp.NOT_OPEN, desk_mcp.BUSY, desk_mcp.NOT_KNOWN]), system)
 
 
 class ClosedFolderTest(JobCase):
@@ -339,7 +341,9 @@ class ClosedFolderTest(JobCase):
 
     def test_in_wsl_it_comes_back_after_the_windows_drives_are_closed(self):
         with mock.patch.dict(os.environ, {"PRACTORUM_STATE": "/mnt/c/Users/me/.practorum"}), mock.patch.object(sandbox, "wsl", return_value=True), \
-                mock.patch.object(sandbox, "kind", return_value="bwrap"), mock.patch("os.makedirs"):
+                mock.patch.object(sandbox, "kind", return_value="bwrap"), mock.patch("os.makedirs"), \
+                mock.patch.object(sandbox, "cache_dir", return_value="/c"), mock.patch.object(sandbox, "cache_env", return_value={}), \
+                mock.patch.object(sandbox, "_user_dirs", return_value=[]):   # the caches make folders, which this fake state has none of
             mine = "/mnt/c/Users/me/.practorum/desk-jobs/aa"
             a = sandbox.wrap(["x"], ["/w", mine])
         drives, jobs = a.index("/mnt"), a.index("/mnt/c/Users/me/.practorum/desk-jobs")
@@ -368,7 +372,7 @@ class ClosedFolderTest(JobCase):
             log.write_text("the log")
             (two.folder / "desk" / "responses" / "r").write_text("theirs")
             call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "setup", "arguments": {}}}
-            argv = [sys.executable, "-I", "-B", str(ROOT / "practorum" / "desk_mcp.py"), "--dir", str(one.folder)]
+            argv = [sys.executable, "-I", "-B", str(ROOT / "practorum" / "desk_mcp.py"), "--dir", str(one.folder), "--system", app_system()]
             p = subprocess.Popen(sandbox.wrap(argv, [tree, one.reach()]), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             p.stdin.write(json.dumps(call) + "\n")
             p.stdin.flush()
@@ -566,7 +570,7 @@ class WaitTest(JobCase):
         eng = cli_agent.CliAgentEngine(cli_agent.Backend(name="stub", read_argv=argv, write_argv=argv, stream_argv=argv,
                                                          stream_kind="text", prompt_via="arg", parse=lambda out: out), build_timeout=0.5)
         job = mock.Mock(app_json=self.app_json, run=None, wait=630.0, stood=0.0)
-        eng.computer = {"dir": str(self.tmp), "job": job}
+        eng.computer = {"dir": str(self.tmp), "system": "mac", "job": job}
         with mock.patch.object(cli_agent, "_CLOCK_SLICE", 0.1):
             self.say(True)
             self.assertEqual(eng._stream(argv(""), ".", None, None, idle=0.3)[0], "b")

@@ -188,7 +188,7 @@ class GateTest(Case):
         argv = lambda model: [sys.executable, "-c", code]
         eng = cli_agent.CliAgentEngine(cli_agent.Backend(name="stub", read_argv=argv, write_argv=argv, stream_argv=argv,
                                                          stream_kind="text", prompt_via="arg", parse=lambda out: out))
-        eng.computer = {"dir": "/c"}
+        eng.computer = {"dir": "/c", "system": "mac"}
         self.assertEqual(eng._stream(argv(""), ".", None, None)[0].strip(), "True")
 
     def test_the_gate_keeps_environment_and_pipes(self):

@@ -1,7 +1,9 @@
 [
   ["ctrl+alt+.", ""], ["ctrl+alt+k", ""], ["ctrl+alt+shift+k", ""], ["ctrl+alt+1", ""], ["ctrl+alt+ArrowUp", ""], ["ctrl+alt+Backspace", ""],
-  ["meta+alt+k", ""], ["meta+alt+.", ""], ["meta+ctrl+u", ""], ["meta+shift+u", ""], ["ctrl+F6", ""], ["alt+F5", ""], ["meta+ctrl+alt+shift+k", ""],
+  ["meta+alt+k", "", "system"], ["meta+alt+.", "", "system"], ["meta+ctrl+u", "", "system"], ["meta+shift+u", "", "system"], ["ctrl+F6", ""], ["alt+F5", ""], ["meta+ctrl+alt+shift+k", "", "system"],
   ["k", "modifier"], [".", "modifier"], ["F5", "modifier"], ["shift+k", "modifier"], ["shift+F5", "modifier"],
   ["alt+k", "types"], ["alt+.", "types"], ["alt+shift+k", "types"], ["ctrl+ü", "types"], ["ctrl+alt+ü", "types"], ["ctrl+F21", "types"],
-  ["ctrl+k", "system"], ["ctrl+shift+e", "system"], ["meta+ArrowLeft", "system"], ["alt+shift+ArrowUp", "system"], ["meta+Backspace", "system"], ["alt+Delete", "system"]
+  ["ctrl+k", "system"], ["ctrl+shift+e", "system"], ["meta+ArrowLeft", "system"], ["alt+shift+ArrowUp", "system"], ["meta+Backspace", "system"], ["alt+Delete", "system"],
+  ["ctrl+F12", "", "system"], ["ctrl+alt+F12", "", "system"], ["alt+F4", "", "system"], ["ctrl+alt+Tab", "", "system"], ["ctrl+shift+Escape", "", "system"],
+  ["ctrl+alt+Delete", "", "system"], ["ctrl+alt+Space", ""], ["ctrl+ArrowLeft", "", "system"], ["ctrl+Home", "", "system"], ["ctrl+alt+F4", ""]
 ]

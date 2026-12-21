@@ -1,4 +1,4 @@
-"""Sandbox: let a command write only in its worktree, the temp folders and the tool caches.
+"""Sandbox: let a command write only in its worktree, the shared temp folders and tool caches of its own.
 
 Reads and running programs stay allowed; file writes are confined. The network stays open unless the user's
 sandbox settings (`<state>/sandbox.json`) set it to "limited": then only that proxy's port and the ports of the run's
@@ -8,10 +8,15 @@ and the user's hosts (macOS only; Linux refuses a limited build). macOS uses
 Elsewhere, or when neither tool is there, `kind()` is "" and `wrap` leaves the command as it is.
 
 What may be written besides the roots a caller gives (see docs/safety.md, Sandbox):
-  temp folders  $TMPDIR, /tmp, /private/tmp, /private/var/folders; and /dev (/dev/null, ttys). A run with a hidden
-                secret has one of its own (`run_temp`), as another program's socket in a shared one is a way out. The
-                sockets of tmux and screen are closed in every run (`_terminals`)
-  tool caches   ~/.cache, ~/Library/Caches, ~/.npm, ~/.cargo/registry, ~/.cargo/git
+  temp folders  /tmp, /private/tmp and /dev (/dev/null, ttys); TMPDIR is the run's own (`run_temp`). In a run with a
+                hidden secret it is the only one for sockets, as another program's socket in a shared one is a way out.
+                On macOS each owner has its own temp and cache folders among the user's (`_user_dirs`), which
+                Foundation, xcrun and clang use; the rest of /private/var/folders is not writable (xcrun's list of
+                where each tool is, clang's modules, every app's cache), but for what `_UNSUFFIXED` names.
+                The sockets of tmux and screen are closed in every run (`_terminals`)
+  tool caches   the owner's own (`cache_dir`: a command's worktree), named to each tool by its variable (CACHE_VARS).
+                The shared ones (~/.cache, ~/Library/Caches, ~/.npm, ~/.cargo) are read-only: what is planted there
+                runs later outside
   sign-in       ~/Library/Keychains/login.keychain-db (macOS) or ~/.claude/.credentials.json (Linux), for the agent
                 CLI only (`signin`): the claude CLI saves a refreshed sign-in there. Every other sandboxed command
                 (checks, setup commands, services) may not read ~/Library/Keychains or run /usr/bin/security, which
@@ -28,6 +33,7 @@ and hooks there run unsandboxed later.
 from __future__ import annotations
 import atexit
 import functools
+import hashlib
 import json
 import os
 import re
@@ -397,14 +403,160 @@ def _real(p) -> str:
 
 
 def _defaults(home: Path, signin: bool = False) -> tuple[list[str], list[str]]:
-    """(folders, path prefixes) every sandboxed command may write; `signin`: the agent CLI's, which saves its sign-in."""
-    folders = [*_temps(), "/dev",
-               home / ".cache", home / "Library/Caches", home / ".npm", home / ".cargo/registry", home / ".cargo/git"]
+    """(folders, path prefixes) every sandboxed command may write; `signin`: the agent CLI's, which saves its sign-in. Not the
+    tool caches the user's own programs share (~/.cache, ~/Library/Caches, ~/.npm, ~/.cargo), nor the user's temp and cache
+    folders in /private/var/folders: what is planted there runs later outside (a shell start file, an npx package, an unpacked
+    crate, clang's modules). Each owner has caches and such folders of its own instead (`cache_dir`, `_user_dirs`), and each
+    run a TMPDIR (`run_temp`)."""
+    folders = ["/tmp", "/private/tmp", "/dev"]
     if signin and sys.platform.startswith("linux"):   # Linux has no Keychain: the claude CLI refreshes its sign-in in this file
         folders.append(Path(_agent_homes()[0]) / ".credentials.json")
     # the keychain is one database file plus temp files saved beside it, so a prefix, not a folder. A save renames a new
     # file over it, which no rule can tell from replacing or removing it: so only the agent CLI gets it
-    return [_real(f) for f in folders], [_real(home / "Library/Keychains/login.keychain-db")] if signin else []
+    return list(dict.fromkeys(map(_real, folders))), [_real(home / "Library/Keychains/login.keychain-db")] if signin else []
+
+
+@functools.cache
+def _user_bases() -> tuple[str, ...]:
+    """The user's own temp and cache folders (macOS: /private/var/folders/../T and ../C), which Foundation, xcrun, clang and Xcode
+    use whatever TMPDIR says; () elsewhere."""
+    if sys.platform != "darwin":
+        return ()
+    out = [subprocess.run(["/usr/bin/getconf", w], capture_output=True, text=True).stdout.strip()
+           for w in ("DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR")]
+    return tuple(os.path.realpath(d) for d in out) if all(out) else ()
+
+
+def _user_suffix(owner: str) -> str:
+    """The name of `owner`'s own folders in those (DIRHELPER_USER_DIR_SUFFIX: libSystem then gives them to the command as the
+    user's), one per owner and state folder: another owner's commands never see what this one's left there."""
+    from .worker import state_dir
+    return "practorum-" + hashlib.sha256(f"{os.path.realpath(state_dir())}\0{owner}".encode()).hexdigest()[:16]
+
+
+def _user_dirs(owner: str) -> list[str]:
+    """`owner`'s own temp and cache folders among the user's, made now, before its command; gone with its caches (`prune_caches`).
+    The shared ones stay closed (xcrun's list of where each developer tool is, clang's modules, every app's cache)."""
+    out = []
+    for base in _user_bases():
+        d = os.path.join(base, _user_suffix(owner))
+        os.makedirs(d, 0o700, exist_ok=True)
+        os.utime(d)
+        out.append(_real(d))
+    return out
+
+
+# what tools that do not see the suffix still make in the user's own temp folder: (place, what they may do there). A task of swift
+# build (its link step) runs with an environment of its own and makes new folders by mkdtemp; xcodebuild stages its own saves in
+# folders Foundation names for it, and moves the file out of them. Nothing there may be written into once it is there, nor a link
+_UNSUFFIXED = (("prefix", "TemporaryDirectory.", "file-write-create"), ("literal", "TemporaryItems", "file-write-create"),
+               ("prefix", "TemporaryItems/NSIRD_xcodebuild_", "file-write-create file-write-unlink"))
+
+
+def _user_temp_rules() -> tuple[str, str]:
+    """(the allows, the deny that goes after every allow) for `_UNSUFFIXED`. A new file takes what is written as it is made; one that
+    is there, of a program outside, cannot be written. shortcut: a file of an xcodebuild outside, in the moment it stages a save,
+    could be removed and made again; and what a swift build task leaves there is not removed by it (macOS removes old temp files)"""
+    if not _user_bases():
+        return "", ""
+    t = _user_bases()[0]
+    place = lambda k, n: f"({k} {_quote(os.path.join(t, n))})"   # noqa: E731
+    places = " ".join(place(k, n) for k, n, _ in _UNSUFFIXED)
+    # a hard link there would leave the command a second name, one it can write, for a file it puts there
+    return ("".join(f"(allow {ops} {place(k, n)})\n" for k, n, ops in _UNSUFFIXED),
+            f"(deny file-write-create (require-all (vnode-type SYMLINK) (require-any {places})))\n"
+            f"(deny file-link (require-any {places}))\n")
+
+
+# where each tool keeps its downloads and build cache, by the variable it reads: all in the owner's own folder. Not npm's
+# devdir (node-gyp's headers) or pnpm's store-dir: npm warns about such variables, and will refuse them
+CACHE_VARS = {"XDG_CACHE_HOME": "xdg", "npm_config_cache": "npm", "YARN_CACHE_FOLDER": "yarn", "YARN_GLOBAL_FOLDER": "yarn-berry",
+              "BUN_INSTALL_CACHE_DIR": "bun", "DENO_DIR": "deno", "PIP_CACHE_DIR": "pip", "UV_CACHE_DIR": "uv", "CARGO_HOME": "cargo",
+              "GOCACHE": "go-build", "GOMODCACHE": "go-mod", "PLAYWRIGHT_BROWSERS_PATH": "ms-playwright", "PUPPETEER_CACHE_DIR": "puppeteer",
+              "CYPRESS_CACHE_FOLDER": "cypress", "ELECTRON_CACHE": "electron", "ELECTRON_BUILDER_CACHE": "electron-builder",
+              "CLANG_MODULE_CACHE_PATH": "clang-modules", "CCACHE_DIR": "ccache", "SCCACHE_DIR": "sccache", "COMPOSER_CACHE_DIR": "composer"}
+_IDLE = 30 * 86400   # a cache whose owner ran nothing for this long is removed
+
+
+def _caches() -> Path:
+    from .worker import state_dir
+    return state_dir() / "caches"
+
+
+def prune_caches() -> None:
+    """Remove the caches of owners that are gone, or idle for 30 days, with their folders among the user's; and those folders
+    unused for 30 days (of a state folder that is gone). The owner's name, outside the folder a command may write, goes last: a
+    removal cut short is done again."""
+    old = time.time() - _IDLE
+    for d in _caches().glob("*/owner"):
+        try:
+            owner, used = d.read_text(), d.parent.stat().st_mtime
+        except OSError:
+            continue
+        if not os.path.lexists(owner) or used < old:
+            for base in _user_bases():
+                shutil.rmtree(os.path.join(base, _user_suffix(owner)), ignore_errors=True)
+            shutil.rmtree(d.parent / "c", ignore_errors=True)
+            shutil.rmtree(d.parent, ignore_errors=True)
+    stamp = _caches() / "swept"   # once a day: the user's temp folder can hold hundreds of thousands of files
+    with suppress(OSError):
+        if _user_bases() and stamp.stat().st_mtime > time.time() - 86400:
+            return
+    for d in (d for base in _user_bases() for d in Path(base).glob("practorum-*")):
+        with suppress(OSError):
+            if d.lstat().st_mtime < old:
+                shutil.rmtree(d, ignore_errors=True)
+    with suppress(OSError):
+        _caches().mkdir(parents=True, exist_ok=True)
+        stamp.touch()
+
+
+def cache_dir(owner: str) -> str:
+    """The cache folder of `owner` (a command's worktree): made now, the same for each of its commands, gone with it."""
+    prune_caches()
+    key = _caches() / hashlib.sha256(owner.encode()).hexdigest()[:16]
+    (key / "c").mkdir(mode=0o700, parents=True, exist_ok=True)
+    with suppress(FileExistsError):   # once, and never through a link: the state folder may be under one a command may write
+        with os.fdopen(os.open(key / "owner", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(owner)
+    if os.path.realpath(key / "c") != os.path.join(os.path.realpath(key.parent), key.name, "c"):
+        raise gitutil.Moved(str(key / "c"))
+    os.utime(key)
+    return _real(key / "c")
+
+
+def _link_all(folder: str, links: dict) -> None:
+    """Make `folder` (its owner's) with these links {name: target} in it, those that are not there. A link a command left in
+    place of `folder` is not followed: the engine writes nowhere else."""
+    with suppress(FileExistsError):
+        os.mkdir(folder, 0o700)
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return
+    try:
+        for name, to in links.items():
+            with suppress(FileExistsError):
+                os.symlink(to, name, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+def cache_env(folder: str) -> dict:
+    """The variables that send each tool to its cache in `folder`. What the user already has and a tool only reads comes back
+    through links to the shared one, read-only: Playwright's browsers (no new download) and cargo's settings (not its sign-in)."""
+    env = {n: os.path.join(folder, d) for n, d in CACHE_VARS.items()}
+    home = Path.home()
+    shared = home / "Library/Caches" if sys.platform == "darwin" else Path(os.environ.get("XDG_CACHE_HOME") or home / ".cache")
+    pw = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or str(shared / "ms-playwright")
+    if pw == "0":   # the browsers are in the project's node_modules: its own
+        del env["PLAYWRIGHT_BROWSERS_PATH"]
+    else:
+        with suppress(OSError):
+            _link_all(env["PLAYWRIGHT_BROWSERS_PATH"], {e.name: e.path for e in os.scandir(pw) if not e.name.startswith(".")})
+    cargo = os.environ.get("CARGO_HOME") or str(home / ".cargo")
+    _link_all(env["CARGO_HOME"], {n: os.path.join(cargo, n) for n in ("config.toml", "config") if os.path.isfile(os.path.join(cargo, n))})
+    return env
 
 
 def _agent_homes() -> list[str]:
@@ -559,8 +711,8 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
             fixed: list[str] = (), noexec: list[str] = (), launch: bool = False, private: list[str] = (), sockets: list[str] = (),
             doors: list[str] = ()) -> str:
     """A sandbox-exec profile: everything allowed, file writes only under `folders` and `prefixes`,
-    never to `protect`; no reads under `hide`; no starting apps through LaunchServices and no Apple events (both run
-    outside). `limited`: outbound connections only to localhost:`ports` and the unix sockets under `own`: no other local
+    never to `protect`; no reads under `hide`; no starting apps through LaunchServices, no bundled XPC service, no
+    Apple events (all three run outside) and no writes to any app's preferences (read later, outside). `limited`: outbound connections only to localhost:`ports` and the unix sockets under `own`: no other local
     program (a docker socket, ssh-agent, a local proxy) and no name lookup, which could carry data out.
     `git_under`: folders in which no `.git` and no `.practorum` (a run's settings and overrides, read outside) may be
     written, at any depth; `own`, the command's own roots, stay writable inside a `.practorum` (a build's worktree).
@@ -608,9 +760,19 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
         deny += "(deny network-outbound)\n" + "".join(f'(allow network-outbound (remote ip "localhost:{p if p == "*" else int(p)}"))\n'
                                                        for p in dict.fromkeys(ports))
         deny += "".join(f"(allow network-outbound (remote unix-socket (subpath {_quote(f)})))\n" for f in own)
+    made, no_link = _user_temp_rules()
     return ("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write*\n  " + "\n  ".join(allow) + ")\n"
-            + deny + '(deny mach-lookup (global-name-prefix "com.apple.coreservices.") (global-name-prefix "com.apple.lsd."))\n'
+            + made + deny + no_link + '(deny mach-lookup (global-name-prefix "com.apple.coreservices.") (global-name-prefix "com.apple.lsd."))\n'
             + ('(allow mach-lookup (global-name "com.apple.coreservices.launchservicesd"))\n' if launch else "")
+            # a program's own .app can carry an XPC service that launchd starts outside the sandbox: deny every lookup so it
+            # cannot escape that way. No name allowlist (not even com.apple.WebKit.*): the com.apple.* namespace is not
+            # Apple-gated, a third-party bundle squats any name and launchd still starts it, which reopens the escape.
+            + '(deny mach-lookup (xpc-service-name-regex #"."))\n'
+            # cfprefsd writes for the program into the real ~/Library/Preferences, past the file rules: another app's settings
+            # (a Terminal start command) would run later, outside. No build tool needs it: a program still reads back what it set
+            + '(deny user-preference-write)\n'
+            # launchd would run a job it is given outside the sandbox (macOS 27 refuses a sandboxed process already)
+            + '(deny job-creation)\n'
             + '(deny appleevent-send)\n')
 
 
@@ -634,6 +796,10 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
         return list(argv)
     folders, prefixes = _defaults(Path.home(), signin)
     own = [_real(p) for p in writable]
+    owner = own[0] if own else run_temp()
+    cache, users = cache_dir(owner), _user_dirs(owner)
+    folders += [cache, *users]
+    env = cache_env(cache)
     mine = own + net["writable"]
     folders = mine + folders
     # a checkout's `.git` points git at its data: a build that changed it could make later git run code
@@ -656,9 +822,6 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
         argv = ["/usr/bin/env", *gateway.variables(proxy_port([], True)), *gateway.GIVE, *argv]
     if k == "sandbox-exec":
         via, ports = [], []
-        if runsecrets.HIDING:
-            # Chrome, and what is built on it, reads only a variable of its own
-            argv = ["/usr/bin/env", f"TMPDIR={run_temp()}", f"MAC_CHROMIUM_TMPDIR={run_temp()}", *argv]
         if limited:   # the CLIs and most tools take a proxy from the environment; whatever ignores it gets no network
             ports = [proxy_port([*hosts, *net['hosts'], *(opening.hosts if opening else ())])]   # a hidden secret's host is meant to be reached
             argv = ["/usr/bin/env", *gateway.variables(ports[0]), *gateway.GIVE, *argv] if opening else argv
@@ -678,7 +841,10 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
                                             [] if signin else [SECURITY], launch, private,
                                             [*own, run_temp()] if runsecrets.HIDING else [], terminals),
                 # its own tmux and screen keep their sockets elsewhere
-                "/usr/bin/env", *(x for n in _TERMINAL for x in ("-u", n)), f"TMUX_TMPDIR={run_temp()}", f"SCREENDIR={run_temp()}", *via, *argv]
+                "/usr/bin/env", *(x for n in _TERMINAL for x in ("-u", n)), f"TMUX_TMPDIR={run_temp()}", f"SCREENDIR={run_temp()}",
+                # the run's own temp folder: Chrome, and what is built on it, reads only a variable of its own
+                *(f"{n}={v}" for n, v in env.items()), *([f"DIRHELPER_USER_DIR_SUFFIX={_user_suffix(owner)}"] if users else []),
+                f"TMPDIR={run_temp()}", f"MAC_CHROMIUM_TMPDIR={run_temp()}", *via, *argv]
     inside = [p for f in net["writable"] for p in _git_inside(f, names=(".git", ".practorum"))]
     protect += [p for p in inside if os.path.basename(p) == ".git"]   # a checkout in an extra folder keeps its .git
     out = [bwrap(), "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev"]
@@ -736,8 +902,10 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
         out += ["--tmpfs", "/run/user", "--dir", run, "--setenv", "XDG_RUNTIME_DIR", run]
     for p in hide + [p for p in _shut(_desktop(), roots) + terminals if not (os.path.islink(p) or _within(p, "/run/user") or gone(p))]:
         out += ["--tmpfs", p] if os.path.isdir(p) else ["--ro-bind", "/dev/null", p] if os.path.exists(p) else []
-    for n in ("TMUX_TMPDIR", "SCREENDIR"):   # where its own tmux and screen keep their sockets
+    for n in ("TMUX_TMPDIR", "SCREENDIR", "TMPDIR"):   # where its own tmux and screen keep their sockets, and its temp files
         out += ["--setenv", n, "/tmp" if temps else run_temp()]
+    for n, v in env.items():
+        out += ["--setenv", n, v]
     # the QA recordings and the jobs: only a pass's or a job's own folder in them comes back. Made now if missing: bwrap
     # hides only what exists, and one may start while this command runs
     for q in private:

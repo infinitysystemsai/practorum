@@ -188,6 +188,8 @@ export type ChatData = { id: string; meta?: { title?: string; engine?: string; c
   msgGen?: number; msgFrom?: number   // messages from msgFrom on; 0: the whole chat (read_chat in lib.rs)
   tail?: string }   // the reply being written while a turn is open (tail.json)
 export type Computer = { on?: boolean; apps?: string[] }   // computer use: off unless the user turned it on (computer.rs)
+/** What computer use can do on this computer (computer.rs `computer_here`): each line a sentence of the core. */
+export type ComputerHere = { available: boolean; mouse: boolean; limited: string[]; missing: string[] }
 // desk_status: a chat, or a job of a run or an automation, that has one of the user's apps now; `question` waits for a yes or no
 // (desktop/src-tauri/src/desk). A job's question waits for you ("Wait for me"), answered from the Inbox; no_picture: why there is none
 export type DeskQuestion = { id: string; text: string; why: string; answers: string[]; mouse: boolean; no_picture?: string | null }
@@ -195,7 +197,8 @@ export type DeskRow = { chat?: string; job?: string; app: string; mode: "backgro
   picture?: unknown }   // another value for each picture and place of the arrow; null: there is no picture
 export type DeskPicture = { jpeg_base64: string; arrow: [number, number] | null; app: string }   // arrow: a pixel of the picture
 export type DeskKnown = { on: boolean; apps: string[]; open: string[]; more: number   // open: apps in the chat's list that the user did not confirm; more: how many of them are not named
-  shared?: { project: string | null; ids: string[] } | null }   // the list is the one of this project, or (null) the one for everything; ids: the apps on it
+  shared?: { project: string | null; ids: string[] } | null   // the list is the one of this project, or (null) the one for everything; ids: the apps on it
+  shares?: boolean[] }   // for each of `apps`, whether the user shares a window of it for pictures; not there where they need not
 // desk_rules (desk/rules.rs): the app lists, what happens when nobody is there, and what works on this system
 export type DeskLists = "own" | "project" | "all"
 export type DeskKind = "send" | "delete" | "pay"
@@ -207,7 +210,7 @@ export type DeskRules = { lists: DeskLists; all: DeskApp[]; nobody: DeskNobody; 
 export type DeskChange = { lists: DeskLists } | { nobody: DeskNobody } | { add: { project?: string; app: string } } | { remove: { project?: string; app: string } }
   | { testers: { project: string; on: boolean } } | { windows_programs: { project: string; on: boolean } } | { forget: { project: string } }
 // stop_keys (desk/hotkey.rs): the keys as they are pressed on this keyboard, and the choice they stand for; idle: not registered now
-export type StopKeys = { keys: string; now: "idle" | "works" | "taken" | "failed"; choice?: string }
+export type StopKeys = { keys: string; now: "idle" | "works" | "taken" | "types" | "failed" | "refused"; choice?: string; shift?: boolean; words?: boolean }   // words: `keys` is a text of the desktop
 export type ChatLoop = { prompt: string; every: number; max: number; until?: string; runs: number; next: number; pending?: boolean
                          paused?: boolean; left?: number }   // loops.rs (left: seconds still to wait when it was paused)
 export type ChatHit = { id: string; title: string; snippet: string; archived?: boolean }   // search_chats

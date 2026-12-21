@@ -45,10 +45,12 @@ mod shell;
 mod stats;
 mod tray;
 mod skills;
+mod voice;
 mod watch;
 mod tracks;
 mod wiki;
 mod worktrees;
+mod ws;
 mod wsl;
 mod pty;
 mod preview;
@@ -2982,6 +2984,9 @@ pub fn run() {
         .on_window_event(shell::on_window)
         .setup(|app| {
             use tauri::Manager as _;
+            if let Some(w) = app.get_webview_window("main") {
+                shell::show_soon(w);
+            }
             #[cfg(windows)]
             wsl::keep_up();
             // dev builds keep using the checkout, so engine edits apply without a rebuild
@@ -3007,7 +3012,7 @@ pub fn run() {
             shell::setup(app)?;
             shell::restore_frame(app);
             tray::setup(app)?;
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
             desk::hotkey::start(app.handle());   // after desk::start, which read what the user confirmed
             #[cfg(not(target_os = "macos"))]
             shell::listen_links(app);
@@ -3047,7 +3052,7 @@ pub fn run() {
             reviews::pr_from_link, reviews::pr_set_state, reviews::pr_pick_lists, reviews::pr_edit_people, reviews::pr_merge_status,
             reviews::pr_stack, reviews::pr_threads, reviews::pr_comment_act, reviews::pr_autofix, reviews::pr_autofix_list,
             reviews::pr_autofix_tick, reviews::pr_autofix_take, reviews::pr_autofix_record, reviews::pr_fix_status, reviews::pr_fix_push, reviews::pr_qa, reviews::run_summary, stats::read_stats, stats::list_sessions,
-            shell::set_badge, shell::set_zoom, shell::set_window_title, shell::quit_app, menu::set_menu_shortcuts, menu::set_menu_state, menu::open_window, tray::set_tray_paused,
+            shell::set_badge, shell::set_zoom, shell::window_ready, shell::set_window_title, shell::quit_app, menu::set_menu_shortcuts, menu::set_menu_state, menu::open_window, tray::set_tray_paused,
             organize::get_organize, organize::set_organize,
             skills::list_skills, skills::read_skill, skills::reveal_skill, skills::create_skill,
             skills::set_skill_enabled, skills::set_plugin_enabled,
@@ -3056,7 +3061,7 @@ pub fn run() {
             tracks::answer_track_request,
             computer::set_chat_computer, computer::stop_computer, loops::start_loop, loops::stop_loop,
             wiki::wiki_generate, wiki::wiki_read, wiki::wiki_export,
-            secrets::list_secrets, secrets::replace_secret, secrets::delete_secret,
+            secrets::list_secrets, secrets::replace_secret, secrets::delete_secret, voice::voice_keys, voice::set_voice_key,
             plugins::plugin_catalog, plugins::plugin_action,
             diagnostics::diagnostics, diagnostics::save_bug_report, diagnostics::setup_status,
             worktrees::read_worktree_profiles, worktrees::write_worktree_profiles, worktrees::list_worktrees,
@@ -3127,7 +3132,7 @@ pub fn run() {
             // wave 7: its own commands
             readiness::print_page, readiness::readiness_criteria, readiness::set_readiness_criteria,
             worktrees::disk_space, diagnostics::network_check,
-            computer::computer_permissions, computer::open_privacy_pane,
+            computer::computer_permissions, computer::computer_here, computer::open_privacy_pane, computer::pick_window,
             desk::desk_answer, desk::desk_allow_run, desk::desk_run_stopped, desk::desk_status, desk::desk_picture, desk::desk_wait_picture, desk::desk_skipped_picture, desk::desk_confirmed, desk::rules::desk_rules, desk::rules::set_desk_rules, desk::hotkey::stop_keys, desk::hotkey::set_stop_keys, desk::hotkey::pause_stop_keys,
             stats::plan_limits, diagnostics::update_cli,
             // end of wave 7
@@ -3174,9 +3179,14 @@ pub fn run() {
             telemetry::telemetry_get, telemetry::telemetry_set,
             // end of paid features
         ])
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("error while running tauri application")
         .run(shell::on_run);
+}
+
+/// The app as tauri.conf.json has it. A test needs it too, and it may be made in one place only.
+pub(crate) fn context() -> tauri::Context {
+    tauri::generate_context!()
 }
 
 #[cfg(all(test, unix))]
