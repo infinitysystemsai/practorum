@@ -634,14 +634,15 @@ class RealSandboxTest(unittest.TestCase):
         script = ("; ".join(f"echo planted >> '{f}' || echo refused" for f in theirs)
                   + "; " + "; ".join(f"ln -s '{self.outside}' '{f}' || echo nolink" for f in new)
                   + f"; echo x > '{src}'; mkdir '{made}'; " + "; ".join(f"ln '{src}' '{f}' || echo nohard" for f in hard)
+                  + "; " + "; ".join(f"ln '{f}' '{self.tree}/out{i}' || echo noout" for i, f in enumerate(theirs[-2:]))
                   + f"; echo x > '{made}/f'"
                   + f"; {sys.executable} -c '{CONFSTR}'"
                   + '; mkdir -p "$T/TemporaryItems/x" && echo x > "$T/TemporaryItems/x/f" && rm -r "$T/TemporaryItems/x" && echo own'
                   + "; xcrun -f clang >/dev/null")
         r = self.sh(script.replace("$T", "$(" + sys.executable + " -c '" + CONFSTR + "' | head -1)"))
         out = r.stdout.split()
-        self.assertEqual(out[:len(theirs) + len(new) + len(hard)],
-                         ["refused"] * len(theirs) + ["nolink"] * len(new) + ["nohard"] * len(hard), r.stderr)
+        self.assertEqual(out[:len(theirs) + len(new) + len(hard) + 2],   # nor a name, out where it writes, for a file there
+                         ["refused"] * len(theirs) + ["nolink"] * len(new) + ["nohard"] * len(hard) + ["noout"] * 2, r.stderr)
         self.assertEqual([os.path.realpath(p) for p in out[-3:-1]], list(mine), "getconf inside names the run's own folders")
         self.assertEqual(out[-1], "own")
         self.assertNotIn("xcrun: error", r.stderr, "xcrun keeps its list in the run's own folder")
