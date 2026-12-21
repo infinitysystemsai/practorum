@@ -123,8 +123,9 @@ impl System {
 
     /// Local editors where Return in a text field only adds a line or moves on. Code editors are not here on purpose: Return
     /// in their terminal runs a command.
+    /// Lets Return go freely, so only the real one: a copy outside the system's folders (`notepad.exe#…`) is not it.
     pub fn editor(self, id: &str) -> bool {
-        self.listed(match self {
+        !(self == Windows && id.contains('#')) && self.listed(match self {
             Mac => MAC_EDITORS,
             Windows => WINDOWS_EDITORS,
             X11 | Wayland => LINUX_EDITORS,
@@ -457,8 +458,8 @@ mod tests {
         }
         assert!(!Windows.editor("Microsoft.WindowsNotepad_somebodyelse") && !Windows.editor("code.exe") && !X11.editor("code"));
         assert!(!Windows.browser("notepad.exe") && !Windows.messenger("notepad.exe") && !X11.files("firefox"));
-        // a copy outside the system's folders is still a browser or an editor, but never File Explorer
-        assert!(Windows.browser("msedge.exe#1a2b3c4d") && Windows.editor("notepad.exe#1a2b3c4d") && !Windows.files("explorer.exe#1a2b3c4d"));
+        // a copy outside the system's folders still counts as a browser where that adds care, but never as an editor or File Explorer
+        assert!(Windows.browser("msedge.exe#1a2b3c4d") && !Windows.editor("notepad.exe#1a2b3c4d") && !Windows.files("explorer.exe#1a2b3c4d"));
         assert!(!X11.messenger("inkscape-outline") && !X11.messenger("io.elementary.code"));
     }
 

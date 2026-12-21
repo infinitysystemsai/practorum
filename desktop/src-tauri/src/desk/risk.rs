@@ -530,8 +530,8 @@ fn key(c: &Combo, target: Option<&Control>, p: Place) -> Risk {
         "tab" | "escape" | "home" | "end" | "pageup" | "pagedown" if no_mods => Risk::Plain,
         "l" if only_cmd && p.explorer() => ADDRESS_BAR,
         "c" | "a" | "f" | "l" | "t" | "n" | "s" if only_cmd => Risk::Plain,
-        // Reload in a browser, but Reply in mail and Run in a code editor
-        "r" if only_cmd && p.sys.browser(p.app) => Risk::Plain,
+        // Reload in a browser, but Reply in mail and Run in a code editor; on Windows only the real browser, not a copy elsewhere
+        "r" if only_cmd && p.sys.browser(p.app) && !p.app.contains('#') => Risk::Plain,
         "v" | "x" | "z" if only_cmd => plain_in_text,
         "z" if c.cmd && c.shift && !c.ctrl && !c.alt => plain_in_text,
         // alt too: it types another character
@@ -991,6 +991,10 @@ mod tests {
         for app in [NOTES, MAIL, "com.microsoft.VSCode", "com.tinyspeck.slackmacgap", ""] {
             assert!(is_unsure(key("cmd+r", None, "", app)), "{app}");
         }
+        // on Windows only the real browser: a copy of it elsewhere may be anything
+        let win = |app: &str| super::risk(System::Windows, &Act::Key("ctrl+r".into()), &Target::default(), Effect::None, app);
+        assert_eq!(win("msedge.exe"), Risk::Plain);
+        assert!(is_unsure(win("msedge.exe#1a2b3c4d")));
         // the browsers still send on Return
         assert!(is_risky(key("enter", Some(&field(false)), "", "com.apple.Safari")));
     }
