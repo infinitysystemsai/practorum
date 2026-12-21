@@ -54,8 +54,10 @@ the address next to it; Practorum ships them unmodified.
 - KaTeX fonts: Copyright (c) 2009-2010 Design Science, Inc., Copyright (c) 2014-2018 Khan Academy, with Reserved Font Name
   KaTeX. SIL Open Font License 1.1 (https://openfontlicense.org), the same text as the Geist fonts' below.
 - The Rust standard library: MIT OR Apache-2.0 (https://github.com/rust-lang/rust).
-- Freefall 0.3.0: the risk word lists of background mode (desktop/src-tauri/src/desk/risk.rs) and parts of its macOS, Windows
-  and Linux drivers (desktop/src-tauri/src/desk/mac, desk/win and desk/linux) are ported from it, under the MIT licence below.
+- Freefall 0.3.0: the risk word lists of computer use (desktop/src-tauri/src/desk/risk.rs) and parts of its drivers are ported
+  from it, under the MIT licence below: for macOS desk/mac/mod.rs, ax.rs and read.rs; for Windows desk/win/act.rs, input.rs,
+  picture.rs, rules.rs, uia.rs and windows.rs; for Linux desk/linux/atspi.rs, portal.rs, read.rs, rules.rs, screen.rs and
+  x11.rs. Each of these files says what it took.
 
 Freefall: MIT License. Copyright (c) 2026 Freefall contributors
 

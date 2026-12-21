@@ -22,7 +22,14 @@ In the terminal panel Ctrl is the shell's: Ctrl+Shift+C copies and Ctrl+Shift+V 
 
 Install on Linux (beta, x86-64, Ubuntu 22.04, Debian 12, Fedora 36 and later): install the `.deb`
 (`sudo apt install ./Practorum_*.deb`) or the `.rpm` (`sudo dnf install ./Practorum-*.rpm`). Install git and the agent
-CLI you use. The packages bring in `bubblewrap`, which keeps agents in their worktree.
+CLI you use. The packages bring in `bubblewrap`, which keeps agents in their worktree, and `at-spi2-core`, the
+accessibility bus that computer use reads apps through. On Wayland a picture of an app comes through GStreamer: the `.deb`
+recommends `gstreamer1.0-tools`, `gstreamer1.0-pipewire` and `gstreamer1.0-plugins-good` (the `.rpm` the Fedora
+packages of the same names, not tried). Without them the agent works with the names of buttons and fields, and the
+app says which packages to install.
+
+Computer use in a chat works on the Mac, on Windows and on Linux, where the dialog marks it "Limited". What it can and
+cannot do on each system, and what was tested, is in [safety.md](safety.md#computer-use-on-windows-and-linux).
 
 The app carries its own copy of this package. It looks for the engine in this order: Settings → Advanced
 → Engine location, then `PRACTORUM_HOME`, then the copy inside the app, then a source checkout
@@ -239,7 +246,8 @@ Python (engines and their helpers) is stopped and waited for, so none reads a ha
   Automations, ⌘, Settings, ⌥↑ / ⌥↓ previous or next item in the list, ⌘↵ approve the plan
   (or the merge: the one whose card holds the focus, else the only one that waits, when it is in sight), Esc stop what is on screen, ⌘J / ⌘⇧E / ⌘⇧B side panels, the Inbox keys (above); in a chat
   ⇧Tab, ⌘⇧P and ⌘⇧M (above); ⌘. stops computer use in every chat (always on), and
-  Control+Option+. does so from any app, while a chat has computer use on. ⌘/ shows them all. ⌘; starts keyboard navigation: R, S, M and P jump to the rail, the
+  Control+Option+. does so from any app, while a chat has computer use on (Ctrl+Alt+. on Windows and on Linux with
+  X11; on Wayland the keys the desktop gives, see [safety.md](safety.md#computer-use-off-by-default)). ⌘/ shows them all. ⌘; starts keyboard navigation: R, S, M and P jump to the rail, the
   list, the main view and the side panel (badges show them; announced for screen readers), J / K move, H / L change
   area, Enter opens and leaves, Esc leaves; a text field getting the focus ends it. Settings → Shortcuts turns
   any shortcut off (keys you type with stay on); a turned-off key does nothing, and the menu drops it too. The
