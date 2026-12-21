@@ -2932,6 +2932,7 @@ name = "practorum"
 version = "0.2.0"
 dependencies = [
  "block2",
+ "gdk-pixbuf",
  "icu_normalizer",
  "libc",
  "objc2",
@@ -2957,7 +2958,11 @@ dependencies = [
  "tauri-plugin-updater",
  "tungstenite",
  "url",
+ "windows",
  "windows-sys 0.61.2",
+ "x11rb",
+ "xkeysym",
+ "zbus 5.19.0",
 ]
 
 [[package]]

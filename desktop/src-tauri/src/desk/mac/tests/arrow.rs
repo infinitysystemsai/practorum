@@ -55,7 +55,7 @@ fn host(name: String) {
                     format!("{:?}", d.target(&app, &act).and_then(|t| d.act(&app, &act, &t, true)))
                 }
                 "key" => {
-                    let s = stroke_now(&parse_combo(arg).unwrap());
+                    let s = stroke_now(&parse_combo(System::Mac, arg).unwrap());
                     s.map(|s| post(To::Pid(app.pid), &s)).map_or_else(|e| format!("{e:?}"), |()| format!("{}", ax::layout(PROGRAM).is_some()))
                 }
                 "ask" => { d.asks(); "asked".into() }
@@ -185,7 +185,7 @@ fn live_the_arrow_shows_where_the_agent_acts_and_touches_nothing() {
     assert_eq!(d.front().as_ref(), Some(&front));
     // in no picture: its green is nowhere on the button
     let win = ax_win(&d);
-    let seen = picture(&win, 1, &NEVER).unwrap();
+    let (seen, _) = picture(&win, 1, &NEVER).unwrap();
     assert!(arrow().is_some(), "it was there while the picture was made");
     if let Ok(dir) = std::env::var("PRACTORUM_SHOTS") {
         std::fs::write(PathBuf::from(dir).join("arrow-not-in-the-picture.jpg"), &seen).unwrap();

@@ -139,7 +139,9 @@ they would keep in yours; they go with its tool caches. A swift build leaves a f
 
 The sandbox also keeps
 the worktree's `.git` pointer read-only (the runner checks it again before it commits), and it blocks
-starting apps, sending Apple events and giving launchd a job, which would run outside it. On macOS it also refuses changes to any app's settings
+starting apps, sending Apple events and giving launchd a job, which would run outside it. For the same reason the system starts no helper service (an
+XPC service, which a program's own app can carry) for a program in it. So an app that shows web pages with the web view of
+macOS does not draw them while it is tested inside the sandbox. On macOS it also refuses changes to any app's settings
 (its preferences, as `defaults write` makes them), which that app would act on later, outside: a program in it still reads
 back what it sets while it runs, but nothing is saved. It is a guard, not a full security
 boundary: do not run work you do not trust with the sandbox as your only guard.
@@ -151,7 +153,7 @@ boundary: do not run work you do not trust with the sandbox as your only guard.
 - **Both**: an open `tmux` or `screen` is closed to every command in this sandbox. One that a command starts itself keeps its
   sockets in a temp folder of the run.
 - **Both**: the folders of the list stay where they are. A command cannot move, remove or replace one, or a folder above it, and it cannot
-  make a link where one is not there yet. What is inside stays writable: `rm -rf ~/.npm` empties the folder and then says that it
+  make a link where one is not there yet. What is inside stays writable: `rm -rf "$TMPDIR"` empties the folder and then says that it
   cannot remove the folder itself. On Linux a move between such a folder and the one above it is a copy.
   An extra folder from Settings that leads to another place than when you saved it stops the command, and the message says where it leads.
 - **Every run**, also one with Codex or without a sandbox: before a command or the run's own git starts in a worktree, Practorum looks whether it
@@ -295,15 +297,17 @@ planner decides and lists what it settled in `assumptions`. A waiting plan shows
 
 ## Computer use (off by default)
 
-> **Warning.** With computer use on, an agent looks at and works in other apps on your Mac, as you. A wrong click can send
+> **Warning.** With computer use on, an agent looks at and works in other apps on your computer, as you. A wrong click can send
 > a message, delete something or buy something, and pictures of the apps go to the AI provider of the chat. List only the
 > apps the task needs, and read each question before you allow it.
 
 The agent works **in the background**: you keep the mouse, the keyboard and the app in front. It gets a small server
 (`practorum/desk_mcp.py`) that only files requests in the chat's folder. The app (`desktop/src-tauri/src/desk`) checks
-each request, asks you, acts and answers. macOS only for now.
+each request, asks you, acts and answers. On the Mac, on Windows and on Linux, where the dialog marks it **Limited**. Windows
+and Linux can do less than the Mac, and the dialog lists what it cannot do there: see
+[Computer use on Windows and Linux](#computer-use-on-windows-and-linux).
 
-- **Per chat, off by default.** **Computer use…** in the **⋯** menu of the chat → **Let the agent use this Mac**. Only a
+- **Per chat, off by default.** **Computer use…** in the **⋯** menu of the chat → **Let the agent use this Mac** (this computer, on Windows and Linux). Only a
   turn of this chat that the app started can use it: no run, automation or side chat, no chat in a folder you do not trust, and no
   read-only turn (Plan first, Auto: Off). Nothing happens while the screen is locked. The app keeps its own copy of the
   switch and the app list, and the chat's file can only take away from it. Stop and the switch keep the names you
@@ -311,15 +315,21 @@ each request, asks you, acts and answers. macOS only for now.
   an app that is only in the chat's file, must be confirmed once: the bar under the chat header says so, and
   until you confirm or remove such a name in the dialog, you can change nothing else there but switch computer use off.
 - **An app list per chat.** Apps are told apart by **bundle identifier**, not by the name they show. A list entry is an
-  app's name, resolved to its identifier when you save the list, or an identifier such as `com.apple.Safari`. The agent
-  sees only a window of a listed app, never the whole screen.
+  app's name, resolved to its identifier when you save the list, or an identifier such as `com.apple.Safari`. On Windows and Linux the
+  id comes from the app's program or package (a Flatpak's app id), never from the name it shows; an app run by an
+  interpreter, such as a Python script, has no id of its own and is never used. The agent sees only a window of a listed
+  app, never the whole screen.
 - **Tools that your own settings hide.** A deny rule in your Claude Code settings (a plugin may have written it) can take
   some of these tools away from the agent. The chat then says which ones are missing and names the settings file when it
   finds the rule. It says so once, not in each turn. Codex does not report its tools, so there the chat cannot tell.
 - **Code editors.** A code editor has a terminal inside: an agent that may use it can run commands there,
   outside its sandbox.
 - **A never list that wins over it**: terminals, System Settings, Keychain Access, Passwords and other password managers,
-  Script Editor, Automator, Shortcuts, the Installer, the windows in which macOS asks you something, and Practorum itself.
+  Script Editor, Automator, Shortcuts, the Installer, the windows in which macOS asks you something, and Practorum itself. On Windows: terminals (also Command Prompt and
+  PowerShell), Settings, Control Panel, Task Manager, Registry Editor, password managers, remote shells and desktops,
+  installers, the windows in which Windows asks for a password, apps that run as administrator and Practorum itself. On
+  Linux: terminals, Settings, System Monitor, disk tools, remote shells and desktops, virtual machines, keyrings and
+  password managers, software stores, app launchers, apps run by an interpreter and Practorum itself.
 - **The first use of each app asks you**, also for a look. A yes counts until you press Stop, change the settings or quit
   Practorum, and only until that app quits. When another copy of the app has a window on the screen, the question says so
   and names the window of the copy it asks about; the copy you allow stays the one that is used. If the agent has
@@ -330,17 +340,23 @@ each request, asks you, acts and answers. macOS only for now.
   clicks and keys** lets those go in that app until you press Stop; a Return or Space that may press or send something still
   asks each time, and so does all that sends, deletes or pays. A yes counts for exactly what the question shows: if the target changes, the app asks again. No answer within ten minutes is
   a no. Codex can give up sooner, after about five. The judgement goes by words and can be wrong.
+- **A stuck agent is stopped.** When the same act on the same control changed nothing three times, the app does not do it again. It
+  tells the agent to look or to try another way, and the chat shows it. The count starts anew when an act worked or may have
+  worked, with the first look, when a new look shows anything else than the last one, and with each turn. So an agent that repeats itself in a
+  window where something always moves, such as a clock, is not noticed.
 - **Your own use of an app comes first.** While you work in the same app, the agent waits. If an act brings an app to the
-  front, your app is put back. One chat at a time works in an app. An act that runs stops too, also in the middle of a text: when
+  front, your app is put back. Windows does not always allow that: after an app that the agent's app started comes
+  forward, Windows may keep it in front, and the chat says that your app could not be put back; click it. One chat at a time works in an app. An act that runs stops too, also in the middle of a text: when
   you use that app, when you move the mouse while the agent has it, and when the screen is locked.
 - **A small green arrow** shows for a second where the agent presses, writes or scrolls in the background, when you can see
   that place. It is only a sign: clicks go through it, and it is in no picture the agent gets. No arrow does not mean that
-  nothing was done: the chat lists each act.
+  nothing was done: the chat lists each act. Linux has no arrow.
 - **The mouse only after a yes.** Some apps ignore acts in the background. The agent may then ask for the mouse: it counts
   for that app and that turn, starts when you have not used mouse and keyboard for 3 seconds, and moving the mouse ends the
   agent's work in other apps for the turn.
+- **On Windows, while an agent types with your real keyboard**, Practorum listens only to note that a key was pressed, never which key: Windows tells only of the newest input, so without it a single key of yours could land in the agent's text instead of stopping it.
 - **Keys are a short list**: plain keys and Shift+key, cmd+c/v/x/z/shift+z/a/s/f/w/t/n/l/r, and the arrows with
-  cmd/alt/shift. Function keys and all other shortcuts are refused.
+  cmd/alt/shift (on Windows and Linux Ctrl in place of cmd). Function keys and all other shortcuts are refused.
 - **An open menu gets no keys**: while a menu of the app is open, the agent can press one of its lines, which is judged by its
   name like any button, or close it with Escape. No text and no other key is sent, since it would choose a line. When the agent
   has the mouse, an open menu of another app stops its keys too. Return is also not sent while the list of another field is open.
@@ -355,7 +371,8 @@ each request, asks you, acts and answers. macOS only for now.
 - **What others keep**: pictures and texts of the apps go to the AI provider of the chat. The agent's CLI also keeps its own
   session files (`~/.claude/projects`, `~/.codex/sessions`), which hold what the agent saw and all it typed, secrets too.
 - **Stop**: the Stop button in the bar under the chat header (this chat), **Stop the agent in …** in the menu-bar item (that
-  chat), ⌘. anywhere in Practorum (every chat), or Control+Option+. in any app (every chat). The
+  chat), ⌘. anywhere in Practorum (every chat), or Control+Option+. in any app (every chat). On Windows and Linux: the
+  tray item, Ctrl+. in Practorum, and Ctrl+Alt+. in any app (on Wayland the keys the desktop gives, below). The
   agent does nothing more in other apps in that turn, every yes is gone and the switch is off.
 - **The Stop keys for any app** are yours to change or turn off in Settings → Shortcuts. Practorum takes them from the other
   apps only while a chat has computer use on or an agent has an app. They work only while the computer use dialog of a chat
@@ -363,7 +380,12 @@ each request, asks you, acts and answers. macOS only for now.
   Practorum did is not noticed; the other ways to stop always work. On a keyboard where "." needs Shift (French) you press
   Shift too: the dialog and Settings show the keys for your keyboard. When no key types the sign, Settings says that the
   keys do not work on this keyboard.
-- **macOS permissions**: Practorum needs Accessibility (to read and use controls) and Screen Recording (for pictures). It
+  On Windows, where Ctrl+Alt+. types a character on one of your keyboards (AltGr, as on Serbian Latin, Croatian and
+  Slovenian), the keys are Ctrl+Alt+Shift+., and Settings says why; where that types too, Settings asks you for others.
+  Keys with the Windows key, F12, Tab, Escape, Alt+F4 and Ctrl+Alt+Delete cannot be chosen there. On Wayland the keys come
+  from the desktop, which asks you for them: GNOME 48 or later and KDE have this. Elsewhere, or when you say no, there
+  are no Stop keys for any app, and Settings says how to stop without them.
+- **macOS permissions** (on the Mac): Practorum needs Accessibility (to read and use controls) and Screen Recording (for pictures). It
   does not need Automation any more. Neither the agent's programs nor the Terminal panel, git or its hooks
   get these permissions ([Sandbox](#sandbox) says how). At the first picture macOS may show
   its own window about screen recording, also when the permission is granted. It comes in front of your app for some seconds,
@@ -376,9 +398,75 @@ What stays open:
   a request uses the yes you gave in that other chat, so for an app you allowed there you are not asked again (a risky act
   still asks). Without a sandbox run: Claude Code chats at every level (below Full access its CLI asks you first or judges
   the command itself) and Codex chats at Full access. Codex chats at the other levels have Codex's sandbox.
+- **On Windows and Linux the system asks no permission for this.** On the Mac only an app you gave Accessibility can use
+  other apps. Windows has no such permission, and neither has the accessibility bus of Linux or an X11 screen. So an agent
+  that runs without a sandbox (the chats just named) can read and use your apps itself, with its own programs, past every
+  question of Practorum, whether computer use is on or not. The dialog says so. On Wayland a picture needs your pick in the
+  desktop's own window, but pressing and setting text through the accessibility bus does not.
 - Text in an app can try to give the agent orders. It is marked as data, but only the guards above hold for sure.
 - The live tests ran on one Mac: in the background against a test app, Chrome and an Electron app, by hand also in TextEdit,
   Notes and Slack (only a look); with the real mouse against a test app and Chrome. A second display was not tried.
+
+### Computer use on Windows and Linux
+
+What follows was measured on GitHub's machines, not on a person's computer. The live tests of the driver run in the
+`desk` workflow, the installed app in the `app` workflow; the last runs, both green:
+[desk 50703300675](https://github.com/infinitysystemsai/practorum/actions/runs/50703300675) and
+[app 50703300771](https://github.com/infinitysystemsai/practorum/actions/runs/50703300771). What nobody has tried is at
+the end of each part.
+
+**Windows** (tested on Windows Server 2025 and on Windows 11 on ARM)
+
+| | |
+|---|---|
+| In the background | Press, set text, choose in lists, tabs and drop-downs, and scroll: in a test app, Notepad, File Explorer, Edge and VS Code, while another app keeps the front, the focus and the pointer, and no letter typed there was lost. Typing and keys only in kinds of window that were tried. Pictures of a covered window |
+| Browsers and Electron apps (Edge, VS Code) | Set text and press; no typing or Return there. A posted click would bring Edge to the front, so none is sent |
+| Only with your mouse | Notepad's menus, the text in VS Code's editor, all keys in File Explorer and in web pages, keys with Shift, shortcuts |
+| Refused | Apps that run as administrator: Windows lets a normal app neither read nor use them, and its input does not arrive there without saying so. Practorum sees that before the act and refuses |
+| Open an app | Only an app in the list of the Start menu; an entry that is started with arguments is not found. File Explorer opens at "Home", which the agent cannot use |
+| With the mouse | The app comes to the front, the act goes out as real input, the pointer goes back, and your app comes back when nothing was done. While the agent types with your keyboard, Practorum notes that a key was pressed (above). A real key combination may also start a hotkey of another program |
+| The installed app | A press after "Allow in this app", a Delete that asks again and is denied, and the Stop key |
+
+Known on Windows: in an Edge page whose script did not run, a press on a button that was not covered was once said as
+done while the page did nothing; what the app saw change there is not known.
+
+Nobody has tried on Windows: a person's PC with a real keyboard and mouse (the machines have no mouse, and the keys came
+from another program), sleep and wake, the locked screen, two screens with another scale each, Firefox, Office, Qt, Java
+and WPF apps, an input method, an app as administrator in front while the agent types, and security software that
+reacts to the keyboard listener.
+
+**Linux with X11** (tested on Ubuntu 22.04 and 24.04, under Xvfb with the openbox window manager)
+
+| | |
+|---|---|
+| In the background | Press and set text in GTK 3, GTK 4, Qt 5, Qt 6 and Firefox apps; choose in GTK lists; scroll in Firefox only. Another window kept the focus and lost no letter, and the pointer did not move. Pictures of a covered window |
+| Does not answer | Check boxes in GTK 4, lists in Qt, text fields of Firefox on Ubuntu 22.04 (they stay empty) |
+| Chrome, VS Code and Electron apps | They show their controls only when started with `--force-renderer-accessibility` while computer use is on, and then the agent can only press |
+| Qt apps | One that was open before computer use was turned on may show no controls: close it and open it again |
+| Only with your mouse | Typing, keys and clicks at a point. Then the act goes out as real input, and a menu that is open, or a program that holds the keyboard, stops every key |
+| Not done | Opening an app: the agent asks you to open it |
+| The installed app | The `.deb` on Ubuntu 22.04 and 24.04: text set in the Text Editor after "Allow in this app", a Python app refused, and the Stop key. The `.rpm` installs on Fedora with every library found; the dialog was not opened there |
+
+An X11 screen lets every program of yours read every window and send keys to it, so the point above about running
+without a sandbox holds there in full.
+
+**Linux with Wayland** (tested on GNOME 46 and GNOME 50 without a screen, Ubuntu 24.04 and 26.04)
+
+| | |
+|---|---|
+| In the background | Press and set text in GTK 3, GTK 4 and Qt 6 apps, while the app in front noticed nothing; no check boxes in GTK 4 |
+| Pictures | Only of a window you choose with **Choose its window** in the dialog, in the desktop's own picker. The dialog then shows what the agent gets. Without it the agent works with the names of buttons and fields. Sharing ends with Stop, the switch, a change of the list, the window or the app |
+| No mouse | Every act that needs it (typing, keys, scrolling, clicks at a point) is refused with a reason, and you are not asked |
+| Stop keys | From the desktop, which asks you (GNOME 48 or later, KDE). Not tried: the headless GNOME has the question but nobody could answer it there |
+
+In GNOME without a screen a plain program could also press keys through `org.gnome.Mutter.RemoteDesktop` without any
+question. Whether a real GNOME session allows the same was not tried; if it does, an agent without a sandbox can do so too.
+
+Nobody has tried on Linux: a real desktop of any kind. That is GNOME and KDE on Wayland, an X11 desktop with a login
+session (and with it the rule that nothing happens while the screen is locked: the tests start a stand-in that says "not
+locked"), the dialog, the window picker and the first question on a real screen, KDE at all, Firefox, Chrome and
+Electron apps on Wayland, Flatpak and Snap apps, a sharp screen (HiDPI) and two monitors, NVIDIA graphics, and Wayland
+desktops without these services, such as Sway, where only the controls could work.
 
 ## Run guards
 

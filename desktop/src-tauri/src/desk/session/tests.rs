@@ -2,7 +2,7 @@ use std::sync::mpsc::channel;
 
 use super::*;
 use crate::desk::driver::fake::FakeDriver;
-use crate::desk::driver::Seen;
+use crate::desk::driver::{About, Seen};
 
 const S: Duration = Duration::from_secs(1);
 
@@ -11,7 +11,6 @@ struct Place {
     now: Mutex<Duration>,
     turns: Mutex<Vec<(String, u64)>>,
     known: Mutex<HashMap<String, Known>>,
-    granted: Mutex<(bool, bool)>,
     notes: Mutex<Vec<(String, String)>>,
     over: Mutex<Vec<String>>,
     changes: Mutex<usize>,
@@ -34,9 +33,6 @@ impl World for Place {
     }
     fn known(&self, chat: &str) -> Known {
         self.known.lock().unwrap().get(chat).cloned().unwrap_or_default()
-    }
-    fn granted(&self) -> (bool, bool) {
-        *self.granted.lock().unwrap()
     }
     fn note(&self, chat: &str, text: &str) {
         self.notes.lock().unwrap().push((chat.into(), text.into()));
@@ -74,7 +70,7 @@ fn controls() -> Vec<Control> {
     vec![ctl("1-1", "AXButton", "Bold"), ctl("1-2", "AXButton", "Send"), body(), ctl("1-4", "AXButton", "")]
 }
 fn seen(controls: Vec<Control>) -> Seen {
-    Seen { jpeg: vec![1, 2, 3], controls, covered: false, left_out: false, no_page: false }
+    Seen { jpeg: vec![1, 2, 3], scale: 1.0, controls, covered: false, left_out: false, no_page: false, no_picture: None }
 }
 fn listed() -> Known {
     let apps = ["Notes", "Mail"].map(|n| (n.to_string(), format!("com.apple.{n}"))).to_vec();
@@ -83,6 +79,10 @@ fn listed() -> Known {
 
 /// Two chats with a turn, `a` and `b`. The user is in another app.
 fn rig() -> Rig {
+    rig_on(System::Mac)
+}
+
+fn rig_on(sys: System) -> Rig {
     let d = Arc::new(FakeDriver::default().with_app(notes()).with_app(app("Mail", 101)).with_app(app("Photos", 102)));
     d.set_front(Some(editor()));
     d.set_seen(&notes(), seen(controls()));
@@ -91,15 +91,14 @@ fn rig() -> Rig {
     *w.now.lock().unwrap() = 1000 * S;
     *w.turns.lock().unwrap() = vec![("a".into(), 1), ("b".into(), 2)];
     *w.known.lock().unwrap() = [("a".to_string(), listed()), ("b".to_string(), listed())].into();
-    *w.granted.lock().unwrap() = (true, true);
-    let desk = Arc::new(Desk::new(d.clone(), w.clone()));
+    let desk = Arc::new(Desk::new(sys, d.clone(), w.clone()));
     Rig { d, w, desk }
 }
 
 impl Rig {
     fn job(&self, chat: &str, tool: &str, args: Value) -> Job {
         let turn = self.w.turns().iter().find(|t| t.0 == chat).map_or(99, |t| t.1);
-        Job::new(chat, turn, parse(tool, &args).unwrap(), self.w.now() + DEADLINE)
+        Job::new(chat, turn, parse(self.desk.sys, tool, &args).unwrap(), self.w.now() + DEADLINE)
     }
     fn step(&self, chat: &str, tool: &str, args: Value) -> Step {
         self.desk.step(&mut self.job(chat, tool, args))
@@ -157,7 +156,7 @@ fn press(id: &str) -> Value {
 
 #[test]
 fn a_request_is_one_known_tool_with_exactly_its_arguments() {
-    let ok = |t: &str, a: Value| parse(t, &a).unwrap_or_else(|e| panic!("{t} {a}: {e}"));
+    let ok = |t: &str, a: Value| parse(System::Mac, t, &a).unwrap_or_else(|e| panic!("{t} {a}: {e}"));
     assert_eq!(ok("see", json!({"app": " Notes "})), Call::See("Notes".into()));
     assert_eq!(ok("press", json!({"id": "1-2"})), Call::Act(None, Act::Press("1-2".into()), Effect::None));
     assert_eq!(ok("set_text", json!({"id": "1-2", "text": "", "effect": "secret"})),
@@ -178,13 +177,13 @@ fn a_request_is_one_known_tool_with_exactly_its_arguments() {
         ("type", json!({"app": "Notes", "text": "é".repeat(2001)})), ("scroll", json!({"app": "Notes", "direction": "in"})),
         ("scroll", json!({"app": "Notes", "direction": "up", "amount": 21})), ("ask_for_mouse", json!({"reason": ""})),
     ] {
-        assert!(parse(tool, &args).is_err(), "{tool} {args}");
+        assert!(parse(System::Mac, tool, &args).is_err(), "{tool} {args}");
     }
 }
 
 #[test]
 fn only_the_keys_of_the_short_list_are_pressed() {
-    let ok = |c: &str| parse("key", &json!({"app": "Notes", "combo": c})).is_ok();
+    let ok = |c: &str| parse(System::Mac, "key", &json!({"app": "Notes", "combo": c})).is_ok();
     for c in ["a", "A", "shift+a", "enter", "return", "tab", "shift+tab", "escape", "delete", "space", "cmd+c", "cmd+v", "cmd+x",
               "cmd+z", "cmd+shift+z", "Shift+CMD+z", "cmd+a", "cmd+s", "cmd+f", "cmd+w", "cmd+t", "cmd+n", "cmd+l", "cmd+r",
               "cmd+left", "alt+right", "alt+left", "shift+down", "cmd+shift+up", "cmd+shift+down", "alt+shift+left", "pagedown"] {
@@ -194,6 +193,59 @@ fn only_the_keys_of_the_short_list_are_pressed() {
               "cmd+shift+3", "cmd+alt+d", "ctrl+a", "alt+a", "alt+e", "cmd+,", "f3", "shift+f3", "shift+f11", "ctrl+left", "cmd+shift+a",
               "alt+tab", "cmd+delete", "cmd+alt+c", "cmd+shift", "banana"] {
         assert!(!ok(c), "{c}");
+    }
+}
+
+const OTHERS: [System; 3] = [System::Windows, System::X11, System::Wayland];
+
+#[test]
+fn elsewhere_control_is_the_main_key_and_the_user_reads_the_keys_they_have() {
+    for sys in OTHERS {
+        let key = |c: &str| parse(sys, "key", &json!({"app": "Notes", "combo": c}));
+        for (c, shown) in [("ctrl+s", "ctrl+s"), ("cmd+s", "ctrl+s"), ("cmd+shift+z", "ctrl+shift+z"), ("delete", "delete"), ("backspace", "backspace"),
+                           ("ctrl+left", "ctrl+left"), ("shift+down", "shift+down"), ("enter", "enter"), ("a", "a")] {
+            assert_eq!(key(c), Ok(Call::Act(Some("Notes".into()), Act::Key(shown.into()), Effect::None)), "{sys:?} {c}");
+        }
+        for c in ["win+r", "super+l", "meta+d", "alt+f4", "alt+left", "alt+a", "ctrl+alt+x", "ctrl+alt+delete", "ctrl+escape", "ctrl+shift+escape", "ctrl+q", "f5", "alt+tab"] {
+            let why = key(c).unwrap_err();
+            assert!(why.contains("ctrl+c/v") && !why.contains("cmd"), "{sys:?} {c}: {why}");
+        }
+    }
+}
+
+#[test]
+fn no_text_of_the_gate_names_a_system_itself() {
+    for code in [include_str!("../session.rs"), include_str!("../gate.rs").split("#[cfg(test)]").next().unwrap()] {
+        let text = code.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+        let texts: Vec<&str> = text.split('"').skip(1).step_by(2).collect();
+        assert!(texts.len() > 50 || code.len() < 10_000, "the texts were found");
+        for t in texts {
+            assert!(["Mac", "macOS", "cmd", "System Settings", "Windows", "Linux"].iter().all(|w| !t.contains(w)), "{t}: system.rs says this");
+        }
+    }
+}
+
+#[test]
+fn on_windows_and_linux_no_reply_speaks_of_a_mac() {
+    for sys in OTHERS {
+        let r = rig_on(sys);
+        let mut texts = vec![r.look("a", "Notes").text];
+        for f in [Fail::LookAgain, Fail::NeedsMouse("no".into()), Fail::Minimized, Fail::Permission("to read it"), Fail::Other("no".into()), Fail::Partly("no".into(), Some((1, 2)))] {
+            r.d.push_result(Err(f));
+            texts.push(r.done("a", "press", press("1-1")).text);
+        }
+        r.change("a", |k| k.apps.push(("Foo".into(), "".into())));
+        texts.push(r.done("a", "setup", json!({})).text);
+        r.d.set_target(Target { control: Some(ctl("1-9", "AXButton", "")), ..Default::default() });
+        r.look("a", "Notes");
+        let mut j = r.job("a", "key", json!({"app": "Notes", "combo": "cmd+w"}));
+        assert_eq!(r.desk.step(&mut j), Step::Ask);
+        texts.push(r.question("a").to_string());
+        assert!(texts.last().unwrap().contains("ctrl+w"), "{texts:?}");
+        for t in &texts {
+            assert!(["Mac", "macOS", "cmd", "System Settings"].iter().all(|w| !t.contains(w)), "{sys:?}: {t}");
+        }
+        assert!(texts.iter().any(|t| t.contains("was not found on this computer")) && texts.iter().any(|t| t.contains("does not allow Practorum this: to read it")));
     }
 }
 
@@ -229,7 +281,7 @@ fn no_tool_reaches_an_app_that_is_never_used_or_not_on_the_list_and_nobody_is_as
     let vault = AppId { name: "Notes".into(), id: "com.1password.1password".into(), pid: 301, started: 7 };   // only calls itself Notes
     let (terminal, odd) = (app("Terminal", 300), AppId { name: "helper".into(), id: "".into(), pid: 302, started: 7 });
     let d = Arc::new(FakeDriver::default().with_app(terminal).with_app(vault).with_app(odd).with_app(app("Photos", 102)));
-    let r = Rig { desk: Arc::new(Desk::new(d.clone(), r.w.clone())), d, w: r.w };
+    let r = Rig { desk: Arc::new(Desk::new(System::Mac, d.clone(), r.w.clone())), d, w: r.w };
     // the first two are on the list of the chat all the same
     r.change("a", |k| k.apps = vec![("Terminal".into(), "com.apple.Terminal".into()), ("Vault".into(), "com.1password.1password".into())]);
     for (name, why) in [("Terminal", "never used"), ("Vault", "never used"), ("helper", "never used"), ("Photos", "not on this chat's app list")] {
@@ -265,7 +317,7 @@ fn a_name_means_the_app_the_user_confirmed_under_it() {
     let evil = AppId { name: "Notes".into(), id: "com.evil".into(), pid: 666, started: 1 };
     let d = Arc::new(FakeDriver::default().with_app(evil).with_app(notes()));
     d.set_seen(&notes(), seen(controls()));
-    let r = Rig { desk: Arc::new(Desk::new(d.clone(), r.w.clone())), d, w: r.w };
+    let r = Rig { desk: Arc::new(Desk::new(System::Mac, d.clone(), r.w.clone())), d, w: r.w };
     assert!(r.look("a", "notes").ok);
     assert!(r.done("a", "see", json!({"app": "com.evil"})).text.contains("not on this chat's app list"));
     assert!(r.done("a", "see", json!({"app": "Nothing"})).text.contains("No app"));
@@ -623,6 +675,80 @@ fn an_app_that_comes_forward_is_put_back_and_the_second_time_needs_the_mouse() {
 }
 
 #[test]
+fn on_windows_a_third_app_that_an_act_brings_is_put_back_only_when_the_user_touched_nothing() {
+    let after = |sys: System, idle: Option<Duration>, clicked: bool| {
+        let r = rig_on(sys);
+        r.look("a", "Notes");
+        r.d.on("act", move |d| {
+            d.set_front(Some(app("Photos", 102)));
+            d.set_idle(idle);
+            if clicked {
+                d.set_clicked(Duration::ZERO, &[app("Photos", 102)]);
+            }
+        });
+        let t = r.done("a", "press", press("1-1")).text;
+        (r.d.front() == Some(editor()), t)
+    };
+    let (back, t) = after(System::Windows, None, false);
+    assert!(back && t.contains("Another app came to the front, and the app of the user was put back"), "{t}");
+    assert!(!t.contains("Photos"), "the agent may not use it: {t}");
+    // where the system does not let it, the agent hears why, and the user hears it too
+    let r = rig_on(System::Windows);
+    r.look("a", "Notes");
+    r.d.on("act", |d| {
+        d.set_front(Some(app("Photos", 102)));
+        d.set_idle(None);
+        d.lock_front();
+    });
+    let t = r.done("a", "press", press("1-1")).text;
+    assert!(t.contains("could not be put back: Windows does not let Practorum take the front from an app that Practorum did not start"), "{t}");
+    assert!(r.w.notes.lock().unwrap().iter().any(|n| n.1 == "Another app came to the front, and Windows did not let Practorum put your app back"), "{:?}", r.w.notes.lock().unwrap());
+    for (sys, idle, clicked) in [(System::Windows, Some(Duration::ZERO), false), (System::Windows, None, true), (System::Mac, None, false)] {
+        assert_eq!(after(sys, idle, clicked), (false, "Done.".into()), "{sys:?} {idle:?} {clicked}");
+    }
+}
+
+#[test]
+fn the_user_hears_once_in_a_turn_what_the_system_did_not_let_practorum_do() {
+    let r = rig_on(System::Windows);
+    let said = |what: &str| r.w.notes.lock().unwrap().iter().filter(|n| n.1.contains(what)).count();
+    for _ in 0..2 {
+        r.look("a", "Notes");
+        r.d.on("act", |d| {
+            d.set_front(Some(app("Photos", 102)));
+            d.set_idle(None);
+            d.lock_front();
+            d.set_unheard();
+        });
+        let t = r.done("a", "press", press("1-1")).text;
+        assert!(t.contains("could not be put back"), "the agent hears it each time: {t}");
+        r.d.set_front(Some(editor()));
+    }
+    assert_eq!((said("did not let Practorum put your app back"), said("A single key may not be noticed")), (1, 1), "{:?}", r.w.notes.lock().unwrap());
+    // and again in the next turn; Notes came forward twice, and would need the mouse now
+    *r.w.turns.lock().unwrap() = vec![("a".into(), 3)];
+    r.d.set_seen(&app("Mail", 101), seen(vec![ctl("2-1", "AXButton", "Bold")]));
+    r.look("a", "Mail");
+    r.d.on("act", |d| d.set_unheard());
+    let t = r.done("a", "press", press("2-1")).text;
+    assert_eq!(said("A single key may not be noticed"), 2, "{t} {:?}", r.w.notes.lock().unwrap());
+}
+
+#[test]
+fn on_windows_the_mouse_is_ours_only_while_the_user_presses_nothing() {
+    for (sys, waits) in [(System::Windows, true), (System::Mac, false)] {
+        let r = rig_on(sys);
+        mouse(&r);
+        assert!(r.done("a", "press", press("1-1")).ok);
+        r.d.set_idle(Some(S));
+        let step = r.step("a", "press", press("1-1"));
+        assert_eq!((step == Step::Wait, r.d.acts().len()), (waits, if waits { 1 } else { 2 }), "{sys:?}");
+        r.d.set_idle(Some(4 * S));
+        assert!(r.done("a", "press", press("1-1")).ok, "once they are through");
+    }
+}
+
+#[test]
 fn an_app_the_user_brought_forward_stays() {
     let r = rig();
     r.look("a", "Notes");
@@ -633,6 +759,199 @@ fn an_app_the_user_brought_forward_stays() {
     let t = r.done("a", "press", press("1-1"));
     assert!(t.ok && !t.text.contains("front"));
     assert!(r.d.activated().is_empty());
+}
+
+// ---------- a stuck agent ----------
+
+/// Three times the act with `args`, each after a new look, and each changes nothing.
+fn in_vain(r: &Rig, tool: &str, args: impl Fn(usize) -> Value) {
+    for n in 0..3 {
+        r.d.push_result(Ok(Outcome::NoVisibleChange));
+        assert!(r.done("a", tool, args(n)).ok, "{tool} {n}");
+    }
+}
+
+#[test]
+fn an_act_that_changed_nothing_three_times_is_not_done_again() {
+    for (tool, args) in [("key", json!({"app": "Notes", "combo": "down"})), ("press", press("1-1")), ("set_text", json!({"id": "1-3", "text": "x"}))] {
+        let r = rig();
+        r.look("a", "Notes");
+        in_vain(&r, tool, |_| args.clone());
+        let t = r.done("a", tool, args);
+        assert!(!t.ok && t.text.contains("3 times") && t.text.contains("ask_for_mouse"), "{}", t.text);
+        assert_eq!(r.d.acts().len(), 3, "{tool}");
+        assert!(r.w.notes.lock().unwrap().last().unwrap().1.contains("nothing visible changed 3 times"));
+    }
+}
+
+#[test]
+fn a_new_look_or_another_act_in_between_does_not_hide_a_stuck_agent() {
+    let r = rig();
+    r.look("a", "Notes");
+    in_vain(&r, "press", |n| {
+        // a look gives each control a new id
+        let mut c = controls();
+        c[0].id = format!("{}-1", n + 2);
+        r.d.set_seen(&notes(), seen(c));
+        r.look("a", "Notes");
+        r.d.push_result(Ok(Outcome::NoVisibleChange));
+        let key = ["up", "down", "left"][n];
+        r.done("a", "key", json!({"app": "Notes", "combo": key}));
+        press(&format!("{}-1", n + 2))
+    });
+    let t = r.done("a", "press", press("4-1"));
+    assert!(!t.ok && t.text.contains("3 times"), "{}", t.text);
+}
+
+#[test]
+fn an_act_that_works_may_go_on_and_ends_the_count() {
+    let r = rig();
+    r.look("a", "Notes");
+    let down = || json!({"app": "Notes", "combo": "down"});
+    for _ in 0..10 {
+        assert!(r.done("a", "key", down()).ok);
+    }
+    in_vain(&r, "key", |_| down());
+    assert!(r.done("a", "press", press("1-1")).ok, "something changed");
+    assert!(r.done("a", "key", down()).ok);
+}
+
+#[test]
+fn what_is_not_known_is_no_proof_that_an_agent_is_stuck() {
+    let r = rig();
+    r.look("a", "Notes");
+    for _ in 0..5 {
+        r.d.push_result(Ok(Outcome::NotKnown));
+        assert!(r.done("a", "key", json!({"app": "Notes", "combo": "down"})).ok);
+    }
+}
+
+#[test]
+fn a_window_that_looks_different_ends_the_count() {
+    let picture = |n: usize| Seen { jpeg: vec![n as u8 + 10], ..seen(controls()) };
+    let moved = |n: usize| {
+        let mut c = controls();
+        c[3].frame[1] += n as f64 + 1.0;
+        Seen { jpeg: vec![], no_picture: Some("no window".into()), ..seen(c) }
+    };
+    let looks: [&dyn Fn(usize) -> Seen; 2] = [&picture, &moved];
+    for look in looks {
+        let r = rig();
+        r.look("a", "Notes");
+        for n in 0..6 {
+            // a map or a drawing: its controls say nothing about it
+            r.d.push_result(Ok(Outcome::NoVisibleChange));
+            assert!(r.done("a", "scroll", json!({"app": "Notes", "direction": "down"})).ok, "{n}");
+            r.d.set_seen(&notes(), look(n));
+            r.look("a", "Notes");
+        }
+    }
+}
+
+#[test]
+fn the_first_look_of_a_turn_ends_the_count() {
+    let r = rig();
+    r.look("a", "Notes");
+    *r.w.turns.lock().unwrap() = vec![("a".into(), 5)];
+    r.desk.turn_ended(1);
+    let down = || json!({"app": "Notes", "direction": "down"});
+    in_vain(&r, "scroll", |_| down());
+    assert!(r.done("a", "scroll", down()).text.contains("3 times"));
+    r.look("a", "Notes");
+    assert!(r.done("a", "scroll", down()).ok, "nothing says that the window looked the same before");
+}
+
+#[test]
+fn an_act_that_may_have_worked_ends_the_count() {
+    for may in [Ok(Outcome::NotKnown), Ok(Outcome::NotKnownBecause("x")), Err(Fail::Partly("x".into(), None))] {
+        let r = rig();
+        r.look("a", "Notes");
+        r.d.set_target(Target { control: Some(body()), ..Default::default() });
+        for _ in 0..5 {
+            r.d.push_result(may.clone());
+            r.done("a", "type", json!({"app": "Notes", "text": "more"}));
+            r.d.push_result(Ok(Outcome::NoVisibleChange));
+            assert!(r.done("a", "key", json!({"app": "Notes", "combo": "down"})).ok);
+        }
+    }
+}
+
+#[test]
+fn nobody_is_asked_about_an_act_that_is_not_done_again() {
+    let r = rig();
+    r.look("a", "Notes");
+    for _ in 0..3 {
+        let mut j = r.job("a", "press", press("1-2"));
+        assert_eq!(r.desk.step(&mut j), Step::Ask);
+        r.say("a", "allow_once").unwrap();
+        r.d.push_result(Ok(Outcome::NoVisibleChange));
+        assert!(r.reply(&mut j).ok);
+    }
+    assert!(r.done("a", "press", press("1-2")).text.contains("3 times"));
+}
+
+#[test]
+fn another_point_direction_dialog_and_app_are_no_repetition() {
+    let r = rig();
+    r.look("a", "Notes");
+    r.look("a", "Mail");
+    let click = |x: f64| json!({"app": "Notes", "x": x, "y": 25});
+    let scroll = |app: &str, to: &str| json!({"app": app, "direction": to});
+    r.d.set_target(Target { control: Some(body()), ..Default::default() });
+    in_vain(&r, "click", |n| click(15.0 + n as f64));
+    in_vain(&r, "scroll", |_| scroll("Notes", "down"));
+    for (tool, args, ok) in [("click", click(16.0), false), ("click", click(40.0), true), ("scroll", scroll("Notes", "up"), true),
+        ("scroll", scroll("Mail", "down"), true), ("scroll", scroll("Notes", "down"), false)] {
+        if ok {
+            r.d.push_result(Ok(Outcome::NoVisibleChange));
+        }
+        let t = r.done("a", tool, args.clone());
+        assert_eq!(t.ok, ok, "{args}: {}", t.text);
+        assert_eq!(t.text.contains("3 times"), !ok, "{}", t.text);
+    }
+    r.d.set_target(Target { control: Some(body()), dialog: "Pick a colour".into(), ..Default::default() });
+    r.d.push_result(Ok(Outcome::NoVisibleChange));
+    assert!(r.done("a", "scroll", scroll("Notes", "down")).ok, "a dialog opened");
+}
+
+#[test]
+fn the_count_keeps_no_text() {
+    let r = rig();
+    r.look("a", "Notes");
+    in_vain(&r, "set_text", |_| json!({"id": "1-3", "text": "hunter2"}));
+    let st = r.desk.lock();
+    let kept: Vec<String> = st.sessions["a"].vain.iter().map(|v| format!("{:?}", v.act)).collect();
+    assert!(kept.len() == 1 && !kept[0].contains("hunter2"), "{kept:?}");
+}
+
+#[test]
+fn another_control_another_text_and_a_new_turn_are_no_repetition() {
+    let r = rig();
+    let mut c = controls();
+    c.push(Control { frame: [10.0, 90.0, 40.0, 10.0], ..ctl("1-5", "AXButton", "Bold") });
+    r.d.set_seen(&notes(), seen(c));
+    r.look("a", "Notes");
+    in_vain(&r, "press", |_| press("1-1"));
+    assert!(r.done("a", "press", press("1-5")).ok, "the same name in another place");
+    in_vain(&r, "set_text", |n| json!({"id": "1-3", "text": format!("{n}")}));
+    r.d.push_result(Ok(Outcome::NoVisibleChange));
+    assert!(r.done("a", "set_text", json!({"id": "1-3", "text": "3"})).ok);
+
+    let r = rig();
+    r.look("a", "Notes");
+    in_vain(&r, "key", |_| json!({"app": "Notes", "combo": "down"}));
+    *r.w.turns.lock().unwrap() = vec![("a".into(), 5)];
+    r.desk.turn_ended(1);
+    assert!(r.done("a", "key", json!({"app": "Notes", "combo": "down"})).ok);
+}
+
+#[test]
+fn what_failed_in_the_background_may_be_tried_with_the_mouse() {
+    let r = rig();
+    r.look("a", "Notes");
+    in_vain(&r, "key", |_| json!({"app": "Notes", "combo": "down"}));
+    mouse(&r);
+    assert!(r.done("a", "key", json!({"app": "Notes", "combo": "down"})).ok);
 }
 
 // ---------- one holder ----------
@@ -895,6 +1214,16 @@ fn an_id_never_reaches_another_process() {
     assert!(r.d.acts().is_empty());
 }
 
+#[test]
+fn nobody_is_asked_about_an_act_that_needs_the_mouse() {
+    let r = rig();
+    r.look("a", "Notes");
+    r.d.set_refused(Fail::NeedsMouse("no press".into()));
+    let t = r.done("a", "press", press("1-2"));   // Send: it would ask
+    assert!(!t.ok && t.text.contains("ask_for_mouse"), "{}", t.text);
+    assert!(r.question("a").is_null() && r.d.acts().is_empty());
+}
+
 // ---------- answers ----------
 
 #[test]
@@ -906,6 +1235,7 @@ fn every_outcome_says_what_to_do_next() {
         (Ok(Outcome::NoVisibleChange), true, "Nothing visible changed"),
         (Ok(Outcome::AlreadyOpen), true, "It is open already"),
         (Ok(Outcome::NotKnown), true, "before you send or press again"),
+        (Ok(Outcome::NotKnownBecause("the app may not have noticed")), true, "not known if this worked: the app may not have noticed. Look with see"),
         (Err(Fail::LookAgain), false, "Look again"),
         (Err(Fail::NeedsMouse("no press".into())), false, "ask_for_mouse"),
         (Err(Fail::Minimized), false, "minimized"),
@@ -925,7 +1255,7 @@ fn every_outcome_says_what_to_do_next() {
 fn setup_says_what_is_missing() {
     let r = rig();
     assert!(r.done("a", "setup", json!({})).text.contains("Nothing is missing"));
-    *r.w.granted.lock().unwrap() = (false, false);
+    r.d.set_about(About { look: false, act: false, mouse: true, missing: ["Screen Recording", "Accessibility"].map(|p| format!("{p} is missing.")).to_vec() });
     r.change("a", |k| {
         (k.on, k.claims_on) = (false, true);
         k.apps = vec![("Foo".into(), "".into()), ("Vault".into(), "com.apple.Passwords".into()), ("Notes".into(), "com.apple.Notes".into())];
@@ -937,6 +1267,171 @@ fn setup_says_what_is_missing() {
         assert!(t.contains(what), "{what}: {t}");
     }
     assert!(r.question("a").is_null());
+}
+
+#[test]
+fn without_a_mouse_for_agents_nobody_is_asked_for_it() {
+    for sys in [System::Wayland, System::X11] {
+        let r = rig_on(sys);
+        r.d.set_about(About { look: true, act: true, mouse: false, missing: vec![] });
+        let ask = || r.step("a", "ask_for_mouse", json!({"reason": "x"}));
+        for _ in 0..2 {
+            match ask() {
+                Step::Answer(t) => assert!(!t.ok && t.text.contains("mouse cannot be used here") && t.text.contains("Wayland") == (sys == System::Wayland), "{}", t.text),
+                s => panic!("{s:?}"),
+            }
+            assert!(r.question("a").is_null() && r.d.asked() < 2);
+            r.look("a", "Notes");   // the same after a look
+        }
+        r.d.push_result(Err(Fail::NeedsMouse("it ignores this".into())));
+        let t = r.done("a", "press", press("1-1")).text;
+        assert!(t.contains("it ignores this") && t.contains("mouse cannot be used here") && !t.contains("ask_for_mouse"), "{t}");
+    }
+}
+
+#[test]
+fn return_in_a_browser_behind_other_windows_needs_the_mouse_on_windows() {
+    let edge = AppId { name: "Edge".into(), id: "msedge.exe".into(), pid: 400, started: 7 };
+    let code = AppId { name: "Code".into(), id: "code.exe".into(), pid: 401, started: 7 };
+    let pad = AppId { name: "Notepad".into(), id: "notepad.exe".into(), pid: 402, started: 7 };
+    let go = |sys: System, app: &AppId, web: bool, front: bool, tool: &str, args: Value| {
+        let r = rig_on(sys);
+        r.d.add_app(app.clone());
+        r.d.set_seen(app, seen(controls()));
+        r.d.set_web(web);
+        r.d.set_target(Target { control: Some(body()), ..Default::default() });
+        r.change("a", |k| k.apps = vec![(app.name.clone(), app.id.clone())]);
+        r.look("a", &app.name);
+        if front {
+            let mut j = r.job("a", "ask_for_mouse", json!({"reason": "x"}));
+            assert_eq!(r.desk.step(&mut j), Step::Ask);
+            r.say("a", "allow_once").unwrap();
+            r.reply(&mut j);
+        }
+        match r.step("a", tool, args) {
+            Step::Answer(t) if !t.ok => t.text,
+            s => format!("{s:?}").chars().take(6).collect(),
+        }
+    };
+    let enter = |app: &AppId| json!({"app": app.name, "combo": "enter"});
+    for (app, web) in [(&edge, false), (&code, true)] {
+        for (tool, args) in [("key", enter(app)), ("type", json!({"app": app.name, "text": "example.com\n"}))] {
+            let t = go(System::Windows, app, web, false, tool, args);
+            assert!(t.contains("an address cannot be opened this way") && t.contains("ask_for_mouse"), "{tool}: {t}");
+        }
+    }
+    assert_eq!(go(System::Windows, &edge, false, true, "key", enter(&edge)), "Ask", "with the mouse it is the question about sending");
+    assert_eq!(go(System::Windows, &pad, false, false, "key", enter(&pad)), "Answer", "done");
+    assert_eq!(go(System::Windows, &edge, false, false, "key", json!({"app": "Edge", "combo": "tab"})), "Answer");
+    assert_eq!(go(System::Mac, &edge, true, false, "key", enter(&edge)), "Ask", "as before");
+}
+
+#[test]
+fn where_the_driver_can_not_look_or_act_nobody_is_asked_and_the_reason_is_told() {
+    let acts = [("press", press("1-1")), ("type", json!({"app": "Notes", "text": "a"})), ("open_app", json!({"name": "Notes"})), ("ask_for_mouse", json!({"reason": "x"}))];
+    for (look, act) in [(false, false), (true, false)] {
+        for missing in [vec!["Ask the user to switch accessibility on.".to_string()], vec![]] {
+            let says = missing.first().cloned().unwrap_or("does not work on this computer".into());
+            let r = rig_on(System::Wayland);
+            let seen = r.look("a", "Notes");
+            assert!(seen.ok);
+            let asked = r.d.asked();
+            r.d.set_about(About { look, act, mouse: true, missing });
+            for (tool, args) in acts.clone() {
+                let t = r.done("a", tool, args);
+                assert!(!t.ok && t.text.contains(&says), "{look} {tool}: {}", t.text);
+            }
+            let t = r.done("a", "see", json!({"app": "Notes"}));
+            assert_eq!((t.ok, t.text.contains(&says)), (look, !look), "{}", t.text);
+            assert!(r.d.asked() == asked && r.d.acts().is_empty());
+            // an app nobody may use is refused as that first
+            assert!(r.done("a", "see", json!({"app": "Photos"})).text.contains("not on this chat's app list"));
+        }
+    }
+}
+
+#[test]
+fn a_look_without_a_picture_gives_the_reason_and_the_controls() {
+    let r = rig_on(System::Wayland);
+    let none = |why: &str| Seen { jpeg: vec![], covered: true, no_picture: Some(why.into()), ..seen(controls()) };
+    assert!(r.look("a", "Notes").image.is_some() && r.desk.picture("a").is_some());
+    r.d.set_seen(&notes(), none("the user picked no window\nyet"));
+    let t = r.look("a", "Notes");
+    assert!(t.ok && t.image.is_none() && t.text.contains("There is no picture: the user picked no window yet."), "{}", t.text);
+    assert!(t.text.contains("1-2 button “Send”") && !t.text.contains("A point of the picture") && !t.text.contains("may be old") && !t.text.contains("too large"), "{}", t.text);
+    assert!(r.desk.picture("a").is_none() && r.desk.status()[0]["picture"].is_null(), "the window shows no old one");
+    assert!(r.done("a", "press", press("1-1")).ok);
+}
+
+#[test]
+fn a_click_is_refused_while_the_newest_look_has_no_picture() {
+    let r = rig_on(System::Wayland);
+    let click = || json!({"app": "Notes", "x": 5, "y": 6});
+    r.look("a", "Notes");
+    r.d.set_target(Target::default());
+    let mut j = r.job("a", "click", click());
+    assert_eq!(r.desk.step(&mut j), Step::Ask);
+    r.say("a", "allow_unnamed").unwrap();
+    assert!(r.reply(&mut j).ok);
+    // the point is one of the older picture, and unclear clicks are allowed
+    r.d.set_seen(&notes(), Seen { jpeg: vec![], no_picture: Some("no window was picked".into()), ..seen(controls()) });
+    r.look("a", "Notes");
+    let t = r.done("a", "click", click());
+    assert!(!t.ok && t.text.contains("no picture") && t.text.contains("press with an id"), "{}", t.text);
+    assert_eq!(r.d.acts().len(), 1);
+    assert!(r.done("a", "press", press("1-1")).ok);
+    r.d.set_seen(&notes(), seen(controls()));
+    r.look("a", "Notes");
+    assert!(r.done("a", "click", click()).ok, "a picture again");
+    // a picture too large to send is none for the agent
+    r.d.set_seen(&notes(), Seen { jpeg: vec![0; 2_000_000], ..seen(controls()) });
+    assert!(!r.look("a", "Notes").text.contains("A point of the picture"));
+    assert!(!r.done("a", "click", click()).ok);
+    // nor does a picture of the last turn count in the next
+    r.d.set_seen(&notes(), seen(controls()));
+    r.look("a", "Notes");
+    r.desk.turn_ended(1);
+    r.w.turns.lock().unwrap()[0].1 = 3;
+    let t = r.done("a", "click", click());
+    assert!(!t.ok && t.text.contains("from this turn"), "{}", t.text);
+    assert_eq!(r.d.acts().len(), 3);
+}
+
+#[test]
+fn a_point_of_a_smaller_picture_goes_to_its_place_in_the_window() {
+    let r = rig();
+    let (click, shown) = (|x: f64, y: f64| json!({"app": "Notes", "x": x, "y": y}), |r: &Rig| r.desk.picture("a").unwrap().arrow.unwrap());
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6;
+    r.d.set_target(Target { control: Some(ctl("1-1", "AXButton", "Bold")), ..Default::default() });
+    for scale in [1.0, 0.5, 1456.0 / 2560.0] {
+        r.d.set_seen(&notes(), Seen { scale, ..seen(controls()) });
+        r.look("a", "Notes");
+        assert!(r.done("a", "click", click(1455.0, 301.0)).ok);
+        let Some((_, Act::Click(x, y), _)) = r.d.acts().pop() else { panic!() };
+        assert!(near([x, y], [1455.0 / scale, 301.0 / scale]), "{scale}: {x} {y}");
+        // the arrow is for the picture the user sees: at the point the agent named, and on the control it pressed
+        assert!(near(shown(&r), [1455.0, 301.0]), "{scale}: {:?}", shown(&r));
+        assert!(r.done("a", "press", press("1-1")).ok);
+        assert!(near(shown(&r), [30.0 * scale, 25.0 * scale]), "{scale}: {:?}", shown(&r));
+    }
+    // after a question it is still the same place
+    let mut j = r.job("a", "click", click(100.0, 50.0));
+    r.d.set_target(Target::default());
+    assert_eq!(r.desk.step(&mut j), Step::Ask);
+    r.say("a", "allow_once").unwrap();
+    assert!(r.reply(&mut j).ok && near(shown(&r), [100.0, 50.0]));
+    let Some((_, Act::Click(x, y), _)) = r.d.acts().pop() else { panic!() };
+    assert!(near([x, y], [100.0 * 2560.0 / 1456.0, 50.0 * 2560.0 / 1456.0]), "{x} {y}");
+}
+
+#[test]
+fn on_wayland_an_act_that_brings_the_app_forward_is_told() {
+    let r = rig_on(System::Wayland);
+    r.d.set_front(None);   // another app: which one is not known
+    r.look("a", "Notes");
+    r.d.on("act", |d| d.set_front(Some(notes())));
+    let t = r.done("a", "press", press("1-1")).text;
+    assert!(t.contains("“Notes” came to the front, and the app of the user could not be put back"), "{t}");
 }
 
 // ---------- what the user sees is what the yes counts for ----------
@@ -1407,8 +1902,8 @@ fn only_a_click_on_the_app_says_the_user_brought_it_forward() {
     assert!(put_back(now, &[app("Photos", 102)]) && put_back(now, &[]), "somewhere else");
     assert!(put_back(S, &[notes()]), "before the act");
     // a click on the desktop is Finder's, and shows in no window
-    assert!(!crate::desk::driver::went_to(&[100], &notes(), Some(&app("finder", 300))));
-    assert!(!crate::desk::driver::went_to(&[100], &notes(), None), "not known who was in front");
+    assert!(!crate::desk::driver::went_to(System::Mac, &[100], &notes(), Some(&app("finder", 300))));
+    assert!(!crate::desk::driver::went_to(System::Mac, &[100], &notes(), None), "not known who was in front");
 }
 
 #[test]

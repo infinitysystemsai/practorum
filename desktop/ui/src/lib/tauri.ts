@@ -188,14 +188,16 @@ export type ChatData = { id: string; meta?: { title?: string; engine?: string; c
   msgGen?: number; msgFrom?: number   // messages from msgFrom on; 0: the whole chat (read_chat in lib.rs)
   tail?: string }   // the reply being written while a turn is open (tail.json)
 export type Computer = { on?: boolean; apps?: string[] }   // computer use: off unless the user turned it on (computer.rs)
+/** What computer use can do on this computer (computer.rs `computer_here`): each line a sentence of the core. */
+export type ComputerHere = { available: boolean; mouse: boolean; limited: string[]; missing: string[] }
 // desk_status: a chat that has one of the user's apps now; `question` waits for a yes or no (desktop/src-tauri/src/desk)
 export type DeskQuestion = { id: string; text: string; why: string; answers: string[]; mouse: boolean }
 export type DeskRow = { chat: string; app: string; mode: "background" | "front"; waiting: boolean; question: DeskQuestion | null
   picture?: unknown }   // another value for each picture and place of the arrow; null: there is no picture
 export type DeskPicture = { jpeg_base64: string; arrow: [number, number] | null; app: string }   // arrow: a pixel of the picture
-export type DeskKnown = { on: boolean; apps: string[]; open: string[]; more: number }   // open: apps in the chat's list that the user did not confirm; more: how many of them are not named
+export type DeskKnown = { on: boolean; apps: string[]; open: string[]; more: number; shares?: boolean[] }   // shares: for each of `apps`, whether the user shares a window of it for pictures; not there where they need not; open: apps in the chat's list that the user did not confirm; more: how many of them are not named
 // stop_keys (desk/hotkey.rs): the keys as they are pressed on this keyboard, and the choice they stand for; idle: not registered now
-export type StopKeys = { keys: string; now: "idle" | "works" | "taken" | "failed"; choice?: string }
+export type StopKeys = { keys: string; now: "idle" | "works" | "taken" | "types" | "failed" | "refused"; choice?: string; shift?: boolean; words?: boolean }   // words: `keys` is a text of the desktop
 export type ChatLoop = { prompt: string; every: number; max: number; until?: string; runs: number; next: number; pending?: boolean
                          paused?: boolean; left?: number }   // loops.rs (left: seconds still to wait when it was paused)
 export type ChatHit = { id: string; title: string; snippet: string; archived?: boolean }   // search_chats

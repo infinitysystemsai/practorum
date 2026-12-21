@@ -1087,7 +1087,7 @@ class CliAgentEngine:
         self.track: dict | None = None
         self.read_dirs: list[str] = []      # folders outside the working one it reads without asking (claude)
         self.max_usd = 0.0                  # most a chat turn may spend (claude; 0: no cap)
-        self.computer: dict | None = None   # {"dir"}: this chat turn may use this Mac (practorum/desk_mcp.py)
+        self.computer: dict | None = None   # {"dir", "system"}: this chat turn may use the user's computer (practorum/desk_mcp.py)
         self.browser: dict | None = None    # {"dir", "read_only"}: this chat turn may use the Browser panel (practorum/browser_mcp.py)
         self.side = False                   # a side question's turn: SIDE_TOOLS only, nothing that asks or outlives it
         self._resumed = False               # a chat turn that goes on from an earlier session (see _priced)
@@ -1284,7 +1284,8 @@ class CliAgentEngine:
     def _desk_server(self) -> dict:
         """The tools for the user's other apps. `timeout` (ms) is for the claude CLI: longer than the server waits for
         the app (630 s), also when the user set a shorter MCP_TOOL_TIMEOUT."""
-        return {"command": sys.executable, "args": ["-I", "-B", str(_DESK_SCRIPT), "--dir", str((self.computer or {})["dir"])],
+        c = self.computer or {}
+        return {"command": sys.executable, "args": ["-I", "-B", str(_DESK_SCRIPT), "--dir", str(c["dir"]), "--system", c["system"]],
                 "timeout": 660_000}
 
     def _browser_server(self) -> dict:

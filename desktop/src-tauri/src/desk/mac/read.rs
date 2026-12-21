@@ -10,9 +10,10 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use super::ax::{self, Ax, Frame};
-use super::evidence::VALUE;
+use crate::desk::evidence::VALUE;
 use super::REFRESH;
 use crate::desk::driver::{AppId, Control, Driver, Fail, NO_DIALOG_TEXT};
+use crate::desk::look::{covered, is_holder, said, words};
 use crate::desk::risk::is_text;
 
 /// The app an act is in, checked.
@@ -82,47 +83,6 @@ impl Clock<'_> {
     }
 }
 
-/// Whether no part of `win` that lies on a screen is left uncovered by the windows above it.
-pub fn covered(win: Frame, screens: &[Frame], above: &[Frame]) -> bool {
-    let corners = |r: &Frame| [r[0], r[1], r[0] + r[2], r[1] + r[3]];
-    let cut = |a: [f64; 4], b: [f64; 4]| [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
-    let some = |r: &[f64; 4]| r[2] - r[0] > 0.0 && r[3] - r[1] > 0.0;
-    let mut left: Vec<[f64; 4]> = screens.iter().map(|s| cut(corners(&win), corners(s))).filter(some).collect();
-    for b in above.iter().map(corners) {
-        left = left.into_iter().flat_map(|r| {
-            let c = cut(r, b);
-            if !some(&c) {
-                return vec![r];
-            }
-            // what is left over, under, beside the cut
-            [[r[0], r[1], r[2], c[1]], [r[0], c[3], r[2], r[3]], [r[0], c[1], c[0], c[3]], [c[2], c[1], r[2], c[3]]]
-                .into_iter().filter(some).collect()
-        }).collect();
-    }
-    left.is_empty()
-}
-
-/// An identifier as words, since the risk rules read words: "sendButton" → "send button". "" when it says nothing.
-pub fn words(id: &str) -> String {
-    if id.starts_with("_NS:") {   // numbered by AppKit
-        return String::new();
-    }
-    let c: Vec<char> = id.chars().collect();
-    let mut out = String::new();
-    for (i, x) in c.iter().enumerate() {
-        let before = i.checked_sub(1).map(|j| c[j]);
-        let camel = x.is_uppercase()
-            && before.is_some_and(|b| b.is_lowercase() || (b.is_uppercase() && c.get(i + 1).is_some_and(|n| n.is_lowercase())));
-        let number = before.is_some_and(|b| b.is_alphanumeric() && x.is_alphanumeric() && b.is_numeric() != x.is_numeric());
-        if camel || number {
-            out.push(' ');
-        }
-        if x.is_alphanumeric() { out.extend(x.to_lowercase()) } else { out.push(' ') }
-    }
-    let w: Vec<&str> = out.split_whitespace().collect();
-    if w.iter().any(|w| w.chars().count() > 1 && !w.contains(char::is_numeric)) { w.join(" ") } else { String::new() }
-}
-
 /// Never the text of a field: the value counts only where it is what the control shows as its own name. Not cut to a
 /// length: the risk rules must see all of it, so whoever shows it cuts it.
 pub fn name_of(title: &str, description: &str, label: &str, role: &str, value: &str, placeholder: &str, identifier: &str) -> String {
@@ -135,23 +95,6 @@ pub fn name_of(title: &str, description: &str, label: &str, role: &str, value: &
 /// For a control that did not say its description: everything else that names it, since a risky word may be in any of it.
 pub fn all_names(title: &str, label: &str, placeholder: &str, identifier: &str) -> String {
     [said(title), said(label), said(placeholder), words(identifier)].join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-// A web page's code name as a label, as words: "sendButton", not "iPhone".
-fn said(name: &str) -> String {
-    let name = name.trim();
-    let code = name.chars().all(char::is_alphanumeric)
-        && name.chars().take(2).all(char::is_lowercase)
-        && name.chars().any(char::is_uppercase);
-    if code { words(name) } else { name.into() }
-}
-
-// Roles that only hold others: their value says nothing, and a point or the focus on one is on no known control.
-const HOLDERS: &[&str] = &["AXApplication", "AXWindow", "AXSheet", "AXDrawer", "AXPopover", "AXGroup", "AXScrollArea", "AXWebArea",
-    "AXSplitGroup", "AXLayoutArea", "AXToolbar", "AXTabGroup", "AXList", "AXTable", "AXOutline", "AXBrowser", "AXRow", "AXUnknown"];
-
-pub fn is_holder(role: &str) -> bool {
-    HOLDERS.contains(&role)
 }
 
 /// What one element says about itself. The text of a secure field is never read.

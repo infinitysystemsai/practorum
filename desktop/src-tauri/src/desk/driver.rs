@@ -2,6 +2,8 @@
 
 use std::time::{Duration, Instant};
 
+use super::system::System;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppId {
     pub name: String,
@@ -14,12 +16,32 @@ pub struct AppId {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seen {
     pub jpeg: Vec<u8>,
+    /// How many pixels of the picture one point of the window is; 1 when it was not made smaller (`picture_width`). The driver
+    /// gives and takes all places in points of the window: only the session counts in the picture.
+    pub scale: f64,
     pub controls: Vec<Control>,
     pub covered: bool,
     /// Not every control of the window is listed here: there are too many, or not all of it could be read.
     pub left_out: bool,
     /// The web page in it shows nothing of itself: it loaded while the window was covered.
     pub no_page: bool,
+    /// Why there is no picture, in a few words; `jpeg` is empty then. The controls still work; a click at a
+    /// point is refused until a look has a picture again.
+    pub no_picture: Option<String>,
+}
+
+/// The longest side of a picture, and how many squares of 28 by 28 pixels it has at most. A larger one is made smaller on its
+/// way to some models and nobody tells them, so the points they name would be other places. These are the smallest limits of
+/// the agent programs and the services behind them, as of December 2026.
+const LONG_SIDE: u32 = 1568;
+const SQUARES: u32 = 1568;
+
+/// How many pixels wide the picture of a window of this size is: as wide as the window, or as much smaller as it must be. The
+/// height goes with it, rounded either way.
+pub fn picture_width(w: f64, h: f64) -> u32 {
+    let tall = |n: u32| (h * f64::from(n) / w).ceil() as u32;
+    let fits = |n: u32| tall(n) <= LONG_SIDE && n.div_ceil(28) * tall(n).div_ceil(28) <= SQUARES;
+    (1..=(w as u32).min(LONG_SIDE)).rev().find(|n| fits(*n)).unwrap_or(1)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,6 +49,9 @@ pub enum Outcome {
     Done,
     NoVisibleChange,
     NotKnown,
+    /// The same, with what the driver knows about it: "the app may not have noticed".
+    #[cfg_attr(target_os = "macos", allow(dead_code))]   // the driver for macOS has nothing to add
+    NotKnownBecause(&'static str),
     /// Only for `Open`: it has a window already, and nothing was done.
     AlreadyOpen,
 }
@@ -99,9 +124,11 @@ impl Target {
 /// Whether a click surely went to this app, which came to the front in the place of `before`. `there`: the processes whose
 /// windows can take a click at that place now, the top one first. Is `before` one of them, the click was for it, and the app
 /// came over it later.
-pub fn went_to(there: &[i32], app: &AppId, before: Option<&AppId>) -> bool {
-    // the desktop is Finder's and is in no list of windows, so `there` does not name Finder for it
-    let sure = before.is_some_and(|b| !there.contains(&b.pid) && !b.id.eq_ignore_ascii_case("com.apple.finder"));
+pub fn went_to(sys: System, there: &[i32], app: &AppId, before: Option<&AppId>) -> bool {
+    // the desktop belongs to the app for files and may be in no list of windows, so `there` does not name that app for it;
+    // on Linux also a script without an id may draw it
+    let desktop = |b: &AppId| sys.files(&b.id) || (sys != System::Mac && b.id.is_empty());
+    let sure = before.is_some_and(|b| !there.contains(&b.pid) && !desktop(b));
     sure && there.first() == Some(&app.pid)
 }
 
@@ -128,22 +155,61 @@ pub fn undisturbed(d: &dyn Driver, app: &AppId, front_mode: bool, left: Option<(
     Err(Fail::Other(why.into()))
 }
 
+/// What a driver can do on this computer, as it is now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct About {
+    /// False: nobody is asked and nothing is tried, the agent is told what is `missing`. Without a picture but with controls
+    /// it is true, see `Seen::no_picture`.
+    pub look: bool,
+    /// The same for every act.
+    pub act: bool,
+    /// Whether an agent can get the mouse at all.
+    pub mouse: bool,
+    /// What the user must do first, in plain words for the agent, each a whole sentence.
+    pub missing: Vec<String>,
+}
+
 pub trait Driver: Send + Sync {
+    /// What has an id is said in system.rs; when it is not sure, the id is "". Names cannot hold back all of it, so on Windows
+    /// the driver must: a window of the class `ConsoleWindowClass` has no id, whatever program it belongs to, and of
+    /// explorer.exe only a window that shows a real folder of files counts (the Control Panel has the same class).
     fn resolve(&self, name: &str) -> Option<AppId>;
     /// The copies of an app that run, by its bundle id, each with the title of its top window on the screen. None: it has no
     /// window there.
     fn copies(&self, id: &str) -> Vec<(AppId, Option<String>)>;
+    /// None: not known. On Wayland nobody tells which app is in front, but an app's own window says whether it is "active": the
+    /// driver gives the agent's app while it says so, or the focus guard would not see that an act brought it forward.
     fn front(&self) -> Option<AppId>;
     /// The ids in it are valid until the next `see` of this app.
     fn see(&self, app: &AppId) -> Result<Seen, Fail>;
     /// What this act would hit now: the control with that id, the control at the point, or the focused control.
     fn target(&self, app: &AppId, act: &Act) -> Result<Target, Fail>;
-    /// Finds the target again first; when it no longer holds, LookAgain, and nothing is done.
+    /// After `target`, outside front mode: NeedsMouse when the driver saw then that the act cannot be done in the background, so
+    /// that nobody is asked about it for nothing.
+    fn background(&self, _app: &AppId) -> Result<(), Fail> {
+        Ok(())
+    }
+    /// Finds the target again first; when it no longer holds, LookAgain, and nothing is done. Every file in a file manager, also
+    /// in icon view, is an `AXRow` or `AXCell`. A press on one only selects it, so it is judged as harmless; where the app would
+    /// open it instead, the driver says `NeedsMouse`.
     fn act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail>;
     /// A question waits: nothing may still point at an app.
     fn asks(&self) {}
     /// The session ended: an act still typing stops, and what was switched on in the app to read it is put back.
     fn release(&self, app: &AppId);
+    /// Wayland: an app has a picture only once the user shares its window, see `choose_window`. Whether they do. None: not so here.
+    fn shares(&self, _id: &str) -> Option<bool> {
+        None
+    }
+    /// Opens the picker of the desktop for a chat and waits for the user; gives a picture of what they chose. Only by a click of the
+    /// user. `most`: how many pixels one point is on the sharpest monitor.
+    fn choose_window(&self, _chat: &str, _id: &str, _most: f64) -> Result<Vec<u8>, String> {
+        Err("On this desktop no window has to be chosen.".into())
+    }
+    /// Ends what is shared for a chat or all (None). Waits for nobody.
+    fn stop_sharing(&self, _chat: Option<&str>) {}
+    /// The app quits: what was switched on outside it is put back.
+    fn quit(&self) {}
     fn activate(&self, app: &AppId) -> Result<(), Fail>;
     /// None: the app is not in front; else the time since the user's last input. In front, input time unknown: Some(ZERO).
     fn idle_in(&self, app: &AppId) -> Option<Duration>;
@@ -154,7 +220,18 @@ pub trait Driver: Send + Sync {
     fn clicked(&self, app: &AppId, before: Option<&AppId>) -> Option<Duration>;
     /// Where the user's pointer is on the screen. None: not known.
     fn pointer(&self) -> Option<(f64, f64)>;
+    /// Not known: true.
     fn locked(&self) -> bool;
+    /// Must be quick: each request asks it, some more than once.
+    fn about(&self) -> About;
+    /// The app shows web pages in a window that takes no keys in the background: a browser, or an app built like one. Not
+    /// known: true. Only asked on Windows, and not for the browsers `System` knows.
+    fn is_web(&self, app: &AppId) -> bool;
+    /// Front mode: the keys of the user could not be heard while an agent typed, so a single one may have gone into its text.
+    /// Since this was last asked.
+    fn keys_unheard(&self) -> bool {
+        false
+    }
 }
 
 /// A driver for tests: records the acts, answers from what the test scripted. Touches no real app.
@@ -171,10 +248,13 @@ pub mod fake {
         windows: HashMap<i32, String>,
         seen: HashMap<String, Seen>,
         front: Option<AppId>,
+        /// The system refuses to bring an app to the front.
+        front_locked: bool,
         idle: Option<Duration>,
         locked: bool,
         results: VecDeque<Result<Outcome, Fail>>,
         acts: Vec<(AppId, Act, bool)>,
+        shared: Vec<(String, String)>,
         activated: Vec<AppId>,
         target: Target,
         released: Vec<AppId>,
@@ -182,6 +262,10 @@ pub mod fake {
         clicked: Option<(Duration, Vec<i32>)>,
         pointer: Option<Option<(f64, f64)>>,
         hooks: Vec<Hook>,
+        about: Option<About>,
+        web: bool,
+        refused: Option<Fail>,
+        unheard: bool,
     }
 
     type Hook = (&'static str, Box<dyn FnOnce(&FakeDriver) + Send>);
@@ -240,6 +324,23 @@ pub mod fake {
         pub fn set_idle(&self, idle: Option<Duration>) {
             self.st().idle = idle;
         }
+        pub fn lock_front(&self) {
+            self.st().front_locked = true;
+        }
+        /// Not set: it can do all, and nothing is missing.
+        pub fn set_about(&self, about: About) {
+            self.st().about = Some(about);
+        }
+        pub fn set_unheard(&self) {
+            self.st().unheard = true;
+        }
+        pub fn set_web(&self, web: bool) {
+            self.st().web = web;
+        }
+        /// What `background` says of every act.
+        pub fn set_refused(&self, f: Fail) {
+            self.st().refused = Some(f);
+        }
         pub fn set_locked(&self, locked: bool) {
             self.st().locked = locked;
         }
@@ -264,6 +365,10 @@ pub mod fake {
         }
         pub fn activated(&self) -> Vec<AppId> {
             self.st().activated.clone()
+        }
+        /// The windows the user shares: the chat and the id of the app.
+        pub fn shared(&self) -> Vec<(String, String)> {
+            self.st().shared.clone()
         }
     }
 
@@ -298,6 +403,9 @@ pub mod fake {
                 Act::Scroll(None, ..) | Act::Open => Ok(Target { dialog, ..Default::default() }),
             }
         }
+        fn background(&self, _: &AppId) -> Result<(), Fail> {
+            self.st().refused.clone().map_or(Ok(()), Err)
+        }
         fn act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail> {
             let (left, since) = (self.pointer(), Instant::now());
             if !target.holds(&self.target(app, act)?) {
@@ -324,8 +432,22 @@ pub mod fake {
             self.starts("release");
             self.st().released.push(app.clone());
         }
+        fn shares(&self, id: &str) -> Option<bool> {
+            Some(self.st().shared.iter().any(|s| s.1 == id))
+        }
+        fn choose_window(&self, chat: &str, id: &str, _: f64) -> Result<Vec<u8>, String> {
+            self.starts("choose");
+            self.st().shared.push((chat.into(), id.into()));
+            Ok(vec![7])
+        }
+        fn stop_sharing(&self, chat: Option<&str>) {
+            self.st().shared.retain(|s| chat.is_some_and(|c| c != s.0));
+        }
         fn activate(&self, app: &AppId) -> Result<(), Fail> {
             let mut st = self.st();
+            if st.front_locked {
+                return Err(Fail::Other("refused".into()));
+            }
             st.activated.push(app.clone());
             st.front = Some(app.clone());
             Ok(())
@@ -338,13 +460,22 @@ pub mod fake {
             self.st().idle.unwrap_or(Duration::MAX)
         }
         fn clicked(&self, app: &AppId, before: Option<&AppId>) -> Option<Duration> {
-            self.st().clicked.as_ref().filter(|c| went_to(&c.1, app, before)).map(|c| c.0)
+            self.st().clicked.as_ref().filter(|c| went_to(System::Mac, &c.1, app, before)).map(|c| c.0)
         }
         fn pointer(&self) -> Option<(f64, f64)> {
             self.st().pointer.unwrap_or(Some((0.0, 0.0)))
         }
         fn locked(&self) -> bool {
             self.st().locked
+        }
+        fn about(&self) -> About {
+            self.st().about.clone().unwrap_or(About { look: true, act: true, mouse: true, missing: vec![] })
+        }
+        fn is_web(&self, _: &AppId) -> bool {
+            self.st().web
+        }
+        fn keys_unheard(&self) -> bool {
+            std::mem::take(&mut self.st().unheard)
         }
     }
 }
@@ -356,7 +487,7 @@ pub struct Control {
     pub name: String,
     pub secure: bool,
     pub can_press: bool,
-    /// x, y, width, height in points of the window's picture.
+    /// x, y, width, height in points, from the corner of the window.
     pub frame: [f64; 4],
 }
 
@@ -370,7 +501,7 @@ impl Control {
 pub enum Act {
     Press(String),
     SetText(String, String),
-    /// A point of the newest picture.
+    /// A point of the window; what the agent names is one of the newest picture, see `Seen::scale`.
     Click(f64, f64),
     Type(String),
     Key(String),
@@ -399,6 +530,7 @@ pub enum Effect {
 /// A key combination, parsed once; the gate and the driver get this value and nothing else parses a combo.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Combo {
+    /// The main key: Command on a Mac, Control elsewhere, where `ctrl` is never set.
     pub cmd: bool,
     pub ctrl: bool,
     pub alt: bool,
@@ -415,8 +547,10 @@ const MODS: [&str; 4] = ["ctrl", "alt", "shift", "cmd"];
 const KEYS: &[&str] = &["enter", "tab", "space", "delete", "escape", "left", "right", "down", "up", "home", "end", "pageup",
     "pagedown", "forwarddelete", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"];
 
-/// `cmd+Shift+T`, `enter+shift`: modifiers in any place, exactly one key that is a known name or one character.
-pub fn parse_combo(combo: &str) -> Option<Combo> {
+/// `cmd+Shift+T`, `enter+shift`: modifiers in any place, exactly one key that is a known name or one character. "delete" is
+/// the key left of the cursor on a Mac, and the one right of it elsewhere, where the other one is "backspace".
+pub fn parse_combo(sys: System, combo: &str) -> Option<Combo> {
+    let mac = sys == System::Mac;
     // only a plain space is dropped; any other white space stays in the part and makes it unknown
     let low = combo.to_lowercase().replace(' ', "");
     let mut mods = [false; 4];
@@ -429,6 +563,7 @@ pub fn parse_combo(combo: &str) -> Option<Combo> {
             "⇧" => "shift",
             "return" => "enter",
             "esc" => "escape",
+            "delete" if !mac => "forwarddelete",
             "backspace" => "delete",
             "pgup" => "pageup",
             "pgdn" => "pagedown",
@@ -445,13 +580,56 @@ pub fn parse_combo(combo: &str) -> Option<Combo> {
         matches!((it.next(), it.next()), (Some(c), None) if !c.is_control() && !c.is_whitespace() && !private_use(c))
     };
     let key = key.filter(|k| one(k) || KEYS.contains(&k.as_str()))?;
-    Some(Combo { ctrl: mods[0], alt: mods[1], shift: mods[2], cmd: mods[3], key })
+    Some(Combo { ctrl: mac && mods[0], alt: mods[1], shift: mods[2], cmd: mods[3] || (!mac && mods[0]), key })
+}
+
+impl Combo {
+    /// As `parse_combo` reads it on `sys`, with the names its keyboard has.
+    pub fn written(&self, sys: System) -> String {
+        let mac = sys == System::Mac;
+        let key = match self.key.as_str() {
+            "delete" if !mac => "backspace",
+            "forwarddelete" if !mac => "delete",
+            k => k,
+        };
+        let mods = [(self.cmd, if mac { "cmd" } else { "ctrl" }), (self.ctrl, "ctrl"), (self.alt, "alt"), (self.shift, "shift")];
+        mods.iter().filter(|m| m.0).map(|m| m.1).chain([key]).collect::<Vec<_>>().join("+")
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::fake::FakeDriver;
     use super::*;
+
+    #[test]
+    fn a_picture_is_as_wide_as_its_window_until_it_would_be_made_smaller_on_the_way() {
+        for (w, h) in [(1.0, 1.0), (800.0, 600.0), (1440.0, 840.0), (1456.0, 819.0), (1568.0, 784.0), (784.0, 1568.0), (1092.0, 1092.0)] {
+            assert_eq!(picture_width(w, h), w as u32, "{w} {h}");
+        }
+        // what a service makes of these by itself, from its own description
+        for (w, h, n) in [(1920.0, 1080.0, 1456), (2560.0, 1440.0, 1456), (3840.0, 2160.0, 1456), (2000.0, 1500.0, 1269), (1075.0, 1520.0, 924)] {
+            assert_eq!(picture_width(w, h), n, "{w} {h}");
+        }
+        assert_eq!((picture_width(5120.0, 100.0), picture_width(0.0, 0.0)), (1568, 1));
+    }
+
+    #[test]
+    fn a_point_of_a_smaller_picture_is_one_of_the_window() {
+        for w in (101..4000).step_by(97) {
+            for h in (53..3000).step_by(89) {
+                let (w, h) = (f64::from(w) + 0.5, f64::from(h));
+                let n = picture_width(w, h);
+                let scale = f64::from(n) / w;
+                let tall = (h * scale).ceil() as u32;
+                assert!(n.max(tall) <= 1568 && n.div_ceil(28) * tall.div_ceil(28) <= 1568, "{w} {h}: {n} {tall}");
+                // the last pixel, whichever way the height was rounded, and the middle of each pixel there and back
+                let (x, y) = (f64::from(n - 1), (h * scale).round().max(1.0) - 1.0);
+                assert!(x / scale < w && y / scale < h, "{w} {h}");
+                assert!((x / scale * scale - x).abs() < 1e-6);
+            }
+        }
+    }
 
     #[test]
     fn the_fake_records_acts_and_answers_what_was_scripted() {
@@ -470,7 +648,7 @@ mod tests {
         assert_eq!(d.act(&a, &Act::Type("x".into()), &none, true), Ok(Outcome::Done));
         assert_eq!(d.acts().len(), 2);
         assert!(d.see(&a).is_err());
-        d.set_seen(&a, Seen { jpeg: vec![1], controls: vec![], covered: false, left_out: false, no_page: false });
+        d.set_seen(&a, Seen { jpeg: vec![1], scale: 1.0, controls: vec![], covered: false, left_out: false, no_page: false, no_picture: None });
         assert_eq!(d.see(&a).unwrap().jpeg, vec![1]);
         d.set_locked(true);
         assert!(d.locked());
@@ -530,7 +708,7 @@ mod tests {
         let d = FakeDriver::default().with_app(a.clone());
         let press = Act::Press("1-2".into());
         assert_eq!(d.target(&a, &press), Err(Fail::LookAgain), "nothing seen yet");
-        d.set_seen(&a, Seen { jpeg: vec![], controls: vec![send()], covered: false, left_out: false, no_page: false });
+        d.set_seen(&a, Seen { jpeg: vec![], scale: 1.0, controls: vec![send()], covered: false, left_out: false, no_page: false, no_picture: None });
         let t = d.target(&a, &press).unwrap();
         assert_eq!(t.control, Some(send()));
         d.set_target(Target { dialog: "Delete it?".into(), ..Default::default() });
@@ -541,7 +719,7 @@ mod tests {
     }
 
     fn combo(c: &str) -> Combo {
-        parse_combo(c).unwrap_or_else(|| panic!("{c}"))
+        parse_combo(System::Mac, c).unwrap_or_else(|| panic!("{c}"))
     }
 
     #[test]
@@ -564,18 +742,57 @@ mod tests {
     fn a_control_white_space_or_private_use_character_is_not_a_key() {
         for c in ["\n", "\r", "\t", "\u{3}", "\u{f700}", "\u{f8ff}", "\u{a0}", "\u{2028}", "cmd+\n", "\u{85}", "\u{7f}",
                   "enter\n", "\u{e000}", "\u{f0000}"] {
-            assert_eq!(parse_combo(c), None, "{c:?}");
+            assert_eq!(parse_combo(System::Mac, c), None, "{c:?}");
         }
         // only a plain space around "+" is dropped
         assert_eq!(combo(" cmd + a ").key, "a");
-        assert_eq!(parse_combo("cmd+\u{a0}"), None);
-        assert_eq!(parse_combo("cmd\t+a"), None);
+        assert_eq!(parse_combo(System::Mac, "cmd+\u{a0}"), None);
+        assert_eq!(parse_combo(System::Mac, "cmd\t+a"), None);
     }
 
     #[test]
     fn combos_that_are_not_one_known_key_do_not_parse() {
         for c in ["", "+", "cmd", "cmd+shift", "a+b", "enter+tab", "banana", "cmd+banana", "ab", "f13"] {
-            assert_eq!(parse_combo(c), None, "{c:?}");
+            assert_eq!(parse_combo(System::Mac, c), None, "{c:?}");
         }
+    }
+
+    #[test]
+    fn elsewhere_control_is_the_main_key_and_delete_is_the_one_right_of_the_cursor() {
+        for sys in [System::Windows, System::X11, System::Wayland] {
+            let combo = |c: &str| parse_combo(sys, c);
+            let s = Combo { cmd: true, ctrl: false, alt: false, shift: false, key: "s".into() };
+            for c in ["ctrl+s", "cmd+s", "Control+S", "ctrl+cmd+s"] {
+                assert_eq!(combo(c), Some(s.clone()), "{c}");
+            }
+            let key = |c: &str| combo(c).map(|c| c.key);
+            assert_eq!((key("delete"), key("forwarddelete")), (Some("forwarddelete".into()), Some("forwarddelete".into())));
+            assert_eq!((key("backspace"), key("shift+delete")), (Some("delete".into()), Some("forwarddelete".into())));
+            for c in ["win+r", "super+l", "meta+d"] {
+                assert_eq!(combo(c), None, "{c}");
+            }
+            for (c, shown) in [("cmd+s", "ctrl+s"), ("delete", "delete"), ("backspace", "backspace"), ("shift+cmd+Z", "ctrl+shift+z"), ("Return", "enter")] {
+                let w = combo(c).unwrap().written(sys);
+                assert_eq!((w.as_str(), combo(&w)), (shown, combo(c)), "{c}");
+            }
+        }
+        for c in ["ctrl+cmd+a", "delete", "forwarddelete", "alt+left"] {
+            let one = parse_combo(System::Mac, c);
+            assert_eq!(parse_combo(System::Mac, &one.clone().unwrap().written(System::Mac)), one, "{c}");
+        }
+    }
+
+    #[test]
+    fn a_click_that_may_have_gone_to_the_desktop_is_not_sure() {
+        let a = |id: &str, pid: i32| AppId { name: "x".into(), id: id.into(), pid, started: 1 };
+        for (sys, id, sure) in [
+            (System::Mac, "com.apple.Finder", false), (System::Mac, "com.apple.mail", true), (System::Mac, "", true),
+            (System::Windows, "explorer.exe", false), (System::Windows, "notepad.exe", true), (System::Windows, "com.apple.finder", true),
+            (System::X11, "nautilus", false), (System::X11, "", false), (System::X11, "gedit", true),
+        ] {
+            assert_eq!(went_to(sys, &[1], &a("app", 1), Some(&a(id, 2))), sure, "{sys:?} {id}");
+            assert!(!went_to(sys, &[1, 2], &a("app", 1), Some(&a(id, 2))), "{sys:?} {id}: it has a window there");
+        }
+        assert!(!went_to(System::Mac, &[1], &a("app", 1), None));
     }
 }

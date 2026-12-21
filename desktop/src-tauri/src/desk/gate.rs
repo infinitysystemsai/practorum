@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::driver::{Act, AppId};
 use super::risk::Risk;
+use super::system::{never, System};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Verdict {
@@ -103,38 +104,8 @@ impl Session {
     }
 }
 
-// Parts of app names the agent never operates: they run commands, change the system or hold secrets.
-const NEVER_NAMES: &[&str] = &["terminal", "iterm", "warp", "ghostty", "kitty", "alacritty", "wezterm", "system settings",
-    "system preferences", "keychain", "password", "1password", "bitwarden", "lastpass", "dashlane", "keepass", "enpass",
-    "securityagent", "coreautha", "loginwindow", "script editor", "automator", "practorum"];
-// Bundle ids, lower case; an entry ending in "." is a vendor prefix. The first block is the same apps, with every
-// Practorum build. The second is the windows macOS opens to ask the user something: Practorum's own questions are
-// shown by them, so an agent must not answer them.
-const NEVER_IDS: &[&str] = &["com.apple.terminal", "com.googlecode.iterm2", "dev.warp.", "com.mitchellh.ghostty",
-    "net.kovidgoyal.kitty", "org.alacritty", "io.alacritty", "com.github.wez.wezterm", "com.apple.systempreferences",
-    "com.apple.settings", "com.apple.keychainaccess", "com.apple.passwords", "com.1password.", "com.agilebits.",
-    "com.bitwarden.", "com.lastpass.", "com.dashlane.", "org.keepassxc.", "com.keepassium.", "in.sinew.enpass",
-    "com.apple.securityagent", "com.apple.coreauthui", "com.apple.loginwindow", "com.apple.scripteditor2",
-    "com.apple.automator", "com.apple.shortcuts", "dev.practorum.",
-    "com.apple.usernotificationcenter", "com.apple.notificationcenterui", "com.apple.accessibility.",
-    "com.apple.accessibilityuiserver", "com.apple.localauthentication.", "com.apple.localauthenticationremoteservice",
-    "com.apple.coreservices.uiagent",
-    "com.apple.tcc.authorizationpromptservice", "com.apple.installer", "com.apple.installer-progress",
-    "com.apple.packageuikit.install-in-progress", "com.apple.authkit.authkitheadlessuihelper"];
-
-/// An app the agent never uses: by its shown name or its bundle id. An app with no id is refused, since the app list
-/// is matched by id and nothing else could vouch for it.
-pub fn never(name: &str, id: &str) -> bool {
-    let name = name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-    let name = name.strip_suffix(".app").unwrap_or(&name);
-    let id = id.to_lowercase();
-    id.is_empty()
-        || NEVER_IDS.iter().any(|d| id == *d || (d.ends_with('.') && id.starts_with(d)))
-        || NEVER_NAMES.iter().any(|d| name.contains(d))
-}
-
 /// Steps 1 to 4: whether the agent may use this app at all. None: it may. Looking uses this too.
-pub fn access(s: &Session, app: &AppId, now: &Now) -> Option<Verdict> {
+pub fn access(sys: System, s: &Session, app: &AppId, now: &Now) -> Option<Verdict> {
     let no = |t: &str| Some(Verdict::Refuse(t.into()));
     if now.stopped {
         return no("The user pressed Stop");
@@ -151,7 +122,7 @@ pub fn access(s: &Session, app: &AppId, now: &Now) -> Option<Verdict> {
     if now.locked {
         return no("The screen is locked");
     }
-    if never(&app.name, &app.id) {
+    if never(sys, &app.name, &app.id) {
         return no(&format!("{} is never used by an agent", app.name));
     }
     if !s.listed(app) {
@@ -164,8 +135,8 @@ pub fn access(s: &Session, app: &AppId, now: &Now) -> Option<Verdict> {
 }
 
 /// Whether this act may go now. Steps 1 to 4 first (`access`), then risk, then the user using the same app.
-pub fn decide(s: &Session, app: &AppId, _act: &Act, risk: Risk, now: &Now) -> Verdict {
-    if let Some(v) = access(s, app, now) {
+pub fn decide(sys: System, s: &Session, app: &AppId, _act: &Act, risk: Risk, now: &Now) -> Verdict {
+    if let Some(v) = access(sys, s, app, now) {
         return v;
     }
     if !now.approved {
@@ -205,7 +176,7 @@ mod tests {
         s
     }
     fn go(s: &Session, a: &AppId, risk: Risk, now: &Now) -> Verdict {
-        decide(s, a, &Act::Press("c1".into()), risk, now)
+        decide(System::Mac, s, a, &Act::Press("c1".into()), risk, now)
     }
     fn refused(v: Verdict) -> String {
         match v {
@@ -217,7 +188,7 @@ mod tests {
     #[test]
     fn a_plain_act_in_a_listed_app_after_a_yes_goes() {
         assert_eq!(go(&session(), &notes(), Risk::Plain, &ok_now()), Verdict::Go);
-        assert_eq!(access(&session(), &notes(), &ok_now()), None);
+        assert_eq!(access(System::Mac, &session(), &notes(), &ok_now()), None);
     }
 
     #[test]
@@ -271,7 +242,7 @@ mod tests {
             for i in picked {
                 steps[*i].1(&mut f);
             }
-            decide(&f.s, &f.app, &Act::Open, f.risk, &f.now)
+            decide(System::Mac, &f.s, &f.app, &Act::Open, f.risk, &f.now)
         };
         for i in 0..steps.len() {
             let only = make(&[i]);
@@ -307,10 +278,10 @@ mod tests {
     fn the_first_act_asks_once_and_looking_asks_too() {
         let s = Session::new(vec!["com.apple.notes".into()]);
         assert_eq!(go(&s, &notes(), Risk::Plain, &ok_now()), Verdict::AskApp);
-        assert_eq!(access(&s, &notes(), &ok_now()), Some(Verdict::AskApp));
+        assert_eq!(access(System::Mac, &s, &notes(), &ok_now()), Some(Verdict::AskApp));
         let mut s = s;
         s.allow_app(&notes());
-        assert_eq!(access(&s, &notes(), &ok_now()), None);
+        assert_eq!(access(System::Mac, &s, &notes(), &ok_now()), None);
     }
 
     #[test]
@@ -416,26 +387,5 @@ mod tests {
         let a = app("Mystery", "");
         s.allow_app(&a);
         assert!(matches!(go(&s, &a, Risk::Plain, &ok_now()), Verdict::Refuse(_)));
-    }
-
-    #[test]
-    fn the_never_list_has_names_ids_prefixes_and_the_windows_that_ask_the_user() {
-        for (name, id) in [
-            ("Terminal", "x.y"), ("iTerm2", "x.y"), ("x", "com.apple.Terminal"), ("x", "dev.warp.Warp-Stable"),
-            ("x", "com.1password.1password"), ("1Password 7", "x.y"), ("Practorum", "x.y"),
-            ("x", "dev.practorum.desktop"), ("x", "dev.practorum.desktop.dev"), ("x", "dev.practorum.beta"),
-            ("x", "com.apple.UserNotificationCenter"), ("x", "com.apple.notificationcenterui"),
-            ("x", "com.apple.accessibility.universalAccessAuthWarn"), ("x", "com.apple.LocalAuthentication.UIAgent"),
-            ("x", "com.apple.LocalAuthenticationRemoteService"),
-            ("x", "com.apple.coreservices.uiagent"), ("x", "com.apple.tcc.AuthorizationPromptService"),
-            ("x", "com.apple.installer"), ("x", "com.apple.Installer-Progress"),
-            ("x", "com.apple.authkit.AuthKitHeadlessUIHelper"), ("x", ""), ("Script Editor", "com.apple.ScriptEditor2"),
-        ] {
-            assert!(never(name, id), "{name} {id}");
-        }
-        for (name, id) in [("Notes", "com.apple.Notes"), ("Safari", "com.apple.Safari"), ("x", "com.apple.accessibilityfoo"),
-                           ("x", "dev.practorumx.app"), ("Textual", "com.codeux.textual")] {
-            assert!(!never(name, id), "{name} {id}");
-        }
     }
 }

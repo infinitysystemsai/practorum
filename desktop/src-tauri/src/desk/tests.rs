@@ -9,6 +9,10 @@ struct Place {
 
 /// A chat `ab12` with a trusted turn; computer use on for Notes, in the app and in the chat's file.
 fn place() -> Place {
+    place_on(System::Mac)
+}
+
+fn place_on(sys: System) -> Place {
     static N: AtomicU64 = AtomicU64::new(0);
     let base = std::env::temp_dir().join(format!("practorum-desk-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let _ = fs::remove_dir_all(&base);
@@ -16,7 +20,7 @@ fn place() -> Place {
     fs::create_dir_all(dir.join("desk/requests")).unwrap();
     fs::create_dir_all(base.join("state")).unwrap();
     fs::write(dir.join("messages.jsonl"), "{\"event\":\"turn_start\"}\n").unwrap();
-    let p = Place { app: Arc::new(App::new(base.join("chats"), base.join("state"))), dir };
+    let p = Place { app: Arc::new(App::new(sys, base.join("chats"), base.join("state"))), dir };
     p.meta(json!({"id": "ab12", "title": "T", "cwd": "", "computer": {"on": true, "apps": ["Notes"]}}));
     p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], 0).unwrap();
     p.app.turn_starts("ab12", false, &json!({"cwd": ""}));
@@ -103,6 +107,46 @@ fn a_bad_old_or_homeless_request_is_refused() {
     p.app.turn_ends(p.app.turns()[0].1);
     p.ask(9, "setup", json!({}));
     assert!(p.app.take().is_empty() && p.refused(9).contains("turn"));
+}
+
+#[test]
+fn on_windows_the_time_of_the_file_counts_and_elsewhere_the_one_in_it() {
+    // (the clock in the request, the time of the file: seconds ago), and whether it is taken
+    for (sys, at, file, taken) in [
+        (System::Windows, 300.0, 1, true), (System::Windows, 0.0, 61, false), (System::Windows, 300.0, 50, true),
+        (System::Windows, 0.0, 200, false),   // from before this turn
+        (System::Mac, 300.0, 1, false), (System::Mac, 0.0, 61, true), (System::X11, 300.0, 1, false), (System::Wayland, 0.0, 61, true),
+    ] {
+        let p = place_on(sys);
+        p.app.turns.lock().unwrap().get_mut("ab12").unwrap().since -= 100.0;
+        p.file(&format!("{}.json", rid(1)), json!({"tool": "setup", "args": {}, "at": seconds() - at}));
+        let f = fs::File::options().write(true).open(p.dir.join(format!("desk/requests/{}.json", rid(1)))).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(file)).unwrap();
+        drop(f);
+        let got = p.app.take();
+        assert_eq!(got.len() == 1, taken, "{sys:?} {at} {file}");
+        if !taken {
+            assert!(p.refused(1).contains("old"));
+        } else if sys == System::Windows {
+            let left = Duration::from_secs(540 - file);
+            assert!(got[0].job.until <= p.app.now() + left, "its time runs from then too, less what the tool may have waited before");
+        }
+        // a file from the future: the tool gives up 630 s after its call, which was up to 55 s before this
+        if sys == System::Windows {
+            let p = place_on(sys);
+            p.ask(3, "setup", json!({}));
+            let f = fs::File::options().write(true).open(p.dir.join(format!("desk/requests/{}.json", rid(3)))).unwrap();
+            f.set_modified(SystemTime::now() + Duration::from_secs(50)).unwrap();
+            drop(f);
+            assert!(p.app.take()[0].job.until <= p.app.now() + Duration::from_secs(630 - 55 - 30));
+        }
+        // filed in an earlier turn, a moment ago
+        let p = place_on(sys);
+        p.ask(2, "setup", json!({}));
+        std::thread::sleep(Duration::from_millis(20));
+        p.app.turn_starts("ab12", false, &json!({"cwd": ""}));
+        assert!(p.app.take().is_empty() && p.refused(2).contains("old"), "{sys:?}");
+    }
 }
 
 #[test]
@@ -193,7 +237,7 @@ fn the_names_of_a_chats_file_cannot_hide_what_they_are_nor_fill_the_window() {
 fn what_the_user_confirmed_outlives_the_app_but_not_an_edit_while_it_runs() {
     let p = place();
     let file = p.app.state.join("desk-confirmed.json");
-    let again = || App::new(p.app.root.clone(), p.app.state.clone());
+    let again = || App::new(System::Mac, p.app.root.clone(), p.app.state.clone());
     assert_eq!(again().confirmed().get("ab12"), Some(&json!({"on": true, "apps": [{"name": "Notes", "id": "com.apple.Notes"}]})));
     fs::write(&file, json!({"ab12": {"apps": [{"name": "Safari", "id": "com.apple.Safari"}]}}).to_string()).unwrap();
     assert_eq!(p.app.known("ab12").apps, [("Notes".to_string(), "com.apple.Notes".to_string())]);
@@ -210,7 +254,7 @@ fn off_is_off_whatever_the_chats_file_says_and_the_confirmed_names_stay() {
     let p = place();   // the chat's file says on for Notes, all the time
     let notes = [("Notes".to_string(), "com.apple.Notes".to_string())];
     let off = |app: &App| { let k = app.known("ab12"); !k.on && k.claims_on && k.apps == notes && k.claims.is_empty() };
-    let again = || App::new(p.app.root.clone(), p.app.state.clone());
+    let again = || App::new(System::Mac, p.app.root.clone(), p.app.state.clone());
     for chat in [None, Some("ab12")] {
         p.app.forbid(chat, false).unwrap();
         assert!(off(&p.app) && off(&again()), "Stop, and a restart after it: {chat:?}");
@@ -222,7 +266,7 @@ fn off_is_off_whatever_the_chats_file_says_and_the_confirmed_names_stay() {
     p.app.allow("ab12", false, &notes, 0).unwrap();
     assert!(off(&p.app) && off(&again()));
     // nothing of a chat that is off is taken without a turn, and the desk refuses what comes in one
-    let desk = Arc::new(Desk::new(Arc::new(FakeDriver::default()), p.app.clone()));
+    let desk = Arc::new(Desk::new(System::Mac, Arc::new(FakeDriver::default()), p.app.clone()));
     p.ask(1, "see", json!({"app": "Notes"}));
     work(&desk, &p.app, &mut p.app.take());
     assert!(p.refused(1).contains("not confirmed") && desk.status().is_empty(), "{}", p.refused(1));
@@ -333,7 +377,7 @@ fn a_request_left_taken_by_a_crash_goes_when_the_app_starts_or_a_turn_begins() {
 #[test]
 fn what_a_request_of_an_ended_turn_did_is_told_to_nobody() {
     let p = place();
-    let desk = Arc::new(Desk::new(Arc::new(FakeDriver::default()), p.app.clone()));
+    let desk = Arc::new(Desk::new(System::Mac, Arc::new(FakeDriver::default()), p.app.clone()));
     p.ask(1, "setup", json!({}));
     let mut open = p.app.take();
     p.app.turn_ends(p.app.turns()[0].1);
@@ -385,8 +429,8 @@ fn a_chat_is_served_in_order_and_a_panic_ends_only_its_request() {
     let p = place();
     let notes = AppId { name: "Notes".into(), id: "com.apple.Notes".into(), pid: 100, started: 7 };
     let d = Arc::new(FakeDriver::default().with_app(notes.clone()));
-    d.set_seen(&notes, Seen { jpeg: vec![1], controls: vec![], covered: false, left_out: false, no_page: false });
-    let desk = Arc::new(Desk::new(d.clone(), p.app.clone()));
+    d.set_seen(&notes, Seen { jpeg: vec![1], scale: 1.0, controls: vec![], covered: false, left_out: false, no_page: false, no_picture: None });
+    let desk = Arc::new(Desk::new(System::Mac, d.clone(), p.app.clone()));
     p.ask(1, "see", json!({"app": "Notes"}));
     p.ask(2, "setup", json!({}));
     let mut open = p.app.take();
@@ -407,13 +451,40 @@ fn a_chat_is_served_in_order_and_a_panic_ends_only_its_request() {
 }
 
 #[test]
+fn a_window_is_chosen_only_for_an_app_the_user_confirmed() {
+    let p = place();
+    let d = Arc::new(FakeDriver::default().with_app(AppId { name: "Notes".into(), id: "com.apple.Notes".into(), pid: 100, started: 7 }));
+    let desk = Arc::new(Desk::new(System::Wayland, d.clone(), p.app.clone()));
+    let choose = |app: &str| choose_with(&desk, &p.app, "ab12", app, 1.0);
+    assert_eq!(choose("Notes"), Ok(vec![7]));
+    assert_eq!(d.shared(), [("ab12".to_string(), "com.apple.Notes".to_string())]);
+    // only the chat's file names it
+    p.meta(json!({"id": "ab12", "cwd": "", "computer": {"on": true, "apps": ["Notes", "Mail"]}}));
+    for (app, chat) in [("Mail", "ab12"), ("Notes", "cd34")] {
+        assert!(choose_with(&desk, &p.app, chat, app, 1.0).unwrap_err().contains("Turn computer use on"), "{app}");
+    }
+    // Stop, also one that comes while the picker is open
+    stop_with(&desk, &p.app, Some("ab12")).unwrap();
+    assert!(d.shared().is_empty() && choose("Notes").is_err());
+    p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], p.app.offs.load(Ordering::Relaxed)).unwrap();
+    let (late, app) = (desk.clone(), p.app.clone());
+    d.on("choose", move |_| _ = stop_with(&late, &app, None));
+    assert!(choose("Notes").is_err() && d.shared().is_empty());
+    // any change of the list ends it too
+    p.app.allow("ab12", true, &[("Notes".into(), "".into())], p.app.offs.load(Ordering::Relaxed)).unwrap();
+    assert_eq!(choose("Notes"), Ok(vec![7]), "an app that was not there when it was confirmed");
+    desk.reset(Some("ab12"));
+    assert!(d.shared().is_empty());
+}
+
+#[test]
 fn a_stop_needs_no_folder() {
     let notes = AppId { name: "Notes".into(), id: "com.apple.Notes".into(), pid: 100, started: 7 };
     for chat in [Some("ab12"), None] {
         let p = place();
         let d = Arc::new(FakeDriver::default().with_app(notes.clone()));
-        d.set_seen(&notes, Seen { jpeg: vec![1], controls: vec![], covered: false, left_out: false, no_page: false });
-        let desk = Arc::new(Desk::new(d, p.app.clone()));
+        d.set_seen(&notes, Seen { jpeg: vec![1], scale: 1.0, controls: vec![], covered: false, left_out: false, no_page: false, no_picture: None });
+        let desk = Arc::new(Desk::new(System::Mac, d, p.app.clone()));
         p.ask(1, "see", json!({"app": "Notes"}));
         let mut open = p.app.take();
         work(&desk, &p.app, &mut open);

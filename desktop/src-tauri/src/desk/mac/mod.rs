@@ -17,15 +17,16 @@ use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorks
 use objc2_foundation::{NSBundle, NSString, NSURL};
 
 use super::arrow;
-use super::driver::{parse_combo, undisturbed, went_to, Act, AppId, Combo, Control, Dir, Driver, Fail, Outcome, Seen, Target};
+use super::driver::{parse_combo, picture_width, undisturbed, went_to, About, Act, AppId, Combo, Control, Dir, Driver, Fail, Outcome, Seen, Target};
+use super::evidence::{at_rest, bare, differ, evidence, one_break, outcome, renamed, set_changed, shows, typed_changed, Lines};
+use super::look::is_holder;
 use super::risk::{is_text, line_break, presses, returns};
+use super::system::System;
 use crate::computer::granted;
 use ax::{Ax, Frame, Layout, To};
-use evidence::{at_rest, bare, differ, evidence, one_break, outcome, renamed, set_changed, shows, typed_changed, Lines};
-use read::{default_button, dialog, facts, hit, inside, is_holder, out_of_secure, snap, stopped, sure_facts, ups, window, Clock, Facts, Node, Open, Snap, Win};
+use read::{default_button, dialog, facts, hit, inside, out_of_secure, snap, stopped, sure_facts, ups, window, Clock, Facts, Node, Open, Snap, Win};
 
 pub(super) mod ax;
-mod evidence;
 mod read;
 #[cfg(test)]
 mod tests;
@@ -119,6 +120,13 @@ fn run(program: &str, args: &[&str], limit: Duration, ended: &AtomicBool) -> Res
             }
         }
     }
+}
+
+/// With the two permissions of macOS. Without them nothing is refused at once: the look or the act itself says what is missing.
+fn about(screen: bool, accessibility: bool) -> About {
+    let missing = [(screen, "Screen Recording"), (accessibility, "Accessibility")].into_iter().filter(|p| !p.0)
+        .map(|p| format!("macOS does not allow Practorum {}. Ask the user to allow it in System Settings.", p.1)).collect();
+    About { look: true, act: true, mouse: true, missing }
 }
 
 // ---------- keys ----------
@@ -247,14 +255,16 @@ impl Drop for Temp {
     }
 }
 
-/// A picture of one window (with its sheets), in points, so a point in it plus the window's corner is a point on the screen.
-fn picture(w: &Win, n: u64, ended: &AtomicBool) -> Result<Vec<u8>, Fail> {
+/// A picture of one window (with its sheets), and how many of its pixels one point of the window is.
+fn picture(w: &Win, n: u64, ended: &AtomicBool) -> Result<(Vec<u8>, f64), Fail> {
     let file = Temp(std::env::temp_dir().join(format!("practorum-desk-{}-{n}.jpg", std::process::id())));
     let path = file.0.to_string_lossy().into_owned();
-    let (wid, width) = (w.wid.to_string(), (w.frame[2] as u32).to_string());
+    let wide = picture_width(w.frame[2], w.frame[3]);
+    let (wid, width) = (w.wid.to_string(), wide.to_string());
     run("/usr/sbin/screencapture", &["-x", "-o", "-l", &wid, "-t", "jpg", &path], PROGRAM, ended)
         .and_then(|()| run("/usr/bin/sips", &["--resampleWidth", &width, "-s", "format", "jpeg", &path, "--out", &path], PROGRAM, ended))
         .and_then(|()| std::fs::read(&file.0).map_err(|e| e.to_string()))
+        .map(|jpeg| (jpeg, f64::from(wide) / w.frame[2]))
         .map_err(|e| Fail::Other(format!("no picture of the window: {e}")))
 }
 
@@ -497,7 +507,7 @@ fn way(act: &Act, el: Option<&Ax>, c: Option<&Control>, w: &Win, to: To, clock: 
             Way::SetText(el.clone())
         }
         Act::Type(_) => Way::Type,
-        Act::Key(k) => Way::Key(parse_combo(k).ok_or_else(|| Fail::Other(format!("{k:?} is not a key")))?),
+        Act::Key(k) => Way::Key(parse_combo(System::Mac, k).ok_or_else(|| Fail::Other(format!("{k:?} is not a key")))?),
         Act::Scroll(..) if to == To::System => Way::Wheel,
         Act::Scroll(_, dir, _) => {
             let (by_page, key) = match dir {
@@ -767,7 +777,7 @@ impl MacDriver {
             }
             Act::Type(_) | Act::Key(_) => {
                 // here too, so the user is not asked about a key that will not be sent
-                let esc = matches!(act, Act::Key(k) if parse_combo(k).is_some_and(|c| is_esc(&c)));
+                let esc = matches!(act, Act::Key(k) if parse_combo(System::Mac, k).is_some_and(|c| is_esc(&c)));
                 no_menu(&ax::windows(), o.app.pid, To::Pid(o.app.pid), esc)?;
                 match o.sure_focus(clock)?.map(|el| ups(&el, clock)).transpose()?.and_then(|up| out_of_secure(up).into_iter().next()) {
                     Some(u) => {
@@ -844,7 +854,7 @@ impl MacDriver {
 
     fn do_act(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> Result<Outcome, Fail> {
         if let (Act::Key(k), false) = (act, front_mode) {
-            if parse_combo(k).is_some_and(|c| c.cmd || c.ctrl) {
+            if parse_combo(System::Mac, k).is_some_and(|c| c.cmd || c.ctrl) {
                 return Err(needs_mouse("shortcuts with cmd or ctrl do not arrive in the background"));
             }
         }
@@ -1111,9 +1121,10 @@ impl Driver for MacDriver {
                     controls.push((c, node.el));
                 }
             }
-            let jpeg = picture(&w, n, &o.ended);
+            let shot = picture(&w, n, &o.ended);
             o.alive()?;
-            let seen = Seen { jpeg: jpeg?, controls: controls.iter().map(|(c, _)| c.clone()).collect(), covered: w.covered, left_out, no_page: no_page && w.covered };
+            let (jpeg, scale) = shot?;
+            let seen = Seen { jpeg, scale, controls: controls.iter().map(|(c, _)| c.clone()).collect(), covered: w.covered, left_out, no_page: no_page && w.covered, no_picture: None };
             self.note(&o, |x| (x.controls, x.win, x.other, x.lines) = (controls, Some(w), vec![], lines))?;
             Ok(seen)
         })
@@ -1185,7 +1196,7 @@ impl Driver for MacDriver {
     fn clicked(&self, app: &AppId, before: Option<&AppId>) -> Option<Duration> {
         autoreleasepool(|_| {
             let (x, y) = ax::pointer()?;
-            ax::clicked().filter(|_| went_to(&pids_at(x, y), app, before))
+            ax::clicked().filter(|_| went_to(System::Mac, &pids_at(x, y), app, before))
         })
     }
 
@@ -1195,5 +1206,14 @@ impl Driver for MacDriver {
 
     fn locked(&self) -> bool {
         ax::locked()
+    }
+
+    fn about(&self) -> About {
+        let (screen, accessibility) = granted();
+        about(screen, accessibility)
+    }
+
+    fn is_web(&self, _: &AppId) -> bool {
+        true   // not asked on a Mac
     }
 }

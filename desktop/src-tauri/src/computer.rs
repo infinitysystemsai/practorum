@@ -13,14 +13,14 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::chat_tools::update_meta;
-use super::desk::{self, gate::never};
+use super::desk::{self, system::{never, System}};
 use super::{chat_dir, chats_root, permissions, read_json, state_dir};
 
 const MAX_APPS: usize = 20;
 
-/// `app` is what the user typed: a name or a bundle id.
+/// `app` is what the user typed: a name or an id.
 pub(crate) fn denied(app: &str) -> bool {
-    !app.is_empty() && never(app, app)
+    !app.is_empty() && never(System::here(), app, app)
 }
 
 /// Turn computer use on or off for a chat and set the apps it may operate. Any change ends every yes the user gave.
@@ -60,17 +60,34 @@ pub(crate) fn set_in(root: &Path, state: &Path, id: &str, on: bool, apps: Vec<St
         return Err(format!("at most {MAX_APPS} apps"));
     }
     if on {
-        // shortcut: the driver works through macOS's accessibility and screenshot APIs; Linux has no single
-        // equivalent across X11 and Wayland, so it stays off there until one is built
-        if cfg!(not(target_os = "macos")) { return Err("computer use works on macOS only for now".into()) }
+        if desk::about().is_none() { return Err(format!("computer use does not work on {} yet", System::here().name())) }
         let was = meta["untrusted"].as_bool().unwrap_or(false);
         if permissions::chat_untrusted_in(state, meta["cwd"].as_str().unwrap_or(""), was)? {
-            return Err("this chat's folder is not trusted, so the agent may not use this Mac".into());
+            return Err(format!("this chat's folder is not trusted, so the agent may not use this {}", System::here().computer()));
         }
     }
     let c = json!({ "on": on, "apps": list });
     update_meta(&dir, |m| { m.insert("computer".into(), c.clone()); })?;
     Ok(c)
+}
+
+/// What computer use can do on this computer, for its dialog: `available` (there is a driver), `mouse` (an agent can get it),
+/// `limited` (what does not work on this system) and `missing` (what the user must do first), each a sentence.
+#[tauri::command(async)]
+pub fn computer_here() -> Value {
+    here(System::here(), desk::about())
+}
+
+fn here(sys: System, about: Option<desk::driver::About>) -> Value {
+    let missing = about.as_ref().map_or_else(|| vec![format!("Computer use does not work on {} yet.", sys.name())], |a| a.missing.clone());
+    json!({ "available": about.is_some(), "mouse": about.is_some_and(|a| a.mouse), "limited": sys.limits(), "missing": missing })
+}
+
+/// Wayland: the user chooses, in the picker of the desktop, the window of an app that its agent gets pictures of. Gives one of them.
+#[tauri::command(async)]
+pub fn pick_window(window: tauri::Window, chat: String, app: String) -> Result<String, String> {
+    let most = window.available_monitors().unwrap_or_default().iter().map(|m| m.scale_factor()).fold(1.0, f64::max);
+    desk::choose_window(&chat, &app, most).map(|jpeg| super::run_settings::base64(&jpeg))
 }
 
 #[cfg(target_os = "macos")]
@@ -112,7 +129,7 @@ fn pane_url(pane: &str) -> Option<&'static str> {
 #[tauri::command]
 pub fn open_privacy_pane(pane: String) -> Result<(), String> {
     let url = pane_url(&pane).ok_or("no such pane")?;
-    if cfg!(not(target_os = "macos")) { return Err("computer use works on macOS only for now".into()) }
+    if cfg!(not(target_os = "macos")) { return Err("these permissions are there on macOS only".into()) }
     Command::new("/usr/bin/open").arg(url).status().map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -197,6 +214,13 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn here_says_what_works_on_this_system_and_what_the_user_must_do() {
+        let about = desk::driver::About { look: true, act: true, mouse: false, missing: vec!["Turn on the bus.".into()] };
+        assert_eq!(here(System::Windows, Some(about)), json!({ "available": true, "mouse": false, "limited": System::Windows.limits(), "missing": ["Turn on the bus."] }));
+        assert_eq!(here(System::X11, None), json!({ "available": false, "mouse": false, "limited": System::X11.limits(), "missing": ["Computer use does not work on Linux yet."] }));
+    }
+
     fn chat(name: &str, meta: Value) -> (PathBuf, PathBuf) {
         let root = std::env::temp_dir().join(format!("practorum-computer-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -211,7 +235,7 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     fn elsewhere_it_never_turns_on_and_says_why() {
         let (root, state) = chat("off", json!({"id": "ab12", "cwd": ""}));
-        assert!(set_in(&root, &state, "ab12", true, vec!["Notes".into()]).unwrap_err().contains("macOS only"));
+        assert!(set_in(&root, &state, "ab12", true, vec!["Notes".into()]).unwrap_err().contains(&format!("not work on {}", System::here().name())));
         assert_eq!(set_in(&root, &state, "ab12", false, vec![]).unwrap(), json!({"on": false, "apps": []}));
         assert!(open_privacy_pane("screen".into()).unwrap_err().contains("macOS only"));
     }
