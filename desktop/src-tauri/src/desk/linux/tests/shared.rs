@@ -319,6 +319,8 @@ fn the_window_the_user_chose_belongs_to_one_chat() {
     for chat in ["A", "B"] {
         assert_eq!(p.d.see_in(chat, &p.app).unwrap().jpeg, vec![7], "{chat}");
     }
+    // a job has no chat in which to choose one
+    assert!(p.d.see(&p.app).unwrap().no_picture.unwrap().contains("nobody chooses one for a run"));
     // the end of A ends A's only
     p.d.stop_sharing(Some("A"));
     assert!(ended(&lock(&p.desktop.0).shared[0]));

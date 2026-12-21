@@ -159,6 +159,9 @@ impl Windows {
     /// As `LinuxDriver::picture`, of the window `win` of this size, when the user chose a window of the app for this chat.
     pub fn picture(&self, chat: &str, app: &Key, win: &Obj, kit: Kit, size: Option<[f64; 2]>, clock: &Clock) -> Result<(Vec<u8>, f64, View), String> {
         const AGAIN: &str = "ask the user to press “Choose its window” beside the app in the computer use window of this chat";
+        if chat.is_empty() {
+            return Err("on this desktop there are pictures only of a window the user chose in a chat, and nobody chooses one for a run or an automation".into());
+        }
         let (chosen, most, shared) = {
             let mut s = lock(&self.state);
             s.chosen.retain(|c| c.app != *app || c.shared.there());
