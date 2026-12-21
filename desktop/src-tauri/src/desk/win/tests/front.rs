@@ -380,8 +380,14 @@ fn it_opens_an_app_from_the_start_menu() {
         let Some(app) = d.resolve(name) else { say(&format!("    {name}: not found")); continue };
         user.in_front();
         let old = windows::list();
-        let (r, _) = Chat::with(&app).asks("open_app", json!({ "name": name }));
-        say(&format!("    open {name} ({}): {}; the user has the front: {}", app.id, r.text, windows::front_window() == user.window));
+        *start_menu::SHELL.lock().unwrap() = None;
+        let ((r, _), ms) = timed(|| Chat::with(&app).asks("open_app", json!({ "name": name })));
+        let shell = || start_menu::SHELL.lock().unwrap().map(|(look, asked)| format!("the look for it took {look:?}, Windows answered {asked:?}"));
+        say(&format!("    open {name} ({}) in {ms} ms: {}; the user has the front: {}; {:?}", app.id, r.text, windows::front_window() == user.window, shell()));
+        if !r.text.starts_with("Done.") {
+            sleep(Duration::from_secs(5));
+            say(&format!("        5 s later: {:?}", shell()));
+        }
         if r.text.contains("shows no window") || r.text.contains("Nothing visible changed") {
             // a slow start, or a window that was not known as the app's
             say(&no_window(file, &app.id));

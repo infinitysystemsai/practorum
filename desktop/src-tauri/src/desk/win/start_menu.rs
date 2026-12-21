@@ -23,6 +23,9 @@ pub static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// For the tests: when Windows last said it took one.
 #[cfg(test)]
 pub static TOOK: Mutex<Option<Instant>> = Mutex::new(None);
+/// For the tests: of the last start, how long the look for the app took, and when Windows was asked, how long it took to answer and what.
+#[cfg(test)]
+pub static SHELL: Mutex<Option<(Duration, Option<(Duration, bool)>)>> = Mutex::new(None);
 
 /// For the tests: the time now, as the times processes begin go.
 #[cfg(test)]
@@ -86,14 +89,20 @@ pub fn open(e: &Entry, go_on: impl FnOnce() -> bool + Send + 'static) -> bool {
         let list = each(true, |i| (name(i, SIGDN_PARENTRELATIVEPARSING)? == place).then(|| SHGetIDListFromObject(i).ok()).flatten());
         let Some(list) = list.ok().and_then(|l| l.into_iter().next()) else { return false };
         let mut s = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_IDLIST | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC, lpIDList: list.cast(), nShow: SW_SHOWNOACTIVATE.0, ..Default::default() };
-        let ok = Instant::now() < until && {
+        let asked = Instant::now() < until && {
             #[cfg(test)]
             ASKED.store(now(), std::sync::atomic::Ordering::Relaxed);
             go_on()
-        } && ShellExecuteExW(&mut s).is_ok();
+        };
         #[cfg(test)]
-        if ok {
-            *TOOK.lock().unwrap() = Some(Instant::now());
+        let at = Instant::now();
+        let ok = asked && ShellExecuteExW(&mut s).is_ok();
+        #[cfg(test)]
+        {
+            *SHELL.lock().unwrap() = Some((at - (until - CALL), asked.then(|| (at.elapsed(), ok))));
+            if ok {
+                *TOOK.lock().unwrap() = Some(Instant::now());
+            }
         }
         CoTaskMemFree(Some(list.cast()));
         ok

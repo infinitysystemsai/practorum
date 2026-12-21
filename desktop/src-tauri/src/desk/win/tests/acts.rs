@@ -489,7 +489,9 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
         let before = if what.contains("Nothing") { shown() } else { Default::default() };
         let ((r, ms), seen) = user.types(|| act_timed(&d, app, &a));
         let new: Vec<_> = windows::list().into_iter().filter(|w| w.on_screen() && !old.iter().any(|o| o.hwnd == w.hwnd)).map(|w| (w.class, w.title)).collect();
-        say(&format!("    {what}: {r:?} in {ms} ms; {seen}; new windows {new:?}{}", if covered || left_out || no_page { format!("; covered {covered}, left out {left_out}, no page {no_page}") } else { String::new() }));
+        // what the page itself says it did last
+        let titled = d.0.window(app).map(|w| format!("{:#x} {:?}", w.1.hwnd, w.1.title)).unwrap_or_default();
+        say(&format!("    {what}: {r:?} in {ms} ms; {seen}; new windows {new:?}; titled {titled}{}", if covered || left_out || no_page { format!("; covered {covered}, left out {left_out}, no page {no_page}") } else { String::new() }));
         if what.contains("Nothing") {
             let after = shown();
             say(&format!("        gone {:?}, new {:?}", before.difference(&after).take(5).collect::<Vec<_>>(), after.difference(&before).take(5).collect::<Vec<_>>()));
@@ -544,6 +546,8 @@ fn the_user_keeps_everything_while_it_acts_in_real_apps() {
     close(&explorer.0);
     let browser = open(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", &["--no-first-run".into(), "--no-default-browser-check".into(), format!("--user-data-dir={}", edge.display()), format!("file:///{page}")],
                        &|w| w.class == "Chrome_WidgetWin_1" && w.title.contains("ready"));
+    let edges: Vec<_> = windows::list().into_iter().filter(|w| w.pid == browser.1.pid && !w.tool).map(|w| (w.on_screen(), format!("{:#x}", w.hwnd), w.class, w.title)).collect();
+    say(&format!("    Edge is {:#x}, its windows {edges:?}", browser.0.hwnd));
     let count = go("Edge, Count", &browser.1, &named("AXButton", "Count"));
     go("Edge, Nothing", &browser.1, &named("AXButton", "Nothing"));
     let field = go("Edge, set text", &browser.1, &|s| s.controls.iter().find(|c| c.name == "Report name").map(|c| Act::SetText(c.id.clone(), "Zoë".into())));
