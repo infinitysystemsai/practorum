@@ -34,6 +34,12 @@ export default (h) => [
   { name: "B18a: a chat opens scrolled to the end of its last message, also when what is around the thread or in it is drawn after the first paint", cfg: { chatLines: 40, chatCwd: "/demo", chatLoop: { prompt: "check CI", every: 600, max: 5, runs: 1, next: 9e9 }, chatTail: [{ event: "agent_message", text: MD }, { event: "turn_done" }] }, body: `
     ${h.toChat} await __sleep(800); const th = __q("#chat-thread"), gap = th.scrollHeight - th.scrollTop - th.clientHeight;
     return { ok: gap < 8, detail: JSON.stringify({ gap, height: th.scrollHeight }) };` },
+  { name: "B18a2: a chat at its end stays there when an earlier message grows after it is drawn (Markdown or code that loads late)", cfg: { chatLines: 40 }, body: `
+    ${h.toChat} const th = await __until(() => __q("#chat-thread")); await __until(() => th.scrollHeight - th.scrollTop - th.clientHeight < 8);
+    // a row in view but not the last: no scroll anchor keeps the end (WebKit has none at all)
+    const rows = th.querySelectorAll("[data-row]"), row = rows[rows.length - 2]; row.style.paddingBottom = "60px"; await __sleep(200);
+    const gap = th.scrollHeight - th.scrollTop - th.clientHeight;
+    return { ok: gap < 8, detail: JSON.stringify({ gap }) };` },
   { name: "B18b: a chat reopens with the model it was last sent with, not the Settings default", cfg: { settings: { chat: { "claude-code": { model: "", effort: "high" } } } }, body: `
     __chats.c1.model = "claude-opus-5-5";   // what send_chat kept in the chat's meta
     ${h.toChat} await __until(() => __q("#chat-model")); const shown = __q("#chat-model").textContent;
