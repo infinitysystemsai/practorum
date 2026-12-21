@@ -90,7 +90,7 @@ function ProjectCard({ p, n, rules, save }: { p: DeskProject; n: number; rules: 
         <Switch id={id + "-testers"} checked={p.testers} onCheckedChange={(on) => { save({ testers: { project: p.repo, on } }) }} />
       </Row>
       {rules.system.windows && (p.testers || p.windows_programs) && (
-        <Row label="Built Windows programs may run outside the sandbox" htmlFor={id + "-windows"} hint={<Warning>{t("Unchecked code from this project then runs with all your rights.")}</Warning>}>
+        <Row label="Built Windows programs may run outside the sandbox" htmlFor={id + "-windows"} hint={<Warning>{t("Unchecked code from this project then runs with all your rights: it can leave programs running and change Practorum itself.")}</Warning>}>
           <Switch id={id + "-windows"} checked={p.windows_programs} onCheckedChange={(on) => { save({ windows_programs: { project: p.repo, on } }) }} />
         </Row>
       )}

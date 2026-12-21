@@ -120,9 +120,15 @@ def port(s: str) -> tuple[str, int]:
     return m[1], int(m[2])
 
 
+def _signs_in(proxy: str) -> bool:
+    """Whether a proxy address carries a user, and so maybe a password (http://user:pass@host): it is not passed on."""
+    return "@" in re.split(r"[/?#]", proxy.split("://", 1)[-1], maxsplit=1)[0]
+
+
 def env_for(ports: dict[str, int], home: str = "", executable: str = "") -> dict[str, str]:
     """`executable`: the venv link by which a Python that starts by its real path finds the venv (desk/mac/built.rs `venv_refused`)."""
-    return {**{k: v for k, v in os.environ.items() if _ENV.fullmatch(k)}, **{k: str(v) for k, v in ports.items()},
+    return {**{k: v for k, v in os.environ.items() if _ENV.fullmatch(k) and not (k.upper().endswith("_PROXY") and _signs_in(v))},
+            **{k: str(v) for k, v in ports.items()},
             **({"PYTHONEXECUTABLE": executable} if executable else {}),
             "ELECTRON_DISABLE_SANDBOX": "1",   # macOS takes no sandbox inside a sandbox: Electron's own would only end it
             **({"CFFIXED_USER_HOME": home} if home else {})}   # where the system's own calls look for Library; HOME stays for tools

@@ -372,8 +372,7 @@ fn windows_plan(a: &Ask, worktree: &Path, f: &dyn Files) -> Result<Plan, String>
         return Err("A path must not go up with \"..\": name it from the worktree.".into());
     }
     let wt = f.real(worktree).ok_or("The worktree of this run is not there.")?;
-    // each step is itself: a link or a junction leads elsewhere, and one that Windows can not follow is no path at all
-    let plain = |p: &Path| p.ancestors().take_while(|s| *s != wt).all(|s| f.real(s).is_some_and(|r| r.as_os_str().eq_ignore_ascii_case(s)));
+    let plain = |p: &Path| windows_plain(p, &wt, f);
     let clean = |p: PathBuf| p.components().filter(|c| *c != Component::CurDir).collect::<PathBuf>();
     let folder = clean(wt.join(&a.folder));
     if !folder.starts_with(&wt) {
@@ -417,6 +416,46 @@ fn windows_plan(a: &Ask, worktree: &Path, f: &dyn Files) -> Result<Plan, String>
         return Err(format!("{name} has the name of a program that an agent may never use."));
     }
     Ok(Plan { program, script: None, folder, args: a.args.clone(), bundle: None })
+}
+
+/// Whether each step from the real worktree `wt` to `p` is itself: a link or a junction leads elsewhere, and one that Windows can
+/// not follow is no path at all. Asked at the plan and again at the start, around the copy.
+pub fn windows_plain(p: &Path, wt: &Path, f: &dyn Files) -> bool {
+    p.starts_with(wt) && p.ancestors().take_while(|s| *s != wt).all(|s| f.real(s).is_some_and(|r| r.as_os_str().eq_ignore_ascii_case(s)))
+}
+
+/// The command line of a program and its arguments, as Windows programs split it again (CommandLineToArgvW). Err: an argument
+/// that no command line can carry.
+pub fn windows_line(program: &Path, args: &[String]) -> Result<String, String> {
+    let program = program.to_str().filter(|p| !p.contains(['"', '\0'])).ok_or("The path of the program cannot be given to Windows.")?;
+    let mut line = format!("\"{program}\"");
+    for a in args {
+        if a.contains('\0') {
+            return Err("An argument holds a NUL, which Windows cannot be given.".into());
+        }
+        line.push(' ');
+        if !a.is_empty() && !a.contains([' ', '\t', '"']) {
+            line.push_str(a);
+            continue;
+        }
+        line.push('"');
+        // backslashes count only before a quote: there each is doubled and the quote escaped; so before the closing quote too
+        let mut slashes = 0;
+        for c in a.chars() {
+            match c {
+                '\\' => slashes += 1,
+                '"' => { line.extend(std::iter::repeat_n('\\', slashes + 1)); slashes = 0; }
+                _ => slashes = 0,
+            }
+            line.push(c);
+        }
+        line.extend(std::iter::repeat_n('\\', slashes));
+        line.push('"');
+    }
+    if line.encode_utf16().count() >= 32_767 {
+        return Err("The command line is longer than Windows takes.".into());
+    }
+    Ok(line)
 }
 
 /// What a copy may hold: the folder of a build, not a repo with all its packages.
@@ -498,9 +537,16 @@ const WINDOWS_ENV: &[&str] = &["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "
     "DriverData", "LANG", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
 
 pub fn windows_env(all: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>, ports: &[(String, u16)]) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    let mut env: Vec<_> = all.filter(|(k, _)| k.to_str().is_some_and(|k| WINDOWS_ENV.iter().any(|w| w.eq_ignore_ascii_case(k)))).collect();
+    let mut env: Vec<_> = all.filter(|(k, v)| k.to_str().is_some_and(|k| WINDOWS_ENV.iter().any(|w| w.eq_ignore_ascii_case(k)))
+        && !(k.to_str().is_some_and(|k| k.to_ascii_uppercase().ends_with("_PROXY")) && signs_in(&v.to_string_lossy()))).collect();
     env.extend(ports.iter().map(|(k, p)| (k.into(), p.to_string().into())));
     env
+}
+
+/// Whether a proxy address carries a user, and so maybe a password (`http://user:pass@host`): such a one is not passed on.
+pub fn signs_in(proxy: &str) -> bool {
+    let rest = proxy.split_once("://").map_or(proxy, |(_, r)| r);
+    rest.split(['/', '?', '#']).next().unwrap_or_default().contains('@')
 }
 
 /// The piece in which a program file is read for its manifest.

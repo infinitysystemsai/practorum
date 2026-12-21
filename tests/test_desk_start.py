@@ -148,6 +148,12 @@ class EnvTest(unittest.TestCase):
                              {"PATH": "/usr/bin", "HOME": "/h", "LC_ALL": "C", "HTTPS_PROXY": "http://p:1", "PRACTORUM_PORT_WEB": "4100",
                               "ELECTRON_DISABLE_SANDBOX": "1"})
 
+    def test_a_proxy_that_carries_a_user_is_not_passed_on(self):
+        with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://u:secret@p:1", "https_proxy": "u@p:1", "ALL_PROXY": "http://p:1/a@b",
+                                          "NO_PROXY": "localhost"}, clear=True):
+            env = desk_start.env_for({})
+        self.assertEqual({k: v for k, v in env.items() if k.upper().endswith("_PROXY")}, {"ALL_PROXY": "http://p:1/a@b", "NO_PROXY": "localhost"})
+
     def test_a_venvs_python_started_by_its_real_path_is_told_the_link_and_nothing_else_is(self):
         with mock.patch.dict(os.environ, {"PATH": "/usr/bin", "PYTHONEXECUTABLE": "/other"}, clear=True):
             self.assertNotIn("PYTHONEXECUTABLE", desk_start.env_for({}))

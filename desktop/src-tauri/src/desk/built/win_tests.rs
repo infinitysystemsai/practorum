@@ -68,7 +68,7 @@ fn refused(program: &str, folder: &str, why: &str) {
 fn on_windows_only_a_runs_tester_gets_the_tool_and_only_with_the_projects_switch() {
     assert_eq!(offered(System::Windows, "run", true), Ok(()));
     assert!(offered(System::Windows, "run", false).unwrap_err().contains("Built Windows programs may run outside the sandbox"));
-    assert!(offered(System::Windows, "qa", true).unwrap_err().contains("QA pass"));
+    assert_eq!(offered(System::Windows, "qa", true).unwrap_err(), "A QA pass does not start Windows programs: they would run outside the sandbox.");
     for kind in ["chat", "task", ""] {
         assert!(offered(System::Windows, kind, true).is_err(), "{kind}");
         assert!(offered(System::Mac, kind, true).is_err(), "{kind}");
@@ -103,9 +103,9 @@ fn a_program_outside_the_worktree_or_reached_through_any_link_is_refused() {
     }
     refused("my.exe", "/r/.practorum/run-1/wt-2", outside);
     for p in ["../my.exe", "app/../my.exe", "../wt/my.exe"] {
-        refused(p, "", "..");
+        refused(p, "", "must not go up");
     }
-    refused("my.exe", "app/..", "..");
+    refused("my.exe", "app/..", "must not go up");
     let link = "through a link";
     for (p, f) in [("out/my.exe", ""), ("my.exe", "out"), ("leads-out.exe", "app"), ("inside/my.exe", ""), ("my.exe", "inside"), ("to-my.exe", "app"),
                    ("wsl/my.exe", "")] {
@@ -213,6 +213,21 @@ fn the_program_gets_the_users_plain_environment_and_the_ports_and_nothing_else()
     let names: Vec<_> = env.iter().map(|(k, _)| k.to_str().unwrap()).collect();
     assert_eq!(names, ["Path", "SYSTEMROOT", "TEMP", "USERPROFILE", "LOCALAPPDATA", "ProgramFiles(x86)", "https_proxy", "PRACTORUM_PORT_WEB"]);
     assert_eq!(env.last().unwrap().1, "4100", "the port the app knows, not the one in its own environment");
+    // a proxy that carries a user, and so maybe a password, is not passed on
+    let proxies = [("HTTP_PROXY", "http://user:secret@p:1"), ("https_proxy", "u@p:1"), ("ALL_PROXY", "http://p:1/a@b"), ("NO_PROXY", "localhost")];
+    let env = windows_env(proxies.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))), &[]);
+    assert_eq!(env.iter().map(|(k, _)| k.to_str().unwrap()).collect::<Vec<_>>(), ["ALL_PROXY", "NO_PROXY"]);
+}
+
+#[test]
+fn a_command_line_gives_each_argument_back_as_it_was() {
+    let line = |args: &[&str]| windows_line(Path::new("C:\\c\\my app.exe"), &args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+    assert_eq!(line(&[]).unwrap(), r#""C:\c\my app.exe""#);
+    assert_eq!(line(&["--x", "C:\\a b", "", "a\"b", "a\\\"b", "end\\", "end\\ x", "C:\\d\\"]).unwrap(),
+        r#""C:\c\my app.exe" --x "C:\a b" "" "a\"b" "a\\\"b" end\ "end\ x" C:\d\"#);
+    assert!(line(&["a\0b"]).is_err());
+    assert!(windows_line(Path::new("C:\\a\"b.exe"), &[]).is_err());
+    assert!(line(&[&"x".repeat(33_000)]).is_err());
 }
 
 // ---------- administrator ----------

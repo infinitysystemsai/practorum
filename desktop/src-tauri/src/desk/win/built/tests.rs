@@ -43,7 +43,7 @@ impl Work {
         plan(System::Windows, &a, wt, &Disk)
     }
     fn job<'a>(&'a self, job: &'a str) -> For<'a> {
-        For { state: &self.state, job, hides: Some(false), ports: &[], log: File::create(self.dir.join(format!("{job}.log"))).unwrap() }
+        For { state: &self.state, job, worktree: &self.wt, hides: Some(false), ports: &[], log: File::create(self.dir.join(format!("{job}.log"))).unwrap() }
     }
     fn start(&self, runs: &Runs, job: &str, plan: Plan) -> Result<(i32, u64), String> {
         runs.start(job, plan, &Disk, |p| start(self.job(job), p))
@@ -140,12 +140,58 @@ fn what_is_refused_starts_nothing_and_leaves_no_copy() {
 }
 
 #[test]
+fn a_folder_swapped_for_a_junction_after_the_plan_is_not_copied() {
+    let w = Work::with_waits();
+    let runs = Runs::default();
+    let p = w.plan(&w.wt, "waits.exe", "bin", &[]).unwrap();
+    // the agent moves the folder away and puts a junction in its place, here to the same files
+    fs::rename(w.wt.join("bin"), w.wt.join("away")).unwrap();
+    assert!(Command::new("cmd").args(["/c", "mklink", "/J"]).arg(w.wt.join("bin")).arg(w.wt.join("away")).status().unwrap().success());
+    let e = w.start(&runs, "job-1", p).unwrap_err();
+    assert!(e.contains("has changed since it was checked"), "{e}");
+    assert!(w.copies("job-1").is_empty(), "{:?}", w.copies("job-1"));
+}
+
+#[test]
+fn the_sweep_follows_no_junction_and_takes_only_its_own_notes() {
+    let w = Work::new();
+    let victim = w.dir.join("victim");
+    fs::create_dir_all(victim.join("0123456789ab")).unwrap();
+    fs::write(victim.join("0123456789ab.note"), "1 1").unwrap();
+    fs::write(victim.join("0123456789ab\\keep"), "").unwrap();
+    fs::create_dir_all(w.state.join("desk-built")).unwrap();
+    assert!(Command::new("cmd").args(["/c", "mklink", "/J"]).arg(copies(&w.state, "job-1")).arg(&victim).status().unwrap().success());
+    // and in a plain job folder, a note of another name, and a copy that is a junction
+    let job = copies(&w.state, "job-2");
+    fs::create_dir_all(job.join("other")).unwrap();
+    fs::write(job.join("other.note"), "1 1").unwrap();
+    assert!(Command::new("cmd").args(["/c", "mklink", "/J"]).arg(job.join("ba9876543210")).arg(&victim).status().unwrap().success());
+    fs::write(job.join("ba9876543210.note"), "1 1").unwrap();
+    sweep(&w.state);
+    assert!(victim.join("0123456789ab\\keep").exists() && victim.join("0123456789ab.note").exists(), "it went through a junction");
+    assert!(job.join("other").exists() && job.join("other.note").exists(), "it took what is not its own");
+    assert!(!job.join("ba9876543210").exists() && !job.join("ba9876543210.note").exists(), "the junction is its own copy: it goes, not what it leads to");
+}
+
+#[test]
+fn what_holds_the_copies_must_be_a_folder_itself() {
+    let w = Work::with_waits();
+    let runs = Runs::default();
+    fs::create_dir_all(w.dir.join("elsewhere")).unwrap();
+    fs::create_dir_all(w.state.join("desk-built")).unwrap();
+    assert!(Command::new("cmd").args(["/c", "mklink", "/J"]).arg(copies(&w.state, "job-1")).arg(w.dir.join("elsewhere")).status().unwrap().success());
+    let e = w.start(&runs, "job-1", w.plan(&w.wt, "waits.exe", "bin", &[]).unwrap()).unwrap_err();
+    assert!(e.contains("is a link or a junction"), "{e}");
+    assert!(fs::read_dir(w.dir.join("elsewhere")).unwrap().next().is_none(), "nothing was made where it leads");
+}
+
+#[test]
 fn a_junction_or_a_link_on_the_way_to_the_program_is_refused() {
     let w = Work::with_waits();
     assert!(Command::new("cmd").args(["/c", "mklink", "/J"]).arg(w.wt.join("junction")).arg(w.wt.join("bin")).status().unwrap().success());
     for (program, folder) in [("junction/waits.exe", ""), ("waits.exe", "junction"), ("bin/waits.exe", "junction/..")] {
         let e = w.plan(&w.wt, program, folder, &[]).unwrap_err();
-        assert!(e.contains(if folder.ends_with("..") { "\"..\"" } else { "through a link" }), "{program} in {folder}: {e}");
+        assert!(e.contains(if folder.ends_with("..") { "must not go up" } else { "through a link" }), "{program} in {folder}: {e}");
     }
     // a link to a file needs a right that a test machine has, and a person's computer may not
     if Command::new("cmd").args(["/c", "mklink"]).arg(w.wt.join("bin\\link.exe")).arg(w.wt.join("bin\\waits.exe")).status().unwrap().success() {
@@ -163,11 +209,13 @@ fn a_junction_or_a_link_on_the_way_to_the_program_is_refused() {
 #[ignore]
 fn plays_the_app_that_is_killed() {
     let Some(dir) = std::env::var_os("PRACTORUM_TEST_APP") else { return };
-    let w = std::mem::ManuallyDrop::new(Work { dir: dir.clone().into(), state: Path::new(&dir).join("state"), wt: Path::new(&dir).join("wt") });
+    let at = std::env::var_os("PRACTORUM_TEST_PROGRAM").map(PathBuf::from);
+    let wt = at.clone().unwrap_or_else(|| Path::new(&dir).join("wt"));
+    let w = std::mem::ManuallyDrop::new(Work { dir: dir.clone().into(), state: Path::new(&dir).join("state"), wt });
     let runs = Runs::default();
-    let pid = match std::env::var("PRACTORUM_TEST_PROGRAM") {
-        Ok(at) => w.start(&runs, "job-1", w.plan(&PathBuf::from(at), "built.exe", "bin", &[]).unwrap()).unwrap().0,
-        Err(_) => w.waits(&runs, "job-1"),
+    let pid = match at {
+        Some(at) => w.start(&runs, "job-1", w.plan(&at, "built.exe", "bin", &[]).unwrap()).unwrap().0,
+        None => w.waits(&runs, "job-1"),
     };
     fs::write(w.dir.join("pid.tmp"), pid.to_string()).unwrap();
     fs::rename(w.dir.join("pid.tmp"), w.dir.join("pid")).unwrap();
@@ -220,7 +268,9 @@ fn live() -> Option<(Work, PathBuf, std::sync::MutexGuard<'static, ()>)> {
         return None;
     }
     let alone = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    Some((Work::new(), PathBuf::from(std::env::var_os("PRACTORUM_BUILT").unwrap()), alone))
+    let (mut w, wt) = (Work::new(), PathBuf::from(std::env::var_os("PRACTORUM_BUILT").unwrap()));
+    w.wt = wt.clone();   // the worktree of its jobs; what is removed after is `dir`
+    Some((w, wt, alone))
 }
 
 /// title -> process, of the visible windows of tests-live/built-win.c.
@@ -283,6 +333,14 @@ fn live_a_program_built_in_wsl_shows_its_window_and_all_it_starts_in_its_job_is_
     };
     let said = said(&w);
     println!("what Windows said to the program: {said}");
+    // the app may run as administrator (the test machine's does): what it starts runs as a normal user, at Medium integrity
+    let app = is_elevated(std::process::id() as i32);
+    println!("the app runs as administrator: {app:?}; the program: {:?}", is_elevated(pid));
+    assert_eq!(is_elevated(pid), Some(false));
+    assert_eq!(super::super::windows::rights(pid), Some(0x2000), "{said}");
+    assert!(said.contains("admin no") && said.contains("integrity 8192"), "{said}");
+    // and gets none of the app's own variables, but those a program needs
+    assert!(said.contains("env PRACTORUM_LIVE_DESK no") && said.contains("env PRACTORUM_BUILT no") && said.contains("env PATH yes"), "{said}");
     for t in ["Built main", "Built child", "Built shell"] {
         assert_eq!(is(t), Own::IdNotKnown, "{t}");
     }
@@ -328,7 +386,7 @@ fn live_links_that_wsl_made_scripts_and_a_program_that_wants_administrator_are_r
         println!("{program} in {folder}: {e}");
         assert!(e.contains("through a link") || e.contains("is not there"), "{program} in {folder}: {e}");
     }
-    for (program, folder, why) in [("run.bat", "scripts", "only a program file (.exe)"), ("built.exe", "..", "\"..\"")] {
+    for (program, folder, why) in [("run.bat", "scripts", "only a program file (.exe)"), ("built.exe", "..", "must not go up")] {
         let e = w.plan(&wt, program, folder, &[]).unwrap_err();
         assert!(e.contains(why), "{program} in {folder}: {e}");
     }
