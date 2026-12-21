@@ -583,7 +583,8 @@ pub fn not_started(e: &std::io::Error) -> String {
     }
 }
 
-#[cfg(test)]
+// the rules of the Mac, with paths as the Mac writes them
+#[cfg(all(test, not(windows)))]
 mod tests;
 #[cfg(test)]
 mod win_tests;

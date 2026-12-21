@@ -698,7 +698,11 @@ fn it_knows_the_real_apps() {
     if short.contains('~') {
         let t = TestApp::of(&short, "short", &[]);
         say(&format!("    started as {short}: {:?}", t.app()));
-        assert_eq!(t.app().id, "a long name for an app.exe");
+        // outside the system's folders a program is known by its file and its folder (rules.rs `file_id`): the long name of each
+        let id = t.app().id;
+        let at = id.strip_prefix("a long name for an app.exe#").unwrap_or_else(|| panic!("{id}"));
+        assert!(at.len() == 8 && at.bytes().all(|b| b.is_ascii_hexdigit()), "{id}");
+        assert_eq!(id, TestApp::of(&long.display().to_string(), "long", &[]).app().id, "the same as by its long name");
     } else {
         say(&format!("    **no short names on this disk** ({short:?})"));
     }

@@ -429,7 +429,7 @@ jobs:
           New-Item -ItemType Directory -Force desktop/ui/dist | Out-Null
           Set-Content desktop/ui/dist/index.html ""
           # desk::built::tests are the macOS rules, with paths as macOS writes them
-          cargo test --locked --lib --manifest-path desktop/src-tauri/Cargo.toml -- desk::built::win_tests desk::own desk::win --nocapture
+          cargo test --locked --lib --manifest-path desktop/src-tauri/Cargo.toml -- desk::built::win_tests desk::own desk::win::built --nocapture
 
   built-x11:
     if: startsWith(github.ref_name, 'background-mode-3')

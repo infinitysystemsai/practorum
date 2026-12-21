@@ -265,6 +265,14 @@ impl Sid1 {
 /// elevated token gives its objects to Administrators, which it then could not open). None: the app is not elevated, so its own
 /// rights are a normal user's already.
 fn reduced() -> Result<Option<OwnedHandle>, String> {
+    // the test machines run as the built-in Administrator: their tests start with the reduced token all the same, so that what it
+    // gives is seen; `the_built_in_administrator_starts_nothing` asks the refusal itself
+    reduced_for(cfg!(test))
+}
+
+/// `builtin`: also for the built-in Administrator (RID 500), whom deny-only groups do not reduce where a right was given to that
+/// account itself; refused but in tests.
+fn reduced_for(builtin: bool) -> Result<Option<OwnedHandle>, String> {
     let failed = |what: &str| format!("The program was not started: Windows could not {what} ({}).", std::io::Error::last_os_error());
     let mut own: HANDLE = std::ptr::null_mut();
     let access = TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;
@@ -278,7 +286,7 @@ fn reduced() -> Result<Option<OwnedHandle>, String> {
     }
     let user = info(own.as_raw_handle(), TokenUser).ok_or_else(|| failed("read the app's user"))?;
     let me = unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-    if unsafe { *GetSidSubAuthority(me, u32::from(*GetSidSubAuthorityCount(me)).saturating_sub(1)) } == 500 {
+    if !builtin && unsafe { *GetSidSubAuthority(me, u32::from(*GetSidSubAuthorityCount(me)).saturating_sub(1)) } == 500 {
         return Err("Practorum runs as the built-in Administrator, whose rights no program can be started without, so it was not started. Run Practorum as another user.".into());
     }
     let groups = info(own.as_raw_handle(), TokenGroups).ok_or_else(|| failed("read the app's groups"))?;

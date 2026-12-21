@@ -140,6 +140,24 @@ fn what_is_refused_starts_nothing_and_leaves_no_copy() {
 }
 
 #[test]
+fn the_built_in_administrator_starts_nothing() {
+    let mut t: HANDLE = std::ptr::null_mut();
+    assert!(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t) } != 0);
+    let t = unsafe { OwnedHandle::from_raw_handle(t) };
+    let user = info(t.as_raw_handle(), TokenUser).unwrap();
+    let me = unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    let builtin = unsafe { *GetSidSubAuthority(me, u32::from(*GetSidSubAuthorityCount(me)) - 1) } == 500;
+    let elevated = is_elevated(std::process::id() as i32).unwrap();
+    println!("this test runs as the built-in Administrator: {builtin}; as administrator: {elevated}");
+    match reduced_for(false) {
+        Err(e) => assert!(builtin && elevated && e.contains("built-in Administrator"), "{e}"),
+        Ok(token) => assert!(!builtin || !elevated, "the built-in Administrator got a token: {}", token.is_some()),
+    }
+    // the tests' own way gives it a reduced token when it is elevated, and none when it is not
+    assert_eq!(reduced_for(true).unwrap().is_some(), elevated);
+}
+
+#[test]
 fn a_folder_swapped_for_a_junction_after_the_plan_is_not_copied() {
     let w = Work::with_waits();
     let runs = Runs::default();
@@ -264,7 +282,8 @@ fn the_next_start_of_the_app_leaves_the_copies_of_an_app_that_runs() {
 
 fn live() -> Option<(Work, PathBuf, std::sync::MutexGuard<'static, ()>)> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    if !std::env::var("PRACTORUM_LIVE_DESK").is_ok_and(|v| v == "1") {
+    // the programs built in WSL are there only in the job that built them (desk.yml built-app-windows)
+    if !std::env::var("PRACTORUM_LIVE_DESK").is_ok_and(|v| v == "1") || std::env::var_os("PRACTORUM_BUILT").is_none() {
         return None;
     }
     let alone = ONE.lock().unwrap_or_else(|e| e.into_inner());
