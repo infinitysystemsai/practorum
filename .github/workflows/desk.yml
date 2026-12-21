@@ -4,7 +4,7 @@ name: desk
 # each job writes a table with one line for each question. It runs on machines made for it and touches no real desktop.
 on:
   push:
-    branches: ['background-mode-2*']
+    branches: ['background-mode-2*', background-mode-3]
   workflow_dispatch:
 
 permissions:
@@ -16,6 +16,7 @@ concurrency:
 
 env:
   SPIKE: desktop/src-tauri/tests-live/spike
+  SPIKE3: desktop/src-tauri/tests-live/spike3
 
 # On the branch of the Linux driver only its own tests run.
 jobs:
@@ -320,3 +321,116 @@ jobs:
             fi
           } > /tmp/t
           cat /tmp/t; cat /tmp/t >> "$GITHUB_STEP_SUMMARY"
+
+  # what a build may show from inside the sandbox, and how a program outside sees whose it is
+  built-mac:
+    if: false   # answered; was: github.ref_name == 'background-mode-3'
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the test apps
+        run: |
+          mkdir -p "$RUNNER_TEMP/work" "$RUNNER_TEMP/out"
+          $SPIKE3/built_mac.sh "$RUNNER_TEMP/work" "$(which python3)"
+          (cd "$RUNNER_TEMP/work/built" && npm install --no-audit --no-fund electron@45.8.2)
+          npm install -g @openai/codex@0.178.0 @anthropic-ai/claude-code@2.1.352
+      - name: Ask
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          export OUT=$RUNNER_TEMP/out WORK=$RUNNER_TEMP/work PRACTORUM_STATE=$RUNNER_TEMP/state
+          mkdir -p "$PRACTORUM_STATE"
+          python3 -B $SPIKE3/mac.py
+          python3 -B $SPIKE3/mac2.py
+      - name: The table
+        if: always()
+        run: cat "$RUNNER_TEMP/out/results.md" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: built-mac
+          path: ${{ runner.temp }}/out
+
+  built-x11:
+    if: github.ref_name == 'background-mode-3'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fetch the tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends bubblewrap xvfb openbox wmctrl at-spi2-core dbus dbus-x11 dbus-user-session gnome-keyring libsecret-tools libglib2.0-bin \
+            python3-gi gir1.2-gtk-3.0 gir1.2-gtk-4.0 gir1.2-atspi-2.0 python3-gi-cairo python3-pyqt5 python3-pip x11-xserver-utils gsettings-desktop-schemas >/dev/null
+          sudo apt-get install -y -qq --no-install-recommends python3-pyqt6 >/dev/null || true   # 22.04 has none
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true   # the installed app has a profile for its bwrap instead
+          sudo npm install -g @openai/codex@0.178.0 @anthropic-ai/claude-code@2.1.352
+          pip3 install --user --break-system-packages python-xlib==0.33 || pip3 install --user python-xlib==0.33   # the packaged one of 22.04 lacks XRes
+      - name: Ask
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          # the bus and the key of the X server where a desktop has them
+          sudo loginctl enable-linger "$USER"
+          export OUT=$RUNNER_TEMP/out WORK=$RUNNER_TEMP/work PRACTORUM_STATE=$RUNNER_TEMP/state XDG_RUNTIME_DIR=/run/user/$(id -u)
+          export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+          mkdir -p "$OUT" "$WORK" "$PRACTORUM_STATE"
+          for _ in $(seq 20); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.5; done
+          xvfb-run -a -f "$XDG_RUNTIME_DIR/xauth" -s "-screen 0 1280x800x24 -nolisten tcp" sh -c "openbox & sleep 1; /usr/bin/python3 -B $SPIKE3/linux3.py" >"$OUT/log.txt" 2>&1 || true
+          # only for us to read: the answers leave the machine sealed
+          mkdir -p "$RUNNER_TEMP/sealed"
+          tar -C "$OUT" -cz . | openssl smime -encrypt -binary -aes256 -outform DER -out "$RUNNER_TEMP/sealed/results.p7m" "$SPIKE3/sealed.pem"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: built-${{ matrix.os }}
+          path: ${{ runner.temp }}/sealed
+
+  built-windows:
+    if: false   # answered; was: github.ref_name == 'background-mode-3'
+    runs-on: windows-2025   # this image runs WSL 2 distributions
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: WSL 2 with Ubuntu, and a Windows program built in it
+        shell: pwsh
+        env:
+          WSL_UTF8: 1
+        run: |
+          wsl --install -d Ubuntu-24.04 --no-launch
+          wsl -d Ubuntu-24.04 -u root -- sh -c "useradd -m -s /bin/bash dev && printf '\n[user]\ndefault=dev\n' >> /etc/wsl.conf && apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64 >/dev/null 2>&1"
+          wsl --terminate Ubuntu-24.04
+          wsl -- sh -c 'mkdir -p ~/wt && cp $SPIKE_DIR/built.c ~/wt/ && cd ~/wt && x86_64-w64-mingw32-gcc -O1 -mwindows -o built.exe built.c && ln -s /etc out && ls -l'.Replace('$SPIKE_DIR', $env:SPIKE3)
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Ask
+        shell: pwsh
+        env:
+          OUT: C:\desk\out
+          WORK: C:\desk\work
+          BUILT: \\wsl.localhost\Ubuntu-24.04\home\dev\wt
+        run: |
+          New-Item -ItemType Directory C:\desk\out, C:\desk\work | Out-Null
+          python -B $env:SPIKE3/win.py
+      - name: The table
+        if: always()
+        shell: pwsh
+        run: Get-Content C:\desk\out\results.md | Add-Content $env:GITHUB_STEP_SUMMARY
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: built-windows
+          path: C:\desk\out

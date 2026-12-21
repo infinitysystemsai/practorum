@@ -379,8 +379,8 @@ fn it_sees_a_covered_app_and_moves_nothing() {
     let (press, enter) = (Act::Press(ok.id.clone()), Act::Key("enter".into()));
     say(&format!("    the box: {:?}; Return: {:?}", aim(&press).dialog, aim(&enter).default));
     assert!(aim(&press).dialog.contains("Delete Report 12?"));
-    assert!(matches!(risk(System::Windows, &press, &aim(&press), Effect::None, &app.id), Risk::Risky(_)));
-    assert!(matches!(risk(System::Windows, &enter, &aim(&enter), Effect::None, &app.id), Risk::Risky(_)));
+    assert!(matches!(risk(System::Windows, &press, &aim(&press), Effect::None, &app.id), Risk::Risky(..)));
+    assert!(matches!(risk(System::Windows, &enter, &aim(&enter), Effect::None, &app.id), Risk::Risky(..)));
     assert_eq!(aim(&enter).default.map(|c| c.name).as_deref(), Some("OK"));
     unsafe { PostMessageW(Some(hwnd(window_of(&app))), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
     wait(5, || (window_of(&app) == w).then_some(())).expect("the box closes");

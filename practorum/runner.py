@@ -583,10 +583,9 @@ class Practorum:
         """Nothing is left to build: wait until the user answers, skips a feature or pauses. Not budget time."""
         files = [space.root / "run.pause", *(space.root / "merge" / f"{i}.json" for i in self._asks),
                  *(space.root / "skip" / i for i in remaining)]
-        since = time.monotonic()
-        while not any(f.exists() for f in files):
-            time.sleep(0.2)
-        self.budget.started += time.monotonic() - since
+        with self.budget.held():
+            while not any(f.exists() for f in files):
+                time.sleep(0.2)
 
     def _schedule(self, space, tree, orch, contract, done_ids) -> None:
         """Build, gate and merge until every feature landed; raises RunFailed otherwise."""
@@ -974,13 +973,12 @@ class Practorum:
         """Wait until `resume_at` (None: until Resume removes run.pause) or run.wake; not budget time."""
         space.append_record(orch, {"event": "run_paused", **rec})
         wake, pause = space.root / "run.wake", space.root / "run.pause"
-        paused = time.monotonic()
-        while not wake.exists() and (pause.exists() if resume_at is None else time.time() < resume_at):
-            time.sleep(0.2 if resume_at is None else min(2.0, max(0.05, resume_at - time.time())))
+        with self.budget.held():
+            while not wake.exists() and (pause.exists() if resume_at is None else time.time() < resume_at):
+                time.sleep(0.2 if resume_at is None else min(2.0, max(0.05, resume_at - time.time())))
         wake.unlink(missing_ok=True)
         if resume_at is None:
             pause.unlink(missing_ok=True)
-        self.budget.started += time.monotonic() - paused
         space.append_record(orch, {"event": "run_resumed"})
 
     def _require_e2e(self, contract: Contract) -> None:

@@ -144,7 +144,7 @@ fn it_works_in_the_background_and_shows_the_window_the_user_chose() {
     h.bring(&d, test.pid());
     let front = in_front(&d, &h);
     let app = of(&d, test.pid());
-    let seen = wait("its controls", || d.see(&app).ok().filter(|s| s.controls.iter().any(|c| c.name == "Pad")));
+    let seen = wait("its controls", || d.see_in("c1", &app).ok().filter(|s| s.controls.iter().any(|c| c.name == "Pad")));
     assert!(seen.no_picture.unwrap().contains("Choose its window"));
     let before = lock(&front.said).len();
 

@@ -409,6 +409,8 @@ What stays open:
   desktop's own window, but pressing and setting text through the accessibility bus does not. In GNOME without a screen
   even the pick could be made by a program (below).
 - Text in an app can try to give the agent orders. It is marked as data, but only the guards above hold for sure.
+- On Windows, if Practorum crashes while a run or an automation waits for your answer to an act in another app, the agent's
+  call waits until its limit (at most 12.5 hours while the computer is awake) or until Practorum starts again.
 - The live tests ran on one Mac: in the background against a test app, Chrome and an Electron app, by hand also in TextEdit,
   Notes and Slack (only a look); with the real mouse against a test app and Chrome. A second display was not tried.
 

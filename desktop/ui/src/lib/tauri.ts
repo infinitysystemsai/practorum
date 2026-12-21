@@ -190,12 +190,25 @@ export type ChatData = { id: string; meta?: { title?: string; engine?: string; c
 export type Computer = { on?: boolean; apps?: string[] }   // computer use: off unless the user turned it on (computer.rs)
 /** What computer use can do on this computer (computer.rs `computer_here`): each line a sentence of the core. */
 export type ComputerHere = { available: boolean; mouse: boolean; limited: string[]; missing: string[] }
-// desk_status: a chat that has one of the user's apps now; `question` waits for a yes or no (desktop/src-tauri/src/desk)
-export type DeskQuestion = { id: string; text: string; why: string; answers: string[]; mouse: boolean }
-export type DeskRow = { chat: string; app: string; mode: "background" | "front"; waiting: boolean; question: DeskQuestion | null
+// desk_status: a chat, or a job of a run or an automation, that has one of the user's apps now; `question` waits for a yes or no
+// (desktop/src-tauri/src/desk). A job's question waits for you ("Wait for me"), answered from the Inbox; no_picture: why there is none
+export type DeskQuestion = { id: string; text: string; why: string; answers: string[]; mouse: boolean; no_picture?: string | null }
+export type DeskRow = { chat?: string; job?: string; app: string; mode: "background" | "front"; waiting: boolean; question: DeskQuestion | null
   picture?: unknown }   // another value for each picture and place of the arrow; null: there is no picture
 export type DeskPicture = { jpeg_base64: string; arrow: [number, number] | null; app: string }   // arrow: a pixel of the picture
-export type DeskKnown = { on: boolean; apps: string[]; open: string[]; more: number; shares?: boolean[] }   // shares: for each of `apps`, whether the user shares a window of it for pictures; not there where they need not; open: apps in the chat's list that the user did not confirm; more: how many of them are not named
+export type DeskKnown = { on: boolean; apps: string[]; open: string[]; more: number   // open: apps in the chat's list that the user did not confirm; more: how many of them are not named
+  shared?: { project: string | null; ids: string[] } | null   // the list is the one of this project, or (null) the one for everything; ids: the apps on it
+  shares?: boolean[] }   // for each of `apps`, whether the user shares a window of it for pictures; not there where they need not
+// desk_rules (desk/rules.rs): the app lists, what happens when nobody is there, and what works on this system
+export type DeskLists = "own" | "project" | "all"
+export type DeskKind = "send" | "delete" | "pay"
+export type DeskNobody = "skip" | "wait" | { allow: DeskKind[] }
+export type DeskApp = { name: string; id: string; real?: string | null }   // real: its own name, when the user typed another one
+export type DeskProject = { name: string; repo: string; apps: DeskApp[]; testers: boolean; windows_programs: boolean; gone?: boolean }
+export type DeskRules = { lists: DeskLists; all: DeskApp[]; nobody: DeskNobody; projects: DeskProject[]; problem: "broken" | "new" | null
+  system: { name: string; windows: boolean; linux: boolean }; works?: { look: boolean; act: boolean; mouse: boolean; missing: string[] } }
+export type DeskChange = { lists: DeskLists } | { nobody: DeskNobody } | { add: { project?: string; app: string } } | { remove: { project?: string; app: string } }
+  | { testers: { project: string; on: boolean } } | { windows_programs: { project: string; on: boolean } } | { forget: { project: string } }
 // stop_keys (desk/hotkey.rs): the keys as they are pressed on this keyboard, and the choice they stand for; idle: not registered now
 export type StopKeys = { keys: string; now: "idle" | "works" | "taken" | "types" | "failed" | "refused"; choice?: string; shift?: boolean; words?: boolean }   // words: `keys` is a text of the desktop
 export type ChatLoop = { prompt: string; every: number; max: number; until?: string; runs: number; next: number; pending?: boolean
@@ -236,12 +249,15 @@ export type ConnectorTest = { ok: boolean; tools: string[]; error: string; stder
 export type ImportSource = { source: string; label: string; path: string; servers: { name: string; server: McpServer }[] }
 // A project: a repo and the run defaults saved for it (missing keys fall back to Settings).
 export type Project = { name: string; repo: string; defaults?: Record<string, string | number | boolean | null>; archived?: boolean }
-export type InboxItem = { id: string; kind: "plan" | "merge" | "paused" | "failed" | "done" | "chat" | "question" | "review" | "automation" | "proposal" | "track_message"; project: string; title: string
+export type SkippedAct = { job: string; n: number; times: number; app: string; what: string; says: string; why: string; no_picture: string | null }
+export type InboxItem = { id: string; kind: "plan" | "merge" | "paused" | "failed" | "done" | "chat" | "question" | "review" | "automation" | "proposal" | "track_message" | "desk" | "desk-wait"; project: string; title: string
                           merge?: MergeWait
-                          time: number; seen: boolean; done?: boolean; space?: string; chat?: string; automation?: string
+                          time: number; seen: boolean; done?: boolean; space?: string; chat?: string; automation?: string; job?: string
                           track?: string; text?: string   // track_message: what its orchestrator told the user
+                          acts?: SkippedAct[]   // desk: what an agent skipped in other apps while nobody was there
                           repo?: string; number?: number; count?: number   // review: new comments on a PR waiting for a fix
-                          question?: { id: string; text: string; options: string[]; permission: boolean; in_chat?: boolean } }   // in_chat: answered only in its chat
+                          // desk-wait: a job's agent waits for a yes to one act in another app; its card is the live one of desk_status
+                          question?: { id: string; text: string; options: string[]; permission: boolean; in_chat?: boolean } }
 // list_sessions: one row of the All runs and chats page (updated in unix ms; costUsd null when nothing was priced)
 export type SessionRow = { kind: "run" | "chat"; id: string; title: string; status: string; project: string; engine: string
                            updated: number; costUsd: number | null; features?: number; done?: number }   // a run's features, and those merged

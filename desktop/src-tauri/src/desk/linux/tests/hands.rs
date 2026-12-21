@@ -353,7 +353,7 @@ fn what_is_in_each_control_a_click_may_hit_is_judged() {
     let t = d.target(&app, &click).unwrap();
     assert!(t.control.is_none() && t.under.iter().any(|c| c.name == "Delete everything"), "{t:?}");
     let risk = crate::desk::risk::risk(System::X11, &click, &t, crate::desk::driver::Effect::None, &app.id);
-    assert!(matches!(risk, crate::desk::risk::Risk::Risky(_)), "{risk:?}");
+    assert!(matches!(risk, crate::desk::risk::Risk::Risky(..)), "{risk:?}");
 }
 
 #[test]

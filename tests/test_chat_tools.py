@@ -829,6 +829,22 @@ class ChatPreambleTest(unittest.TestCase):
             self.assertEqual(eng.calls[0]["autonomy"], "off")
             self.assertIsNone(eng.computer, "no computer use in a read-only turn")
 
+    def test_a_turn_learns_the_names_of_the_chats_own_list_and_where_those_of_a_shared_one_are(self):
+        with tempfile.TemporaryDirectory() as d:
+            store, eng = ChatStore(d), _Recorder()
+            cid = store.new("claude-code")
+            store.set_meta(cid, computer={"on": True, "apps": ["Notes"]})
+            eng.computer = None
+            with mock.patch("practorum.chat.app_system", return_value="mac"):
+                chat_turn(store, cid, "go", eng, autonomy="high")
+                self.assertEqual(eng.computer, {"dir": str(store._dir(cid)), "system": "mac"})
+                chat_turn(store, cid, "go", eng, autonomy="high", shared_apps=True)
+            own, shared = (c["prompt"] for c in eng.calls)
+            self.assertIn("work in these apps on the user's Mac: Notes. You work", own)
+            self.assertNotIn("setup", own)
+            self.assertNotIn("Notes", shared)
+            self.assertIn("the apps on a list of the user's Mac: setup names them. You work", shared)
+
 
 class SideQuestionTest(unittest.TestCase):
     def test_a_side_question_forks_read_only_and_never_touches_the_thread(self):

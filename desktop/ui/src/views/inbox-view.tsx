@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { SegPill } from "@/components/ui/seg-pill"
-import { AlarmClock, Megaphone, Check, CheckCheck, CircleCheck, CircleHelp, CirclePause, CircleX, ClipboardCheck, GitMerge, GitPullRequest, HeartPulse, Inbox, Wand2, MessagesSquare, PanelRight, Play, ShieldQuestion, Undo2, Wrench } from "lucide-react"
+import { AlarmClock, AppWindow, Megaphone, Check, CheckCheck, CircleCheck, CircleHelp, CirclePause, CircleX, ClipboardCheck, GitMerge, GitPullRequest, HeartPulse, Inbox, Wand2, MessagesSquare, PanelRight, Play, ShieldQuestion, Undo2, Wrench } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -12,8 +12,14 @@ import { invoke, type InboxItem, type Target } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { locale, t, tn } from "@/lib/i18n"
 import { MergeCard } from "@/components/merge-card"
+import { SkippedActs } from "@/components/skipped-acts"
+import { DeskCard } from "@/components/desk-view"
+import { useDesk } from "@/lib/desk"
 import { PageHeader } from "@/components/page-header"
 import { toastError } from "@/lib/errors"
+
+/** A question that waits in another app goes only with its answer: Done or Snooze would hide it while a job waits hours. */
+const answerFirst = (it: InboxItem) => it.kind === "desk-wait"
 
 const KIND: Record<InboxItem["kind"], [typeof Inbox, string]> = {
   plan: [ClipboardCheck, "Plan waiting for approval"],
@@ -23,6 +29,8 @@ const KIND: Record<InboxItem["kind"], [typeof Inbox, string]> = {
   done: [CircleCheck, "Run finished"],
   chat: [MessagesSquare, "Chat turn finished"],
   question: [CircleHelp, "Agent question"],
+  desk: [AppWindow, "Skipped in other apps"],
+  "desk-wait": [AppWindow, "Waiting for you in another app"],
   review: [GitPullRequest, "Review comments"],
   automation: [HeartPulse, "Automation failing"],
   proposal: [Wand2, "Automation changes proposed"],
@@ -31,7 +39,7 @@ const KIND: Record<InboxItem["kind"], [typeof Inbox, string]> = {
 
 // type chips: what each one shows
 const TYPES: [string, string, InboxItem["kind"][]][] = [
-  ["all", "All", []], ["plan", "Plans", ["plan"]], ["merge", "Merges", ["merge"]], ["question", "Questions", ["question"]], ["review", "Reviews", ["review"]],
+  ["all", "All", []], ["plan", "Plans", ["plan"]], ["merge", "Merges", ["merge"]], ["question", "Questions", ["question", "desk-wait"]], ["desk", "Skipped", ["desk"]], ["review", "Reviews", ["review"]],
   ["paused", "Paused", ["paused"]], ["failed", "Failed", ["failed", "automation"]], ["finished", "Finished", ["done", "chat"]],
 ]
 const POPUP = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'
@@ -89,6 +97,7 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
   items: InboxItem[]; home: string; onOpen: (target: Target) => void; onChanged: () => void | Promise<unknown>; all: boolean; setAll: (all: boolean) => void
 }) {
   const { org, set } = useOrganize()
+  const desk = useDesk()   // a job's question that waits for you: its live card
   const [type, setType] = useState("all"), [selId, setSelIdState] = useState<string | null>(null)
   const selRef = useRef<string | null>(null)  // keys read it, so fast presses never act on a stale selection
   const setSelId = (id: string | null) => { selRef.current = id; setSelIdState(id) }
@@ -106,10 +115,13 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
     return sent
   }
   const done = (ids: string[]) => call("mark_inbox", { ids, done: true }, "")
+  const gone = () => t("What was skipped in other apps is deleted, also its pictures.")
+  const oneDone = async (it: InboxItem) => { if (await done([it.id]) && it.kind === "desk") toast(gone(), { id: "inbox-desk-done" }) }
   // every shown item at once (⇧E, Mark all done): said, with an Undo that brings them back
   const allDone = async (ids: string[]) => {
     if (!(await done(ids))) return
-    toast(tn(ids.length, "Marked {n} item done", "Marked {n} items done"), { id: "inbox-all-done",
+    const desk = shown.some((i) => i.kind === "desk" && ids.includes(i.id))
+    toast(tn(ids.length, "Marked {n} item done", "Marked {n} items done"), { id: "inbox-all-done", description: desk ? gone() : undefined,
       action: { label: t("Undo"), onClick: () => { call("mark_inbox", { ids, done: false, restore: true }, "") } } })
   }
   const restore = (it: InboxItem) => call("mark_inbox", { ids: [it.id], done: false, restore: true }, "")
@@ -144,9 +156,9 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
     }
     const onItem = t === document.body || !!t?.classList.contains("inbox-item")
     if (((e.key === "Enter" && onItem) || k === "o") && it) { e.preventDefault(); onOpen(targetOf(it)); return }
-    if (k === "e" && e.shiftKey) { e.preventDefault(); const open = shown.filter((i) => !i.done); if (open.length) allDone(open.map((i) => i.id)); return }
+    if (k === "e" && e.shiftKey) { e.preventDefault(); const open = shown.filter((i) => !i.done && !answerFirst(i)); if (open.length) allDone(open.map((i) => i.id)); return }
     if (k === "e" && it?.done) { e.preventDefault(); restore(it); return }
-    if (k === "e" && it) { e.preventDefault(); if (!all) setSelId(shown[sel + 1]?.id ?? shown[sel - 1]?.id ?? null); done([it.id]); return }
+    if (k === "e" && it && !answerFirst(it)) { e.preventDefault(); if (!all) setSelId(shown[sel + 1]?.id ?? shown[sel - 1]?.id ?? null); oneDone(it); return }
     if (k === "u" && it) { e.preventDefault(); toggleRead(it); return }
     if (k === "s" && it && !it.done) { e.preventDefault(); listRef.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(it.id)}"] .inbox-snooze`)?.click(); return }
     if (k === "i") { e.preventDefault(); setInfo((v) => !v) }
@@ -166,7 +178,7 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
     <div id="inbox" className="mx-auto flex max-w-list gap-6 p-6">
     <div className="flex min-w-0 flex-1 flex-col gap-4">
       <PageHeader title={t("Inbox")} className="items-center" actions={<>
-          {shown.some((i) => !i.done) && <Button id="inbox-all-done" size="xs" variant="ghost" title={t("Mark all shown done (⇧E)")} onClick={() => allDone(shown.filter((i) => !i.done).map((i) => i.id))}><CheckCheck />{t("Mark all done")}</Button>}
+          {shown.some((i) => !i.done && !answerFirst(i)) && <Button id="inbox-all-done" size="xs" variant="ghost" title={t("Mark all shown done (⇧E)")} onClick={() => allDone(shown.filter((i) => !i.done && !answerFirst(i)).map((i) => i.id))}><CheckCheck />{t("Mark all done")}</Button>}
           <Button id="inbox-info-toggle" size="icon-xs" variant="ghost" aria-label={t("Details")} title={t("Details (I)")} aria-pressed={info} onClick={() => setInfo((v) => !v)}><PanelRight /></Button>
         </>}>
         <span className="font-mono text-xs text-muted-foreground">{items.length}</span>
@@ -221,11 +233,16 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
                   {it.kind === "question" && it.question && !it.done && (
                     <Answer item={it} onAnswer={(text) => call("answer_question", { space: it.space ?? null, chat: it.chat ?? null, id: it.question!.id, text }, t("Answer sent"))} />
                   )}
+                  {it.kind === "desk-wait" && (() => {   // the same live card as in a chat: what a yes counts for is in sight
+                    const row = desk.find((r) => r.job === it.job && r.question)
+                    return row?.question && <div className="mt-2"><DeskCard key={row.question.id} row={row} q={row.question} visible /></div>
+                  })()}
                   {it.merge && !it.done && <div className="mt-2"><MergeCard space={it.space!} m={it.merge} guard={answers} onAnswered={async (said) => {
                     setAnswers((n) => n + 1)
                     if (said) { toast.success(said); setSelId(shown[i + 1]?.id ?? shown[i - 1]?.id ?? null) }   // the item goes: its keys and the focus move on
                     await onChanged()
                   }} /></div>}
+                  {it.acts && <SkippedActs acts={it.acts} />}
                 </div>
                 <div className="-my-0.5 flex shrink-0 items-center gap-1.5">
                   {it.done ? <Button size="xs" variant="outline" className="inbox-restore" title={t("Restore (E)")} onClick={() => restore(it)}><Undo2 />{t("Restore")}</Button> : <>
@@ -233,7 +250,8 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
                   {it.kind === "paused" && <Button size="xs" className="inbox-wake" onClick={() => call("wake_run", { space: it.space }, t("Going on now"))}><Play />{t("Resume")}</Button>}
                   {it.kind === "review" && <Button size="xs" className="inbox-fix" title={it.count == null ? t("Start a fix chat for the new comments; you push") : tn(it.count, "Start a fix chat for {n} new comment; you push", "Start a fix chat for {n} new comments; you push")}
                     onClick={() => dispatchEvent(new CustomEvent("practorum:autofix-take", { detail: { repo: it.repo, number: it.number, done: onChanged } }))}><Wrench />{t("Fix")}</Button>}
-                  <Button size="xs" variant="outline" className="inbox-open" onClick={() => onOpen(targetOf(it))}>{t("Open")}</Button>
+                  {it.kind !== "desk-wait" && (it.kind !== "desk" || it.space || it.automation) && <Button size="xs" variant="outline" className="inbox-open" onClick={() => onOpen(targetOf(it))}>{t("Open")}</Button>}
+                  {!answerFirst(it) && <>
                   <DropdownMenu>
                     <DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" className="inbox-snooze" aria-label={t("Snooze")} title={t("Snooze")}><AlarmClock /></Button>} />
                     <DropdownMenuContent align="end" className="w-52">
@@ -244,7 +262,8 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
                       <DropdownMenuItem className="snooze-custom" onClick={() => setCustom({ item: it, value: localInput(times.tomorrow) })}>{t("Pick a time…")}</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
-                  <Button size="icon-xs" variant="ghost" className="inbox-done" aria-label={t("Mark done")} title={t("Mark done (E)")} onClick={() => done([it.id])}><Check /></Button>
+                  <Button size="icon-xs" variant="ghost" className="inbox-done" aria-label={t("Mark done")} title={t("Mark done (E)")} onClick={() => oneDone(it)}><Check /></Button>
+                  </>}
                   </>}
                 </div>
               </div>

@@ -25,7 +25,8 @@ What may be written besides the roots a caller gives (see docs/safety.md, Sandbo
 On Linux the user's desktop session (its bus, the keyring, the screen) is closed to every command (`_desktop`, `scoped`);
 what this system cannot close is told by `open_doors()`.
 A QA pass's recording and its browser's socket (`qa_root()`) are closed to every command but that pass's own, even
-where the state folder is under a temp folder. So is the key that signs merge records (`merge_key_dir()`), to all.
+where the state folder is under a temp folder. So are the jobs for the user's other apps (`desk_jobs_root()`), to all but a
+job's own agent. So is the key that signs merge records (`merge_key_dir()`), to all.
 ~/.claude and ~/.claude.json are left out on purpose: the CLI runs without saving to them, and the settings
 and hooks there run unsandboxed later.
 """
@@ -579,6 +580,18 @@ def qa_root() -> Path:
     return state_dir() / "qa-rec"
 
 
+def desk_jobs_root() -> Path:
+    """Where the jobs are that let an agent work in the user's other apps (practorum/desk_job.py): no sandboxed command may read,
+    write or connect there but a job's own agent, in that job's folder."""
+    from .worker import state_dir
+    return state_dir() / "desk-jobs"
+
+
+def _private_roots() -> list[str]:
+    """Closed to every command wrapped here, but for its own folder inside."""
+    return [os.path.realpath(p) for p in (qa_root(), desk_jobs_root())]
+
+
 def merge_key_dir() -> Path:
     """Where the key that signs merge records is kept (evidence.py): no command wrapped here may read or write there. An agent
     outside this sandbox (an engine that brings its own, a chat with full access) can read it: docs/safety.md, Merge record."""
@@ -799,7 +812,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     # a later command is given these folders again, by their paths: none may move one, or a folder above it, and leave a link there
     above = [d for h in [*roots, *protect, *closed, *terminals, *net["hidden"]] for d in _on_the_way(h, roots, prefixes)]
     hide = _hidden(Path.home()) + net["hidden"] + closed
-    qa = os.path.realpath(qa_root())
+    private = _private_roots()
     keychains = _real(Path.home() / "Library/Keychains")
     hide += [] if signin or not os.path.isdir(keychains) else [keychains]
     claude_home, codex_home = _agent_homes()
@@ -825,7 +838,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
                    f"http_proxy={proxy}", "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1"]
         return [SANDBOX_EXEC, "-p", profile(folders, prefixes, protect + net["hidden"] + closed, hide, limited, net["writable"], own, ports,
                                             [*(f for f in roots if f != "/dev"), run_temp(), *above],
-                                            [] if signin else [SECURITY], launch, [qa],
+                                            [] if signin else [SECURITY], launch, private,
                                             [*own, run_temp()] if runsecrets.HIDING else [], terminals),
                 # its own tmux and screen keep their sockets elsewhere
                 "/usr/bin/env", *(x for n in _TERMINAL for x in ("-u", n)), f"TMUX_TMPDIR={run_temp()}", f"SCREENDIR={run_temp()}",
@@ -893,10 +906,11 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
         out += ["--setenv", n, "/tmp" if temps else run_temp()]
     for n, v in env.items():
         out += ["--setenv", n, v]
-    # the QA recordings: only a pass's own folder in them comes back. Made now if missing: bwrap hides only what
-    # exists, and a pass may start while this command runs
-    os.makedirs(qa, mode=0o700, exist_ok=True)
-    out += ["--tmpfs", qa] + [x for f in own if _within(f, qa) for x in ("--bind", f, f)]
+    # the QA recordings and the jobs: only a pass's or a job's own folder in them comes back. Made now if missing: bwrap
+    # hides only what exists, and one may start while this command runs
+    for q in private:
+        os.makedirs(q, mode=0o700, exist_ok=True)
+        out += ["--tmpfs", q] + [x for f in own if _within(f, q) for x in ("--bind", f, f)]
     # bwrap follows a link at the place of a mount, and makes what is missing there: in the run's own temp folder a command
     # before this one may have left such a link. shortcut: one that still runs could after this look; then an empty folder is made
     for t in temps:
