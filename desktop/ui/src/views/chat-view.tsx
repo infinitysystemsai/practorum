@@ -2,11 +2,11 @@ import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo,
 import { progressOf, Ring, subagentsOf } from "@/components/subagents-panel"
 import { artifactsOf } from "@/components/artifacts-panel"
 import { SecretStopDialog, secretStop } from "@/components/secret-stop"
-import { Archive, ArrowUp, CircleDot, ClipboardList, CornerUpLeft, FileCode, FileDiff, FileStack, FolderOpen, GitBranch, GitPullRequest, Link2, Loader2, MessagesSquare, Mic, Paperclip, Plus, Square, X } from "lucide-react"
+import { Archive, ArrowUp, Monitor, CircleDot, ClipboardList, CornerUpLeft, FileCode, FileDiff, FileStack, FolderOpen, GitBranch, GitPullRequest, Link2, Loader2, MessagesSquare, Mic, Paperclip, Plus, Square, X } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
-import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -31,6 +31,7 @@ import { contextFreed, SpecPane, type Note } from "@/components/spec-pane"
 import { TrustDialog, trustFolder } from "@/components/trust-dialog"
 import { WorkspacePick } from "@/components/workspace-pick"
 import { ComputerBar, ComputerDialog } from "@/components/computer-use"
+import { COMPUTER } from "@/lib/platform"
 import { DeskCard } from "@/components/desk-view"
 import { useDesk } from "@/lib/desk"
 import { ConfirmDialog } from "@/components/confirm-dialog"
@@ -41,7 +42,7 @@ import { LoopBar, LoopDialog, parseGoal, parseLoop, type LoopPlan } from "@/comp
 import { AddSkillSheet, parseSkill } from "@/views/skills-view"
 import { useDictation } from "@/lib/dictation"
 import { AccessItem, AccessLabel, accessLevel, accessLevels, accessName, useAccessPick } from "@/components/access"
-import { effortsFor, engineName, INSTALL_URL, retired, useModels } from "@/lib/engines"
+import { effortLevels, engineName, INSTALL_URL, retired, startLevel, useModels } from "@/lib/engines"
 import { chatDefaults, loadSettings } from "@/lib/settings"
 import { useStickyScroll } from "@/lib/sticky-scroll"
 import { invoke, notify, onEvent, onFileDrop, openUrl, pickFiles, pickFolder, watch, type ChatCommand, type ConnectorsConfig, type ChatData, type ChatMessage, type Skill } from "@/lib/tauri"
@@ -185,7 +186,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
     const old = retired(engine, pickedModel); setUpgraded(old)   // a saved retired model runs as its replacement
     const lesson = !data.meta?.track && !data.meta?.autonomy && !(data.messages || []).length ? takeLessonPreset() : null   // a new chat from a lesson
     const pick = ["off", "low", "medium", "high"].includes(lesson?.autonomy || "") ? lesson!.autonomy : ""
-    const keptEffort = effortsFor(engine).some(([v]) => v === data.meta?.effort) ? data.meta!.effort! : d.effort   // as the model: the one it was last sent with
+    const keptEffort = startLevel(engine, data.meta?.effort, d.effort)   // as the model: the one it was last sent with, else the default, else High
     setModel(old ? old.to : pickedModel); setEffort(keptEffort); setAuto(data.meta?.track ? "off" : data.meta?.autonomy || pick || d.autonomy)  // a track's orchestrator reads only
   }
   const feed = useContext(PanelFeed)
@@ -1141,7 +1142,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
               }
               else if (e.key === "Tab" && e.shiftKey && esc === 0) { e.preventDefault(); setSpec(!spec) }  // ⇧Tab: spec mode; Esc, then ⇧Tab leaves backward
               else if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey && esc === 0) {  // Tab: next reasoning level; Esc, then Tab leaves the box
-                e.preventDefault(); const levels = effortsFor(engine), next = levels[(levels.findIndex(([v]) => v === effort) + 1) % levels.length][0]   // Tab in the box: the engine's next level
+                e.preventDefault(); const levels = effortLevels(engine), next = levels[(levels.findIndex(([v]) => v === effort) + 1) % levels.length][0]   // Tab in the box: the engine's next level
                 setEffort(next); const label = levels.find(([v]) => v === next)?.[1]; toast(label ? t("Reasoning: {level}", { level: t(label) }) : next)
               }
               else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && recall(e.key === "ArrowUp")) e.preventDefault()
@@ -1167,7 +1168,6 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
                     <DropdownMenuItem data-plus="manage-connectors" onClick={openConnectors}>{t("Manage connectors…")}</DropdownMenuItem>
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
-                <DropdownMenuCheckboxItem data-plus="spec" checked={spec} onCheckedChange={setSpec}>{t("Plan first")}</DropdownMenuCheckboxItem>
               </DropdownMenuContent>
             </DropdownMenu>
             <Tooltip>
@@ -1175,6 +1175,11 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
                 onClick={async () => attach(await pickFiles())}><Paperclip /></Button>} />
               <TooltipContent>{t("Attach files or images (or drop them here)")}</TooltipContent>
             </Tooltip>
+            {COMPUTER && <Tooltip>
+              <TooltipTrigger render={<Button id={I("chat-computer")} size="icon-sm" variant="ghost" aria-label={t("Computer use")} aria-pressed={!!data?.meta?.computer?.on}
+                className={data?.meta?.computer?.on ? "text-primary" : "text-muted-foreground"} onClick={() => setComputerOpen(true)}><Monitor /></Button>} />
+              <TooltipContent>{data?.meta?.computer?.on ? t("Computer use is on…") : t("Computer use…")}</TooltipContent>
+            </Tooltip>}
             <Tooltip>
               <TooltipTrigger render={<Button id={I("chat-mic")} size="icon-sm" variant={mic.state === "idle" ? "ghost" : "secondary"} disabled={!mic.supported}
                 aria-pressed={mic.state !== "idle"} aria-label={mic.state === "idle" ? t("Start dictation") : t("Stop dictation")} onClick={toggleMic}
