@@ -99,12 +99,14 @@ mod tests {
         let slow = || { sleep(MS(700)); Some(7) };
         let t = Instant::now();
         assert_eq!(line.get(&Clock::new(MS(200), &ended), |_| true, slow), Err(Miss::NoAnswer));
-        assert!(t.elapsed() < MS(400));
+        assert!(t.elapsed() < MS(450), "{:?}", t.elapsed());   // the clock (200 ms), not the slow answer (700 ms)
+        // each wait timed from its own start: many tests run beside this one
+        let t = Instant::now();
         std::thread::scope(|s| {
             s.spawn(|| { sleep(MS(100)); ended.store(true, Relaxed) });
             assert_eq!(line.get(&Clock::new(MS(5000), &ended), |_| true, || panic!("one is on its way")), Err(Miss::Stopped));
         });
-        assert!(t.elapsed() < MS(600));
+        assert!(t.elapsed() < MS(450), "{:?}", t.elapsed());   // the stop (100 ms), not the clock (5 s) nor the answer still on its way
         ended.store(false, Relaxed);
         assert_eq!(line.get(&Clock::new(MS(5000), &ended), |_| true, || panic!("one is on its way")).as_deref(), Ok(&7));
         // it broke: a new one
