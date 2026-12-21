@@ -1608,7 +1608,7 @@ def _fire_task(name: str, entry: dict, files: Path, lock: Path, last: Path, via:
     """fire() for an app task (practorum/app_task.py), under the lock fire took. Its history line holds no text of an app."""
     started = time.monotonic()
     try:
-        got = app_task.run(entry, files / f"{name}.log", _home(home))
+        got = app_task.run(entry, _home(home))
     except Exception as e:
         _record(files, name, outcome="error", error=" ".join(str(e).split()) or type(e).__name__, does="app-task",
                 ms=int((time.monotonic() - started) * 1000), **via)

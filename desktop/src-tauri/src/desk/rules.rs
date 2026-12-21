@@ -691,6 +691,20 @@ impl Store {
             l.rules = new;
         })
     }
+
+    /// Remove an automation: its rules first, then the engine's entry with `remove`. Less needs no yes, a new one of this name
+    /// starts with none, and its rules stay gone when `remove` fails.
+    pub(super) fn remove_automation<T>(&self, name: &str, remove: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        self.forget_automation(name);
+        remove()
+    }
+
+    /// The rules of each automation `known` does not name go: one removed outside the app (`practorum automation remove`).
+    pub(super) fn keep_automations(&self, known: impl Fn(&str) -> bool) {
+        for name in self.rules().automations.keys().filter(|n| !known(n)) {
+            self.forget_automation(name);
+        }
+    }
 }
 
 /// Called when the app starts.
@@ -698,9 +712,14 @@ pub fn load() {
     super::APP.rules.start();
 }
 
-/// An automation was removed: its rules go with it, so a new one of the same name starts with none.
-pub fn forget_automation(name: &str) {
-    super::APP.rules.forget_automation(name);
+/// Remove an automation (lib.rs `delete_automation`): its rules go first, then `remove` removes the engine's entry.
+pub fn remove_automation<T>(name: &str, remove: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    super::APP.rules.remove_automation(name, remove)
+}
+
+/// At the start: the rules of automations the engine no longer lists go. That narrows, so no dialog.
+pub fn keep_automations(known: impl Fn(&str) -> bool) {
+    super::APP.rules.keep_automations(known);
 }
 
 /// Save an app task and its rules (lib.rs `save_app_task`), with the dialog of the system where it gives more.

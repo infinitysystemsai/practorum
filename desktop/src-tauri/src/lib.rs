@@ -2198,14 +2198,23 @@ struct TaskRules {
     nobody: Option<desk::rules::Nobody>,
 }
 
-/// The settings an app task is saved with. Text from outside never starts one.
-fn app_task_extra(kind: &str, extra: Option<std::collections::BTreeMap<String, String>>) -> Result<std::collections::BTreeMap<String, String>, String> {
+/// The settings an app task is saved with. Text from outside never starts one, and only Claude Code does one: Codex also starts
+/// the MCP servers of its own settings, outside the gate (practorum/app_task.py `CLAUDE_ONLY`).
+fn app_task_extra(kind: &str, engine: &str, extra: Option<std::collections::BTreeMap<String, String>>) -> Result<std::collections::BTreeMap<String, String>, String> {
     if matches!(kind, "webhook" | "github" | "slack") {
         return Err("an app task never starts from outside text (a webhook, GitHub or Slack): pick a schedule, a folder that changes, a commit or another automation".into());
+    }
+    if engine != "claude-code" {
+        return Err("App tasks need Claude Code for now: Codex also starts the tools of its own settings, which Practorum cannot hold back.".into());
     }
     let mut extra = extra.unwrap_or_default();
     extra.insert("does".into(), "app-task".into());
     Ok(extra)
+}
+
+/// A task's text as the engine keeps it: Python reads its input with universal newlines.
+fn engine_brief(brief: &str) -> String {
+    brief.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// Save an app task and the apps it may use: both, or neither (desk/rules.rs `save_task`). What gives agents more waits for the
@@ -2218,8 +2227,8 @@ fn save_app_task(app: tauri::AppHandle, automation: AppTask, rules: TaskRules) -
     if a.extra.as_ref().and_then(|e| e.get("model")).is_some_and(|m| m.starts_with('@')) {
         return Err("an automation also runs while the app is closed, where model sources are not available: pick one of the engine's own models".into());
     }
-    let extra = app_task_extra(&a.kind, a.extra)?;
-    let brief = a.brief.replace("\r\n", "\n").replace('\r', "\n");   // as the engine keeps it
+    let extra = app_task_extra(&a.kind, &a.engine, a.extra)?;
+    let brief = engine_brief(&a.brief);
     let state = state_dir();
     let new = !automations(&state).contains_key(&a.name);
     let installed = std::cell::Cell::new(false);
@@ -2385,13 +2394,21 @@ fn ci_workflow(repo: String, template: String, engine: String, command: Option<S
 #[tauri::command(async)]
 fn delete_automation(name: String, home_override: Option<String>) -> Result<String, String> {
     let home = engine_home_of(home_override)?;
-    desk::rules::forget_automation(&name);   // first: less needs no yes, and a new one of this name starts with none
-    let out = practorum_py(&home).arg("automation").arg("remove").arg(format!("--name={name}"))
-        .no_grants().output().map_err(|e| format!("could not remove automation: {e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    desk::rules::remove_automation(&name, || {
+        let out = practorum_py(&home).arg("automation").arg("remove").arg(format!("--name={name}"))
+            .no_grants().output().map_err(|e| format!("could not remove automation: {e}"))?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    })
+}
+
+/// At the start: the rules of automations removed outside the app go. Not when the list cannot be read (WSL not up, none made).
+fn forget_gone_automations(state: &Path) {
+    if let Some(list) = read_json(&state.join("automations.json")).and_then(|v| v.as_object().cloned()) {
+        desk::rules::keep_automations(|name| list.contains_key(name));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 #[tauri::command(async)]
@@ -3000,6 +3017,7 @@ pub fn run() {
             }
             watch::start(app.handle().clone());
             desk::rules::load();
+            forget_gone_automations(&state_dir());
             desk::start(app.handle().clone());   // before anything starts a turn
             std::thread::spawn(browser::start);
             std::thread::spawn(|| {   // wave 12-chat: a closed-app tick under way ends first; from then on it leaves loops to us
@@ -4433,11 +4451,38 @@ pub(crate) mod tests {
                                      extra("app-task"), None);
         assert!(made.unwrap_err().contains("save_app_task"));
         for kind in ["webhook", "github", "slack"] {
-            assert!(app_task_extra(kind, None).unwrap_err().contains("outside text"), "{kind}");
+            assert!(app_task_extra(kind, "claude-code", None).unwrap_err().contains("outside text"), "{kind}");
         }
         for kind in ["cron", "watch", "git-hook", "after"] {
-            assert_eq!(app_task_extra(kind, extra("")).unwrap()["does"], "app-task", "{kind}");
+            assert_eq!(app_task_extra(kind, "claude-code", extra("")).unwrap()["does"], "app-task", "{kind}");
+            for engine in ["codex", "fake", ""] {   // only Claude Code: the other starts its own settings' servers
+                assert!(app_task_extra(kind, engine, None).unwrap_err().contains("need Claude Code"), "{kind} {engine}");
+            }
         }
+    }
+
+    #[test]
+    fn the_tie_an_app_task_is_saved_with_is_the_one_its_fire_sends() {
+        if !has("python3") || !has("git") || cfg!(windows) {   // on Windows the engine is in WSL, with its own state
+            return;
+        }
+        let repo = tmp("tie-repo");
+        assert!(Command::new("git").current_dir(&repo).args(["init", "-q"]).output().unwrap().status.success());
+        let text = "Sortiere die neue Post nach Größe ✓\r\nund dann\rdas Übrige\n";
+        let home = engine_home();
+        let extra = app_task_extra("git-hook", "claude-code", None).unwrap();   // a hook: nothing goes to launchd
+        let brief = engine_brief(text);
+        install_automation("git-hook".into(), repo.to_string_lossy().into_owned(), brief.clone(), "tie-check".into(), "claude-code".into(),
+                           None, None, None, None, None, None, None, None, None, Some(extra), Some(home.to_string_lossy().into_owned())).unwrap();
+        let entry = automations(&state_dir()).remove("tie-check").unwrap();
+        // what app_task.run sends when it fires: the hash of the brief file, as Python reads it
+        let fired = Command::new("python3").current_dir(&home).env("PYTHONPATH", &home)
+            .args(["-B", "-c", "import sys; from pathlib import Path; from practorum import app_task; print(app_task.sha(Path(sys.argv[1]).read_text()))"])
+            .arg(entry["brief_file"].as_str().unwrap()).output().unwrap();
+        assert!(fired.status.success(), "{}", String::from_utf8_lossy(&fired.stderr));
+        let fired = String::from_utf8(fired.stdout).unwrap().trim().to_string();
+        assert_eq!(desk::rules::Tied::of(&entry, &desk::rules::sha(&brief)), desk::rules::Tied::of(&automations(&state_dir())["tie-check"], &fired));
+        assert_eq!(entry["does"], "app-task");
     }
 
     #[test]

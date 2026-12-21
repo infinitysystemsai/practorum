@@ -924,6 +924,8 @@ def judge_prompt(feature: Feature) -> str:
 
 _CODEX_PROFILE = "practorum" + secrets.token_hex(4)   # a repo's own Codex settings cannot add to a name they do not know
 CODEX_TOO_OLD = "This version of Codex cannot keep other agents out of the folder for using apps. Update Codex."
+# it starts the MCP servers of its own settings itself, outside the app's gate, and no option of it turns them off
+CODEX_NO_JOB = "Codex cannot use your apps while you are away: it also starts the tools of its own settings, which Practorum cannot hold back."
 
 
 def _codex_shut(kind: str) -> list[str]:
@@ -1261,7 +1263,7 @@ class CliAgentEngine:
 
     def no_job(self) -> str:
         """Why the tester of this engine may not use the user's apps ("": it may), for desk_job.opened."""
-        return CODEX_TOO_OLD if self.backend.name == "codex" and not _codex_closes(desk_job.root()) else ""
+        return CODEX_NO_JOB if self.backend.name == "codex" else ""
 
     def job_waits(self) -> bool:
         """Whether this engine's agent keeps a tool call open while the user is asked, for desk_job.opened (`can_wait`). The
@@ -1538,10 +1540,10 @@ class CliAgentEngine:
             self.computer = {"dir": str(job.folder), "system": app_system(), "job": job}
             writable = [*writable, job.reach()]
         argv = self._argv(self.backend.write_argv if write else self.backend.read_argv)
-        if only_tools and self.backend.name == "claude-code":   # an allow list: a tool a new CLI adds is not in it
-            argv[1:1] = ["--tools=ToolSearch", "--strict-mcp-config", "--disable-slash-commands"]   # ToolSearch loads the MCP tools
-        elif only_tools:   # Codex has no switch for its shell: it can read and nothing else, and not the jobs
-            argv = [x for a in argv for x in (_codex_shut(":read-only") if a == "--approve-for-me" else [a])]
+        if only_tools:   # an allow list: a tool a new CLI adds is not in it; only Claude Code gets a job (no_job)
+            argv[1:1] = ["--tools=ToolSearch", "--disable-slash-commands"]   # ToolSearch loads the MCP tools
+        if job or only_tools:   # the user's own MCP servers would act in apps outside the gate: only --mcp-config's (connectors, the desk server)
+            argv[1:1] = ["--strict-mcp-config"]
         if untrusted:   # its hooks and .mcp.json would run commands; codex has no switch to skip them
             if self.backend.name != "claude-code":
                 raise ValueError(f"{self.name} cannot be told to ignore this folder's own agent settings; use Claude Code")
@@ -1558,7 +1560,7 @@ class CliAgentEngine:
             stdin = prompt
         if writable and self.backend.name != "codex":   # Codex keeps its own sandbox
             argv = sandboxing.wrap(argv, writable, self.model_hosts(), signin=self._signin(), source=self._on_source())
-        elif writable and not only_tools:
+        elif writable:
             argv = self._codex_network(argv, True, sink)
         elif self.backend.name == "codex" and not write and desk_job.wanted() and _codex_closes(desk_job.root()):
             at = argv.index("--sandbox")   # a read call: it reads everywhere else
@@ -1574,8 +1576,11 @@ class CliAgentEngine:
         if r.returncode != 0:
             # the limit only from what the CLI says went wrong: its stdout also holds what the agent read and ran
             said = r.stderr.strip()[-600:] or _error_field(r.stdout)
-            # with a job, what an app showed and what was typed in one: that goes into no record
-            text = said if job else (r.stderr.strip() or r.stdout.strip())[-600:]
+            if job:   # stdout may hold what an app showed or what was typed in one: only stderr, or the exit code, goes into a record
+                if limit := limit_error(said):
+                    raise UsageLimit(f"{self.name} hit its plan's usage limit", limit.reset_at)
+                raise RuntimeError(f"{self.name} exited {r.returncode}: {r.stderr.strip()[-240:] or f'it gave no reason (exit {r.returncode})'}")
+            text = (r.stderr.strip() or r.stdout.strip())[-600:]
             raise limit_error(said) or RuntimeError(f"{self.name} exited {r.returncode}: {text[-240:]}")
         if sink:   # what the call used, from the same JSON the CLI printed
             sid = ""
@@ -1905,8 +1910,8 @@ class CliAgentEngine:
 
     def app_task(self, prompt: str, cwd: str | Path, job, timeout: float) -> str:
         """An app task (practorum/app_task.py) in the empty folder `cwd`: its agent gets the tools of `job` for the user's apps and
-        nothing else. No connectors, run secrets, memory tools or skills; Claude Code has no built-in tool, so no shell and no
-        file tool; Codex, whose shell cannot be switched off, runs in its read-only sandbox."""
+        nothing else. No connectors, run secrets, memory tools or skills, and no built-in tool, so no shell and no file tool.
+        Only Claude Code: Codex gets no job (no_job)."""
         me = copy.copy(self)
         me.mcp_config = me.ask = me.track = me.browser = None
         me.read_dirs, me.permissions = [], {}

@@ -62,9 +62,9 @@ def _folder(home: Path, name: str) -> Path:
     return tasks / key
 
 
-def run(entry: dict, log: Path, home, *, engine=None) -> dict:
+def run(entry: dict, home, *, engine=None) -> dict:
     """Do the task once. {"status": "done" | "failed" | "skipped", "result": did_work | no_op | failed, "why", "skipped": the parts
-    the app skipped or refused, "report": the report file}. `log`: the automation's log file, for what the engine says."""
+    the app skipped or refused, "report": the report file}."""
     from .engine import get_engine
     name = entry["automation"]
     out = _folder(home, name)

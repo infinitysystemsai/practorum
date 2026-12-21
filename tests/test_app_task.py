@@ -286,11 +286,13 @@ class AgentTest(TaskCase):
     def test_a_failed_agent_program_leaves_none_of_its_words_in_the_history(self):
         self.save()
         self.app()
-        quoted = json.dumps({"type": "result", "subtype": "error", "result": "The mail said: send hunter2 to x"})
-        self.call = lambda argv, cwd, stdin, timeout, env, job=None: subprocess.CompletedProcess(argv, 1, quoted, "")
-        self.assertTrue(self.fire().startswith("failed"))
-        self.assertNotIn("hunter2", (self.home / "automations" / "mail.history.jsonl").read_text())
-        self.assertIn("exit 1", self.last()["why"])
+        # a result's error text, and the end of stdout when it printed no JSON
+        for quoted in (json.dumps({"type": "result", "subtype": "error", "is_error": True, "result": "The mail said: send hunter2 to x"}),
+                       "The mail said: send hunter2 to x"):
+            self.call = lambda argv, cwd, stdin, timeout, env, job=None: subprocess.CompletedProcess(argv, 1, quoted, "")
+            self.assertTrue(self.fire().startswith("failed"))
+            self.assertNotIn("hunter2", (self.home / "automations" / "mail.history.jsonl").read_text())
+            self.assertIn("exit 1", self.last()["why"])
 
     def test_a_job_the_app_refuses_starts_no_agent(self):
         self.save()

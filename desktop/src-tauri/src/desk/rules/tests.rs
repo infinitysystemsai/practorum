@@ -848,6 +848,32 @@ fn a_removed_automation_takes_its_rules_with_it() {
 }
 
 #[test]
+fn a_removal_drops_the_rules_before_the_engine_and_they_stay_gone_when_the_engine_fails() {
+    let s = Store::new(MAC, &tmp("task-remove"));
+    let project = repo("task-remove-repo");
+    s.save_task("n", &project, &["Mail".to_string()], None, find, |_| true, || Ok(tie("a"))).unwrap();
+    let got: Result<(), String> = s.remove_automation("n", || {
+        assert!(!s.rules().automations.contains_key("n"), "the rules go first");
+        Err("cannot remove".into())
+    });
+    assert_eq!(got, Err("cannot remove".to_string()));
+    assert!(s.rules().automations.is_empty());
+    assert_eq!(on_disk(&s)["automations"], json!({}));
+}
+
+#[test]
+fn at_the_start_the_rules_of_automations_removed_outside_the_app_go() {
+    let s = Store::new(MAC, &tmp("task-outside"));
+    let project = repo("task-outside-repo");
+    for name in ["kept", "gone"] {
+        s.save_task(name, &project, &["Mail".to_string()], None, find, |_| true, || Ok(tie("a"))).unwrap();
+    }
+    s.keep_automations(|name| name == "kept");
+    assert_eq!(s.rules().automations.keys().collect::<Vec<_>>(), ["kept"]);
+    assert_eq!(on_disk(&s)["automations"].as_object().unwrap().keys().collect::<Vec<_>>(), ["kept"]);
+}
+
+#[test]
 fn what_an_automation_is_tied_to_changes_with_each_part_of_it_and_with_nothing_else() {
     let entry = json!({ "kind": "cron", "repo": "/r", "engine": "claude-code", "brief_file": "/s/n.brief.txt", "does": "app-task",
                         "schedule": { "cron": "0 9 * * *" }, "artifact": "/la/x.plist", "ask": true });
