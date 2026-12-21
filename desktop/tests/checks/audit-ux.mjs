@@ -75,7 +75,7 @@ export default (h) => [
     for (const k of ["k", "b", "l", "n"]) ctrl(i, k);
     await __sleep(300);
     const calm = !__q("[cmdk-input]") && !JSON.parse(localStorage.getItem("practorum.settings") || "{}").sidebarHidden && __q("#chat-auto").textContent === a0
-      && !document.querySelectorAll('[role="menuitemradio"]').length;
+      && !document.querySelectorAll('[role="menuitemradio"]').length && !__q(".model-item");
     practorum.setRepo("/demo"); __q('.mtab[data-mode="runs"]').click(); await __sleep(200); ctrl(document.body, "n"); await __sleep(300); const noRun = !__q("#brief");
     __key(document.body, "k", true); const palette = await __until(() => !!__q("[cmdk-input]"));
     return { ok: calm && noRun && palette, detail: JSON.stringify({ calm, noRun, palette }) };` },

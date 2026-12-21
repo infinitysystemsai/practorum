@@ -87,7 +87,7 @@ export default (h) => [
     press(document.body, "ctrl+i"); press(document.body, "ctrl+k"); press(document.body, "meta+/"); await __until(() => __q("#shortcuts"));
     const noInbox = !mode("inbox"), noPalette = !__q("[cmdk-input]");
     press(document.activeElement, "Escape"); await __until(() => !__q("#shortcuts"));
-    press(document.body, "meta+shift+m"); const models = await __until(() => document.querySelectorAll('[role="menuitemradio"]').length > 0);
+    press(document.body, "meta+shift+m"); const models = await __until(() => document.querySelectorAll(".model-item").length > 0);
     return { ok: noInbox && noPalette && models, detail: JSON.stringify({ noInbox, noPalette, models }) };` },
   { name: "saved shortcut keys that are not text are dropped: the keys and Settings → Shortcuts still work, and Reset all clears every key",
     cfg: { settingsRaw: JSON.stringify({ shortcutKeys: { palette: 7, list: null, back: { k: 1 }, inbox: "meta+shift+i" } }) }, body: `

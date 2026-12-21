@@ -455,7 +455,7 @@ def _cmd_chat(a: argparse.Namespace) -> int:
                 print(new)
             return 0
         chat_turn(store, a.id, msg, engine,
-                  spec=a.spec, autonomy=a.autonomy, effort=a.effort, attachments=a.attach, max_usd=a.max_usd)
+                  spec=a.spec, autonomy=a.autonomy, effort=a.effort, attachments=a.attach, max_usd=a.max_usd, shared_apps=a.shared_apps)
     except Exception as e:   # already recorded in the thread; one clear line here, not a traceback
         print(f"chat turn failed: {' '.join(str(e).split())}", file=sys.stderr)
         return 1
@@ -846,6 +846,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--mcp-config", default="", help="MCP connectors JSON file (passed to the agent CLI)")
     c.add_argument("--attach", action="append", default=[], help="a file attached to the message (repeatable)")
     c.add_argument("--max-usd", type=float, default=0.0, help="most this turn may spend (claude-code; 0: no cap)")
+    c.add_argument("--shared-apps", action="store_true", help="computer use: the chat uses a list of apps that is not its own")
     c.add_argument("--tool", default="", choices=["", "compact", "handoff", "skill", "recap", "context"],
                    help="instead of a message: compact the conversation, hand it off to a new chat, draft a skill, or "
                         "write a recap")

@@ -7,6 +7,7 @@ import { RuntimeGate } from './components/runtime-gate.tsx'
 import { ErrorBoundary } from './components/error-boundary.tsx'
 import { installShortcutGuard } from './lib/shortcuts.ts'
 import { recordSlowUi } from './lib/slow-ui.ts'
+import { invoke } from './lib/tauri.ts'
 
 installShortcutGuard()   // before any other key listener
 recordSlowUi()           // long tasks and frames, for Diagnostics → Slow UI
@@ -16,3 +17,5 @@ createRoot(document.getElementById('root')!).render(
     <ErrorBoundary><RuntimeGate><App /></RuntimeGate></ErrorBoundary>
   </StrictMode>,
 )
+// the window starts hidden: show it once the first frame is drawn, so its empty frame never shows first
+requestAnimationFrame(() => requestAnimationFrame(() => { invoke("window_ready").catch(() => {}) }))

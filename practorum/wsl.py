@@ -43,6 +43,12 @@ def to_wsl(arg: str) -> str:
     return arg
 
 
+def app_system() -> str:
+    """The system of the app that started this engine: "windows" (the engine runs in WSL, where Python says linux), "mac" or
+    "linux"."""
+    return "windows" if os.environ.get(MARK) else "mac" if sys.platform == "darwin" else "linux"
+
+
 def from_wsl(path: str) -> str:
     """A folder as the Windows app keeps it (`from_wsl` in desktop/src-tauri/src/wsl.rs); the path as it is when no
     Windows app started this engine.

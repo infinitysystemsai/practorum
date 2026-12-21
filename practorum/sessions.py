@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from .chat import _keep_images
-from .engine.cli_agent import MAC, _MSG, _OUT, _claude_events, _cut, unseen
+from .engine.cli_agent import MAC, MAC_OLD, _MSG, _OUT, _claude_events, _cut, unseen
 
 ROOTS = {"claude-code": ".claude/projects", "codex": ".codex/sessions"}
 PATTERNS = {"claude-code": "*/*.jsonl", "codex": "*/*/*/rollout-*.jsonl"}
@@ -139,7 +139,7 @@ def _codex_tool(p: dict) -> dict:
         detail = " ".join(cmd) if isinstance(cmd, list) else str(cmd)
     shown = {"shell": "Shell", "exec_command": "Shell", "local_shell": "Shell", "apply_patch": "Edit"}.get(name, name)
     # a tool of the computer-use server, also when Codex calls it from a script
-    if MAC in f"{p.get('namespace')} {name}" or (name == "exec" and f"mcp__{MAC}__" in detail):
+    if any(m in f"{p.get('namespace')} {name}" or (name == "exec" and f"mcp__{m}__" in detail) for m in (MAC, MAC_OLD)):
         shown = f"mcp__{MAC}__{name.rpartition('__')[2]}"
     return {"event": "tool_call", "id": str(p.get("call_id") or ""), "name": shown, "status": "running",
             "detail": _cut(" ".join(detail.split()), 300)}

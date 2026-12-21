@@ -1,5 +1,8 @@
 // the keys that stop every agent from any app: the entry in Settings → Shortcuts, and the texts that name the keys.
 import fs from "node:fs"
+import { asTable, refused } from "../../ui/src/lib/stop-keys.ts"
+// computer use on Windows is there once COMPUTER in platform.ts is more than the Mac
+const ON_WINDOWS = !/export const COMPUTER = MAC\s*$/m.test(fs.readFileSync(new URL("../../ui/src/lib/platform.ts", import.meta.url), "utf8"));
 
 // window.__stopKeys is what the core says: the keys, and whether they work now.
 
@@ -13,7 +16,7 @@ const LABEL = "Stop every agent in your apps, from any app";
 const KEYS = `
   const press = (test) => { const p = test.split("+"), key = p.pop();
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, metaKey: p.includes("meta"), shiftKey: p.includes("shift"), ctrlKey: p.includes("ctrl"), altKey: p.includes("alt") })); };
-  const says = (keys, now, choice = keys) => { window.__stopKeys = { keys, now, choice }; __on["stop-keys-changed"]?.({ payload: null }); };
+  const says = (keys, now, choice = keys, words) => { window.__stopKeys = { keys, now, choice, words }; __on["stop-keys-changed"]?.({ payload: null }); };
   const told = () => __calls.filter((x) => x.cmd === "set_stop_keys").map(({ args: { n, ...x } }) => JSON.stringify(x)), last = () => told().pop();
   const entry = () => __q('#shortcut-settings [data-shortcut="stop-everywhere"]'), text = () => entry().textContent, clash = () => __q("#shortcut-clash")?.textContent || "";
   const recording = () => document.documentElement.hasAttribute("data-recording-key"), pauses = () => __calls.filter((x) => x.cmd === "pause_stop_keys").map((x) => x.args.on).join();
@@ -48,7 +51,7 @@ export default (h) => [
     ${KEYS} await toKeys(); const cases = ${JSON.stringify(CASES)}, wrong = [];
     const WHY = { system: "The system or the app keeps this key", modifier: "it needs Control, Option or Command", types: "cannot stop the agents from any app" };
     const saved = () => (JSON.parse(localStorage.getItem("practorum.settings") || "{}").shortcutKeys || {})["stop-everywhere"];
-    for (const [keys, why] of cases) {
+    for (const [keys, why] of cases) {   // the third one, if there is one, is the reason off the Mac
       const none = __q("#shortcut-reset-stop-everywhere"); if (none) { none.click(); await __until(() => !saved()); }
       await record(); press(keys); await __until(() => clash() || saved() || !recording(), 1500);
       const ok = why ? clash().includes(WHY[why]) && !saved() : !clash() && (saved() === keys || (keys === "ctrl+alt+." && !recording()));
@@ -56,6 +59,23 @@ export default (h) => [
       if (recording()) { press("Escape"); await __until(() => !recording()); }
     }
     return { ok: cases.length > 20 && !wrong.length, detail: wrong.join(" ; ") || cases.length + " cases" };` },
+  { name: "stop keys: the rule off the Mac has the same table, and Ctrl is what the other entries call ⌘", cfg: {}, body: (() => {
+    const wrong = CASES.filter((c) => refused(c[0], false) !== c.at(-1) || refused(c[0], true) !== c[1]).map((c) => c[0]);
+    const named = ["ctrl+F6", "ctrl+shift+F6", "ctrl+alt+.", "alt+F5"].map(asTable).join(" ");
+    return `return ${JSON.stringify({ ok: !wrong.length && named === "meta+F6 meta+shift+F6 ctrl+alt+. alt+F5", detail: wrong.join(" ; ") + " " + named })};` })() },
+  // says nothing until computer use is there on Windows, and fails when it is and the entry is missing
+  { name: "stop keys on Windows: they are kept as pressed, shown with their names, and the settings say why Shift is added", cfg: { platform: "Win32", axe: true }, body: `
+    ${h.desk} ${h.axeScan} ${KEYS} __q('.mtab[data-mode="settings"]').click(); await __until(() => __q('[data-tab="shortcuts"]')); __q('[data-tab="shortcuts"]').click(); await __until(() => __q("#shortcut-settings"));
+    if (!entry()) return { ok: ${!ON_WINDOWS}, detail: "no entry for the stop keys; computer use on Windows: ${ON_WINDOWS}" };
+    const r = {}, names = () => [...entry().querySelectorAll('[data-slot="kbd"]')].map((k) => k.textContent).join(" "), note = () => __q("#stop-keys-shift")?.textContent || "";
+    r.names = names() === "Ctrl Alt ."; says("ctrl+alt+shift+.", "works", "ctrl+alt+."); window.__stopKeys.shift = true; __on["stop-keys-changed"]({ payload: null });
+    r.why = await __until(() => note().includes("so Shift is added") && names() === "Ctrl Alt Shift ."); await scan("shift");
+    const no = async (test, want) => { press(test); r[test] = await __until(() => clash().includes(want), 1500) || clash(); press("k"); await __until(() => clash().includes("needs Ctrl or Alt")); };
+    await record(); await no("meta+shift+u", "The system"); await no("ctrl+.", "The system"); await no("ctrl+1", "Runs"); await no("ctrl+alt+F12", "The system");
+    press("ctrl+F6"); r.change = await __until(() => last() === '{"on":true,"keys":"ctrl+F6"}') && names() === "Ctrl F6" && !note();
+    __q("#shortcut-change-inbox").click(); await __until(recording); press("ctrl+F6"); r.other = await __until(() => clash().includes(${JSON.stringify(LABEL)})); press("Escape");
+    says("ctrl+F6", "types"); r.types = await __until(() => text().includes("These keys type a character on one of your keyboards. Choose other keys."));
+    return { ok: Object.values(r).every((x) => x === true) && !found.length, detail: JSON.stringify({ ...r, found }) };` },
   { name: "stop keys: each call of the window has a higher number than the one before, so the core can ignore one that was overtaken", cfg: {}, body: `
     ${KEYS} await toKeys(); await record(); press("meta+shift+u"); await __until(() => told().length > 1); __q("#shortcut-stop-everywhere").click(); await __until(() => told().length > 2);
     const n = __calls.filter((x) => /^(set|pause)_stop_keys$/.test(x.cmd)).map((x) => x.args.n);
@@ -79,6 +99,7 @@ export default (h) => [
     ${h.axeScan} ${KEYS} await toKeys(); const r = {}, says1 = (w) => __until(() => text().includes(w)), silent = () => __until(() => !__q("#stop-keys-note"));
     r.idle = await silent(); says("ctrl+alt+.", "taken"); r.taken = await says1("Another app uses these keys"); await scan("taken");
     says("ctrl+alt+.", "works"); r.works = await silent(); says("ctrl+alt+.", "failed"); r.failed = await says1("These keys do not work on this keyboard. Choose other keys.");
+    says("ctrl+alt+.", "refused"); r.refused = await says1("Your desktop does not give these keys to Practorum. To stop the agents, click Stop");
     __q("#shortcut-stop-everywhere").click(); r.turnedOff = await silent();
     return { ok: Object.values(r).every(Boolean) && !found.length, detail: JSON.stringify({ ...r, found }) };` },
   { name: "stop keys: the bar and the dialog name the real keys, and only while they work", cfg: {}, body: `
@@ -86,6 +107,7 @@ export default (h) => [
     rows(row()); await __until(() => bar().includes("Working in")); r.idle = !bar().includes("⌃");
     says("ctrl+alt+.", "works"); r.bar = await __until(() => bar().includes("⌃⌥. stops every agent"));
     says("ctrl+F6", "works"); r.real = await __until(() => bar().includes("⌃F6 stops every agent"));
+    says("Ctrl+Alt+Full Stop", "works", "ctrl+alt+.", true); r.words = await __until(() => bar().includes("Ctrl+Alt+Full Stop stops every agent")); says("ctrl+F6", "works");
     ${DIALOG} r.dialog = await __until(() => dialog() === "Click Stop in the chat, press ⌘. in Practorum, or ⌃F6 in any app.");
     says("ctrl+F6", "taken"); r.taken = await __until(() => !bar().includes("⌃") && dialog() === "Click Stop in the chat, or press ⌘. in Practorum.");
     return { ok: Object.values(r).every(Boolean), detail: JSON.stringify({ ...r, barSays: bar(), dialogSays: dialog() }) };` },

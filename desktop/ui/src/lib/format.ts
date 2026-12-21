@@ -9,7 +9,7 @@ export const runName = (r: { space: string; title?: string }) => r.title || base
 
 /** A tool's name for people: a computer-use call reads "Computer use: set text" (Codex gives the server apart, as `detail`). */
 export function toolName(name = "", detail = "") {
-  const own = /^mcp__practorum_mac__(\w+)$/.exec(name)?.[1] ?? (detail === "practorum_mac" ? name : "")
+  const own = /^mcp__practorum_(?:computer|mac)__(\w+)$/.exec(name)?.[1] ?? (/^practorum_(computer|mac)$/.test(detail) ? name : "")
   return own ? t("Computer use: {tool}", { tool: own.replaceAll("_", " ") }) : name
 }
 /** Names an agent may have written, as names: “Notes”, “Safari” and 3 more. */

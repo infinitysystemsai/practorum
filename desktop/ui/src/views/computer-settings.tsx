@@ -181,6 +181,7 @@ export function ComputerSettings() {
               ))}
             </div>
             <Warning>{t("Text inside an app can trick an agent into doing this.")}</Warning>
+            {ticks.includes("send") && <p id="desk-send-pays" className="text-xs text-muted-foreground">{t("In an app that pays, sending can also send money: tick Send only if every app of the job may do that.")}</p>}
             <p className="text-xs text-muted-foreground">{t("Always skipped: passwords, sign-ins, installs, your mouse, and anything Practorum is not sure about.")}</p>
           </div>
         )}

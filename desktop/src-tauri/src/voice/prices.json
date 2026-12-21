@@ -1,0 +1,20 @@
+{
+  "gemini-live-1": {
+    "in_text": 0.75, "in_sound": 3, "in_picture": 1,
+    "cached_text": 0.0375, "cached_sound": 0.15, "cached_picture": 0.05,
+    "out_text": 4.5, "out_sound": 12,
+    "heard_minute": 0, "talk_minute": 0.023
+  },
+  "gpt-realtime-2.1": {
+    "in_text": 4, "in_sound": 32, "in_picture": 5,
+    "cached_text": 0.4, "cached_sound": 0.4, "cached_picture": 0.5,
+    "out_text": 24, "out_sound": 64,
+    "heard_minute": 0.0045, "talk_minute": 0.1005
+  },
+  "gpt-realtime-2.1-mini": {
+    "in_text": 0.6, "in_sound": 10, "in_picture": 0.8,
+    "cached_text": 0.06, "cached_sound": 0.3, "cached_picture": 0.08,
+    "out_text": 2.4, "out_sound": 20,
+    "heard_minute": 0.0045, "talk_minute": 0.0345
+  }
+}

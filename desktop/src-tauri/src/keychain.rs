@@ -27,6 +27,9 @@ pub const PROVIDERS_SERVICE: &str = "practorum.providers";
 /// Run secrets hidden from the agent: a service of its own, so that an app from before it finds no value to give away.
 pub const HIDDEN_SERVICE: &str = "practorum.hidden-secrets";
 
+/// Keys of the live voice services (voice/mod.rs), account `provider_account(id)`. Not among the model sources: those keys go to the engine.
+pub const VOICE_SERVICE: &str = "practorum.voice";
+
 pub fn provider_account(id: &str) -> String {
     format!("{id}/api_key")
 }

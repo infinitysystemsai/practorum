@@ -2,8 +2,9 @@
 // off or gives them another key, and a guard in front of every other key listener makes a turned-off shortcut do
 // nothing. A rebound one: the guard hands the app's listeners the table's key when the new one is pressed, and
 // stops the old one. The ids of the menu-bar entries are the same in the app menu (menu.rs), which follows both.
-import { here, MAC } from "@/lib/platform"
+import { COMPUTER, here, MAC } from "@/lib/platform"
 import { loadSettings } from "@/lib/settings"
+import { asTable, refused } from "@/lib/stop-keys"
 
 export type Shortcut = {
   id: string; keys: string[]; label: string
@@ -16,7 +17,7 @@ export type Shortcut = {
   typing?: true      // in text fields too, though its modifier is ⌥ (⌥Space dictates into the message box)
   letter?: true      // turned off, it is a typed letter again: the guard lets it through, its own handler checks shortcutOn
   fixed?: true       // cannot get another key (several keys, or its key up matters too)
-  everywhere?: true  // works in every app: the core registers it with macOS (desk/hotkey.rs), no listener here acts on it
+  everywhere?: true  // works in every app: the core registers it with the system (desk/hotkey.rs), no listener here acts on it
 }
 
 const INBOX = "#inbox", BOX = "#chat-input", REVIEWS = "#reviews"
@@ -48,7 +49,7 @@ export const SHORTCUTS: [string, Shortcut[]][] = [
     { id: "stop", keys: ["Esc"], label: "Stop the run or chat on screen", match: "Escape" },
     { id: "nav-mode", keys: ["⌘", ";"], label: "Keyboard navigation: jump between areas", match: "meta+;" },
     { id: "shortcuts", keys: ["⌘", "/"], label: "Show these shortcuts", match: "meta+/" },
-    ...(MAC ? [{ id: "stop-everywhere", keys: ["⌃", "⌥", "."], label: "Stop every agent in your apps, from any app", match: "ctrl+alt+.", everywhere: true } as Shortcut] : []),
+    ...(COMPUTER ? [{ id: "stop-everywhere", keys: ["⌃", "⌥", "."], label: "Stop every agent in your apps, from any app", match: "ctrl+alt+.", everywhere: true } as Shortcut] : []),
   ]],
   ["In keyboard navigation (after ⌘;)", [
     { id: "nav-areas", keys: ["R", "S", "M", "P"], label: "Jump to the rail, the list, the main view or the panel" },
@@ -141,7 +142,7 @@ export const keySigns = (test: string) => {
   return [...parts.map((m) => MOD_SIGN[m] || m), KEY_SIGN[key] || (key.length === 1 ? key.toUpperCase() : key)]
 }
 /** The keys an entry shows: its new key once rebound, else the table's. */
-export const signsOf = (s: Shortcut, keys = loadSettings().shortcutKeys) => (rebindable(s) && keys?.[s.id] ? keySigns(keys[s.id]) : s.keys).map(here)
+export const signsOf = (s: Shortcut, keys = loadSettings().shortcutKeys) => (rebindable(s) && keys?.[s.id] ? keySigns(keys[s.id]) : s.everywhere ? keySigns(s.match!) : s.keys).map(here)
 
 /** The test a key press would be ("meta+shift+k"); null for a modifier on its own. Shift goes only with letters and
  *  named keys, as in keyIs: "+" is a shifted key already. */
@@ -156,31 +157,30 @@ export function testOf(e: KeyboardEvent): string | null {
 // (stops computer use), and the chat box's Enter
 const SYSTEM = new Set(["meta+q", "meta+h", "meta+alt+h", "meta+m", "meta+ctrl+f", "meta+c", "meta+v", "meta+x", "meta+a", "meta+z", "meta+shift+z",
   "meta+Tab", "meta+`", "meta+.", "meta+Space", "ctrl+Space", ...(MAC ? [] : ["alt+F4", "meta+y"]), "Enter", "shift+Enter"])
-// what macOS can register for every app (desk/hotkey.rs has the same rule; tests/stop-keys.json holds cases for both)
-const NAMED = /^([a-z0-9,.;'`[\]\\/=-]|Space|Enter|Escape|Tab|Backspace|Delete|Home|End|Page(Up|Down)|Arrow(Up|Down|Left|Right)|F([1-9]|1\d|20))$/
+/** A key of an entry as the table names it. */
+const named = (s: Shortcut, key: string) => !MAC && s.everywhere ? asTable(key) : key
 /** Why `test` cannot be `s`'s key: "system", the label of the shortcut that has it where both apply, for one that works
- *  in every app also "modifier" (it has none) or "types" (macOS cannot register it, or it types a character), or "" when it
+ *  in every app also "modifier" (it has none) or "types" (the system cannot register it, or it types a character), or "" when it
  *  is free. Without ⌘, ⌃ or ⌥ a key types, presses a button or scrolls: only a page's own shortcut (never in a text
  *  field) may have one, and one that works anywhere only Esc or F1–F24. Keys text fields edit with are refused too. Its own table key is
  *  always fine. */
 export function clashOf(s: Shortcut, test: string, keys = loadSettings().shortcutKeys): string {
-  const low = test.toLowerCase(), scope = (x: Shortcut) => x.in || x.on || ""
+  const low = named(s, test).toLowerCase(), scope = (x: Shortcut) => x.in || x.on || ""
   if ([...SYSTEM].some((k) => k.toLowerCase() === low)) return "system"
   const mods = test.split("+"), key = mods.pop() || "", has = (m: string) => mods.includes(m)
-  if (!s.match?.split("|").includes(test)) {
-    if (s.everywhere && !has("meta") && !has("ctrl") && !has("alt")) return "modifier"
-    if (s.everywhere && (!NAMED.test(key) || (has("alt") && !has("ctrl") && !has("meta") && key.length === 1))) return "types"
+  if (s.everywhere) {
+    const why = refused(test, MAC)
+    if (why) return why
+  } else if (!s.match?.split("|").includes(test)) {
     if (!s.on && !has("meta") && !has("ctrl") && !has("alt") && (s.in || !/^(Escape|F([1-9]|1\d|2[0-4]))$/.test(key))) return "system"
     // text fields edit with ⌃ + a letter (line start, the terminal's ⌃C) and ⌘ or ⌥ + an arrow, ⌫ or ⌦ (caret moves)
-    // (no app edits with ⌃⌥ and a key, so they may stop the agents)
-    const free = s.everywhere && has("ctrl") && has("alt")
-    if (!free && has("ctrl") && !has("meta") && /^[a-z]$/i.test(key)) return "system"
-    if (!free && (has("meta") || has("alt")) && /^(Arrow(Up|Down|Left|Right)|Backspace|Delete)$/.test(key)) return "system"
+    if (has("ctrl") && !has("meta") && /^[a-z]$/i.test(key)) return "system"
+    if ((has("meta") || has("alt")) && /^(Arrow(Up|Down|Left|Right)|Backspace|Delete)$/.test(key)) return "system"
     // in a text box ⌥ + a key types a character on many layouts (é, č, ®)
     if (s.in && has("alt") && !has("meta") && !has("ctrl") && key.length === 1) return "system"
   }
   const other = ALL.find((x) => x.id !== s.id && x.match && (!scope(x) || !scope(s) || scope(x) === scope(s))
-    && keyOf(x, keys).split("|").some((k) => k.toLowerCase() === low))
+    && keyOf(x, keys).split("|").some((k) => named(x, k).toLowerCase() === low))
   return other ? other.label : ""
 }
 
@@ -190,8 +190,10 @@ export const asTableKey = (e: KeyboardEvent) => { Object.defineProperty(e, REBOU
 
 /** Off the Mac, Ctrl is ⌘, and Alt + a digit is ⌃ + it: the press goes on as the Mac's, so the table and every listener
  *  know one set of keys. The terminal keeps its Ctrl and Alt keys (Ctrl+Shift, but for copy and paste, is the app's there too),
- *  Ctrl+Alt types characters on many layouts, and Ctrl+Tab is the same on every system. */
+ *  Ctrl+Alt types characters on many layouts, and Ctrl+Tab is the same on every system. Keys for every app are recorded as they
+ *  are pressed. */
 function asMacKey(e: KeyboardEvent) {
+  if (document.documentElement.getAttribute("data-recording-key") === "pressed") return
   const cmd = e.ctrlKey && !e.altKey && !/^(Control|Shift|Tab)$/.test(e.key)
   const row = e.altKey && !e.ctrlKey && !e.shiftKey && /^[1-9]$/.test(e.key)
   if (e.metaKey || !(cmd || row)) return

@@ -365,7 +365,7 @@ fn in_each_mode_a_chat_works_in_the_apps_of_that_list_only() {
     for (lists, may) in [(Lists::Own, "Notes"), (Lists::Project, "Mail"), (Lists::All, "Safari"), (Lists::Own, "Notes")] {
         p.app.rules.with(|l| l.rules.lists = lists);
         desk.lists_changed();
-        let shared = match lists { Lists::Own => Value::Null, Lists::Project => json!({"project": project_of_chat}), Lists::All => json!({"project": null}) };
+        let shared = match lists { Lists::Own => Value::Null, Lists::Project => json!({"project": project_of_chat, "ids": ["com.apple.mail"]}), Lists::All => json!({"project": null, "ids": ["com.apple.Safari"]}) };
         assert_eq!(p.app.list("ab12"), json!({"on": true, "apps": [may], "open": [], "more": 0, "shared": shared}), "what the window shows");
         for app in ["Notes", "Mail", "Safari"] {
             n += 1;
@@ -420,24 +420,30 @@ fn two_projects() -> (Place, Arc<Desk>, impl Fn(&Place, &Path), PathBuf, PathBuf
 #[test]
 fn a_yes_counts_only_for_the_project_that_the_window_showed() {
     let (p, _, moves, repo, other) = two_projects();
+    let (all, safari) = (json!({"project": null, "ids": ["com.apple.Safari"]}), json!({"project": other, "ids": ["com.apple.Safari"]}));
     let notes = [("Notes".to_string(), "com.apple.Notes".to_string())];
     let yes = |shown: &Value| p.app.allow("ab12", true, &notes, p.app.offs.load(Ordering::Relaxed), (!shown.is_null()).then_some(shown));
     p.app.forbid(Some("ab12"), true).unwrap();
     lock(&p.app.turns).clear();
     let shown = p.app.list("ab12");
-    assert_eq!((&shown["apps"], &shown["shared"]), (&json!(["Mail"]), &json!({"project": repo})));
+    assert_eq!((&shown["apps"], &shown["shared"]), (&json!(["Mail"]), &json!({"project": repo, "ids": ["com.apple.mail"]})));
     // the folder in the chat's file changes between the look and the click
     moves(&p, &other);
     assert!(yes(&shown["shared"]).unwrap_err().contains("look at it and try again"));
     assert!(p.app.confirmed().is_empty() && !p.app.known(&"ab12".into()).on);
     // so does the mode, also to and from the chat's own list
-    for (lists, shown) in [(rules::Lists::All, json!({"project": other})), (rules::Lists::Own, json!({"project": null})), (rules::Lists::All, Value::Null), (rules::Lists::Project, Value::Null)] {
+    for (lists, shown) in [(rules::Lists::All, &safari), (rules::Lists::Own, &all), (rules::Lists::All, &Value::Null), (rules::Lists::Project, &Value::Null)] {
         p.app.rules.with(|l| l.rules.lists = lists);
-        assert!(yes(&shown).is_err() && p.app.confirmed().is_empty(), "{lists:?} {shown}");
+        assert!(yes(shown).is_err() && p.app.confirmed().is_empty(), "{lists:?} {shown}");
     }
     // the window draws what counts now, and a yes to that is one
     let shown = p.app.list("ab12");
-    assert_eq!((&shown["on"], &shown["apps"], &shown["shared"]), (&json!(false), &json!(["Safari"]), &json!({"project": other})));
+    assert_eq!((&shown["on"], &shown["apps"], &shown["shared"]), (&json!(false), &json!(["Safari"]), &safari));
+    // and for the apps on it: one that came to the list since was not shown
+    let list = |apps: &[&str]| p.app.rules.with(|l| l.rules.projects.get_mut(&other).unwrap().apps = apps.iter().map(|a| (a.to_string(), format!("com.apple.{a}"))).collect());
+    list(&["Safari", "Photos"]);
+    assert!(yes(&shown["shared"]).is_err() && p.app.confirmed().is_empty());
+    list(&["Safari"]);
     yes(&shown["shared"]).unwrap();
     assert!(p.app.known(&"ab12".into()).on);
     // off always counts
@@ -447,16 +453,32 @@ fn a_yes_counts_only_for_the_project_that_the_window_showed() {
 }
 
 #[test]
+fn the_rules_stay_as_they_are_while_a_yes_is_written_down() {
+    let p = place();
+    let (done, ended) = std::sync::mpsc::channel();
+    let (app, wait) = (&p.app, Duration::from_millis(100));
+    std::thread::scope(|s| {
+        app.with_confirmed(|_, _| {
+            s.spawn(|| app.allow("ab12", true, &[], 0, None));
+            std::thread::sleep(wait);   // it has compared the list, and waits to write
+            s.spawn(move || { app.rules.with(|l| l.rules.lists = rules::Lists::All); done.send(()) });
+            assert!(ended.recv_timeout(wait).is_err());
+        });
+    });
+    assert!(ended.recv().is_ok());
+}
+
+#[test]
 fn a_turn_in_another_project_than_the_confirmed_one_gets_no_app_until_the_user_confirms_that_one() {
     let (p, desk, moves, repo, other) = two_projects();
     let turn = |p: &Place| p.app.turn_starts("ab12", false, &read_meta(&p.dir).unwrap());
-    p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], p.app.offs.load(Ordering::Relaxed), Some(&json!({"project": repo}))).unwrap();
+    p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], p.app.offs.load(Ordering::Relaxed), Some(&json!({"project": repo, "ids": ["com.apple.mail"]}))).unwrap();
     assert_eq!(looks(&p, &desk, 1, "Mail")["ok"], true);
     // the file names another folder: the turn that runs works where it did
     moves(&p, &other);
     assert_eq!(looks(&p, &desk, 2, "Mail")["ok"], true);
     assert_eq!(looks(&p, &desk, 3, "Safari")["ok"], false);
-    assert_eq!(p.app.list("ab12")["shared"], json!({"project": repo}), "and the window shows that one");
+    assert_eq!(p.app.list("ab12")["shared"]["project"], json!(repo), "and the window shows that one");
     // the next turn runs in that folder
     turn(&p);
     for (n, app) in [(4, "Mail"), (5, "Safari"), (6, "Notes")] {
@@ -615,6 +637,33 @@ fn a_chat_is_served_in_order_and_a_panic_ends_only_its_request() {
     let mut open = p.app.take();
     work(&desk, &p.app, &mut open);
     assert_eq!(open.len(), 1, "asks again: a yes does not outlive a panic");
+}
+
+#[test]
+fn a_window_is_chosen_only_for_an_app_the_user_confirmed() {
+    let p = place();
+    let d = Arc::new(FakeDriver::default().with_app(AppId { name: "Notes".into(), id: "com.apple.Notes".into(), pid: 100, started: 7 }));
+    let desk = Arc::new(Desk::new(System::Wayland, d.clone(), p.app.clone()));
+    let choose = |app: &str| choose_with(&desk, &p.app, "ab12", app, 1.0);
+    assert_eq!(choose("Notes"), Ok(vec![7]));
+    assert_eq!(d.shared(), [("ab12".to_string(), "com.apple.Notes".to_string())]);
+    // only the chat's file names it
+    p.meta(json!({"id": "ab12", "cwd": "", "computer": {"on": true, "apps": ["Notes", "Mail"]}}));
+    for (app, chat) in [("Mail", "ab12"), ("Notes", "cd34")] {
+        assert!(choose_with(&desk, &p.app, chat, app, 1.0).unwrap_err().contains("Turn computer use on"), "{app}");
+    }
+    // Stop, also one that comes while the picker is open
+    stop_with(&desk, &p.app, Some("ab12")).unwrap();
+    assert!(d.shared().is_empty() && choose("Notes").is_err());
+    p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], p.app.offs.load(Ordering::Relaxed), None).unwrap();
+    let (late, app) = (desk.clone(), p.app.clone());
+    d.on("choose", move |_| _ = stop_with(&late, &app, None));
+    assert!(choose("Notes").is_err() && d.shared().is_empty());
+    // any change of the list ends it too
+    p.app.allow("ab12", true, &[("Notes".into(), "".into())], p.app.offs.load(Ordering::Relaxed), None).unwrap();
+    assert_eq!(choose("Notes"), Ok(vec![7]), "an app that was not there when it was confirmed");
+    desk.reset(Some(&"ab12".into()));
+    assert!(d.shared().is_empty());
 }
 
 #[test]
