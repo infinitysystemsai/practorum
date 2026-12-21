@@ -125,7 +125,9 @@ pub fn id_of(name: &str, path: Option<&str>, package: &Package, console: bool, o
     let Some((path, rest)) = path.and_then(|p| Some((p, on_disk(p)?))).filter(|_| !console) else { return String::new() };
     // a renamed copy of a program that is never given is that program; its file may say a .dll, as PowerShell's does
     let first = original.map(|o| o.trim().to_lowercase()).map(|o| format!("{}.exe", o.strip_suffix(".dll").or(o.strip_suffix(".exe")).unwrap_or(&o)));
-    if let Some(o) = first.filter(|o| o != ".exe" && never(System::Windows, "x", o)) {
+    // a runtime is no app of its own: Electron's file is in VS Code, Slack and most others
+    let runtime = |o: &str| crate::desk::system::interpreter(o.strip_suffix(".exe").unwrap_or(o));
+    if let Some(o) = first.filter(|o| o != ".exe" && !runtime(o) && never(System::Windows, "x", o)) {
         return o;
     }
     let file = rest.rsplit('\\').next().unwrap_or_default().to_string();
@@ -1218,11 +1220,16 @@ mod tests {
             assert!(!never(System::Windows, "x", id), "{id}");
         }
         // a renamed copy of a program that is never given keeps its first name, and stays never given
-        for (path, original) in [(r"\work\app.exe", "Cmd.Exe"), (r"\Program Files\x\app.exe", "pwsh.dll"), (r"\work\app.exe", "python.exe")] {
+        for (path, original) in [(r"\work\app.exe", "Cmd.Exe"), (r"\Program Files\x\app.exe", "pwsh.dll"), (r"\work\app.exe", "PowerShell.EXE")] {
             let id = id_of("x", Some(&format!("{DISK}{path}")), &Package::None, false, Some(original));
             assert!(never(System::Windows, "x", &id), "{path} {original} {id}");
         }
         assert!(id_of("x", Some(&format!(r"{DISK}\work\app.exe")), &Package::None, false, Some("app.exe")).starts_with("app.exe#"));
+        // Electron's file name is in most apps: a runtime says nothing of the app
+        for runtime in ["electron.exe", "python.exe", "node.exe"] {
+            let code = id_of("Visual Studio Code", Some(&format!(r"{DISK}\desk\code\Code.exe")), &Package::None, false, Some(runtime));
+            assert!(code.starts_with("code.exe#") && !never(System::Windows, "Visual Studio Code", &code), "{runtime} {code}");
+        }
         let (cmd, explorer) = (none(&format!(r"{DISK}\work\cmd.exe")), none(&format!(r"{DISK}\work\explorer.exe")));
         assert!(never(System::Windows, "x", &cmd) && never(System::Windows, "x", &none(&format!(r"{DISK}\work\python3.12.exe"))), "judged by its file");
         assert!(!System::Windows.files(&explorer) && System::Windows.files("explorer.exe"), "only File Explorer has the folders");

@@ -131,9 +131,9 @@ impl System {
         }, id)
     }
 
-    /// Shows files, and the desktop.
+    /// Shows files, and the desktop. Only the real one: it gets every folder window, so a copy elsewhere (`explorer.exe#…`) is not it.
     pub fn files(self, id: &str) -> bool {
-        self.listed(match self {
+        !(self == Windows && id.contains('#')) && self.listed(match self {
             Mac => &["com.apple.finder"],
             Windows => &["explorer"],
             X11 | Wayland => LINUX_FILES,
@@ -142,7 +142,10 @@ impl System {
 
     fn plain(self, id: &str) -> String {
         let id = id.to_lowercase();
-        if self == Windows { id.strip_suffix(".exe").map_or(id.clone(), String::from) } else { id }
+        // on Windows the id of a program outside the system's folders also says its folder (`code.exe#1a2b3c4d`): what kind of
+        // app it is, is its file
+        let file = if self == Windows { id.split('#').next().unwrap_or_default() } else { &id };
+        if self == Windows { file.strip_suffix(".exe").unwrap_or(file).to_string() } else { id.clone() }
     }
 
     /// An entry ending in "." or "_" is the beginning of an id: a vendor, or a package of any publisher.
@@ -273,7 +276,7 @@ fn no_name(id: &str) -> bool {
     id.is_empty() || id.contains(['/', '\\']) || id.ends_with(" (deleted)") || short()
 }
 
-fn interpreter(id: &str) -> bool {
+pub fn interpreter(id: &str) -> bool {
     let name = id.trim_end_matches(|c: char| c.is_ascii_digit() || ".-".contains(c));
     INTERPRETERS.iter().any(|i| id.starts_with(i)) || VERSIONED.contains(&name)
 }
@@ -291,8 +294,7 @@ pub fn never(sys: System, name: &str, id: &str) -> bool {
         Windows => (WINDOWS_NEVER_PARTS, WINDOWS_NEVER),
         X11 | Wayland => (LINUX_NEVER_PARTS, LINUX_NEVER),
     };
-    // on Windows the id of a program outside the system's folders also says its folder (`code.exe#1a2b3c4d`): what it is, is its file
-    let plain = sys.plain(if sys == Windows { id.trim().split('#').next().unwrap_or_default() } else { id.trim() });
+    let plain = sys.plain(id.trim());
     no_name(&plain) || interpreter(&plain)
         // "…term" is what most terminals are called: xterm, mlterm, waveterm, cosmic-term
         || [name.as_str(), &plain].iter().any(|s| s.ends_with("term") || has_part(SECRETS, s) || has_part(parts, s) || sys.listed(whole, s))
@@ -455,6 +457,8 @@ mod tests {
         }
         assert!(!Windows.editor("Microsoft.WindowsNotepad_somebodyelse") && !Windows.editor("code.exe") && !X11.editor("code"));
         assert!(!Windows.browser("notepad.exe") && !Windows.messenger("notepad.exe") && !X11.files("firefox"));
+        // a copy outside the system's folders is still a browser or an editor, but never File Explorer
+        assert!(Windows.browser("msedge.exe#1a2b3c4d") && Windows.editor("notepad.exe#1a2b3c4d") && !Windows.files("explorer.exe#1a2b3c4d"));
         assert!(!X11.messenger("inkscape-outline") && !X11.messenger("io.elementary.code"));
     }
 
