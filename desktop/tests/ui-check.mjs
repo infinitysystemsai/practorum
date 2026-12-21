@@ -24,7 +24,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stub = (cfg) => `
 window.__calls = []; window.__csp = 0; let liveReads = 0, logReads = 0; const cfg = ${JSON.stringify(cfg)};
 window.__cspLog = []; document.addEventListener("securitypolicyviolation", (e) => { window.__csp++; window.__cspLog.push(e.violatedDirective + " " + e.blockedURI); });
-localStorage.clear(); for (const [k, v] of Object.entries(cfg.storage || {})) localStorage.setItem(k, v);
+localStorage.clear(); if (!cfg.keychainNote) localStorage.setItem("practorum.keychainNoted", "1");   // its one-time toast only where a check asks for it
+for (const [k, v] of Object.entries(cfg.storage || {})) localStorage.setItem(k, v);
 if (cfg.settingsRaw != null) localStorage.setItem("practorum.settings", cfg.settingsRaw);
 else if (cfg.settings) localStorage.setItem("practorum.settings", JSON.stringify(cfg.settings));
 window.__sleep = (ms) => new Promise((r) => setTimeout(r, ms));

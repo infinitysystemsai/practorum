@@ -34,6 +34,14 @@ export default (h) => [
   { name: "B18a: a chat opens scrolled to the end of its last message, also when what is around the thread or in it is drawn after the first paint", cfg: { chatLines: 40, chatCwd: "/demo", chatLoop: { prompt: "check CI", every: 600, max: 5, runs: 1, next: 9e9 }, chatTail: [{ event: "agent_message", text: MD }, { event: "turn_done" }] }, body: `
     ${h.toChat} await __sleep(800); const th = __q("#chat-thread"), gap = th.scrollHeight - th.scrollTop - th.clientHeight;
     return { ok: gap < 8, detail: JSON.stringify({ gap, height: th.scrollHeight }) };` },
+  { name: "the Keychain that Claude's own sign-in keeps open is said once at the first Claude message, and always in Settings › Secrets", cfg: { keychainNote: true }, body: `
+    ${h.toChat} const say = async (x) => { __set(__q("#chat-input"), x); await __sleep(20); __key(__q("#chat-input"), "Enter"); await __sleep(200); };
+    await say("one"); const first = [...document.querySelectorAll("[data-sonner-toast]")].some((n) => n.textContent.includes("keep your Keychain open"));
+    document.querySelectorAll("[data-sonner-toast]").forEach((n) => n.remove()); await say("two");
+    const again = [...document.querySelectorAll("[data-sonner-toast]")].some((n) => n.textContent.includes("keep your Keychain open"));
+    __q('.mtab[data-mode="settings"]').click(); await __sleep(100); __q('[data-tab="secrets"]').click();
+    const note = await __until(() => __q("#secrets-keychain-open"));
+    return { ok: first && !again && !!note && note.textContent.includes("CLAUDE_CODE_OAUTH_TOKEN"), detail: JSON.stringify({ first, again, note: !!note }) };` },
   { name: "B18a2: a chat at its end stays there when an earlier message grows after it is drawn (Markdown or code that loads late)", cfg: { chatLines: 40 }, body: `
     ${h.toChat} const th = await __until(() => __q("#chat-thread")); await __until(() => th.scrollHeight - th.scrollTop - th.clientHeight < 8);
     // a row in view but not the last: no scroll anchor keeps the end (WebKit has none at all)

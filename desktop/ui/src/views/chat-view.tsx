@@ -32,6 +32,7 @@ import { TrustDialog, trustFolder } from "@/components/trust-dialog"
 import { WorkspacePick } from "@/components/workspace-pick"
 import { ComputerBar, ComputerDialog } from "@/components/computer-use"
 import { COMPUTER } from "@/lib/platform"
+import { noteKeychainOnce } from "@/lib/keychain-note"
 import { DeskCard } from "@/components/desk-view"
 import { useDesk } from "@/lib/desk"
 import { ConfirmDialog } from "@/components/confirm-dialog"
@@ -429,6 +430,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
       if (r === null) { setText(""); return false }
       if (r !== undefined) message = r
     }
+    if (message) noteKeychainOnce(engine, model)
     if (override == null && ctx.length && message) message += "\n\nContext:\n" + ctx.map((c) => "- " + ctxLine(c)).join("\n")
     const sent = attached ?? (override == null ? files : [])
     if (s.sending || s.running || Date.now() < s.wait) {  // one turn at a time: the rest waits in the queue
