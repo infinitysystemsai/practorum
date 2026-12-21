@@ -148,6 +148,11 @@ class EnvTest(unittest.TestCase):
                              {"PATH": "/usr/bin", "HOME": "/h", "LC_ALL": "C", "HTTPS_PROXY": "http://p:1", "PRACTORUM_PORT_WEB": "4100",
                               "ELECTRON_DISABLE_SANDBOX": "1"})
 
+    def test_a_venvs_python_started_by_its_real_path_is_told_the_link_and_nothing_else_is(self):
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin", "PYTHONEXECUTABLE": "/other"}, clear=True):
+            self.assertNotIn("PYTHONEXECUTABLE", desk_start.env_for({}))
+            self.assertEqual(desk_start.env_for({}, executable="/wt/venv/bin/python")["PYTHONEXECUTABLE"], "/wt/venv/bin/python")
+
     def test_a_port_is_a_name_of_a_service_and_a_number(self):
         self.assertEqual(desk_start.port("PRACTORUM_PORT_WEB=4100"), ("PRACTORUM_PORT_WEB", 4100))
         for bad in ("PATH=1", "PRACTORUM_PORT_WEB=", "PRACTORUM_PORT_WEB=0", "PRACTORUM_PORT_WEB=65536", "PRACTORUM_PORT_WEB=*", "PRACTORUM_PORT_web=1", "PRACTORUM_PORT_A=1\n"):

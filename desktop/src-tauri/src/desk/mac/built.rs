@@ -157,6 +157,9 @@ fn from(f: For, plan: &Plan, copied: bool) -> Result<Box<dyn Started>, String> {
     let mut head = if copied { what_runs(plan, &wt, &copy, f.state).map_err(gone)? } else { vec![plan.program.clone()] };
     let mut cmd = helper(f.state);
     cmd.arg("--worktree").arg(f.worktree).arg("--folder").arg(&plan.folder).args(["--mark", &mark, "--hidden", hidden, "--home"]).arg(home);
+    if plan.script.is_some() && head.first() != Some(&plan.program) && crate::desk::built::plain(&head[0]).starts_with("python") {
+        cmd.arg("--executable").arg(&plan.program);
+    }
     for (name, port) in f.ports {
         cmd.arg("--port").arg(format!("{name}={port}"));
     }
@@ -187,12 +190,13 @@ fn what_runs(plan: &Plan, wt: &Path, copy: &Path, state: &Path) -> Result<Vec<Pa
         if !ok {
             return Err(changed());
         }
-        // run by the path plan saw, a venv's link: that link leads where the check below looked
+        // what starts is the file checked here, never the link, which the agent can swap after the check; a venv's Python is told
+        // the link's path apart (`--executable`), by which it finds the venv's packages
         let it = real(&plan.program).ok_or_else(changed)?;
-        return match interpreter_refused(&it, &writable(state, wt)?) {
-            None => Ok(vec![plan.program.clone()]),
-            Some(why) => Err(format!("{} ({}) {why}", plan.program.display(), it.display())),
-        };
+        if let Some(why) = interpreter_refused(&it, &writable(state, wt)?).or_else(|| venv_refused(&plan.program, &it)) {
+            return Err(format!("{} ({}) {why}", plan.program.display(), it.display()));
+        }
+        return Ok(vec![it]);
     }
     match (&plan.bundle, bundle_root(&plan.program, wt)) {
         (Some(app), Some(now)) if app == now => {
@@ -216,6 +220,21 @@ fn what_runs(plan: &Plan, wt: &Path, copy: &Path, state: &Path) -> Result<Vec<Pa
             Ok(head)
         }
         _ => Err(changed()),
+    }
+}
+
+/// Why a Python reached by `link`, a venv's link to `it`, may not start by `it`: a Python older than 3.10 does not take the venv
+/// from PYTHONEXECUTABLE, so its packages would not be found; a venv whose version is not known is refused alike.
+fn venv_refused(link: &Path, it: &Path) -> Option<String> {
+    if link == it || !crate::desk::built::plain(it).starts_with("python") {
+        return None;
+    }
+    let cfg = link.ancestors().skip(1).take(2).find_map(|d| fs::read_to_string(d.join("pyvenv.cfg")).ok())?;
+    let version = cfg.lines().filter_map(|l| l.split_once('=')).find(|(k, _)| matches!(k.trim(), "version" | "version_info"))
+        .and_then(|(_, v)| { let mut n = v.trim().split('.').map(|n| n.parse::<u32>().ok()); Some((n.next()??, n.next()??)) });
+    match version {
+        Some(v) if v >= (3, 10) => None,
+        _ => Some("is a venv's Python older than 3.10 or of no known version: it would not find the venv's packages. Make the venv with Python 3.10 or later.".into()),
     }
 }
 

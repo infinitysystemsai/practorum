@@ -573,6 +573,8 @@ fn what_runs_a_script_by_an_interpreters_link_is_the_file_checked_not_the_link()
     std::os::unix::fs::symlink("/bin/sh", w.wt.join("venv/bin/python")).unwrap();
     assert_eq!(head, [PathBuf::from("/usr/bin/python3")]);
     // a venv's packages are found by the path it was started by: a Python that cannot be told that path is refused
+    fs::remove_file(w.wt.join("venv/bin/python")).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/python3", w.wt.join("venv/bin/python")).unwrap();
     fs::write(w.wt.join("venv/pyvenv.cfg"), "home = /usr/bin\nversion = 3.9.6\n").unwrap();
     let e = what_runs(&w.plan("venv/bin/python", &["app.py"]).unwrap(), &w.wt.canonicalize().unwrap(), &w.dir.join("copy"), &w.state).unwrap_err();
     assert!(e.contains("3.10"), "{e}");
@@ -952,7 +954,8 @@ fn live_a_program_gives_the_system_no_job() {
 }
 
 /// A built program must not leave a login or background item that outlives the job: not a Service-Management agent
-/// (SMAppService), nor a login item of the older call (SMLoginItemSetEnabled). In the marked sandbox each is refused and nothing
+/// (SMAppService), nor the app itself as a login item (SMAppService.mainApp), nor a login item of the older call
+/// (SMLoginItemSetEnabled). In the marked sandbox each is refused and nothing
 /// is in launchd, during the job or after it. The same program without the sandbox does register each, so the test asks something;
 /// then all it made is taken away again, and seen to be gone.
 /// `plan` refuses such an app (its Contents/Library holds LaunchAgents and LoginItems), so this starts its program past `plan` and
@@ -983,8 +986,18 @@ fn live_a_program_cannot_leave_a_background_item_behind() {
     let said = w.wt.join("sm-said");
     let said_s = said.to_string_lossy().into_owned();
     // how it asks, what it names, the label of the launchd job it would leave, our job (an ended one does not start again)
-    let cases = [("agent", format!("{label}.plist"), label.clone(), "0a1b"), ("login", format!("{label}.login"), format!("{label}.login"), "0a1c")];
-    let registered = |job: &str| Command::new("/bin/launchctl").arg("print").arg(format!("gui/{uid}/{job}")).output().unwrap().status.success();
+    // "main": the app itself as a login item (SMAppService.mainApp), which launchd learns of only at the next login: the system
+    // is asked for its status instead
+    let cases = [("agent", format!("{label}.plist"), label.clone(), "0a1b"), ("login", format!("{label}.login"), format!("{label}.login"), "0a1c"),
+        ("main", "-".into(), "main".into(), "0a1d")];
+    let status = w.wt.join("sm-status");
+    let registered = |job: &str| if job == "main" {
+        let _ = fs::remove_file(&status);
+        Command::new(&sm).args(["main", "-"]).arg(&status).arg("status").status().unwrap();
+        fs::read_to_string(&status).is_ok_and(|s| s.trim() != "0" && s.trim() != "3")   // 0: not registered, 3: not found
+    } else {
+        Command::new("/bin/launchctl").arg("print").arg(format!("gui/{uid}/{job}")).output().unwrap().status.success()
+    };
     let undo = |how: &str, name: &str, job: &str| {   // leave nothing behind, whatever came of it
         let _ = Command::new(&sm).args([how, name, "/dev/null", "unregister"]).status();
         let _ = Command::new("/bin/launchctl").arg("bootout").arg(format!("gui/{uid}/{job}")).status();
