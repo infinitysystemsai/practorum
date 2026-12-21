@@ -78,7 +78,7 @@ pub fn valid_name(n: &str) -> bool {
 /// (`_keep_own_names` in practorum/engine/cli_agent.py, the same rule and names).
 fn own_name(n: &str) -> bool {
     let word = n.replace('.', "_") + "__";
-    ["practorum__", "track__", "practorum_mac__", "practorum_browser__"].iter().any(|own| word.starts_with(own))
+    ["practorum__", "track__", "practorum_computer__", "practorum_mac__", "practorum_browser__"].iter().any(|own| word.starts_with(own))
 }
 
 fn valid_key(field: &str, k: &str) -> bool {
@@ -1083,7 +1083,7 @@ mod tests {
         // names and keys are checked; a taken name is refused
         assert!(save_server(&path, &kc, "a/b", &json!({"command": "x"}), None).is_err());
         // our own servers' names, also as the CLIs write them; one that is there already can still be edited or renamed
-        for own in ["practorum", "track", "practorum_mac", "practorum.mac", "practorum_browser", "track__x"] {
+        for own in ["practorum", "track", "practorum_computer", "practorum_mac", "practorum.mac", "practorum_browser", "track__x"] {
             assert!(save_server(&path, &kc, own, &json!({"command": "x"}), None).unwrap_err().contains("itself"), "{own}");
             assert!(save_server(&path, &kc, own, &json!({"command": "x"}), Some("gh")).is_err(), "{own}");
         }

@@ -640,6 +640,33 @@ fn a_chat_is_served_in_order_and_a_panic_ends_only_its_request() {
 }
 
 #[test]
+fn a_window_is_chosen_only_for_an_app_the_user_confirmed() {
+    let p = place();
+    let d = Arc::new(FakeDriver::default().with_app(AppId { name: "Notes".into(), id: "com.apple.Notes".into(), pid: 100, started: 7 }));
+    let desk = Arc::new(Desk::new(System::Wayland, d.clone(), p.app.clone()));
+    let choose = |app: &str| choose_with(&desk, &p.app, "ab12", app, 1.0);
+    assert_eq!(choose("Notes"), Ok(vec![7]));
+    assert_eq!(d.shared(), [("ab12".to_string(), "com.apple.Notes".to_string())]);
+    // only the chat's file names it
+    p.meta(json!({"id": "ab12", "cwd": "", "computer": {"on": true, "apps": ["Notes", "Mail"]}}));
+    for (app, chat) in [("Mail", "ab12"), ("Notes", "cd34")] {
+        assert!(choose_with(&desk, &p.app, chat, app, 1.0).unwrap_err().contains("Turn computer use on"), "{app}");
+    }
+    // Stop, also one that comes while the picker is open
+    stop_with(&desk, &p.app, Some("ab12")).unwrap();
+    assert!(d.shared().is_empty() && choose("Notes").is_err());
+    p.app.allow("ab12", true, &[("Notes".into(), "com.apple.Notes".into())], p.app.offs.load(Ordering::Relaxed), None).unwrap();
+    let (late, app) = (desk.clone(), p.app.clone());
+    d.on("choose", move |_| _ = stop_with(&late, &app, None));
+    assert!(choose("Notes").is_err() && d.shared().is_empty());
+    // any change of the list ends it too
+    p.app.allow("ab12", true, &[("Notes".into(), "".into())], p.app.offs.load(Ordering::Relaxed), None).unwrap();
+    assert_eq!(choose("Notes"), Ok(vec![7]), "an app that was not there when it was confirmed");
+    desk.reset(Some(&"ab12".into()));
+    assert!(d.shared().is_empty());
+}
+
+#[test]
 fn a_stop_needs_no_folder() {
     let notes = AppId { name: "Notes".into(), id: "com.apple.Notes".into(), pid: 100, started: 7 };
     for chat in [Some("ab12"), None] {

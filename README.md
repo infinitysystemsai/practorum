@@ -48,7 +48,7 @@ Agents say "done" too early. Their own tests pass, and the code is still wrong.
 - **Nothing merges red.** A merge gate runs the checks again on the merged result, not only on the feature alone.
 - **You approve first.** The run stops after the plan and shows every feature and every command it will run.
 - **Two agents, not one.** Pick a reviewer, let one build and the other review, so a second model looks at every change.
-- **Builders stay in their folder.** A sandbox lets a builder write only to its worktree, temp folders and tool caches.
+- **Builders stay in their folder.** A sandbox lets a builder write only to its worktree, temp folders and tool caches of its own.
 - **Your accounts.** Use your own subscription, an API key, Amazon Bedrock or Google Vertex.
 
 ## How a run goes
@@ -74,12 +74,11 @@ Brief  →  Plan  →  Build  →  Check  →  Merge
 - **Issue links**: paste a GitHub, Linear, Jira or Slack link and get a brief.
 - **Connectors** for MCP servers, with their secrets in your system keychain.
 - **Inbox**: every question, finished plan and failure in one place.
+- **Computer use** in a chat, off by default: the agent works in the apps you list, in the background, and asks before
+  each new app and each risky act. On the Mac; on Windows and Linux it does less and was tried only on test machines, see
+  [what each system can do](docs/safety.md#computer-use-on-windows-and-linux).
 
 ## Install
-
-> [!NOTE]
-> The first public release, 0.2.0, is not out yet. Until then, [build the app yourself](docs/desktop-app.md) (look for "Build it yourself") or use the
-> command line below.
 
 | System | Status | |
 |---|---|---|

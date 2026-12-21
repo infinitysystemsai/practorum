@@ -1,0 +1,61 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { font: 20px system-ui; margin: 24px; background: #fff; color: #111 }
+  h1 { font-size: 28px; margin: 0 0 12px }
+  #left { font-size: 44px; color: #777; margin: 12px 0 0 }
+</style>
+<h1 id="now">One moment…</h1>
+<div id="what"></div>
+<div id="left"></div>
+<script>
+  // what the app's page does with sound (ui/src/lib/voice-sound.ts), in the smallest form, with echo removal as asked
+  let ctx, mic, n = 0
+  const say = (...w) => fetch("/say", { method: "POST", body: w.join("\t") })
+  // run by the program: the answer carries the same id; a failure is an answer too
+  const run = (id, f) => Promise.resolve().then(f).then((v) => say(id, "ok", v ?? ""), (e) => say(id, "failed", e?.name + ": " + e?.message))
+  const soon = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(r, ms))])
+  async function start() {
+    ctx = new AudioContext({ sampleRate: 24000 })
+    await ctx.audioWorklet.addModule("/voice-worklet.js"); await soon(ctx.resume(), 2000)
+    return [ctx.state, ctx.sampleRate + " Hz", navigator.userAgent].join("; ")
+  }
+  async function listen(echo) {
+    hush(); const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: echo, noiseSuppression: false, autoGainControl: false } })
+    const source = ctx.createMediaStreamSource(stream), node = new AudioWorkletNode(ctx, "voice-pieces"), track = stream.getAudioTracks()[0]
+    node.port.onmessage = (e) => { fetch("/piece?" + n++, { method: "POST", body: e.data }) }
+    source.connect(node).connect(ctx.destination); mic = { stream, source, node }
+    for (const k of ["ended", "mute", "unmute"]) track.addEventListener(k, () => say("note", "the microphone's track: " + k))
+    return track.label + " " + JSON.stringify(track.getSettings())
+  }
+  function hush() {
+    if (!mic) return
+    mic.node.port.onmessage = null; mic.source.disconnect(); mic.node.disconnect(); mic.stream.getTracks().forEach((t) => t.stop()); mic = null
+  }
+  async function play() {
+    const sound = await ctx.decodeAudioData(await (await fetch("/speech.wav")).arrayBuffer()), node = ctx.createBufferSource()
+    node.buffer = sound; node.connect(ctx.destination); node.start()
+    await soon(new Promise((r) => { node.onended = r }), 60000)
+    return sound.duration.toFixed(1)
+  }
+  async function tail() {
+    // closed mode (ui/src/lib/voice-sound.ts): how long the microphone still carries the agent's voice after it ended
+    hush(); const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } })
+    const source = ctx.createMediaStreamSource(stream), node = new AudioWorkletNode(ctx, "voice-pieces"); let last = 0
+    node.port.onmessage = (e) => { if (new Int16Array(e.data).some((v) => Math.abs(v) > 3)) last = performance.now() }
+    source.connect(node).connect(ctx.destination)
+    const sound = await ctx.decodeAudioData(await (await fetch("/speech.wav")).arrayBuffer()), play = ctx.createBufferSource()
+    play.buffer = sound; play.connect(ctx.destination); play.start()
+    await soon(new Promise((r) => { play.onended = r }), 60000); const ended = performance.now()
+    await new Promise((r) => setTimeout(r, 1500)); source.disconnect(); node.disconnect(); stream.getTracks().forEach((t) => t.stop())
+    return Math.round(last - ended) + " ms"
+  }
+  let clock
+  function show(now, what, seconds) {
+    document.getElementById("now").textContent = now; document.getElementById("what").textContent = what
+    const left = document.getElementById("left"), end = Date.now() + seconds * 1000, tick = () => { const s = Math.max(0, Math.round((end - Date.now()) / 1000)); left.textContent = seconds ? Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") : "" }
+    clearInterval(clock); clock = setInterval(tick, 500); tick()
+  }
+  document.addEventListener("visibilitychange", () => say("note", "the page is " + document.visibilityState))
+  addEventListener("DOMContentLoaded", () => say("ready", "ok", navigator.mediaDevices?.getUserMedia ? "yes" : "no"))
+</script>
