@@ -284,11 +284,10 @@ fn interpreter_refused(interpreter: &Path, writable: &[PathBuf]) -> Option<Strin
 /// The folders that a sandboxed command may write (sandbox.py `_defaults` and `settings`), besides the folders of runs. Err: the
 /// user's sandbox settings are not valid, so what they allow is not known.
 fn writable(state: &Path, wt: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut roots: Vec<PathBuf> = [wt, state, Path::new("/tmp"), Path::new("/private/tmp"), Path::new("/private/var/folders")].map(PathBuf::from).into();
+    // the state holds each worktree's own caches (sandbox.py `cache_dir`), /private/var/folders its own temp and cache folders
+    // (`_user_dirs`); the tool caches the user's programs share are read-only there
+    let mut roots: Vec<PathBuf> = [wt, state, Path::new("/tmp"), Path::new("/private/tmp"), Path::new("/dev"), Path::new("/private/var/folders")].map(PathBuf::from).into();
     roots.extend(std::env::var_os("TMPDIR").map(PathBuf::from));
-    for home in [account_home(), std::env::var_os("HOME").map(PathBuf::from)].into_iter().flatten() {
-        roots.extend([".cache", "Library/Caches", ".npm", ".cargo/registry", ".cargo/git"].map(|d| home.join(d)));
-    }
     let file = state.join("sandbox.json");
     let bad = |e: String| format!("{} is not valid ({e}), so where a sandboxed command may write is not known.", file.display());
     match fs::read(&file) {

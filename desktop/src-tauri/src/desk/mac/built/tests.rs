@@ -616,10 +616,6 @@ fn an_interpreter_counts_only_from_where_no_sandboxed_command_writes_and_not_fro
     for p in [w.wt.join("x"), w.state.join("x"), "/private/var/folders/x".into(), "/tmp/x".into(), "/PRIVATE/TMP/x".into()] {
         assert!(interpreter_refused(&p, &roots).is_some_and(|why| why.contains("may write")), "{p:?}");
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap();
-    for d in [".cache", "Library/Caches", ".npm", ".cargo/registry", ".cargo/git"] {
-        assert!(roots.contains(&home.join(d)), "{d}");
-    }
     let mut fine = vec![PathBuf::from("/usr/bin/python3"), "/bin/sh".into()];
     fine.extend(fs::read_dir("/opt/homebrew/bin").into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.ends_with("python3") || p.ends_with("node")));
     for p in fine {
@@ -631,8 +627,10 @@ fn an_interpreter_counts_only_from_where_no_sandboxed_command_writes_and_not_fro
 #[test]
 fn the_folders_an_interpreter_may_not_be_in_are_those_the_sandbox_lets_commands_write() {
     let py = include_str!("../../../../../../practorum/sandbox.py");
-    assert!(py.contains(r#"[os.environ.get("TMPDIR") or "/tmp", "/tmp", "/private/tmp", "/private/var/folders"]"#));
-    assert!(py.contains(r#"home / ".cache", home / "Library/Caches", home / ".npm", home / ".cargo/registry", home / ".cargo/git"]"#));
+    assert!(py.contains(r#"folders = ["/tmp", "/private/tmp", "/dev"]"#));
+    // each worktree's own caches in the state folder, its own temp and cache folders in /private/var/folders
+    assert!(py.contains(r#"return state_dir() / "caches""#) && py.contains(r#"folders += [cache, *users]"#));
+    assert!(py.contains(r#"for w in ("DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR")"#));
     assert!(py.contains(r#"p = state_dir() / "sandbox.json""#) && py.contains(r#""writable": [f for f in map(_as_saved, data.get("writable") or []) if f]"#));
 }
 

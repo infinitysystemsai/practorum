@@ -463,13 +463,15 @@ class RealSandboxTest(unittest.TestCase):
         gone()
         self.addCleanup(gone)
         env = {k: v for k, v in os.environ.items() if k != "CFFIXED_USER_HOME"}
-        def writes(mark: str) -> bool:
+        def writes(mark: str, denied: bool = True) -> bool:
             prof = sandbox.profile([str(self.tree)], launch=True, mark=mark, home=sandbox._account_home() if mark else "")
+            prof = prof if denied else prof.replace("(deny user-preference-write)\n", "")
             subprocess.run([sandbox.SANDBOX_EXEC, "-p", prof, "/usr/bin/defaults", "write", domain, "k", "planted"], capture_output=True, env=env)
             return subprocess.run(["/usr/bin/defaults", "read", domain, "k"], capture_output=True, text=True).stdout.strip() == "planted"
         self.assertFalse(writes("t-1"), "a marked program wrote preferences of a domain")
         self.assertFalse(plist.exists())
-        self.assertTrue(writes(""), "without the mark it does write: so the test asks something")
+        # every profile denies it now: the marked one without that line does write, so the test asks something
+        self.assertTrue(writes("t-1", denied=False), "without the deny it does write: so the test asks something")
 
     def test_no_sandboxed_command_may_write_the_copies_that_built_apps_run_from(self):
         # the app starts a built app bundle from a copy there (desk/mac/built.rs), checked after it was made: no agent may change it
