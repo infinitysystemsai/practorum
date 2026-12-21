@@ -132,7 +132,8 @@ project (its downloads: tens to hundreds of MB for a Node or Rust project). A ne
 Browsers Playwright has already downloaded, and cargo's `config.toml`, are used read-only from where they are (no new download,
 no sign-in). npm's native builds (node-gyp) find the headers they downloaded before, but cannot download those of a Node
 version new to this computer: run that install once outside. A tool with a cache folder and no variable for it may warn that it
-cannot save there (SwiftPM does) or fail. Each run's commands also get a `TMPDIR` of the run's own, removed when it ends.
+cannot save there (SwiftPM does) or fail. The Metal compiler has no variable for its module cache: Xcode builds pass their own, but a
+direct `xcrun metal` needs `-fmodules-cache-path=$CLANG_MODULE_CACHE_PATH`. Each run's commands also get a `TMPDIR` of the run's own, removed when it ends.
 
 The sandbox also keeps
 the worktree's `.git` pointer read-only (the runner checks it again before it commits), and it blocks
