@@ -24,12 +24,13 @@ Install on Linux (beta, x86-64, Ubuntu 22.04, Debian 12, Fedora 36 and later): i
 (`sudo apt install ./Practorum_*.deb`) or the `.rpm` (`sudo dnf install ./Practorum-*.rpm`). Install git and the agent
 CLI you use. The packages bring in `bubblewrap`, which keeps agents in their worktree, and `at-spi2-core`, the
 accessibility bus that computer use reads apps through. On Wayland a picture of an app comes through GStreamer: the `.deb`
-recommends `gstreamer1.0-tools`, `gstreamer1.0-pipewire` and `gstreamer1.0-plugins-good` (the `.rpm` the Fedora
-packages of the same names, not tried). Without them the agent works with the names of buttons and fields, and the
-app says which packages to install.
+recommends `gstreamer1.0-tools`, `gstreamer1.0-pipewire` and `gstreamer1.0-plugins-good`, the `.rpm` `gstreamer1`,
+`pipewire-gstreamer` and `gstreamer1-plugins-good` (not tried). Without them the agent works with the names of buttons
+and fields.
 
-Computer use in a chat works on the Mac, on Windows and on Linux, where the dialog marks it "Limited". What it can and
-cannot do on each system, and what was tested, is in [safety.md](safety.md#computer-use-on-windows-and-linux).
+Computer use in a chat is in the app on the Mac, on Windows and on Linux. On Windows and Linux it does less, and only
+GitHub's test machines have tried it; on Linux the dialog marks it "Limited". What it can and cannot do on each system,
+and what was tested, is in [safety.md](safety.md#computer-use-on-windows-and-linux).
 
 The app carries its own copy of this package. It looks for the engine in this order: Settings → Advanced
 → Engine location, then `PRACTORUM_HOME`, then the copy inside the app, then a source checkout

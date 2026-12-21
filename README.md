@@ -75,7 +75,8 @@ Brief  →  Plan  →  Build  →  Check  →  Merge
 - **Connectors** for MCP servers, with their secrets in your system keychain.
 - **Inbox**: every question, finished plan and failure in one place.
 - **Computer use** in a chat, off by default: the agent works in the apps you list, in the background, and asks before
-  each new app and each risky act. On the Mac, on Windows and on Linux, where it is limited; see [what each system can do](docs/safety.md#computer-use-on-windows-and-linux).
+  each new app and each risky act. On the Mac; on Windows and Linux it does less and was tried only on test machines, see
+  [what each system can do](docs/safety.md#computer-use-on-windows-and-linux).
 
 ## Install
 
