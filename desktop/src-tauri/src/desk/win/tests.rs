@@ -643,6 +643,8 @@ fn it_knows_the_real_apps() {
     let profile = format!("--user-data-dir={}", std::env::temp_dir().join("desk-live-edge").display());
     children.extend(start(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", &["--no-first-run", "--no-default-browser-check", &profile, &format!("file:///{page}")]).ok());
     let (w, app) = new_app(&old, 40, |w| w.class == "Chrome_WidgetWin_1" && w.title.contains("ready")).expect("Edge");
+    // while it starts it may not answer for more than the second the driver waits, as VS Code below
+    wait(30, || d.target(&app, &Act::Key("enter".into())).ok());
     let (seen, no) = tell("edge", &app, &w);
     assert!(!no && System::Windows.browser(&app.id) && d.is_web(&app));
     let seen = seen.unwrap();
