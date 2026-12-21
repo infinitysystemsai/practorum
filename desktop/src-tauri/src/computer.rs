@@ -233,9 +233,13 @@ mod tests {
 
     #[test]
     #[cfg(not(target_os = "macos"))]
-    fn elsewhere_it_never_turns_on_and_says_why() {
+    fn elsewhere_it_turns_on_only_where_there_is_a_driver_and_says_why_not() {
         let (root, state) = chat("off", json!({"id": "ab12", "cwd": ""}));
-        assert!(set_in(&root, &state, "ab12", true, vec!["Notes".into()]).unwrap_err().contains(&format!("not work on {}", System::here().name())));
+        let r = set_in(&root, &state, "ab12", true, vec!["Notes".into()]);
+        match desk::about() {
+            None => assert!(r.unwrap_err().contains(&format!("not work on {}", System::here().name()))),
+            Some(_) => assert_eq!(r.unwrap(), json!({"on": true, "apps": ["Notes"]})),
+        }
         assert_eq!(set_in(&root, &state, "ab12", false, vec![]).unwrap(), json!({"on": false, "apps": []}));
         assert!(open_privacy_pane("screen".into()).unwrap_err().contains("macOS only"));
     }
