@@ -394,7 +394,7 @@ fn it_sees_a_covered_app_and_moves_nothing() {
     unsafe { let _ = ShowWindow(hwnd(w), SW_SHOWMINNOACTIVE); }
     sleep(Duration::from_millis(500));
     assert_eq!(d.see(&app), Err(Fail::Minimized));
-    assert_eq!(d.copies("DESK-APP.EXE").iter().filter(|c| c.0 == app).map(|c| c.1.clone()).collect::<Vec<_>>(), [None]);
+    assert_eq!(d.copies(&app.id.to_uppercase()).iter().filter(|c| c.0 == app).map(|c| c.1.clone()).collect::<Vec<_>>(), [None]);
     drop(test);
     assert_eq!(d.see(&app), Err(Fail::LookAgain), "it ended");
     let (session, desktop) = windows::session();
