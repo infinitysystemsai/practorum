@@ -380,13 +380,27 @@ fn it_opens_an_app_from_the_start_menu() {
         let Some(app) = d.resolve(name) else { say(&format!("    {name}: not found")); continue };
         user.in_front();
         let old = windows::list();
-        let (r, _) = Chat::with(&app).asks("open_app", json!({ "name": name }));
-        say(&format!("    open {name} ({}): {}; the user has the front: {}", app.id, r.text, windows::front_window() == user.window));
+        *start_menu::SHELL.lock().unwrap() = None;
+        let ((r, _), ms) = timed(|| Chat::with(&app).asks("open_app", json!({ "name": name })));
+        let shell = || start_menu::SHELL.lock().unwrap().clone();
+        say(&format!("    open {name} ({}) in {ms} ms: {}; the user has the front: {}; {:?}", app.id, r.text, windows::front_window() == user.window, shell()));
+        if !r.text.starts_with("Done.") {
+            sleep(Duration::from_secs(5));
+            say(&format!("        5 s later: {:?}", shell()));
+        }
+        let mut none = false;
         if r.text.contains("shows no window") || r.text.contains("Nothing visible changed") {
             // a slow start, or a window that was not known as the app's
-            say(&no_window(file, &app.id));
+            let (facts, so) = no_window(file, &app.id);
+            none = so && r.text.contains("shows no window");
+            say(&facts);
             sleep(Duration::from_secs(20));
-            say(&no_window(file, &app.id));
+            say(&no_window(file, &app.id).0);
+        }
+        // Paint has been seen to run for half a minute without a window of its own: then that is what the agent must hear
+        if none {
+            let _ = Command::new("taskkill").args(["/f", "/im", file]).status();
+            continue;
         }
         assert!(r.text.starts_with("Done."), "{name}");
         let refused = r.text.contains("could not be put back");   // Windows may, and then the agent hears that
@@ -402,8 +416,9 @@ fn it_opens_an_app_from_the_start_menu() {
     }
 }
 
-/// Why an app that was started is not seen with a window: its processes, their windows, and what the driver knows of them.
-fn no_window(file: &str, id: &str) -> String {
+/// Why an app that was started is not seen with a window: its processes, their windows, and what the driver knows of them. And
+/// whether it is so: the file runs, and no window of it is one that an app shows.
+fn no_window(file: &str, id: &str) -> (String, bool) {
     use ::windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
     let took = start_menu::TOOK.lock().unwrap().map(|t| t.elapsed());
     let mut lines = vec![format!("    {file}: Windows said it took the start {took:?} ago")];
@@ -422,6 +437,7 @@ fn no_window(file: &str, id: &str) -> String {
         let _ = CloseHandle(snap);
     }
     let all = windows::list();
+    let none = !procs.is_empty() && !all.iter().any(|w| procs.iter().any(|p| p.0 == w.pid) && w.on_screen() && !w.tool);
     for (pid, parent) in procs {
         let busy = rules::asked_now("program", pid as isize);
         let t = Instant::now();
@@ -437,7 +453,7 @@ fn no_window(file: &str, id: &str) -> String {
                 w.class, w.title, windows::is_visible(h), w.cloaked, w.tool, w.frame, w.on_screen(), all.iter().any(|a| a.hwnd == h), w.pid));
         }
     }
-    lines.join("\n")
+    (lines.join("\n"), none)
 }
 
 /// The keyboard is heard only while an agent types, also when the listener is slow to come: after that it is off, and what it

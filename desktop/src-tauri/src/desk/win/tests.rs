@@ -584,7 +584,8 @@ fn it_knows_the_real_apps() {
         if let Ok(s) = &seen {
             std::fs::write(out().join(format!("live-{what}.jpg")), &s.jpeg).unwrap();
             std::fs::write(out().join(format!("live-{what}.txt")), s.controls.iter().map(|c| format!("{} {:?} {} {:?}\n", c.role, c.name, c.can_press, c.frame)).collect::<String>()).unwrap();
-            let dialog = d.target(app, &Act::Key("enter".into())).unwrap().dialog;
+            let (target, ms) = timed(|| d.target(app, &Act::Key("enter".into())));
+            let dialog = target.unwrap_or_else(|f| panic!("{what}: the target of Return: {f:?} after {ms} ms; it answers now: {}", windows::answers(w.root))).dialog;
             assert_eq!(dialog, "", "{what}: there is none");
             let all = tree(w.root).nodes.into_iter().map(|n| format!("{} in {}: {} {} {:?} id={:?} class={:?} {} pid={} hwnd={:#x} dialog={} {:?} {:?}\n", n.raw.key.iter().map(|k| k.to_string()).collect::<Vec<_>>().join("."),
                 n.up, n.raw.kind, n.role, n.name, n.raw.id, n.raw.class, n.raw.framework, n.raw.pid, n.raw.hwnd, n.raw.dialog || n.raw.modal, n.raw.can, n.raw.frame));
@@ -642,6 +643,8 @@ fn it_knows_the_real_apps() {
     let profile = format!("--user-data-dir={}", std::env::temp_dir().join("desk-live-edge").display());
     children.extend(start(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", &["--no-first-run", "--no-default-browser-check", &profile, &format!("file:///{page}")]).ok());
     let (w, app) = new_app(&old, 40, |w| w.class == "Chrome_WidgetWin_1" && w.title.contains("ready")).expect("Edge");
+    // while it starts it may not answer for more than the second the driver waits, as VS Code below
+    wait(30, || d.target(&app, &Act::Key("enter".into())).ok());
     let (seen, no) = tell("edge", &app, &w);
     assert!(!no && System::Windows.browser(&app.id) && d.is_web(&app));
     let seen = seen.unwrap();
