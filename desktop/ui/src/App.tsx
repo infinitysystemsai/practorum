@@ -33,7 +33,7 @@ import { asTableKey } from "@/lib/shortcuts"
 import { inboxKinds, isDark, loadSettings, mergeChoice, mergeDefault, migrateChatDefault, normalizeTheme, readCache, saveSettings, writeCache, type NotifyKind, type Settings, type Theme } from "@/lib/settings"
 import { invoke, notify, onEvent, watch, type Automation, type AutomationEvent, type ChatSummary, type InboxItem, type LogRecord, type Project, type RunData, type RunSummary,
   type Target } from "@/lib/tauri"
-import { AutomationsView, type AutomationRequest } from "@/views/automations-view"
+import { AutomationsView, offerPause, type AutomationRequest } from "@/views/automations-view"
 import { ChatView } from "@/views/chat-view"
 import { notifyDesk } from "@/components/desk-view"
 import { tellStopKeys, useDesk } from "@/lib/desk"
@@ -689,6 +689,8 @@ export default function App() {
 
   // ---------- keyboard ----------
   useStopKey()
+  // a Stop from the menu bar or the keys that ended app tasks (shell.rs tell_stopped): their trigger would start them again
+  useEffect(() => onEvent<string[]>("tasks-stopped", (names) => offerPause(names, settingsRef.current.practorumHome || "")), [])
   const [finding, setFinding] = useState(false), mainView = useRef<HTMLDivElement>(null)
   useEffect(() => setFinding(false), [mode])   // find belongs to the page it was opened on
   const keys = useRef<(e: KeyboardEvent) => void>(() => {})

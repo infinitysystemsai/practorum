@@ -220,8 +220,8 @@ export function useStopKey() {
 }
 
 /** The bar under the header while computer use is on or an app is in use: what the agent does, the newest picture and Stop. */
-export function ComputerBar({ id, chat, computer, rows, visible, onChanged, onCheck }: { id?: string; chat: string; computer?: Computer; rows: DeskRow[]
-  visible: boolean; onChanged: () => void; onCheck: () => void }) {
+export function ComputerBar({ id, chat, computer, rows, visible, onChanged, onCheck, onStop }: { id?: string; chat: string; computer?: Computer; rows: DeskRow[]
+  visible: boolean; onChanged: () => void; onCheck: () => void; onStop?: () => void }) {   // onStop: in place of a chat's Stop (an app task's job)
   const on = !!computer?.on || rows.length > 0   // an app in use shows also when the chat's file, which an agent can write, says off
   const known = useDeskKnown(chat, computer, visible && !!computer?.on), failed = useDeskFailed(), { signs } = useStopKeys(), [pictures, setPictures] = useState(true)
   const working = rows.length > 0, live = working && visible && !rows.some((r) => r.question)   // the question's card has its own picture
@@ -237,7 +237,7 @@ export function ComputerBar({ id, chat, computer, rows, visible, onChanged, onCh
         {live && (pic || !pictures) && <Button size="xs" variant="ghost" className="desk-live-toggle" aria-expanded={pictures} onClick={() => setPictures(!pictures)}>
           {pictures ? <ImageOff /> : <Image />}{pictures ? t("Hide picture") : t("Show picture")}</Button>}
         {signs && <span className="computer-keys hidden shrink-0 text-muted-foreground @xl:inline">{t("{keys} stops every agent", { keys: signs })}</span>}
-        <Button size="xs" variant={tone === "mouse" ? "destructive" : "outline"} className="computer-stop" onClick={() => stopComputer(chat).then(onChanged)}><MonitorOff />{t("Stop")}</Button>
+        <Button size="xs" variant={tone === "mouse" ? "destructive" : "outline"} className="computer-stop" onClick={() => onStop ? onStop() : stopComputer(chat).then(onChanged)}><MonitorOff />{t("Stop")}</Button>
       </div>
       {pic && <LivePicture pic={pic} />}
     </div>

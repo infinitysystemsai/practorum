@@ -52,12 +52,13 @@ export default ({ PICK, axeScan, axeResult, toast }) => {
       const label = __q('label[for="auto-brief"]').textContent, note = __q("#auto-task-note").textContent, nobody = __q("#auto-nobody").textContent;
       return { ok: first.includes("Build and check") && before && !gone.length && label === "Task" && note.includes("Practorum must be open and the screen unlocked")
                    && nobody.includes("As in Settings") && nobody.includes("Wait for me"), detail: JSON.stringify({ first, gone, label, note, nobody: nobody.slice(0, 120) }) };` },
+    // a closed select's list can stay in the page, so each waits for its own select to open (an Escape too early closes the sheet)
     { name: "a task in apps offers no trigger with outside text and only Claude Code, and says why", cfg: CFG, body: `
       ${newTask}
-      __q("#auto-kind").click(); await __until(() => document.querySelector('[role="option"]'));
+      __q("#auto-kind").click(); await __until(() => __q("#auto-kind").getAttribute("aria-expanded") === "true"); await __sleep(150);
       const off = [...document.querySelectorAll('[role="option"]')].filter((o) => o.getAttribute("aria-disabled") === "true" || o.hasAttribute("data-disabled")).map((o) => o.textContent.trim());
       __key(document.activeElement, "Escape"); await __sleep(200);
-      __q("#auto-engine").click(); await __until(() => document.querySelector('[role="option"]'));
+      __q("#auto-engine").click(); await __until(() => __q("#auto-engine").getAttribute("aria-expanded") === "true"); await __sleep(150);
       const engines = [...document.querySelectorAll('[role="option"]')].map((o) => o.textContent.trim() + (o.getAttribute("aria-disabled") === "true" || o.hasAttribute("data-disabled") ? ":off" : ""));
       __key(document.activeElement, "Escape"); await __sleep(200);
       const why = __q("#auto-outside-why").textContent, ewhy = __q("#auto-engine-why").textContent;
