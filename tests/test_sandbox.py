@@ -57,6 +57,11 @@ def _last(argv: list, word: str) -> int:
     return len(argv) - 1 - argv[::-1].index(word)
 
 
+# the user's own temp and cache folders as libSystem gives them to this process (getconf does not see DIRHELPER_USER_DIR_SUFFIX)
+CONFSTR = ("import ctypes; c = ctypes.CDLL(None); b = ctypes.create_string_buffer(1024); "
+           "[print((c.confstr(n, b, 1024), b.value.decode())[1]) for n in (65537, 65538)]")
+
+
 def _within(a: str, b: str) -> bool:
     return a == b or a.startswith(b.rstrip("/") + "/")
 
@@ -142,6 +147,15 @@ class ProfileTest(unittest.TestCase):
         for name in sandbox.CACHE_VARS:
             self.assertTrue(_within(got[name], own), name)
         self.assertEqual(got["TMPDIR"], sandbox.run_temp())
+
+    @unittest.skipUnless(sandbox._user_dirs(), "macOS")
+    def test_no_link_in_the_users_shared_temp_folder_and_that_rule_comes_after_every_allow(self):
+        lines = sandbox.profile(["/w"], own=["/w"], git_under=["/w"], private=["/q"], launch=True).splitlines()
+        i = next(i for i, ln in enumerate(lines) if ln.startswith("(deny file-write-create (require-all (vnode-type SYMLINK)") and "TemporaryItems" in ln)
+        self.assertEqual([ln for ln in lines[i + 1:] if ln.startswith("(allow file-")], [], "the last matching rule wins")
+        t = os.path.dirname(sandbox._user_dirs()[0])
+        for kind, name, _ in sandbox._UNSUFFIXED:
+            self.assertIn(f'({kind} "{t}/{name}")', lines[i])
 
     def test_odd_paths_are_refused(self):
         with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
@@ -574,20 +588,42 @@ class RealSandboxTest(unittest.TestCase):
         self.assertTrue(all(_within(p, mine) for p in map(str, Path(mine).rglob("f"))))
         self.assertEqual(len(list(Path(mine).rglob("f"))), len(sandbox.CACHE_VARS))
 
-    def test_in_the_users_temp_folder_only_new_staging_folders_take_writes(self):
-        # Foundation and Xcode's build service make their temp folders there whatever TMPDIR says; xcrun keeps there the list of
-        # where each developer tool is, which runs outside. A temp list of another xcrun's stands in for one made outside
-        t, name = Path(sandbox._user_temp()), f"probe-{os.getpid()}"
-        theirs, staged = t / f"xcrun_db-{name}", t / f"swbuild.tmp.{name}"
-        theirs.write_text("outside")
-        self.addCleanup(lambda: theirs.unlink(missing_ok=True))
-        self.addCleanup(shutil.rmtree, staged, True)
-        r = self.sh(f"mkdir '{staged}' && echo x > '{staged}/f' && rm '{staged}/f' && echo made; ln -s '{self.outside}' '{staged}/l' || echo nolink; "
-                    f"echo planted >> '{theirs}' || echo notheirs; echo planted > '{t}/{name}' || echo norest; xcrun -f clang >/dev/null")
-        self.assertEqual(r.stdout.split(), ["made", "nolink", "notheirs", "norest"], r.stderr)
-        self.assertNotIn("xcrun: error", r.stderr, "xcrun runs as with no list")
-        self.assertEqual(theirs.read_text(), "outside")
-        self.assertFalse((t / name).exists())
+    def test_a_run_has_temp_and_cache_folders_of_its_own_among_the_users_and_no_other_place_there(self):
+        # Foundation, xcrun, clang and Xcode use the user's temp and cache folders whatever TMPDIR says; xcrun keeps there the list
+        # of where each developer tool is, which runs outside. Places programs outside (or another run) use there stand in
+        getconf = lambda w: subprocess.run(["/usr/bin/getconf", w], capture_output=True, text=True).stdout.strip()   # noqa: E731
+        t, c = (Path(os.path.realpath(getconf(w))) for w in ("DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR"))
+        name = f"probe-{os.getpid()}"
+        other = t / "practorum-pr-another-run"   # another run's own, made outside
+        theirs = [t / f"xcrun_db-{name}", t / f"swbuild.tmp.{name}/f", t / f"TemporaryItems/NSIRD_{name}/f", other / "f",
+                  t / f"TemporaryDirectory.{name}x/f", t / f"TemporaryItems/NSIRD_xcodebuild_{name}x/f"]
+        for f in theirs:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("outside")
+        made = t / f"TemporaryDirectory.{name}"   # what a task that does not see the suffix makes: new, so it may
+        self.addCleanup(lambda: [shutil.rmtree(d, True) for d in (t / f"swbuild.tmp.{name}", t / f"TemporaryItems/NSIRD_{name}", other,
+                                                                  t / f"TemporaryDirectory.{name}x", made,
+                                                                  t / f"TemporaryItems/NSIRD_xcodebuild_{name}x")])
+        self.addCleanup(lambda: (t / f"xcrun_db-{name}").unlink(missing_ok=True))
+        mine = sandbox._user_dirs()
+        self.assertEqual([os.path.dirname(d) for d in mine], [str(t), str(c)])
+        new = [t / "xcrun_db", t / f"TemporaryItems/{name}", t / f"TemporaryDirectory.{name}l", c / f"clang/{name}", t / name, made / "l",
+               t / f"TemporaryItems/NSIRD_xcodebuild_{name}l"]
+        script = ("; ".join(f"echo planted >> '{f}' || echo refused" for f in theirs)
+                  + "; " + "; ".join(f"ln -s '{self.outside}' '{f}' || echo nolink" for f in new)
+                  + f"; mkdir '{made}' && echo x > '{made}/f'"
+                  + f"; {sys.executable} -c '{CONFSTR}'"
+                  + '; mkdir -p "$T/TemporaryItems/x" && echo x > "$T/TemporaryItems/x/f" && rm -r "$T/TemporaryItems/x" && echo own'
+                  + "; xcrun -f clang >/dev/null")
+        r = self.sh(script.replace("$T", "$(" + sys.executable + " -c '" + CONFSTR + "' | head -1)"))
+        out = r.stdout.split()
+        self.assertEqual(out[:len(theirs) + len(new)], ["refused"] * len(theirs) + ["nolink"] * len(new), r.stderr)
+        self.assertEqual([os.path.realpath(p) for p in out[-3:-1]], list(mine), "getconf inside names the run's own folders")
+        self.assertEqual(out[-1], "own")
+        self.assertNotIn("xcrun: error", r.stderr, "xcrun keeps its list in the run's own folder")
+        self.assertEqual([f.read_text() for f in theirs], ["outside"] * len(theirs))
+        self.assertFalse(any(os.path.lexists(f) for f in new if f != t / "xcrun_db"))
+        self.assertEqual((made / "f").read_text(), "x\n", "a new folder there takes new files")
 
     def test_a_command_cannot_have_launchd_start_a_job(self):
         # launchd would run the job outside the sandbox. Two-sided, with a harmless job that only touches one marker; launchd

@@ -10,8 +10,9 @@ Elsewhere, or when neither tool is there, `kind()` is "" and `wrap` leaves the c
 What may be written besides the roots a caller gives (see docs/safety.md, Sandbox):
   temp folders  /tmp, /private/tmp and /dev (/dev/null, ttys); TMPDIR is the run's own (`run_temp`). In a run with a
                 hidden secret it is the only one for sockets, as another program's socket in a shared one is a way out.
-                Of the user's own temp folder (macOS, /private/var/folders/../T) only what Foundation stages a save in;
-                the rest of /private/var/folders is not (xcrun's tool cache, clang's modules, every app's cache).
+                On macOS each run has its own temp and cache folders among the user's (`_user_dirs`), which
+                Foundation, xcrun and clang use; the rest of /private/var/folders is not writable (xcrun's list of
+                where each tool is, clang's modules, every app's cache), but for what `_UNSUFFIXED` names.
                 The sockets of tmux and screen are closed in every run (`_terminals`)
   tool caches   the owner's own (`cache_dir`: a command's worktree), named to each tool by its variable (CACHE_VARS).
                 The shared ones (~/.cache, ~/Library/Caches, ~/.npm, ~/.cargo) are read-only: what is planted there
@@ -405,7 +406,7 @@ def _defaults(home: Path, signin: bool = False) -> tuple[list[str], list[str]]:
     tool caches the user's own programs share (~/.cache, ~/Library/Caches, ~/.npm, ~/.cargo), nor the user's temp and cache
     folders in /private/var/folders: what is planted there runs later outside (a shell start file, an npx package, an unpacked
     crate, clang's modules). Each owner has caches of its own instead (`cache_dir`), and each run a TMPDIR (`run_temp`)."""
-    folders = ["/tmp", "/private/tmp", "/dev"]
+    folders = ["/tmp", "/private/tmp", "/dev", *_user_dirs()]
     if signin and sys.platform.startswith("linux"):   # Linux has no Keychain: the claude CLI refreshes its sign-in in this file
         folders.append(Path(_agent_homes()[0]) / ".credentials.json")
     # the keychain is one database file plus temp files saved beside it, so a prefix, not a folder. A save renames a new
@@ -413,31 +414,47 @@ def _defaults(home: Path, signin: bool = False) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(map(_real, folders))), [_real(home / "Library/Keychains/login.keychain-db")] if signin else []
 
 
-# in the user's temp folder, the new folders that Foundation (an atomic save, swift build) and Xcode's build service make there
-# whatever TMPDIR says, each by mkdtemp under a name never used again
-_STAGED = ("TemporaryItems/", "TemporaryDirectory.", "swbuild.tmp.")
-
-
-def _user_temp_rules() -> str:
-    """What a command may write in the user's temp folder (macOS): in the folders above, but no link there (a program outside
-    that writes in one of its own would follow it), and new temp files of xcrun's, but not into one (another xcrun's, made
-    outside, before it becomes the list of where each developer tool is): xcrun then runs as it would with no list. Not the rest
-    of the folder, nor that list itself. shortcut: a file in such a folder of a program outside can be written while it is there"""
-    t = _user_temp()
-    if not t:
-        return ""
-    staged = " ".join(f"(prefix {_quote(t + '/' + n)})" for n in _STAGED)
-    return (f"(allow file-write* {staged})\n(deny file-write-create (require-all (vnode-type SYMLINK) (require-any {staged})))\n"
-            f"(allow file-write-create (literal {_quote(t + '/TemporaryItems')}) (prefix {_quote(t + '/xcrun_db-')}))\n")
-
-
 @functools.cache
-def _user_temp() -> str:
-    """The user's own temp folder on macOS (/private/var/folders/../T), which Foundation uses whatever TMPDIR says; "" elsewhere."""
+def _user_dirs() -> tuple[str, ...]:
+    """This run's own temp and cache folders among the user's (macOS: /private/var/folders/../T/<name>, ../C/<name>), which
+    Foundation, xcrun, clang and Xcode use whatever TMPDIR says, once DIRHELPER_USER_DIR_SUFFIX names them (`_SUFFIX`). Made now,
+    before any command, and removed when this process ends; the shared ones stay closed (xcrun's list of where each developer
+    tool is, clang's modules, every app's cache)."""
     if sys.platform != "darwin":
-        return ""
-    r = subprocess.run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True)
-    return os.path.realpath(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else ""
+        return ()
+    out = []
+    for which in ("DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR"):
+        r = subprocess.run(["/usr/bin/getconf", which], capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip():
+            d = os.path.join(os.path.realpath(r.stdout.strip()), _suffix())
+            os.makedirs(d, 0o700, exist_ok=True)
+            atexit.register(shutil.rmtree, d, True)
+            gitutil.keep(d)
+            out.append(gitutil.real(d))
+    return tuple(out)
+
+
+def _suffix() -> str:
+    return "practorum-" + os.path.basename(run_temp())
+
+
+# what tools that do not see the suffix still make in the user's own temp folder: (place, what they may do there). A task of swift
+# build (its link step) runs with an environment of its own and makes new folders by mkdtemp; xcodebuild stages its own saves in
+# folders Foundation names for it, and moves the file out of them. Nothing there may be written into once it is there, nor a link
+_UNSUFFIXED = (("prefix", "TemporaryDirectory.", "file-write-create"), ("literal", "TemporaryItems", "file-write-create"),
+               ("prefix", "TemporaryItems/NSIRD_xcodebuild_", "file-write-create file-write-unlink"))
+
+
+def _user_temp_rules() -> tuple[str, str]:
+    """(the allows, the deny that goes after every allow) for `_UNSUFFIXED`. A new file takes what is written as it is made; one that
+    is there, of a program outside, cannot be written. shortcut: a file of an xcodebuild outside, in the moment it stages a save,
+    could be removed and made again; and what a swift build task leaves there is not removed by it (macOS removes old temp files)"""
+    if not _user_dirs():
+        return "", ""
+    t = os.path.dirname(_user_dirs()[0])
+    place = lambda k, n: f"({k} {_quote(os.path.join(t, n))})"   # noqa: E731
+    return ("".join(f"(allow {ops} {place(k, n)})\n" for k, n, ops in _UNSUFFIXED),
+            f"(deny file-write-create (require-all (vnode-type SYMLINK) (require-any {' '.join(place(k, n) for k, n, _ in _UNSUFFIXED)})))\n")
 
 
 # where each tool keeps its downloads and build cache, by the variable it reads: all in the owner's own folder. Not npm's
@@ -705,8 +722,9 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
         deny += "(deny network-outbound)\n" + "".join(f'(allow network-outbound (remote ip "localhost:{p if p == "*" else int(p)}"))\n'
                                                        for p in dict.fromkeys(ports))
         deny += "".join(f"(allow network-outbound (remote unix-socket (subpath {_quote(f)})))\n" for f in own)
+    made, no_link = _user_temp_rules()
     return ("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write*\n  " + "\n  ".join(allow) + ")\n"
-            + _user_temp_rules() + deny + '(deny mach-lookup (global-name-prefix "com.apple.coreservices.") (global-name-prefix "com.apple.lsd."))\n'
+            + made + deny + no_link + '(deny mach-lookup (global-name-prefix "com.apple.coreservices.") (global-name-prefix "com.apple.lsd."))\n'
             + ('(allow mach-lookup (global-name "com.apple.coreservices.launchservicesd"))\n' if launch else "")
             # a program's own .app can carry an XPC service that launchd starts outside the sandbox: deny every lookup so it
             # cannot escape that way. No name allowlist (not even com.apple.WebKit.*): the com.apple.* namespace is not
@@ -786,7 +804,8 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
                 # its own tmux and screen keep their sockets elsewhere
                 "/usr/bin/env", *(x for n in _TERMINAL for x in ("-u", n)), f"TMUX_TMPDIR={run_temp()}", f"SCREENDIR={run_temp()}",
                 # the run's own temp folder: Chrome, and what is built on it, reads only a variable of its own
-                *(f"{n}={v}" for n, v in env.items()), f"TMPDIR={run_temp()}", f"MAC_CHROMIUM_TMPDIR={run_temp()}", *via, *argv]
+                *(f"{n}={v}" for n, v in env.items()), *([f"DIRHELPER_USER_DIR_SUFFIX={_suffix()}"] if _user_dirs() else []),
+                f"TMPDIR={run_temp()}", f"MAC_CHROMIUM_TMPDIR={run_temp()}", *via, *argv]
     inside = [p for f in net["writable"] for p in _git_inside(f, names=(".git", ".practorum"))]
     protect += [p for p in inside if os.path.basename(p) == ".git"]   # a checkout in an extra folder keeps its .git
     out = [bwrap(), "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev"]

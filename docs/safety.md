@@ -35,7 +35,8 @@ What protects you is the **approval step** and, after it, a **sandbox** for file
 | Writable | Why |
 |---|---|
 | `$TMPDIR` (a folder of the run's own), `/tmp`, `/private/tmp` | temp files of every tool and test runner |
-| `TemporaryItems` and `TemporaryDirectory.*` in your own temp folder (macOS) | where Foundation stages a save (Swift and Xcode builds) |
+| the run's own folders among your temp and cache folders (macOS: `/private/var/folders/…/T/practorum-…` and `…/C/practorum-…`, removed when the run ends) | what Foundation, xcrun, clang, Metal and Xcode keep there whatever `TMPDIR` says |
+| new folders only, in your own temp folder (macOS): `TemporaryDirectory.*`, and xcodebuild's `TemporaryItems/NSIRD_xcodebuild_*` | a swift build step and xcodebuild that do not use the run's own folder; nothing there may be written into once it is there, nor a link made |
 | `/dev` | `/dev/null` and terminals |
 | tool caches of its own, in `~/.practorum/caches` | npm / npx, pip, uv, Yarn, Bun, Deno, cargo, Go, Playwright, Puppeteer, Cypress, Electron, clang modules, ccache, Composer, and what follows `XDG_CACHE_HOME` |
 | `~/Library/Keychains/login.keychain-db` (macOS), the agent CLI only, not when `CLAUDE_CODE_OAUTH_TOKEN` is set | the `claude` CLI saves a refreshed sign-in there |
@@ -132,8 +133,9 @@ project (its downloads: tens to hundreds of MB for a Node or Rust project). A ne
 Browsers Playwright has already downloaded, and cargo's `config.toml`, are used read-only from where they are (no new download,
 no sign-in). npm's native builds (node-gyp) find the headers they downloaded before, but cannot download those of a Node
 version new to this computer: run that install once outside. A tool with a cache folder and no variable for it may warn that it
-cannot save there (SwiftPM does) or fail. The Metal compiler has no variable for its module cache: Xcode builds pass their own, but a
-direct `xcrun metal` needs `-fmodules-cache-path=$CLANG_MODULE_CACHE_PATH`. Each run's commands also get a `TMPDIR` of the run's own, removed when it ends.
+cannot save there (SwiftPM does) or fail. Each run's commands also get a `TMPDIR` of the run's own, removed when it ends, and on macOS
+temp and cache folders of the run's own among yours (`DIRHELPER_USER_DIR_SUFFIX`), where macOS's own tools keep what they would keep
+in yours. A swift build leaves a few small folders in your temp folder that it cannot remove there; macOS removes old temp files.
 
 The sandbox also keeps
 the worktree's `.git` pointer read-only (the runner checks it again before it commits), and it blocks
