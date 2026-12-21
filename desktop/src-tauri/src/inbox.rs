@@ -433,8 +433,9 @@ mod tests {
         let a = items.iter().find(|i| i["merge"]["feature"] == "a").unwrap();
         assert_eq!((a["kind"].as_str(), a["title"].as_str(), a["project"].as_str(), a["space"].as_str(), a["merge"]["commit"].as_str(), a["merge"]["lines"].as_u64()),
                    (Some("merge"), Some("Add sign in"), Some("web"), Some(space.as_str()), Some(commit), Some(900)));
-        fs::create_dir_all(Path::new(&space).join("merge")).unwrap();
-        fs::write(Path::new(&space).join("merge/a.json"), json!({"ok": true, "note": "", "commit": commit}).to_string()).unwrap();
+        let answer = crate::merges::answer_file(Path::new(&space), "a").unwrap();
+        fs::create_dir_all(answer.parent().unwrap()).unwrap();
+        fs::write(answer, json!({"ok": true, "note": "", "commit": commit}).to_string()).unwrap();
         assert_eq!(list_in(&state, &chats, Some(&["merge".into()]), false).len(), 1, "answered: only the other one");
         let _ = live.kill();
         let _ = live.wait();

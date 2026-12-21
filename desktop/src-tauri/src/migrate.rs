@@ -146,8 +146,9 @@ fn repos(state: &Path) -> Vec<PathBuf> {
 
 /// `<repo>/.foreman` becomes `<repo>/.practorum`, and git learns where its worktrees went.
 fn repo_folder(repo: &Path) {
-    let new = repo.join(format!(".{NEW}"));
-    if !move_folder(&repo.join(format!(".{OLD}")), &new) {
+    let (old, new) = (repo.join(format!(".{OLD}")), repo.join(format!(".{NEW}")));
+    // the repo's content may be a link: what it leads to is not a run folder, and `rewrite_paths` would change files there
+    if old.is_symlink() || new.is_symlink() || !move_folder(&old, &new) {
         return;
     }
     let mut worktrees = Vec::new();
@@ -243,6 +244,26 @@ fn launch_agent(home: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_repos_run_folder_that_is_a_link_is_left_alone() {
+        let root = crate::tests::tmp("migrate-link");
+        let (repo, away) = (root.join("repo"), root.join("away"));
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&away).unwrap();
+        fs::write(away.join("notes.txt"), "/x/.foreman/y").unwrap();
+        std::os::unix::fs::symlink(&away, repo.join(".foreman")).unwrap();
+        repo_folder(&repo);
+        assert!(repo.join(".foreman").is_symlink() && !repo.join(".practorum").exists());
+        fs::remove_file(repo.join(".foreman")).unwrap();
+        fs::create_dir_all(repo.join(".foreman")).unwrap();
+        fs::write(repo.join(".foreman/planted"), "x").unwrap();
+        std::os::unix::fs::symlink(&away, repo.join(".practorum")).unwrap();
+        repo_folder(&repo);
+        assert!(!away.join("planted").exists());
+        assert_eq!(fs::read_to_string(away.join("notes.txt")).unwrap(), "/x/.foreman/y");
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("practorum-migrate-{name}-{}", std::process::id()));

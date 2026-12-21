@@ -196,6 +196,15 @@ def _runner(words: list[str]) -> bool:
     return prog in RUNNERS or "/" in prog or "=" in prog
 
 
+_QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.""", re.S)
+
+
+def _globs(cmd: str) -> bool:
+    """A `*`, `?` or `[` outside quotes in a command some of whose options run or write things: the shell turns it into
+    file names after the check here (`find . -exe? sh x ?` with files named `-exec` and `;`)."""
+    return (_argv(cmd) or [""])[0] in ("find", "git", "rg") and re.search(r"[*?\[]", _QUOTED.sub("", cmd)) is not None
+
+
 def _read_only(words: list[str]) -> bool:
     """True for a command of the short read-only list whose arguments keep it read-only."""
     prog, args = words[0], words[1:]
@@ -270,7 +279,7 @@ def risk(tool: str, inp: dict, cwd: str = "") -> str:
 def _plain(cmd: str) -> bool:
     """One plain command: it parses, chains and substitutes nothing, runs no project code and no extra options."""
     words = _argv(cmd)
-    return bool(words) and not _runner(words) and not _unsafe_args(words)
+    return bool(words) and not _runner(words) and not _unsafe_args(words) and not _globs(cmd)
 
 
 def surely_reads(tool: str, inp: dict, cwd: str = "") -> bool:
@@ -327,7 +336,7 @@ def suggest(tool: str, inp: dict, cwd: str = "") -> str:
     subj = subject(tool, inp, cwd)
     if tool == "Bash":
         words = _argv(subj)
-        if not words or not _read_only(words):
+        if not words or not _read_only(words) or _globs(subj):
             return subj
         head = words[:2] if words[0] == "git" else words[:1]
         return " ".join(head) + " *"
@@ -377,7 +386,8 @@ def rule_matches(rule: dict, tool: str, inp: dict, cwd: str = "", home: Path | N
 
     A too broad rule (see `too_broad`) covers nothing. A wildcard covers only a plain shell command: one that
     parses, with no operators (; && | > $( ) ...), whose program does not run project code (see RUNNERS) and,
-    for a command of the read-only list, whose arguments keep it read-only. "git status *" also covers plain
+    for a command of the read-only list, whose arguments keep it read-only, with no file name pattern the shell
+    would still fill in (see `_globs`). "git status *" also covers plain
     "git status". Path subjects are real paths (symlinks and .. resolved).
     """
     if not isinstance(rule, dict) or rule.get("tool") != tool:
@@ -393,10 +403,8 @@ def rule_matches(rule: dict, tool: str, inp: dict, cwd: str = "", home: Path | N
         return True
     if "*" not in pat:
         return False
-    if tool == "Bash":
-        words = _argv(subj)
-        if not words or _runner(words) or _unsafe_args(words):
-            return False
+    if tool == "Bash" and not _plain(subj):
+        return False
     if pat.endswith(" *") and subj == pat[:-2]:
         return True
     return re.fullmatch(".*".join(map(re.escape, pat.split("*"))), subj, re.S) is not None

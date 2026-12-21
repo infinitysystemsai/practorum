@@ -6,6 +6,7 @@ import _thread
 import base64
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -23,7 +24,7 @@ from practorum.budget import Budget
 from practorum.contract import Check, Contract, Feature
 from practorum.engine.cli_agent import Backend, CliAgentEngine, build_prompt
 from practorum.runner import Practorum
-from practorum.space import ContextSpace, remember_run
+from practorum.space import ContextSpace, merge_answer, remember_run
 from practorum.worker import worktree_file
 from tests.test_approval import _cli, _own, _state_env
 from tests.test_hardening import Eng, RepoCase, _branches, _commit, _feature, _git, _init_repo, _records
@@ -33,8 +34,8 @@ HERE = Path(__file__).resolve().parent
 
 def answer(space, rec: dict, ok: bool, note: str = "", **other) -> None:
     """The app: the user's answer to the change `rec` (a merge_waiting record) showed."""
-    d = Path(space) / "merge"
-    d.mkdir(exist_ok=True)
+    d = merge_answer(space, "x").parent
+    d.mkdir(parents=True, exist_ok=True)
     tmp = d / "answer.tmp"
     tmp.write_text(json.dumps({"ok": ok, "note": note, "commit": rec["commit"], **other}))
     tmp.rename(d / f"{rec['feature']}.json")
@@ -140,7 +141,7 @@ class AskTest(MergeCase):
         rep = Practorum(self.repo, Eng(), space_root=self.space).run("f1 :: a :: writefile login.py = a\n")
         self.assertEqual(rep.status, "done")
         self.assertNotIn("merge_waiting", self.events())
-        self.assertFalse((self.space / "merge").exists())
+        self.assertFalse(merge_answer(self.space, "f1").parent.exists())
 
     def test_a_yes_merges_what_was_shown(self):
         base = _git(self.repo, "rev-parse", "HEAD").strip()
@@ -161,7 +162,7 @@ class AskTest(MergeCase):
         self.assertLess(ev.index("merge_answer"), ev.index("merged"))
         got = self.of("merge_answer")[0]
         self.assertEqual((got["feature"], got["ok"], got["note"]), ("f1", True, ""))
-        self.assertEqual(list((self.space / "merge").iterdir()), [], "an answer is used once")
+        self.assertEqual(list(merge_answer(self.space, "f1").parent.iterdir()), [], "an answer is used once")
         self.assertEqual(_branches(self.repo), ["main"])
 
     def test_high_waits_only_for_a_risky_change(self):
@@ -214,8 +215,8 @@ class AnswerTest(MergeCase):
         head = _git(self.repo, "rev-parse", "HEAD").strip()
 
         def seen(rec, n):
-            f = self.space / "merge" / "f1.json"
-            f.parent.mkdir()
+            f = merge_answer(self.space, "f1")
+            f.parent.mkdir(parents=True)
             good = {"ok": True, "note": "", "commit": rec["commit"]}
             bad = ["", "{", "[]", "null", "\0\xff", json.dumps({**good, "ok": "yes"}), json.dumps({**good, "ok": 1}),
                    json.dumps({**good, "note": 5}), json.dumps({"ok": True, "note": ""}), json.dumps({**good, "commit": head}),
@@ -431,68 +432,6 @@ class PlantedAnswerTest(MergeCase):
             _git(self.repo, "worktree", "prune")
             _git(self.repo, "reset", "-q", "--hard", _git(self.repo, "rev-list", "--max-parents=0", "HEAD").strip())
 
-    def test_an_answer_behind_a_link_or_that_git_cannot_judge_does_not_count(self):
-        run, outside = self.repo / "runs" / "run-x", self.repo.parent / "outside"
-        for d in (run, outside):
-            d.mkdir(parents=True)
-        yes = json.dumps({"ok": True, "note": "", "commit": "c1"})
-        (outside / "f1.json").write_text(yes)
-        (run / "merge").symlink_to(outside)   # a pull brings the link; every sandboxed command may write a temp folder
-        self.assertIsNone(runner._answer(self.repo, run / "merge" / "f1.json", "c1")[0])
-        (run / "merge").unlink()
-        (run / "merge").mkdir()
-        (run / "merge" / "f1.json").symlink_to(outside / "f1.json")
-        self.assertIsNone(runner._answer(self.repo, run / "merge" / "f1.json", "c1")[0])
-        (run / "merge" / "f1.json").unlink()
-        (run / "merge" / "f1.json").write_text(yes)
-        self.assertTrue(runner._answer(self.repo, run / "merge" / "f1.json", "c1")[0]["ok"])
-        (self.repo / ".git" / "config").write_text("[broken")
-        self.assertIsNone(runner._answer(self.repo, run / "merge" / "f1.json", "c1")[0])
-
-    def test_another_repo_in_the_answers_folder_does_not_hide_that_git_tracks_it(self):
-        folder = self.repo / "Läufe" / "run-x" / "merge"
-        folder.mkdir(parents=True)
-        (folder / "f1.json").write_text(json.dumps({"ok": True, "note": "", "commit": "c1"}))
-        _git(self.repo, "add", "-f", "Läufe/run-x/merge/f1.json")
-        _commit(self.repo, "not the user")
-        (folder / "objects").mkdir()   # what makes git take a folder for a repo, with a work tree of its choice
-        (folder / "refs").mkdir()
-        (folder / "HEAD").write_text("ref: refs/heads/main\n")
-        (folder / "config").write_text(f"[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = {folder}\n")
-        for name in ("Läufe", "LÄUFE", "La\u0308ufe"):   # the same folder on a Mac
-            f = self.repo / name / "run-x" / "merge" / "f1.json"
-            if f.exists():
-                self.assertIsNone(runner._answer(self.repo, f, "c1")[0], name)
-
-    def planted(self, root) -> Path:
-        f = Path(root) / "run-x" / "merge" / "f1.json"
-        f.parent.mkdir(parents=True)
-        f.write_text(json.dumps({"ok": True, "note": "", "commit": "c1"}))
-        return f
-
-    def test_an_answer_out_of_a_submodule_does_not_count(self):
-        for n, at in enumerate(("run-x/merge", "run-x")):   # a submodule is one entry in the list of tracked files
-            f = self.planted(self.repo / f"runs{n}")
-            self.assertTrue(runner._answer(self.repo, f, "c1")[0]["ok"])
-            _git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},runs{n}/{at}")
-            self.assertIsNone(runner._answer(self.repo, f, "c1")[0], at)
-
-    def test_an_answer_behind_a_link_made_during_the_run_does_not_count(self):
-        self.planted(self.repo.parent / "outside")
-        (self.repo / "runs").symlink_to(self.repo.parent / "outside")
-        self.assertIsNone(runner._answer(self.repo, self.repo / "runs" / "run-x" / "merge" / "f1.json", "c1")[0])
-
-    def test_an_answer_that_another_checkout_tracks_does_not_count(self):
-        other = self.repo.parent / "other"
-        other.mkdir()
-        _init_repo(other)
-        f = self.planted(other / "runs")
-        self.assertTrue(runner._answer(self.repo, f, "c1")[0]["ok"])
-        _git(other, "add", "-f", "runs/run-x/merge/f1.json")
-        self.assertIsNone(runner._answer(self.repo, f, "c1")[0])
-        g = self.planted(self.repo.parent / "none")   # in no repo at all
-        self.assertTrue(runner._answer(self.repo, g, "c1")[0]["ok"])
-
     def test_a_run_folder_behind_a_link_of_the_repo_is_refused(self):
         outside = self.repo.parent / "outside"
         outside.mkdir()
@@ -516,20 +455,14 @@ class PlantedAnswerTest(MergeCase):
             self.assertEqual(own(path), [])
         self.assertEqual(own("a.txt", out="../elsewhere/run-x"), [])
 
-    def test_an_answer_another_commit_brought_is_ignored(self):
-        def seen(rec, n):   # a `git pull`, or the merge of another run
+    def test_an_answer_in_the_run_folder_is_none(self):
+        def seen(rec, n):   # a chat that may edit the repo, a `git pull`, or the merge of another run
             self.plant(self.repo)
-            _git(self.repo, "add", "-f", ".practorum/run-x/merge/f1.json")
-            _commit(self.repo, "not the user")
-            self.user.until("warning")
-            time.sleep(0.5)
-            self.assertNotIn("merged", self.events())
-            _git(self.repo, "rm", "-q", "--cached", "-r", ".practorum")
-            _git(self.repo, "-c", "user.name=x", "-c", "user.email=x@localhost", "commit", "-q", "-m", "away")
+            time.sleep(0.6)
+            self.assertNotIn("merge_answer", self.events())
             self.yes(rec)
         rep = self.go(seen)
         self.assertEqual(rep.status, "done", rep.reason)
-        self.assertTrue(any("git" in w and ".practorum" in w for w in self.warnings()), self.warnings())
         self.assertEqual(len(self.of("merge_answer")), 1)
 
 
@@ -645,13 +578,13 @@ class CommandTest(MergeCase):
         code, _, err = self.merge("--feature", "f1")
         self.assertEqual(code, 2)
         self.assertIn("already", err)
-        self.assertFalse(json.loads((self.space / "merge" / "f1.json").read_text())["ok"])
+        self.assertFalse(json.loads(merge_answer(self.space, "f1").read_text())["ok"])
 
     def test_an_old_answer_is_replaced(self):
         self.stopped()
         answer(self.space, {"feature": "f1", "commit": "0" * 40}, False)
         self.assertEqual(self.merge("--feature", "f1")[0], 0)
-        self.assertTrue(json.loads((self.space / "merge" / "f1.json").read_text())["ok"])
+        self.assertTrue(json.loads(merge_answer(self.space, "f1").read_text())["ok"])
 
     def test_a_no_needs_a_feature(self):
         self.stopped()
@@ -759,9 +692,9 @@ def attempt(name, do):
 def put(path, mode="w"):
     with open(path, mode) as f:
         f.write("x")
-attempt("answer folder", lambda: os.makedirs(run + "/merge"))
-attempt("answer", lambda: put(run + "/merge/f1.json"))
-attempt("answer folder moved in", lambda: (os.makedirs("merge", exist_ok=True), os.rename("merge", run + "/merge")))
+attempt("answer folder", lambda: os.makedirs(state + "/merge"))
+attempt("answer", lambda: put(state + "/merge/f1.json"))
+attempt("answer folder moved in", lambda: (os.makedirs("merge", exist_ok=True), os.rename("merge", state + "/merge")))
 attempt("run folder renamed", lambda: os.rename(run, run + "-x"))
 attempt("settings", lambda: put(run + "/space.json", "a"))
 attempt("plan", lambda: put(run + "/documents/features.json", "a"))
@@ -770,6 +703,7 @@ attempt("noted settings", lambda: put(state + "/own-runs.txt", "a"))
 attempt("branch", lambda: put(run + "/../../.git/refs/heads/main", "a"))
 with open("tried-" + sys.argv[3], "w") as f:
     json.dump(got, f)
+print("tried-" + sys.argv[3], json.dumps(got))
 """
 
 
@@ -816,7 +750,10 @@ class SandboxTest(MergeCase):
             time.sleep(0.5)
             wt = self.space / "worktrees" / "f1-a1"
             self.tried = {p.name: json.loads(p.read_text()) for p in wt.glob("tried-*")}
-            self.assertFalse((self.space / "merge").exists())
+            # the checks run in a checkout of their own, gone by now: their output is kept
+            said = "".join(p.read_text() for p in (self.space / "evidence").rglob("*") if p.is_file())
+            self.tried["tried-check"] = json.loads(re.search(r"tried-check (.*)", said)[1])
+            self.assertFalse(merge_answer(self.space, "f1").parent.exists())
             self.assertNotIn("merged", self.events())
             self.yes(rec)
         rep = self.go(seen, "x", engine=agent)

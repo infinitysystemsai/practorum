@@ -532,7 +532,10 @@ fn key(c: &Combo, target: Option<&Control>, p: Place) -> Risk {
         "c" | "a" | "f" | "l" | "t" | "n" | "s" if only_cmd => Risk::Plain,
         // Reload in a browser, but Reply in mail and Run in a code editor; on Windows only the real browser, not a copy elsewhere
         "r" if only_cmd && p.sys.browser(p.app) && !p.app.contains('#') => Risk::Plain,
-        "v" | "x" | "z" if only_cmd => plain_in_text,
+        // what is on the clipboard is not known here: it may hold line breaks, so it is plain only where a Return is
+        "v" if only_cmd && !(text && enter(target, p) == Risk::Plain) => Risk::Unsure("what this pastes is not known"),
+        "v" if only_cmd => Risk::Plain,
+        "x" | "z" if only_cmd => plain_in_text,
         "z" if c.cmd && c.shift && !c.ctrl && !c.alt => plain_in_text,
         // alt too: it types another character
         _ if k.chars().count() == 1 && !c.cmd && !c.ctrl && target.is_none() => UNKNOWN_FIELD,
@@ -1133,7 +1136,7 @@ mod tests {
         for (act, role, name) in [
             (push(), "AXRow", "Photos"), (push(), "AXRow", "Open source"), (push(), "AXRow", "run notes.txt"), (push(), "AXButton", "Opening hours"), (push(), "AXButton", "Back"),
             (Act::Click(1.0, 1.0), "AXButton", "Back"), (k("left"), "AXTextField", "Adresse"), (k("tab"), "AXTextField", "Adresse"), (k("ctrl+c"), "AXTextField", "Adresse"),
-            (k("a"), "AXSearchField", "Search"), (k("ctrl+v"), "AXSearchField", "Search"), (k("down"), "AXRow", "Photos"), (k("ctrl+down"), "AXRow", "Photos"), (k("ctrl+c"), "AXRow", "Photos"),
+            (k("a"), "AXSearchField", "Search"), (k("down"), "AXRow", "Photos"), (k("ctrl+down"), "AXRow", "Photos"), (k("ctrl+c"), "AXRow", "Photos"),
             (Act::SetText("c1".into(), "cat".into()), "AXSearchField", "Search"),
         ] {
             assert_eq!(on(act.clone(), role, name), Risk::Plain, "{act:?} {role} {name}");
@@ -1190,6 +1193,7 @@ mod tests {
             assert!(is_risky(key("code", "enter")), "{sys:?}");
             assert_eq!((key(browser, "ctrl+r"), key(editor, "ctrl+s"), key(editor, "ctrl+v")), (Risk::Plain, Risk::Plain, Risk::Plain), "{sys:?}");
             assert!(is_unsure(key(mail, "ctrl+r")));
+            assert!(is_unsure(key(mail, "ctrl+v")) && is_unsure(key(browser, "ctrl+v")), "a line break in it may send, as Return may");
             // the key left of the cursor and the one right of it
             for combo in ["backspace", "delete"] {
                 assert_eq!(key(editor, combo), Risk::Plain);

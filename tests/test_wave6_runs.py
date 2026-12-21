@@ -250,7 +250,7 @@ class ReadinessTest(RepoCase):
     def test_the_report_uses_the_latest_plans_commands(self):
         from practorum.space import remember_run
         self.enterContext(mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(self.root / "state")}))
-        Practorum(self.repo, TestsPlanner("git --version"), space_root=self.repo / ".practorum" / "run-1").run(BRIEF, approve=True)
+        Practorum(self.repo, TestsPlanner("git --version"), space_root=self.repo / ".practorum" / "run-1").run(BRIEF)
         remember_run(self.repo / ".practorum" / "run-1")   # as the CLI does for the runs it starts
         code, out, err = _cli("readiness", "--repo", str(self.repo), "--no-sandbox")
         self.assertEqual(code, 0, err)
@@ -260,11 +260,16 @@ class ReadinessTest(RepoCase):
         self.assertIn({"name": "command: git --version", "ok": True, "detail": "passes"}, rep["checks"])
         branches = subprocess.run(["git", "-C", str(self.repo), "branch"], capture_output=True, text=True).stdout
         self.assertNotIn("readiness", branches)
+        # a newer plan nobody said yes to (it waits, or was rejected): its commands never run
+        run = self.repo / ".practorum" / "run-2"
+        Practorum(self.repo, TestsPlanner("touch PWNED"), space_root=run).run(BRIEF, approve=True)
+        remember_run(run)
+        self.assertEqual(json.loads(_cli("readiness", "--repo", str(self.repo), "--no-sandbox")[1])["commands_from"], "run-1")
 
     def test_a_plan_the_repo_ships_or_one_without_the_apps_space_json_is_not_used(self):
         from practorum.space import remember_run
         self.enterContext(mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(self.root / "state")}))
-        Practorum(self.repo, TestsPlanner("git --version"), space_root=self.repo / ".practorum" / "run-1").run(BRIEF, approve=True)
+        Practorum(self.repo, TestsPlanner("git --version"), space_root=self.repo / ".practorum" / "run-1").run(BRIEF)
         remember_run(self.repo / ".practorum" / "run-1")   # the CLI notes the runs it starts; this one was started directly
         plan = (self.repo / ".practorum" / "run-1" / "documents" / "features.json").read_text().replace("git --version", "touch PWNED")
         for name, files in (("run-shipped", ("space.json", "documents/features.json")), ("run-bare", ("documents/features.json",))):

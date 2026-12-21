@@ -54,7 +54,7 @@ jobs:
           fi
           if [ -n "$AZURE_CLIENT_ID" ] && [ -n "$AZURE_CLIENT_SECRET" ] && [ -n "$AZURE_TENANT_ID" ] \
              && [ -n "$ENDPOINT" ] && [ -n "$ACCOUNT" ] && [ -n "$PROFILE" ]; then
-            cargo install trusted-signing-cli --locked
+            cargo install trusted-signing-cli --version 0.11.0 --locked   # pinned: it gets the signing secrets
             for v in AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_TENANT_ID; do
               { echo "$v<<__END_OF_VALUE__"; printenv "$v"; echo "__END_OF_VALUE__"; } >> "$GITHUB_ENV"
             done

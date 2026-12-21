@@ -12,6 +12,7 @@ Isolated-worktree parallelism is the edge over a shared-worktree runner: two
 workers never see each other's half-built tree.
 """
 from __future__ import annotations
+import contextlib
 import copy
 import json
 import os
@@ -24,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import gateway, gitutil, runsecrets
+from . import gateway, gitutil, procs, runsecrets
 from . import readiness as ready
 from . import risk
 from . import sandbox as sandboxing
@@ -34,7 +35,7 @@ from .contract import Contract, Feature, Check, safe_id
 from .engine import UsageLimit
 from .engine.cli_agent import handoff_text
 from .evidence import record_merge, replanned
-from .space import ContextSpace
+from .space import ContextSpace, merge_answer
 from .tree import SessionTree
 from .wsl import MARK
 from .worker import run_worker, work_names, work_prefix, setup_worktree
@@ -180,7 +181,12 @@ def _waiting(records: list[dict]) -> bool:
     return next((r.get("event") for r in reversed(records) if r.get("event") in ends), None) == "plan_ready"
 
 
-def _answer(repo: Path, file: Path, commit: str) -> tuple[dict | None, str]:
+def never_approved(records: list[dict]) -> bool:
+    """Is the run's newest plan one the user was asked about and has not said yes to (it waits, or was rejected)?"""
+    return next((r["event"] for r in reversed(records) if r.get("event") in ("plan_ready", "resume_start")), None) == "plan_ready"
+
+
+def _answer(file: Path, commit: str) -> tuple[dict | None, str]:
     """(the user's answer to a merge, or None when there is none that counts; why the one there does not count)."""
     try:
         got = json.loads(file.read_text())
@@ -188,10 +194,6 @@ def _answer(repo: Path, file: Path, commit: str) -> tuple[dict | None, str]:
         return None, ""
     except (OSError, ValueError):
         got = None
-    if file.is_symlink() or file.parent.is_symlink() or _behind_link(repo, file):   # it may lead to where a sandboxed command can write
-        return None, "it is behind a link"
-    if _tracked(repo, file):   # a merge or a pull brought it: anybody who can commit could have written it
-        return None, "git tracks the file, so a commit brought it and not you (take .practorum out of git)"
     if not (isinstance(got, dict) and isinstance(got.get("ok"), bool) and isinstance(got.get("note", ""), str)
             and isinstance(got.get("commit"), str)):
         return None, "the answer file is damaged"
@@ -203,24 +205,6 @@ def _answer(repo: Path, file: Path, commit: str) -> tuple[dict | None, str]:
 def _folded(path) -> str:
     """One spelling for all names that are the same file on a disk which ignores letter case and how an accent is written."""
     return unicodedata.normalize("NFD", unicodedata.normalize("NFD", str(path)).casefold())
-
-
-def _tracked(repo: Path, file: Path) -> bool:
-    """Does `repo`, or the one the run folder is in, track `file` or a folder around it (a submodule)? Yes when git cannot
-    say. Never asked from inside the run folder: a commit can bring another repo there, which would answer."""
-    real = _folded(os.path.realpath(file))
-    for at in (repo, file.parent.parent.parent):
-        git = lambda *args: gitutil.run(at, "-c", "safe.bareRepository=explicit", *args, errors="replace", env={"LC_ALL": "C"})
-        top, listed = git("rev-parse", "--show-toplevel"), git("ls-files", "-z", "--full-name", "--", ":/")
-        if at != repo and "not a git repository" in top.stderr:
-            continue   # a run folder outside every repo
-        if top.returncode != 0 or listed.returncode != 0:
-            return True
-        root = _folded(os.path.realpath(top.stdout.rstrip("\n"))) + "/"
-        rel = Path(real.removeprefix(root)) if real.startswith(root) else None
-        if rel and {str(rel), *map(str, rel.parents)} & set(map(_folded, listed.stdout.split("\0"))):
-            return True
-    return False
 
 
 def _behind_link(repo: Path, root: Path) -> bool:
@@ -566,12 +550,12 @@ class Practorum:
         answer was carried out, so a run that ends in between still has it after a resume."""
         out = []
         for fid, ask in self._asks.items():
-            file = space.root / "merge" / f"{fid}.json"
-            got, why = _answer(self.repo, file, ask["commit"])
+            file = merge_answer(space.root, fid)
+            got, why = _answer(file, ask["commit"])
             if why:
                 space.append_record(orch, {"event": "warning", "feature": fid,
                                            "text": f"an answer to the merge of {fid} is ignored: {why}"})
-                (file.parent if file.parent.is_symlink() else file).unlink(missing_ok=True)   # never in a link's folder
+                file.unlink(missing_ok=True)
             elif got:
                 note = got.get("note", "").strip()
                 space.append_record(orch, {"event": "merge_answer", "feature": fid, "ok": got["ok"], "note": note})
@@ -581,7 +565,7 @@ class Practorum:
 
     def _await_answer(self, space, remaining) -> None:
         """Nothing is left to build: wait until the user answers, skips a feature or pauses. Not budget time."""
-        files = [space.root / "run.pause", *(space.root / "merge" / f"{i}.json" for i in self._asks),
+        files = [space.root / "run.pause", *(merge_answer(space.root, i) for i in self._asks),
                  *(space.root / "skip" / i for i in remaining)]
         with self.budget.held():
             while not any(f.exists() for f in files):
@@ -688,7 +672,7 @@ class Practorum:
                         _persist(space, contract)
                         continue
                     if answered:
-                        (space.root / "merge" / f"{f.id}.json").unlink(missing_ok=True)
+                        merge_answer(space.root, f.id).unlink(missing_ok=True)
                     if not reason:
                         landed = [g for g in contract.features if g.status == "validated"]
                         f.status = "validated"
@@ -718,7 +702,7 @@ class Practorum:
                 # failure path: build error, failed checks, failed gate, conflict or a no → discard, retry/fail
                 f.status = "failed"
                 if self._asks.pop(f.id, None):
-                    (space.root / "merge" / f"{f.id}.json").unlink(missing_ok=True)
+                    merge_answer(space.root, f.id).unlink(missing_ok=True)
                 gitutil.discard_work(self.repo, worktree, branch)
                 if conflict:
                     conflicts[f.id] = conflicts.get(f.id, 0) + 1
@@ -780,7 +764,7 @@ class Practorum:
             if self._asks.pop(i, None):   # it waited for the user: its finished work goes
                 branch, worktree = work_names(space, i, f.attempts)
                 gitutil.discard_work(self.repo, worktree, branch)
-                (space.root / "merge" / f"{i}.json").unlink(missing_ok=True)
+                merge_answer(space.root, i).unlink(missing_ok=True)
             f.status = "skipped"
             done_ids.add(i)
             space.append_record(orch, {"event": "feature_skipped", "feature": i,
@@ -988,12 +972,29 @@ class Practorum:
                             "test suite or the app): say in the brief how to try the result, or turn on \"Allow "
                             "plans without an end-to-end check\" (--allow-no-e2e), then start again")
 
-    def _review_issues(self, feature: Feature, res, space) -> str:
+    @contextlib.contextmanager
+    def _clean(self, branch: str, worktree: Path, commit: str, record=None, lock=None):
+        """A checkout of `commit` beside a build's own `worktree`, so nothing the build left there that git ignores (a cached
+        file, agent settings) has a say in what passes. `record`: the repo's worktree setup runs in it and is noted there."""
+        branch, wt = f"{branch}-check", worktree.with_name(f"{worktree.name}-check")
+        lock = lock or contextlib.nullcontext()
+        try:
+            with lock:
+                gitutil.discard_work(self.repo, wt, branch)   # leftovers of a killed run under the same name
+                gitutil.worktree_add(self.repo, wt, branch, commit)
+            if record:
+                setup_worktree(self.repo, wt, record, sandbox=self.sandbox, profile=self.worktree_profile)
+            yield wt
+        finally:
+            with lock:
+                gitutil.discard_work(self.repo, wt, branch)
+
+    def _review_issues(self, feature: Feature, res, space, tree: Path) -> str:
         """The issues the builder found must be handled or harmless: the reviewer (else the builder's engine)
-        reads the tree and confirms each. Returns why the attempt fails, or "" when it may merge."""
+        reads `tree` and confirms each. Returns why the attempt fails, or "" when it may merge."""
         issues = feature.handoff.get("issues_found") or []
         reviewer = self.validator_engine or self.engine
-        results = run_issue_review(reviewer, feature, issues, self._at(res.worktree),
+        results = run_issue_review(reviewer, feature, issues, self._at(tree),
                                    sink=lambda ev: space.append_record(res.session_id, {**ev, "feature": feature.id})) if issues else None
         if results is None:
             return ""
@@ -1051,20 +1052,21 @@ class Practorum:
                              if build_logs else None)
             stage = "validator"
             feature.status = "validating"
+            built = res.commit_id or base
             # fresh judge result each attempt
             feature.checks = [c for c in feature.checks if c.kind != "judge"]
             if feature.checks or "repair" not in feature.spec:
                 evidence = _evidence(space, f"{feature.id}-a{attempt}")
                 note = lambda ev: space.append_record(res.session_id, {**ev, "feature": feature.id})
-                with services.running(self.repo, res.worktree, evidence, note, self.sandbox) as env:
-                    passed = validate_feature(feature, self._at(res.worktree), self.sandbox, env, evidence,
-                                              root=res.worktree)
+                with self._clean(res.branch, res.worktree, built, note, repo_lock) as wt, \
+                        services.running(self.repo, wt, evidence, note, self.sandbox) as env:
+                    passed = validate_feature(feature, self._at(wt), self.sandbox, env, evidence, root=wt)
                 # only now, with the services stopped: the old code starts its own. The merge gate does not do this again
                 for c in feature.checks if passed else []:
                     if c.kind != "tests_pass" or "fails_before" not in c.params:
                         continue
                     passed, c.detail = fails_before(
-                        self.repo, base, res.commit_id or base, c, branch=f"{res.branch}-before",
+                        self.repo, base, built, c, branch=f"{res.branch}-before",
                         worktree=res.worktree.with_name(f"{res.worktree.name}-before"), lock=repo_lock, record=note,
                         evidence=evidence, sandbox=self.sandbox, profile=self.worktree_profile, at=self._at)
                     log = evidence_file(evidence, c, "-before")
@@ -1075,23 +1077,25 @@ class Practorum:
                 if not passed:
                     return feature, False, _line("checks failed: " + "; ".join(
                         f"{c.id} ({c.detail})" for c in feature.checks if c.status == "fail"))
-            if self.validator_engine is not None:
-                stage = "judge"
-                jok, note = run_judge(self.validator_engine, feature, self._at(res.worktree),
-                                      sink=lambda ev: space.append_record(res.session_id, {**ev, "feature": feature.id}))
-                feature.checks.append(Check(id=f"{feature.id}-judge", kind="judge",
-                                            params={"by": self.validator_engine.name},
-                                            status="pass" if jok else "fail", detail=note))
-                space.append_record(res.session_id, {"event": "judge", "feature": feature.id,
-                                                     "by": self.validator_engine.name,
-                                                     "ok": jok, "note": note})
-                if not jok:
-                    return feature, False, _line(f"judge rejected it: {note}")
-            stage = "issue review"
-            unhandled = self._review_issues(feature, res, space)
-            if unhandled:
-                return feature, False, unhandled
-            return feature, True, ""
+            stage = "judge" if self.validator_engine is not None else "issue review"
+            if self.validator_engine is None and not feature.handoff.get("issues_found"):
+                return feature, True, ""
+            # a checkout of its own, not the checks': the reviewer reads it outside the sandbox, and a check runs the build's code
+            with self._clean(res.branch, res.worktree, built, lock=repo_lock) as wt:
+                if self.validator_engine is not None:
+                    jok, note = run_judge(self.validator_engine, feature, self._at(wt),
+                                          sink=lambda ev: space.append_record(res.session_id, {**ev, "feature": feature.id}))
+                    feature.checks.append(Check(id=f"{feature.id}-judge", kind="judge",
+                                                params={"by": self.validator_engine.name},
+                                                status="pass" if jok else "fail", detail=note))
+                    space.append_record(res.session_id, {"event": "judge", "feature": feature.id,
+                                                         "by": self.validator_engine.name,
+                                                         "ok": jok, "note": note})
+                    if not jok:
+                        return feature, False, _line(f"judge rejected it: {note}")
+                stage = "issue review"
+                unhandled = self._review_issues(feature, res, space, wt)
+            return feature, not unhandled, unhandled
         except UsageLimit as e:
             feature.attempts = attempt - 1   # the plan's limit, not the feature's: the attempt does not count
             self._limited[feature.id] = e
@@ -1127,9 +1131,15 @@ class Practorum:
             if now != base or not tested and any(g.status == "validated" for g in contract.features):   # some check to run again
                 evidence = _evidence(space, f"{f.id}-a{f.attempts}-gate")
                 note = lambda ev: space.append_record(f.worker_session or "gate", {**ev, "feature": f.id})
-                with services.running(self.repo, worktree, evidence, note, self.sandbox) as env:
-                    bad = self._gate(f, self._at(worktree), contract, rerun_own=now != base, sandbox=self.sandbox,
-                                     env=env, evidence=evidence, root=worktree)
+                try:
+                    with self._clean(branch, worktree, gitutil.head(worktree), note) as wt, \
+                            services.running(self.repo, wt, evidence, note, self.sandbox) as env:
+                        bad = self._gate(f, self._at(wt), contract, rerun_own=now != base, sandbox=self.sandbox,
+                                         env=env, evidence=evidence, root=wt)
+                except RuntimeError as e:   # the worktree setup, or a service; a run that is stopping keeps the work
+                    if procs.stopping.is_set():
+                        raise
+                    bad = [str(e)]
             if bad:
                 return False, _line("merge gate: checks failed on the merged result: " + "; ".join(bad))
             if self.merge_approval == "off" or gitutil.head(self.repo) == now:
@@ -1146,7 +1156,7 @@ class Practorum:
             if files and not same:
                 level, reasons = risk.assess(self.repo, now, branch, f, replanned(space, f))
                 if shown:   # its answer goes before the new question is there, never an answer to that one
-                    (space.root / "merge" / f"{f.id}.json").unlink(missing_ok=True)
+                    merge_answer(space.root, f.id).unlink(missing_ok=True)
                     space.append_record(orch, {"event": "warning", "feature": f.id, "text":
                                                f"{self._branch} moved and the code to merge for {f.id} is no longer what you "
                                                "said yes to: it asks again"})
@@ -1180,7 +1190,7 @@ class Practorum:
 
         def key(c: Check) -> tuple[str, str]:
             return c.kind, json.dumps(c.params, sort_keys=True, default=str)
-        seen = set() if rerun_own else {key(c) for c in own}   # own checks just passed on this very tree
+        seen = set() if rerun_own else {key(c) for c in own}   # own checks just passed on this very commit
         bad = []
         for c in (own if rerun_own else []) + landed:
             if key(c) in seen:

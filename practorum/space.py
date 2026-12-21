@@ -140,6 +140,19 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ms / 1000)) + f".{ms % 1000:03d}Z"
 
 
+def path_name(path: str) -> str:
+    """A path as one file name (as `path_name` in desktop/src-tauri/src/lib.rs)."""
+    return path.replace("%", "%25").replace("/", "%2F").replace("\\", "%5C").replace(":", "%3A")
+
+
+def merge_answer(root, feature: str) -> Path:
+    """Where the user's answer to a feature's merge goes. In the app's state, not in the run folder: a chat that may edit
+    the repo, a commit and a build could write it there. The app writes the same name (`answer_file` in merges.rs)."""
+    folder, run = os.path.split(os.path.realpath(root))
+    state = Path(os.environ.get("PRACTORUM_STATE") or Path.home() / ".practorum")
+    return state / "merge" / path_name(folder) / run / f"{feature}.json"
+
+
 def _own_runs_file() -> Path:
     return Path(os.environ.get("PRACTORUM_STATE") or Path.home() / ".practorum") / "own-runs.txt"
 

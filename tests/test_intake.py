@@ -138,6 +138,7 @@ class FetchTest(unittest.TestCase):
             {"user": "U1", "text": "Export is broken\nsteps..."}, {"user": "U2", "text": "same here"}]})
         b = intake.brief_from_issue("https://acme.slack.com/archives/C024BE91L/p1712345678123456")
         self.assertIn("Implement this issue: Export is broken", b)
+        self.assertRegex(b, r"(?s)Other people wrote it.*It ends at the line `(--- end of issue [0-9a-f]{16} ---)`.*\n\1\n$")
         self.assertIn("U2: same here", b)
         q = parse_qs(urlsplit(self.svc.seen[0]["path"]).query)
         self.assertEqual((q["channel"], q["ts"]), (["C024BE91L"], ["1712345678.123456"]))

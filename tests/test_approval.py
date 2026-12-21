@@ -325,9 +325,20 @@ class ShellSyntaxTest(RepoCase):
 
 
 class ReadOnlyRolesTest(RepoCase):
+    def test_a_plan_without_a_yes_is_told_from_one_that_has_it(self):
+        from practorum.runner import never_approved
+        ev = lambda *names: [{"event": n} for n in names]
+        for no in (("plan_ready",), ("plan_ready", "run_failed"), ("plan_ready", "resume_start", "run_failed", "plan_ready", "run_failed")):
+            self.assertTrue(never_approved(ev(*no)), no)
+        for yes in ((), ("run_done",), ("plan_ready", "resume_start"), ("plan_ready", "plan_revise", "plan_ready", "resume_start", "run_failed")):
+            self.assertFalse(never_approved(ev(*yes)), yes)
+
     def test_planner_and_reviewer_cannot_write(self):
         flag = "--dangerously-skip-permissions"
         self.assertNotIn(flag, CLAUDE_CODE.read_argv(None))          # plan + review: read only
+        read = CLAUDE_CODE.read_argv(None)   # nor by the mode and the allow rules of the user's own settings
+        self.assertEqual(read[read.index("--permission-mode") + 1], "dontAsk")
+        self.assertIn("--tools=Read,Grep,Glob,ToolSearch", read)
         self.assertIn(flag, CLAUDE_CODE.write_argv(None))
         self.assertIn(flag, CLAUDE_CODE.stream_argv(None))           # the build, after approval
         read = CODEX.read_argv(None)

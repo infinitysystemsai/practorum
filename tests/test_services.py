@@ -265,6 +265,27 @@ class ServiceCommandsPermissionTest(unittest.TestCase):
     def svc(self, wt, **kw):
         return {"name": "web", "start": "true", "health": "", "stop": "", "timeout": 5, **kw}
 
+    def test_the_health_check_follows_no_redirect(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        paths = []
+
+        class Web(BaseHTTPRequestHandler):
+            def do_GET(self):
+                paths.append(self.path)
+                self.send_response(302)
+                self.send_header("Location", "/elsewhere?data")
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+        web = ThreadingHTTPServer(("127.0.0.1", 0), Web)
+        self.addCleanup(web.server_close)
+        self.addCleanup(web.shutdown)
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        ok = services._healthy(self.svc(Path("."), health="http://127.0.0.1:$PORT/"), web.server_port, Path("."), {}, True)
+        self.assertEqual((ok, paths), (True, ["/"]))
+
     @unittest.skipUnless(sys.platform == "darwin", "macOS permissions")
     def test_health_and_stop_commands_are_their_own_responsible_process(self):
         with tempfile.TemporaryDirectory() as d:

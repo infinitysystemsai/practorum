@@ -87,12 +87,18 @@ def _sh(command: str, wt: Path, sandbox: bool) -> list[str]:
     return sandboxing.wrap(argv, [wt]) if sandbox else argv
 
 
+class _Stay(urllib.request.HTTPRedirectHandler):
+    """Follows no redirect: a sandboxed service would send this request, made outside the sandbox, to any host."""
+    def redirect_request(self, *_):
+        return None
+
+
 def _healthy(s: dict, port: int, wt: Path, env: dict, sandbox: bool) -> bool:
     if not s["health"]:
         return True
     if s["health"].startswith("http:"):
         try:
-            with urllib.request.urlopen(s["health"].replace("$PORT", str(port)), timeout=2) as r:
+            with urllib.request.build_opener(_Stay).open(s["health"].replace("$PORT", str(port)), timeout=2) as r:
                 return r.status < 500
         except urllib.error.HTTPError as e:
             return e.code < 500

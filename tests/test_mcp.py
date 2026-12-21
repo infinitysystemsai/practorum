@@ -4,6 +4,7 @@ import io
 import json
 import tempfile
 import os
+import subprocess
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -83,6 +84,31 @@ class McpTest(unittest.TestCase):
         self.assertIn('mcp_servers.files.env={"PATH"="/opt/x/bin","HOME"="/Users/someone"}', argv)
         self.assertIn('mcp_servers.files.env_vars=["API_TOKEN"]', argv)
         self.assertNotIn("PATH", json.loads(next(a for a in argv if a.startswith("shell_environment_policy.exclude=")).split("=", 1)[1]))
+
+    def test_a_codex_connectors_proxy_password_stays_off_the_command_line(self):
+        import tomllib
+        p = Path(tempfile.mkdtemp()) / "mcp.json"
+        p.write_text(json.dumps({"mcpServers": {"s": {"command": "/bin/echo", "args": ["a b", "$X"], "env": {
+            "HTTPS_PROXY": "http://me:pw-SECRET@proxy:1", "http_proxy": "http://proxy:1"}}}}))
+        argv, env = CliAgentEngine(CODEX, mcp_config=str(p))._mcp()
+        self.assertEqual([a for a in argv if "SECRET" in a], [])
+        s = tomllib.loads("\n".join(a for a in argv if a.startswith("mcp_servers.s.")))["mcp_servers"]["s"]
+        self.assertEqual(s["env"], {"http_proxy": "http://proxy:1"})
+        given = {k: env[k] for k in s["env_vars"]}
+        out = subprocess.run([s["command"], *s["args"]], env=given, capture_output=True, text=True).stdout
+        self.assertEqual(out, "a b $X\n")
+        s["args"][2] = "/usr/bin/env"   # the server's own environment
+        out = subprocess.run([s["command"], *s["args"][:3]], env=given, capture_output=True, text=True).stdout
+        self.assertIn("HTTPS_PROXY=http://me:pw-SECRET@proxy:1\n", out)
+        self.assertNotIn("PRACTORUM_MCP", out)
+
+    def test_an_outside_input_run_gets_none_of_the_users_own_servers(self):
+        eng = CliAgentEngine(CLAUDE_CODE)
+        for argv in (CLAUDE_CODE.read_argv, CLAUDE_CODE.stream_argv):
+            self.assertNotIn("--strict-mcp-config", eng._argv(argv))
+        eng.outside = True
+        for argv in (CLAUDE_CODE.read_argv, CLAUDE_CODE.stream_argv):
+            self.assertIn("--strict-mcp-config", eng._argv(argv))
 
     def test_a_codex_connectors_token_of_a_reserved_name_stays_off_the_command_line(self):
         # names a run secret may not take (CLAUDE_*, GIT_*, SSH_*) can still hold a connector's token

@@ -7,7 +7,9 @@ How Practorum keeps agents in bounds: the approval step, the sandbox, agent ques
 What protects you is the **approval step** and, after it, a **sandbox** for file writes:
 
 - **Planning and review are read-only.** Those agent calls keep their permission
-  checks on: they can read the repo, not write files or run commands.
+  checks on: they can read the repo, not write files or run commands. Claude Code gets only its read tools there, whatever
+  mode and allow rules your own Claude Code settings have. A run whose brief holds outside text (a GitHub issue, a Slack
+  message, a webhook) also gets none of the MCP servers of your own Claude Code settings.
 - **The plan waits for you.** With `--approve-plan` (the desktop app does this by
   default) a run stops after planning. You see the features and every command
   the checks will run. Nothing is built until you approve; you can reject.
@@ -112,6 +114,10 @@ While a host has a hidden key, a tool that refuses the certificate cannot reach 
 only in the Keychain is not known to the run's tools: name its file in `SSL_CERT_FILE` before you start the app. A company proxy
 in `HTTPS_PROXY` stays in use when it is an `http://` one, so while a run goes on, a program on this computer can use that
 proxy, with its sign-in, through the engine.
+
+A run secret that is **not** hidden is in the environment of the run's commands. On macOS any program that runs as you can read
+the environment of another one, also from inside the sandbox (its rules have no way to forbid it), so a run that goes on at the
+same time can read it. Hide a secret that matters.
 
 Not covered: a run with no sandbox; a chat; a program of yours that takes commands on a network port (Docker, a browser's
 debugging port) or, on a Linux older than 6.12, through X11; a run with no hidden secret of its own that uses Docker, or Codex with the network on:
@@ -309,12 +315,19 @@ less than the Mac: the dialog lists what it cannot do there, and on Linux it mar
 [Computer use on Windows and Linux](#computer-use-on-windows-and-linux).
 
 - **Per chat, off by default.** **Computer use…** in the **⋯** menu of the chat → **Let the agent use this Mac** (this computer, on Windows and Linux). Only a
-  turn of this chat that the app started can use it: no run, automation or side chat, no chat in a folder you do not trust, and no
+  turn of this chat that the app started can use it: no side chat, no chat in a folder you do not trust, and no
   read-only turn (Plan first, Auto: Off). Nothing happens while the screen is locked. The app keeps its own copy of the
   switch and the app list, and the chat's file can only take away from it. Stop and the switch keep the names you
   confirmed, but nothing is allowed until you turn it on again; a deleted chat is forgotten. A chat that had it on in an older version, or
   an app that is only in the chat's file, must be confirmed once: the bar under the chat header says so, and
   until you confirm or remove such a name in the dialog, you can change nothing else there but switch computer use off.
+- **Runs and automations, off by default (Settings → Computer use).** The tester of a run may use apps when you turn on
+  **Testers may use apps** for its project, and an automation that works in apps uses the ones on its list. Both need the sandbox,
+  a trusted folder and no text from outside; a QA pass never gets them. The list you confirmed is the yes for the first use of
+  each app, so these do not ask again. For an act that needs a yes, **When nobody is there** decides: **Skip it and tell me** (the
+  default; what was skipped is in the Inbox), **Wait for me** (the question waits in the Inbox for up to 12 hours; Codex cannot
+  wait, so there it is skipped), or **Do what I tick** (acts of the kinds you tick, Send, Delete or Pay, go ahead **without
+  asking**, all others are skipped). Text inside an app can trick an agent into such an act.
 - **An app list per chat.** Apps are told apart by **bundle identifier**, not by the name they show. A list entry is an
   app's name, resolved to its identifier when you save the list, or an identifier such as `com.apple.Safari`. On Windows and Linux the
   id comes from the app's program or package (a Flatpak's app id), never from the name it shows; an app run by an
@@ -404,6 +417,8 @@ What stays open:
   a request uses the yes you gave in that other chat, so for an app you allowed there you are not asked again (a risky act
   still asks). Without a sandbox run: Claude Code chats at every level (below Full access its CLI asks you first or judges
   the command itself) and Codex chats at Full access. Codex chats at the other levels have Codex's sandbox.
+  Such an agent can also write the note by which a run or an automation asks for apps (`~/.practorum/desk-jobs`) while one
+  works, and then uses the apps on its list as that one may: also what you ticked for when nobody is there.
 - **On Windows and Linux the system asks no permission for this.** On the Mac only an app you gave Accessibility can use
   other apps. Windows has no such permission, and neither has the accessibility bus of Linux or an X11 screen. So an agent
   that runs without a sandbox (the chats just named) can read and use your apps itself, with its own programs, past every
@@ -497,6 +512,10 @@ Wayland desktops without these services, such as Sway, where only the controls c
   outside, or a setup or service that fails is not a proof either. The merge gate does not run it again. The output is kept
   beside the check's as `<check>-before.log`. The limit: a test can also fail on the old code for a simple reason, for
   example because it imports a function the fix added, or needs a package only the build installed. The log shows why.
+- **What passes is the commit.** A feature's checks and the merge gate run in a fresh checkout of the commit, with the
+  worktree setup, and the reviewer reads another one without it. What a build left in its own folder and git ignores (a cached
+  file, installed packages, agent settings) counts for nothing. So a project whose tests need installed packages needs a
+  setup command (Settings → Worktrees), as the whole-repo checks do; it runs once more for each round of checks.
 - **The builder's issues need an answer.** When a builder hands off `issues_found`, the feature merges only after the
   reviewer (else the builder's engine) reads the tree and confirms each issue is handled or harmless
   (`issue_review` in the log). An open one fails the attempt with the issue's text as the reason.
@@ -562,11 +581,12 @@ emptied but not deleted. Use `always` when that is not enough. The words are in 
   it never merges by itself. While it waits, its next runs are skipped.
 - A feature that changes nothing is not asked about.
 
-**Who can say yes.** The answer is a file in the run folder (`<run>/merge/<feature>.json`). Commands in the
+**Who can say yes.** The answer is a file in the app's own state (`~/.practorum/merge/<folder, / as %2F>/<run>/<feature>.json`),
+not in the repo: a file in the run folder is no answer, so neither a commit nor a chat that may edit the repo can bring one. Commands in the
 [sandbox](#sandbox) cannot write it: not the build agent, a check, the worktree setup or a service. The setting is fixed
 when the run starts. It is also kept in `~/.practorum/own-runs.txt`, so a changed `space.json` does not turn it off.
-A commit cannot bring an answer either. A feature that changes files in a run folder (any `.practorum` but its `qa.md`)
-counts as failed and is not merged, whatever the setting says. An answer file that git tracks, or that is behind a link, is ignored.
+A feature that changes files in a run folder (any `.practorum` but its `qa.md`)
+counts as failed and is not merged, whatever the setting says.
 A run that asks does not start when its run folder goes through a link in the repo.
 The app writes an answer only for a run it started itself in a folder you trust, only while that change waits, and only
 once. With the Pro or Team relay your phone can answer too. A merge has an id of its own there, so a late answer never

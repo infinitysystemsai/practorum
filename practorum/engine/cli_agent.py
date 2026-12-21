@@ -59,8 +59,9 @@ def _claude_argv(model: str | None, write: bool = True) -> list[str]:
     argv = ["claude", "-p", "--output-format", "json"]
     if model:
         argv += ["--model", model]
-    # read roles (plan, review) keep the permission checks on: they can read, not write or run
-    return argv + (["--dangerously-skip-permissions"] if write else [])
+    # read roles (plan, review) can read, not write or run, whatever mode and allow rules the user's own settings have
+    return argv + (["--dangerously-skip-permissions"] if write else
+                   ["--permission-mode", "dontAsk", "--tools=" + ",".join(ORCH_READ_TOOLS)])
 
 
 def _claude_stream_argv(model: str | None) -> list[str]:
@@ -1151,6 +1152,7 @@ class CliAgentEngine:
         self.side = False                   # a side question's turn: SIDE_TOOLS only, nothing that asks or outlives it
         self._resumed = False               # a chat turn that goes on from an earlier session (see _priced)
         self.last_message_id = ""           # the CLI's id of the last agent message streamed (claude)
+        self.outside = False                # the run's brief carries outside text: only this app's own MCP servers load (claude)
         self.built = False                  # plan calls read a tree builds wrote (a re-plan): see _built_tree
         model = RETIRED.get(model or "", model)
         if backend.name == "codex" and model:
@@ -1444,19 +1446,28 @@ class CliAgentEngine:
             cmd = s.get("command")
             if not cmd:
                 continue
+            args, mine = list(s.get("args") or []), dict(s.get("env") or {})
+            for k in [k for k, v in mine.items() if k.upper().endswith("_PROXY") and "@" in str(v) and _CODEX_OWN.match(k)]:
+                # a proxy with a password in its address: other programs can read a command line, so it goes through a
+                # variable of ours that a shell gives its real name
+                var = f"PRACTORUM_MCP_{len(env)}"
+                mine[var] = mine.pop(k)
+                args = ["-c", f'export {k}="${var}"; unset {var}; exec "$0" "$@"', cmd, *args]
+                cmd = "/bin/sh"
+                env[var] = mine[var]
             out += ["-c", f"{pre}.command={json.dumps(cmd)}"]
-            if s.get("args"):
-                arr = ",".join(json.dumps(a) for a in s["args"])
+            if args:
+                arr = ",".join(json.dumps(a) for a in args)
                 out += ["-c", f"{pre}.args=[{arr}]"]
             # a name that changes how Codex itself starts or connects (PATH, HOME, ...) would replace Codex's own: it
             # goes to the server alone, on the command line (such a value is no secret); every other one, a token too,
             # goes in Codex's environment, hidden from its shell
-            own = {k: v for k, v in (s.get("env") or {}).items() if _CODEX_OWN.match(k)}
+            own = {k: v for k, v in mine.items() if _CODEX_OWN.match(k)}
             if own:
                 table = ",".join(f"{json.dumps(k)}={json.dumps(v)}" for k, v in own.items())
                 out += ["-c", f"{pre}.env={{{table}}}"]
             # shortcut: one environment for all servers, so a key two servers set to different values reaches only the first; give each server its own config file if that shows up
-            names = [k for k, v in (s.get("env") or {}).items() if k not in own and env.setdefault(k, v) == v]
+            names = [k for k, v in mine.items() if k not in own and env.setdefault(k, v) == v]
             if names:
                 out += ["-c", f"{pre}.env_vars={json.dumps(names)}"]
             if name in ask:   # a question (or a start) waits longer than Codex's 60 s tool timeout, and exec mode
@@ -1500,6 +1511,7 @@ class CliAgentEngine:
             extra = extra + ([a for d in self.read_dirs for a in ("--add-dir", d)] if self.track else [
                 f"--allowedTools={t}(/{d}/**)" for d in self.read_dirs for t in ("Read", "Grep", "Glob")]) + [
                 f"--disallowedTools={t}(/{d}/**)" for d in self.read_dirs for t in ("Edit", "Write", "MultiEdit", "NotebookEdit")]
+            extra += ["--strict-mcp-config"] if self.outside else []   # codex exec cancels the calls of the user's own servers
         if not extra:
             return argv
         if self.backend.prompt_via == "arg":
@@ -1882,7 +1894,8 @@ class CliAgentEngine:
 
     def _built_tree(self) -> bool:
         """A read call in a tree a build wrote runs outside the sandbox: claude loads none of the tree's own settings
-        (hooks) or .mcp.json there. shortcut: Codex has no such switch, so it reads the tree as it is."""
+        (hooks) or .mcp.json there. Codex has no such switch: the runner gives a reviewer a checkout of the commit alone, and
+        a commit that changes such settings is refused (gitutil.AGENT_CONFIG)."""
         return self.backend.name == "claude-code"
 
     def judge(self, feature: Feature, cwd: str | Path, sink=None) -> tuple[bool, str]:

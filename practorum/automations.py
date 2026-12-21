@@ -91,7 +91,7 @@ HISTORY_KEEP = 500    # lines kept in a history file
 _AT = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 from .engine.cli_agent import ANY_EFFORT as EFFORTS   # as `practorum.cli run --effort`; the engine drops one its CLI lacks
 FILTER_OPS = ("equals", "contains", "matches")   # matches: practorum/safe_regex.py, never re
-PER_HOUR, PER_HOUR_MAX = 10, 60   # webhook runs an hour: the default, the most allowed
+PER_HOUR, PER_HOUR_MAX = 10, 60   # webhook runs an hour: the default (and the limit for github and slack), the most allowed
 NOTES_MAX = 8 * 1024              # bytes of notes kept (the oldest lines go first)
 OUTSIDE_NOTE = " (outside input): "   # a note line's mark when the run that wrote it had outside input
 DASHBOARD_MAX = 512 * 1024        # bytes of a run's dashboard page
@@ -1406,6 +1406,7 @@ def poll(name, *, home=None, run=None, qa=None) -> str:
 
     The first poll only learns what is already there. An event counts as seen once its
     run started (a skip leaves it for the next poll). While paused, events pass unseen-by-runs.
+    At most PER_HOUR runs start in an hour: anybody who can open an issue could start them.
     """
     _check_name(name)
     entry = _load_registry(home).get(name)
@@ -1422,10 +1423,12 @@ def poll(name, *, home=None, run=None, qa=None) -> str:
         _record(files, name, outcome="error", poll=True, error=" ".join(f"{where}: {e}".split())[:300])
         return f"error: {where}: {e}"
     seen_p = files / f"{name}.seen.json"
+    started = []
     try:
         got = json.loads(seen_p.read_text())   # {"since": when watching began, "ids": [...]}, or a list from before
         since = got.get("since") if isinstance(got, dict) else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seen_p.stat().st_mtime))
         seen = got.get("ids") if isinstance(got, dict) else got
+        started = [t for t in (got.get("started") or [] if isinstance(got, dict) else []) if 0 <= time.time() - t < 3600]
     except (OSError, ValueError, AttributeError):
         seen, since = None, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     # an item from before watching began that only now enters the list (an older one left it) is not new
@@ -1434,6 +1437,10 @@ def poll(name, *, home=None, run=None, qa=None) -> str:
         result, take = ("watching" if seen is None else "skipped: paused"), new
     elif not new:
         return "no new events"
+    elif len(started) >= PER_HOUR:
+        why = f"capped: {PER_HOUR} runs this hour already"
+        _record(files, name, outcome="skipped", why=why, via="Slack" if slack else "GitHub")
+        return f"skipped: {why}"
     else:
         ev = new[-1]   # oldest first
         if entry.get("action") == "qa" and ev.get("number"):   # a QA pass on the PR, not a build
@@ -1441,7 +1448,8 @@ def poll(name, *, home=None, run=None, qa=None) -> str:
             run = lambda e, log, sp: tester(e, log, sp, ev["number"])
         result = fire(name, home=home, run=run, input=ev["text"], source=ev["title"] if slack else f"GitHub {ev['title']}")
         take = [] if result.startswith("skipped") else [ev]
-    seen_p.write_text(json.dumps({"since": since, "ids": ((seen or []) + [e["id"] for e in take])[-SEEN_KEEP:]}))
+        started += [time.time()] if take else []
+    seen_p.write_text(json.dumps({"since": since, "started": started, "ids": ((seen or []) + [e["id"] for e in take])[-SEEN_KEEP:]}))
     return result
 
 

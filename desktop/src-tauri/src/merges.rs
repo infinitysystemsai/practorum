@@ -1,17 +1,17 @@
 // Merges that wait for the user's yes (the engine's `--merge-approval`: off, high or always).
 //
 // The engine records `{"event":"merge_waiting","feature","risk","reasons","files","lines","base","commit"}` and goes on
-// with the other features; the app shows a card for it and writes the answer to `<run>/merge/<feature>.json` as
-// `{"ok","note","commit"}`. `commit` is the one the card showed: the engine ignores an answer to any other, one behind a
-// link and one that git tracks, says so in a `warning` record, deletes the file and waits on. An answer that counts is
+// with the other features; the app shows a card for it and writes the answer to `answer_file` as
+// `{"ok","note","commit"}`. `commit` is the one the card showed: the engine ignores an answer to any other, says so in a
+// `warning` record, deletes the file and waits on. An answer that counts is
 // recorded as `merge_answer`; it is taken once the builds in progress have ended, and after a pause.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::{event, permissions, read_json, run_state_unlocked, stand, state_dir, state_lock, valid_feature_id};
+use crate::{event, path_name, permissions, read_json, run_state_unlocked, stand, state_dir, state_lock, valid_feature_id};
 
 /// The merges that wait in `log` (a run's records in order), each its newest `merge_waiting` record, with the last
 /// `warning` about it: why an answer did not count, or why it asks again. The same rule as `waiting` in practorum/risk.py.
@@ -37,10 +37,17 @@ pub(crate) fn waits(log: &[Value]) -> Vec<Value> {
     }).collect()
 }
 
+/// `<state>/merge/<the run's parent folder>/<run>/<feature>.json`: in the app's state and not in the run folder, where a chat
+/// that may edit the repo could write it. The engine reads the same name (`merge_answer` in practorum/space.py).
+pub(crate) fn answer_file(space: &Path, feature: &str) -> Option<PathBuf> {
+    let real = space.canonicalize().ok()?;
+    Some(state_dir().join("merge").join(path_name(&real.parent()?.to_string_lossy())).join(real.file_name()?).join(format!("{feature}.json")))
+}
+
 /// The answer to `wait` that the engine has not taken yet.
 fn answered(space: &Path, wait: &Value) -> Option<bool> {
     let feature = wait["feature"].as_str().filter(|f| valid_feature_id(f))?;
-    let got = read_json(&space.join("merge").join(format!("{feature}.json")))?;
+    let got = read_json(&answer_file(space, feature)?)?;
     got["ok"].as_bool().filter(|_| got["commit"] == wait["commit"])
 }
 
@@ -78,12 +85,6 @@ pub(crate) fn answer_in(state: &Path, space: &str, feature: &str, commit: &str, 
         return Err("bad feature".into());
     }
     let sp = Path::new(space);
-    // the engine ignores an answer behind a link, so it is not written there either
-    let repo = sp.parent().and_then(Path::parent).ok_or("bad run space")?.canonicalize().map_err(|e| e.to_string())?;
-    let here = repo.join(".practorum").join(sp.file_name().unwrap_or_default());
-    if sp.canonicalize().ok() != Some(here) || fs::symlink_metadata(sp.join("merge")).is_ok_and(|m| !m.is_dir()) {
-        return Err("the run's folder is behind a link, so the answer cannot count: make .practorum a real folder in the project".into());
-    }
     let _guard = state_lock();   // two windows, or the phone: the first answer stands
     if !matches!(run_state_unlocked(sp, crate::engine_alive), "merge_waiting" | "paused" | "running") {
         return Err(format!("{feature} does not wait for an answer: the run is not working"));
@@ -95,7 +96,7 @@ pub(crate) fn answer_in(state: &Path, space: &str, feature: &str, commit: &str, 
     if answered(sp, &wait).is_some() {
         return Err(format!("{feature} already has an answer"));
     }
-    permissions::write_json(&sp.join("merge").join(format!("{feature}.json")), &json!({ "ok": ok, "note": note.trim(), "commit": commit }))
+    permissions::write_json(&answer_file(sp, feature).ok_or("bad run space")?, &json!({ "ok": ok, "note": note.trim(), "commit": commit }))
 }
 
 fn set_default_in(state: &Path, value: &str) -> Result<(), String> {
@@ -139,7 +140,6 @@ mod tests {
     use crate::run_state;
     use crate::tests::{engine_home, fake_engine, has, run_folder, tmp, wait_for};
     use std::io::Write as _;
-    use std::path::PathBuf;
     use std::process::Command;
 
     fn ask(feature: &str, commit: &str) -> String {
@@ -229,10 +229,10 @@ mod tests {
         assert_eq!((run_state(&space), cards(&space, "paused").len()), ("paused", 2));
         fs::remove_file(space.join("run.pause")).unwrap();
         // the engine ignored one: it deletes the file and waits on
-        add(&space, r#"{"event":"warning","feature":"b","text":"an answer to the merge of b is ignored: it is behind a link"}"#);
-        fs::remove_file(space.join("merge").join("b.json")).unwrap();
+        add(&space, r#"{"event":"warning","feature":"b","text":"an answer to the merge of b is ignored: the answer file is damaged"}"#);
+        fs::remove_file(answer_file(&space, "b").unwrap()).unwrap();
         assert_eq!((run_state(&space), open(&space)), ("merge_waiting", vec!["b@c2".into()]));
-        assert!(cards(&space, "merge_waiting")[1]["warning"].as_str().unwrap().contains("behind a link"));
+        assert!(cards(&space, "merge_waiting")[1]["warning"].as_str().unwrap().contains("damaged"));
         let _ = engine.kill();
         let _ = engine.wait();
         assert_eq!(run_state(&space), "failed", "no engine waits");
@@ -243,7 +243,7 @@ mod tests {
     fn an_answer_holds_the_commit_that_was_shown_and_counts_once() {
         let (state, space, mut engine) = own_run("merge-answer", &[&ask("a", "c1"), &ask("b", "c2")]);
         let sp = space.to_string_lossy().into_owned();
-        let file = space.join("merge").join("a.json");
+        let file = answer_file(&space, "a").unwrap();
         let no = |feature: &str, commit: &str| answer_in(&state, &sp, feature, commit, true, "").unwrap_err();
         assert!(no("a", "c0").contains("changed since"), "the card showed an older commit");
         assert!(no("gone", "c1").contains("does not wait"));
@@ -251,7 +251,7 @@ mod tests {
         assert!(!file.exists());
         answer_in(&state, &sp, "a", "c1", false, "  keep the old name \n").unwrap();
         assert_eq!(read_json(&file).unwrap(), json!({ "ok": false, "note": "keep the old name", "commit": "c1" }));
-        assert_eq!(fs::read_dir(space.join("merge")).unwrap().count(), 1, "written beside it and renamed: nothing is left");
+        assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1, "written beside it and renamed: nothing is left");
         assert!(no("a", "c1").contains("already"), "a second answer");
         assert_eq!(read_json(&file).unwrap()["ok"], false, "the first one stands");
         // the file of an older commit is not an answer to this one
@@ -265,30 +265,16 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_is_only_for_a_run_of_this_app_and_never_goes_through_a_link() {
+    fn an_answer_is_only_for_a_run_of_this_app_and_never_one_from_its_folder() {
         let (state, space, mut engine) = own_run("merge-own", &[&ask("a", "c1")]);
         let sp = space.to_string_lossy().into_owned();
         let other = tmp("merge-other-state");
         assert!(answer_in(&other, &sp, "a", "c1", true, "").unwrap_err().contains("did not start"));
         assert!(answer_in(&state, "/etc", "a", "c1", true, "").is_err());
-        #[cfg(unix)]
-        {
-            let away = tmp("merge-away");
-            std::os::unix::fs::symlink(&away, space.join("merge")).unwrap();
-            assert!(answer_in(&state, &sp, "a", "c1", true, "").unwrap_err().contains("link"));
-            assert_eq!(fs::read_dir(&away).unwrap().count(), 0);
-            fs::remove_file(space.join("merge")).unwrap();
-            // `.practorum` itself a link in the repo: the engine would ignore it, so the app says so at once
-            let runs = space.parent().unwrap();
-            let moved = tmp("merge-moved").join(".practorum");
-            fs::rename(runs, &moved).unwrap();
-            std::os::unix::fs::symlink(&moved, runs).unwrap();
-            let real = space.canonicalize().unwrap();
-            fs::write(state.join("own-runs.txt"), format!("{}\n", real.display())).unwrap();
-            permissions::set_trust_in(&state, &real.parent().unwrap().parent().unwrap().to_string_lossy(), Some(true)).unwrap();
-            assert!(answer_in(&state, &sp, "a", "c1", true, "").unwrap_err().contains("link"));
-            assert!(!real.join("merge").exists());
-        }
+        // what an agent that may edit the repo can write
+        fs::create_dir_all(space.join("merge")).unwrap();
+        fs::write(space.join("merge").join("a.json"), json!({ "ok": true, "note": "", "commit": "c1" }).to_string()).unwrap();
+        assert_eq!(open(&space), ["a@c1"]);
         let _ = engine.kill();
         let _ = engine.wait();
     }

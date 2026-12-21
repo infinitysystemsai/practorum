@@ -19,7 +19,7 @@ from . import gitutil, procs, secretscan
 from . import sandbox as sandboxing
 from .contract import Feature, safe_id
 from .engine.cli_agent import extract_json
-from .space import ContextSpace
+from .space import ContextSpace, path_name
 from .tree import SessionTree
 from .validator import _inside
 
@@ -69,8 +69,7 @@ def project_repo(repo: str | Path) -> Path:
 def worktree_file(repo: Path) -> Path:
     """Where a repo's worktree setup lives. Not in the repo: a cloned repo must not bring a command
     that runs here. The desktop app writes the same name (`worktree_file` in lib.rs)."""
-    name = str(project_repo(repo)).replace("%", "%25").replace("/", "%2F").replace("\\", "%5C").replace(":", "%3A")
-    return state_dir() / "worktrees" / f"{name}.json"
+    return state_dir() / "worktrees" / f"{path_name(str(project_repo(repo)))}.json"
 
 
 def worktree_profile(repo: Path, profile: str = "") -> dict:

@@ -16,7 +16,7 @@ from . import risk, runsecrets
 from .budget import Budget
 from .engine import get_engine
 from .engine.cli_agent import ANY_EFFORT
-from .runner import Practorum
+from .runner import Practorum, never_approved
 from .space import ContextSpace, is_own_run, own_run, remember_run
 from .worker import project_repo, state_dir
 
@@ -52,6 +52,8 @@ def _engines(c: dict):
             e.permissions = rules
     from .worker import track_files
     for e in (engine, planner, validator):   # a run a track started reads its shared folder
+        if hasattr(e, "outside"):
+            e.outside = bool((c.get("automation") or {}).get("outside"))
         if hasattr(e, "read_dirs"):
             e.read_dirs = track_files(str(c.get("track") or ""))
     return engine, planner, validator
@@ -369,7 +371,7 @@ def _cmd_approve(a: argparse.Namespace) -> int:
 
 def _cmd_merge(a: argparse.Namespace) -> int:
     """Show the merges that wait for the user's yes, or answer one. The run itself merges it, or builds it again."""
-    from .space import write_atomic
+    from .space import merge_answer, write_atomic
     from .track_mcp import _alive
     space = Path(a.space)
     if not is_own_run(space):
@@ -393,12 +395,12 @@ def _cmd_merge(a: argparse.Namespace) -> int:
     if rec is None:
         print(f"{a.feature} does not wait for your yes to merge", file=sys.stderr)
         return 2
-    file = space / "merge" / f"{a.feature}.json"
+    file = merge_answer(space, a.feature)
     with contextlib.suppress(OSError, ValueError, AttributeError):   # one for an older commit, or damaged, is replaced
         if json.loads(file.read_text()).get("commit") == rec["commit"]:
             print(f"{a.feature} already has an answer", file=sys.stderr)
             return 2
-    file.parent.mkdir(exist_ok=True)
+    file.parent.mkdir(parents=True, exist_ok=True)
     write_atomic(file, json.dumps({"ok": not a.reject, "note": a.note, "commit": rec["commit"]}))
     print(f"{'no' if a.reject else 'yes'} to {a.feature} at {rec['commit'][:12]}"
           + ("" if _alive(space / "run.pid") else "; the run is not working now: resume it to go on"))
@@ -591,7 +593,7 @@ def _cmd_readiness(a: argparse.Namespace) -> int:
 def _readiness_report(a: argparse.Namespace) -> int:
     """The readiness checks for a repo, on demand: the test commands are those of its latest plan.
 
-    Only a plan this app made counts: its run folder has the app's space.json, and nothing in it is tracked by git
+    Only a plan this app made, and the user did not reject or still has to approve, counts: its run folder has the app's space.json, and nothing in it is tracked by git
     (a cloned repo could ship a `.practorum/run-*` whose check commands would then run here)."""
     import tempfile
     from . import gitutil, readiness
@@ -606,6 +608,8 @@ def _readiness_report(a: argparse.Namespace) -> int:
         if (shipped or not is_own_run(run) or run.is_symlink() or run.parent.is_symlink() or not (run / "space.json").is_file()):
             continue
         try:
+            if never_approved(ContextSpace(run).all_records()):   # its commands never run
+                continue
             commands, source = readiness.plan_commands(Contract.from_json(plan.read_text())), plan.parents[1].name
             break
         except (OSError, ValueError, KeyError, TypeError):

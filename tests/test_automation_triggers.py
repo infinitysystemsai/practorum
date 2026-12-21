@@ -414,6 +414,18 @@ class GithubTest(Case):
             with self.assertRaises(ValueError):
                 self.install("github", "bad", trigger=trigger)
 
+    def test_new_events_start_only_so_many_runs_an_hour(self):
+        self.install("github", "triage", trigger={"event": "issue"})
+        self.poll()
+        self.issues(range(1, au.PER_HOUR + 3))
+        self.assertEqual([self.poll() for _ in range(au.PER_HOUR)], ["done"] * au.PER_HOUR)
+        self.assertIn("capped", self.poll())
+        self.assertEqual(len(self.calls), au.PER_HOUR)
+        p = Path(self.home) / "automations" / "triage.seen.json"
+        seen = json.loads(p.read_text())
+        p.write_text(json.dumps({**seen, "started": [t - 3600 for t in seen["started"]]}))
+        self.assertEqual(self.poll(), "done", "an event over the cap waits for its turn")
+
     def test_new_events_run_once_each_oldest_first(self):
         self.install("github", "triage", trigger={"event": "issue", "label": "bug"})
         self.assertEqual(self.poll(), "watching")          # what is there already is not new

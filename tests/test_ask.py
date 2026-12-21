@@ -294,6 +294,15 @@ class PermissionRulesTest(unittest.TestCase):
         self.assertFalse(self.m("npm [t]est", "npm test"))   # only * is special
         self.assertTrue(self.m("npm ?", "npm ?"))
 
+    def test_a_wildcard_does_not_cover_an_option_the_shell_would_fill_in(self):
+        for pattern, cmd in (("find *", "find . -maxdepth 0 -exe? sh p.sh ?"), ("rg *", "rg --pr?=sh x"), ("find *", "find . [-]delete"),
+                             ("git log *", "git log --outpu?=x"), ("git log *", "git log '--a' --outpu*"), ("rg *", 'rg "a\\"" --pr?=sh')):
+            self.assertFalse(self.m(pattern, cmd), cmd)
+            self.assertEqual(ask_mcp.suggest("Bash", {"command": cmd}), cmd)
+        self.assertTrue(self.m("find *", "find . -name '*.py'"))   # quoted: the shell leaves it alone
+        self.assertTrue(self.m("find *", 'find . -name "a?" -name \\*.py'))
+        self.assertTrue(self.m("ls *", "ls *.py"))   # no option of ls runs or writes anything
+
     def test_the_tool_must_match_and_paths_are_normalised(self):
         edit = lambda pat, path: ask_mcp.rule_matches({"tool": "Edit", "pattern": pat}, "Edit", {"file_path": path})
         self.assertTrue(edit("/repo/src/*", "/repo/src/a/b.ts"))

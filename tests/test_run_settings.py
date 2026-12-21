@@ -177,8 +177,9 @@ class WorktreeSetupTest(RepoCase):
         rep = self.run_brief(BRIEF)
         self.assertEqual(rep.status, "done", rep.reason)
         ev = self.setup_events()
-        self.assertEqual(len(ev), 2)   # one per worker
-        self.assertTrue(all(e["ok"] and e["copied"] == [".env", "conf/a.json"] for e in ev), ev)
+        self.assertEqual(len(ev), 5)   # one per worker, one for each one's checks, one for the gate of the second
+        self.assertTrue(all(e["ok"] for e in ev), ev)
+        self.assertEqual(ev[0]["copied"], [".env", "conf/a.json"])
         self.assertIn("duration", ev[0])
 
     def test_paths_outside_the_repo_are_refused(self):
@@ -213,7 +214,7 @@ class WorktreeSetupTest(RepoCase):
                                       {"name": "Web", "copy": [], "setup": "touch web.txt"}]})
         rep = self.run_brief("f1 :: a :: writefile a.txt = a\n", worktree_profile="Web")
         self.assertEqual(rep.status, "done", rep.reason)
-        self.assertEqual([e["command"] for e in self.setup_events()], ["touch web.txt"])
+        self.assertEqual([e["command"] for e in self.setup_events()], ["touch web.txt"] * 2)   # the build, its checks
         self.assertEqual(worktree_config(self.repo), ([], "touch default.txt"))   # none picked: the default
         with self.assertRaises(ValueError):
             worktree_config(self.repo, "Gone")   # renamed or deleted since: said, never another profile's command
