@@ -357,12 +357,14 @@ fn skip_widened_to_wait_during_a_job_stays_skip_for_it_after_a_restart_of_practo
 fn a_question_is_over_when_the_agent_process_of_the_job_changes() {
     let p = place();
     let me = std::process::id() as i32;
+    // Windows: the app reads no start of a process in WSL (`job_asker`), so any number stands for it there
+    let at = if cfg!(windows) { 1 } else { super::started(me).unwrap() };
     let mut v = can_wait(ID);
-    v["tester"] = json!([me, super::started(me).unwrap()]);
+    v["tester"] = json!([me, at]);
     p.file(ID, &v);
     let mut open = p.asking_as(&v);
     // the engine started another agent: nobody waits on the question any more
-    v["tester"] = json!([me, super::started(me).unwrap() + 1]);
+    v["tester"] = json!([me, at + 1]);
     p.file(ID, &v);
     p.round();
     p.again(&mut open);
