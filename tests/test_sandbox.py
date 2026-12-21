@@ -629,20 +629,24 @@ class RealSandboxTest(unittest.TestCase):
         self.assertEqual([os.path.dirname(d) for d in mine], [str(t), str(c)])
         new = [t / "xcrun_db", t / f"TemporaryItems/{name}", t / f"TemporaryDirectory.{name}l", c / f"clang/{name}", t / name, made / "l",
                t / f"TemporaryItems/NSIRD_xcodebuild_{name}l"]
+        src = self.tree / "src"   # a file the command may write: a hard link to it there would be a name it writes through
+        hard = [t / f"TemporaryDirectory.{name}h", made / "h", t / f"TemporaryItems/NSIRD_xcodebuild_{name}h"]
         script = ("; ".join(f"echo planted >> '{f}' || echo refused" for f in theirs)
                   + "; " + "; ".join(f"ln -s '{self.outside}' '{f}' || echo nolink" for f in new)
-                  + f"; mkdir '{made}' && echo x > '{made}/f'"
+                  + f"; echo x > '{src}'; mkdir '{made}'; " + "; ".join(f"ln '{src}' '{f}' || echo nohard" for f in hard)
+                  + f"; echo x > '{made}/f'"
                   + f"; {sys.executable} -c '{CONFSTR}'"
                   + '; mkdir -p "$T/TemporaryItems/x" && echo x > "$T/TemporaryItems/x/f" && rm -r "$T/TemporaryItems/x" && echo own'
                   + "; xcrun -f clang >/dev/null")
         r = self.sh(script.replace("$T", "$(" + sys.executable + " -c '" + CONFSTR + "' | head -1)"))
         out = r.stdout.split()
-        self.assertEqual(out[:len(theirs) + len(new)], ["refused"] * len(theirs) + ["nolink"] * len(new), r.stderr)
+        self.assertEqual(out[:len(theirs) + len(new) + len(hard)],
+                         ["refused"] * len(theirs) + ["nolink"] * len(new) + ["nohard"] * len(hard), r.stderr)
         self.assertEqual([os.path.realpath(p) for p in out[-3:-1]], list(mine), "getconf inside names the run's own folders")
         self.assertEqual(out[-1], "own")
         self.assertNotIn("xcrun: error", r.stderr, "xcrun keeps its list in the run's own folder")
         self.assertEqual([f.read_text() for f in theirs], ["outside"] * len(theirs))
-        self.assertFalse(any(os.path.lexists(f) for f in new if f != t / "xcrun_db"))
+        self.assertFalse(any(os.path.lexists(f) for f in [*new, *hard] if f != t / "xcrun_db"))
         self.assertEqual((made / "f").read_text(), "x\n", "a new folder there takes new files")
 
     def test_two_owners_in_one_process_have_folders_of_their_own_among_the_users(self):

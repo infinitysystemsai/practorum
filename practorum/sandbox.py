@@ -460,8 +460,11 @@ def _user_temp_rules() -> tuple[str, str]:
         return "", ""
     t = _user_bases()[0]
     place = lambda k, n: f"({k} {_quote(os.path.join(t, n))})"   # noqa: E731
+    places = " ".join(place(k, n) for k, n, _ in _UNSUFFIXED)
+    # a hard link there would leave the command a second name, one it can write, for a file it puts there
     return ("".join(f"(allow {ops} {place(k, n)})\n" for k, n, ops in _UNSUFFIXED),
-            f"(deny file-write-create (require-all (vnode-type SYMLINK) (require-any {' '.join(place(k, n) for k, n, _ in _UNSUFFIXED)})))\n")
+            f"(deny file-write-create (require-all (vnode-type SYMLINK) (require-any {places})))\n"
+            f"(deny file-link (require-any {places}))\n")
 
 
 # where each tool keeps its downloads and build cache, by the variable it reads: all in the owner's own folder. Not npm's
