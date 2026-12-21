@@ -494,10 +494,17 @@ def prune_caches() -> None:
                 shutil.rmtree(os.path.join(base, _user_suffix(owner)), ignore_errors=True)
             shutil.rmtree(d.parent / "c", ignore_errors=True)
             shutil.rmtree(d.parent, ignore_errors=True)
+    stamp = _caches() / "swept"   # once a day: the user's temp folder can hold hundreds of thousands of files
+    with suppress(OSError):
+        if _user_bases() and stamp.stat().st_mtime > time.time() - 86400:
+            return
     for d in (d for base in _user_bases() for d in Path(base).glob("practorum-*")):
         with suppress(OSError):
             if d.lstat().st_mtime < old:
                 shutil.rmtree(d, ignore_errors=True)
+    with suppress(OSError):
+        _caches().mkdir(parents=True, exist_ok=True)
+        stamp.touch()
 
 
 def cache_dir(owner: str) -> str:

@@ -279,6 +279,9 @@ class OwnCacheTest(unittest.TestCase):
         old = time.time() - 31 * 86400
         os.utime(left, (old, old))
         sandbox.prune_caches()
+        self.assertTrue(left.exists(), "the user's temp folder is looked through once a day: it can hold many files")
+        os.utime(sandbox._caches() / "swept", (time.time() - 86401,) * 2)
+        sandbox.prune_caches()
         self.assertFalse(left.exists(), "unused for 30 days")
 
     def test_removing_a_worktree_removes_its_caches(self):
