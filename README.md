@@ -80,10 +80,6 @@ Brief  →  Plan  →  Build  →  Check  →  Merge
 
 ## Install
 
-> [!NOTE]
-> The first public release, 0.2.0, is not out yet. Until then, [build the app yourself](docs/desktop-app.md) (look for "Build it yourself") or use the
-> command line below.
-
 | System | Status | |
 |---|---|---|
 | macOS, Apple Silicon | First release | `.dmg` from [Releases](https://github.com/infinitysystemsai/practorum/releases) |
