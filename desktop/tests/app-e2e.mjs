@@ -278,8 +278,9 @@ if (WIN) await check("computer use: a press after the user allowed the app, a De
   } finally { deskApp.kill() }
 })
 
-// Linux, X11 under Xvfb: the system's Text Editor, and a Python app, whose program runs every Python app and so is no id. There
-// is no login session here, so a stand-in for the desktop's screen saver says that the screen is not locked.
+// Linux, X11 under Xvfb: the system's Text Editor, and "Desk Test", a Python app installed with its own menu entry (app.yml):
+// its program runs every Python app, so it has no id of its own. There is no login session here, so a stand-in for the
+// desktop's screen saver says that the screen is not locked.
 const SAVER = `from gi.repository import Gio, GLib
 X = '<node><interface name="org.freedesktop.ScreenSaver"><method name="GetActive"><arg type="b" direction="out"/></method></interface></node>'
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -290,16 +291,18 @@ if (!WIN) await check("computer use: text set in the Text Editor after the user 
   const editor = ["gnome-text-editor", "gedit"].find((p) => fs.existsSync(`/usr/bin/${p}`))
   want(editor, "no Text Editor here")
   const started = [spawn("python3", ["-c", SAVER], { stdio: "inherit" }), spawn(editor, [], { stdio: "ignore" }),
-    spawn("python3", [path.resolve("desktop/src-tauri/tests-live/desk-app-gtk.py"), "3"], { stdio: "ignore" })]
+    spawn("/usr/bin/python3", [path.resolve("desktop/src-tauri/tests-live/desk-app-gtk.py"), "3"], { stdio: "ignore" })]
   try {
     await sleep(3000)   // their windows
     const chat = await invoke("new_chat", { engine: "fake", cwd: projects[0].repo }), dir = path.join(STATE, "chats", chat)
-    await invoke("set_chat_computer", { id: chat, on: true, apps: ["Text Editor", "python3"] })
+    const python = await invoke("set_chat_computer", { id: chat, on: true, apps: ["python3"] }).then(() => "saved", (e) => String(e))
+    want(/deny list/.test(python), python)   // the interpreter itself is never listed
+    await invoke("set_chat_computer", { id: chat, on: true, apps: ["Text Editor", "Desk Test"] })
     const keys = await until(() => invoke("stop_keys"), (k) => k.now === "works", 60, "the Stop key does not work")
     want(keys.choice === "ctrl+alt+.", keys)
     await app.run(`window.__TAURI__.event.emit("notification-open", { chat: ${JSON.stringify(chat)} })`)
     const lines = ['desk see {"app": "Text Editor"}', 'desk set_text {"id": "@textarea", "text": "Written in the background 42"}',
-      'desk see {"app": "python3"}', "desk wait stopped", 'desk see {"app": "Text Editor"}']
+      'desk see {"app": "Desk Test"}', "desk wait stopped", 'desk see {"app": "Text Editor"}']
     await invoke("send_chat", { id: chat, message: lines.join("\n"), engine: "fake", spec: false, autonomy: "high" })
     // each line the agent said: the tool, ok or refused, and the app's sentence
     const said = async () => JSON.stringify(await invoke("read_chat", { id: chat })).match(/(see|set_text): (ok|refused): [^"\\]*/g) ?? []

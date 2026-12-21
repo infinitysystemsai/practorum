@@ -162,6 +162,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends gnome-text-editor || sudo apt-get install -y --no-install-recommends gedit
           dpkg -s practorum | grep '^Depends:.*at-spi2-core'   # the accessibility bus, for computer use
           dpkg -L practorum | head -60; ls -l /usr/lib/practorum; xdg-mime query default x-scheme-handler/practorum
+      - name: A Python app with its own menu entry, for computer use
+        run: printf '[Desktop Entry]\nType=Application\nName=Desk Test\nExec=/usr/bin/python3 %s 3\n' "$PWD/desktop/src-tauri/tests-live/desk-app-gtk.py" | sudo tee /usr/local/share/applications/desk-test.desktop
       - name: A repo, and a default browser that only asks for the page
         run: |
           git config --global user.name ci; git config --global user.email ci@example.test
