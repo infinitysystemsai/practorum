@@ -85,7 +85,8 @@ impl System {
                 "Pictures only of a window you choose with “Choose its window” beside the app. Without one the agent works with the \
                  names of buttons and fields.",
                 "Firefox, Chrome and Electron apps were not tried on Wayland.",
-                CHROME,
+                "On X11, Chrome, VS Code and other Electron apps show their controls only when they were started with \
+                 --force-renderer-accessibility, and then the agent can only press.",
                 REOPEN,
                 "The keys that stop it from any app need GNOME 48 or later, or KDE. Elsewhere click Stop in the chat or in the tray.",
                 INTERPRETED,
@@ -482,5 +483,7 @@ mod tests {
             assert!(wayland.contains(w) && !x11.contains(w), "{w}");
         }
         assert!([X11, Wayland].iter().flat_map(|s| s.limits()).all(|l| l.ends_with('.') && l.len() < 300), "{x11}\n{wayland}");
+        // what was seen of Chrome on X11 is not said of Wayland, where nobody tried it
+        assert!(Wayland.limits().iter().filter(|l| l.contains("Chrome")).all(|l| l.starts_with("On X11, ") || l.contains("not tried")), "{wayland}");
     }
 }
