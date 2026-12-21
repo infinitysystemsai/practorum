@@ -84,7 +84,7 @@ export function ModelEffortMenu({ id, engine, model, effort, onModel, onEffort, 
             onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setDefault({ model: v }) }}>{t("Set as default")}</button>}
     </CommandItem>
   )
-  const heading = "**:[[cmdk-group-heading]]:sticky **:[[cmdk-group-heading]]:top-0 **:[[cmdk-group-heading]]:z-10 **:[[cmdk-group-heading]]:bg-popover **:[[cmdk-group-heading]]:text-micro **:[[cmdk-group-heading]]:uppercase **:[[cmdk-group-heading]]:tracking-wide"
+  const heading = "**:[[cmdk-group-heading]]:sticky **:[[cmdk-group-heading]]:top-0 **:[[cmdk-group-heading]]:z-10 **:[[cmdk-group-heading]]:bg-popover **:[[cmdk-group-heading]]:text-micro **:[[cmdk-group-heading]]:uppercase **:[[cmdk-group-heading]]:tracking-wide **:[[cmdk-group-heading]]:truncate"
   return (
     <Popover.Root {...(onOpenChange ? { open: !!open, onOpenChange: (o: boolean) => onOpenChange(o) } : {})}>
       <Popover.Trigger render={<Button id={id} size="sm" variant="ghost" title={t("Model and reasoning effort")} aria-haspopup="dialog"
