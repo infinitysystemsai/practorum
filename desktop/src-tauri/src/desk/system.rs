@@ -58,6 +58,44 @@ impl System {
         }
     }
 
+    /// What does not work here, for the user in the dialog of computer use, as the live tests measured it (Linux: the table
+    /// "What works" of plan 2 of background mode, and its Task 1).
+    pub fn limits(self) -> &'static [&'static str] {
+        match self {
+            Windows => &[
+                "Apps that run as administrator: Windows does not let Practorum see or use them.",
+                "Browsers and Electron apps, such as Edge and VS Code: the agent can set a field's text and press, but not type \
+                 or press Return there; for that it needs your mouse.",
+                "Some parts of apps answer only to your mouse, such as the menus of Notepad and the text in VS Code's editor.",
+                "Windows asks no permission for this: an agent that runs without the sandbox can reach your apps past these \
+                 questions.",
+            ],
+            X11 => &[
+                "In the background the agent can press and set the text of fields in GTK and Qt apps and in Firefox, and scroll only \
+                 in Firefox. Typing, keys and clicks at a point need your mouse.",
+                "Some controls do not answer: check boxes in GTK 4 apps, and text fields of Firefox on Ubuntu 22.04.",
+                CHROME,
+                REOPEN,
+                INTERPRETED,
+                NO_PERMISSION,
+            ],
+            Wayland => &[
+                "On Wayland the agent cannot use your mouse: it can press and set the text of fields in GTK and Qt apps, but not \
+                 type, press keys, scroll or click at a point. It cannot press check boxes in GTK 4 apps.",
+                "Pictures only of a window you choose with “Choose its window” beside the app. Without one the agent works with the \
+                 names of buttons and fields.",
+                "Firefox, Chrome and Electron apps were not tried on Wayland.",
+                "On X11, Chrome, VS Code and other Electron apps show their controls only when they were started with \
+                 --force-renderer-accessibility, and then the agent can only press.",
+                REOPEN,
+                "The keys that stop it from any app need GNOME 48 or later, or KDE. Elsewhere click Stop in the chat or in the tray.",
+                INTERPRETED,
+                NO_PERMISSION,
+            ],
+            Mac => &[],
+        }
+    }
+
     /// Why an agent does not get the mouse, where the driver has none for it.
     pub fn no_mouse(self) -> &'static str {
         match self {
@@ -85,17 +123,18 @@ impl System {
 
     /// Local editors where Return in a text field only adds a line or moves on. Code editors are not here on purpose: Return
     /// in their terminal runs a command.
+    /// Lets Return go freely, so only the real one: a copy outside the system's folders (`notepad.exe#…`) is not it.
     pub fn editor(self, id: &str) -> bool {
-        self.listed(match self {
+        !(self == Windows && id.contains('#')) && self.listed(match self {
             Mac => MAC_EDITORS,
             Windows => WINDOWS_EDITORS,
             X11 | Wayland => LINUX_EDITORS,
         }, id)
     }
 
-    /// Shows files, and the desktop.
+    /// Shows files, and the desktop. Only the real one: it gets every folder window, so a copy elsewhere (`explorer.exe#…`) is not it.
     pub fn files(self, id: &str) -> bool {
-        self.listed(match self {
+        !(self == Windows && id.contains('#')) && self.listed(match self {
             Mac => &["com.apple.finder"],
             Windows => &["explorer"],
             X11 | Wayland => LINUX_FILES,
@@ -104,7 +143,10 @@ impl System {
 
     fn plain(self, id: &str) -> String {
         let id = id.to_lowercase();
-        if self == Windows { id.strip_suffix(".exe").map_or(id.clone(), String::from) } else { id }
+        // on Windows the id of a program outside the system's folders also says its folder (`code.exe#1a2b3c4d`): what kind of
+        // app it is, is its file
+        let file = if self == Windows { id.split('#').next().unwrap_or_default() } else { &id };
+        if self == Windows { file.strip_suffix(".exe").unwrap_or(file).to_string() } else { id.clone() }
     }
 
     /// An entry ending in "." or "_" is the beginning of an id: a vendor, or a package of any publisher.
@@ -161,7 +203,9 @@ const LINUX_FILES: &[&str] = &["nautilus", "org.gnome.nautilus", "dolphin", "org
 // Parts of app names the agent never operates: they run commands, change the system or hold secrets.
 const MAC_NEVER_NAMES: &[&str] = &["terminal", "iterm", "warp", "ghostty", "kitty", "alacritty", "wezterm", "system settings",
     "system preferences", "keychain", "password", "1password", "bitwarden", "lastpass", "dashlane", "keepass", "enpass",
-    "securityagent", "coreautha", "loginwindow", "script editor", "automator", "practorum"];
+    "securityagent", "coreautha", "loginwindow", "script editor", "automator", "practorum",
+    // virtual machines and remote desktops: in them, the agent would reach a whole other system
+    "virtualbox", "vmware", "parallels desktop", "anydesk", "teamviewer", "rustdesk"];
 // Bundle ids, lower case. The first block is the same apps, with every Practorum build. The second is the windows macOS opens
 // to ask the user something: Practorum's own questions are shown by them, so an agent must not answer them.
 const MAC_NEVER_IDS: &[&str] = &["com.apple.terminal", "com.googlecode.iterm2", "dev.warp.", "com.mitchellh.ghostty",
@@ -169,7 +213,8 @@ const MAC_NEVER_IDS: &[&str] = &["com.apple.terminal", "com.googlecode.iterm2", 
     "com.apple.settings", "com.apple.keychainaccess", "com.apple.passwords", "com.1password.", "com.agilebits.",
     "com.bitwarden.", "com.lastpass.", "com.dashlane.", "org.keepassxc.", "com.keepassium.", "in.sinew.enpass",
     "com.apple.securityagent", "com.apple.coreauthui", "com.apple.loginwindow", "com.apple.scripteditor2",
-    "com.apple.automator", "com.apple.shortcuts", "dev.practorum.",
+    "com.apple.automator", "com.apple.shortcuts", "dev.practorum.", "org.virtualbox.app.", "com.vmware.", "com.parallels.",
+    "com.utmapp.", "com.philandro.anydesk", "com.teamviewer.", "com.carriez.rustdesk",
     "com.apple.usernotificationcenter", "com.apple.notificationcenterui", "com.apple.accessibility.",
     "com.apple.accessibilityuiserver", "com.apple.localauthentication.", "com.apple.localauthenticationremoteservice",
     "com.apple.coreservices.uiagent",
@@ -185,7 +230,9 @@ const WINDOWS_NEVER_PARTS: &[&str] = &["terminal", "command prompt", "powershell
     "windows security", "sechealth", "securityhealth", "smartscreen", "credential", "experiencehost",
     // Linux distributions for WSL, as packages and as the programs that start them
     "ubuntu", "debian", "opensuse", "suselinux", "sles-", "kalilinux", "fedora", "archlinux", "archwsl", "alpinewsl", "almalinux", "oraclelinux", "rockylinux",
-    "pengwin", "whitewaterfoundry"];
+    "pengwin", "whitewaterfoundry", "anydesk", "teamviewer", "rustdesk",
+    // virtual machines
+    "virtualbox", "vmware", "hyper-v"];
 // ... and whole ones. The second block is what starts programs or asks the user something; the frame of a Store app is not
 // the app itself.
 const WINDOWS_NEVER: &[&str] = &["cmd", "pwsh", "wt", "conhost", "openconsole", "wsl", "wslg", "wslhost", "canonicalgrouplimited.", "kali", "arch", "alpine",
@@ -194,16 +241,32 @@ const WINDOWS_NEVER: &[&str] = &["cmd", "pwsh", "wt", "conhost", "openconsole", 
     "msiexec", "appinstaller", "microsoft.desktopappinstaller_", "consent", "creddialoghost", "microsoft.creddialoghost_", "logonui", "lockapp",
     "microsoft.lockapp_", "microsoft.aad.brokerplugin_", "microsoft.accountscontrol_", "microsoft.windows.apprep.chxapp_",
     "wscript", "cscript", "mshta", "rundll32", "regsvr32", "pad.", "searchhost", "searchapp", "searchui",
-    "microsoft.windows.search_", "microsoftwindows.client.cbs_", "powertoys.", "applicationframehost"];
+    "microsoft.windows.search_", "microsoftwindows.client.cbs_", "powertoys.", "applicationframehost", "vmconnect", "vmplayer"];
 const LINUX_NEVER_PARTS: &[&str] = &["terminal", "terminator", "terminology", "konsole", "xterm", "cool-retro-term", "rxvt", "kitty", "rioterm", "ptyxis", "tilix", "guake", "yakuake", "alacritty",
     "wezterm", "ghostty", "settings", "control-center", "control center", "dconf", "seahorse", "keyring", "kwallet",
     "pinentry", "askpass", "gcr-prompter", "polkit", "policykit", "xdg-desktop-portal", "gnome-shell", "kwin", "plasmashell", "kcmshell",
     "gnome-software", "org.gnome.software", "plasma-discover", "org.kde.discover", "snap-store", "software-center", "software center",
-    "ubuntu software", "appcenter", "app center", "pamac", "mintinstall", "synaptic", "packagekit", "gdebi", "software-properties"];
+    "ubuntu software", "appcenter", "app center", "pamac", "mintinstall", "synaptic", "packagekit", "gdebi", "software-properties",
+    // the kinds of the Windows lists: remote shells and desktops, virtual machines, disks, the task manager, automation
+    "putty", "remmina", "freerdp", "vncviewer", "remote desktop", "gnome-connections", "org.gnome.connections", "virt-viewer", "remote-viewer",
+    "virt-manager", "virtual machine", "gnome-boxes", "org.gnome.boxes", "virtualbox", "vmware", "qemu-system", "gparted", "gnome-disks",
+    "diskutility", "partitionmanager", "partition manager", "system-monitor", "systemmonitor", "system monitor", "ksysguard", "autokey",
+    "taskmanager", "task manager", "lxtask", "missioncenter", "mission center", "nokyan.resources",
+    "anydesk", "teamviewer", "rustdesk", "nxplayer", "nomachine", "x2go", "parsec", "moonlight"];
 const LINUX_NEVER: &[&str] = &["console", "org.gnome.console", "kgx", "foot", "footclient", "org.codeberg.dnkl.foot", "st", "stterm", "hyper", "tabby", "org.tabby.tabby", "tilda", "termite", "zutty", "nu", "warp", "dev.warp.",
-    "com.raggesilver.blackbox", "blackbox", "contour", "rio", "sakura", "software", "discover", "krunner", "rofi", "wofi", "dmenu", "ulauncher"];
+    "com.raggesilver.blackbox", "blackbox", "contour", "rio", "sakura", "software", "discover", "krunner", "rofi", "wofi", "dmenu", "ulauncher",
+    "ssh", "telnet", "plink", "pterm", "krdc", "org.kde.krdc", "vinagre", "connections", "boxes", "disks", "qps", "resources", "apploader", "vmplayer"];
 // Programs that run other programs: one yes would count for all of these. Some have a version in the name.
 const INTERPRETERS: &[&str] = &["python", "java", "wine", "luajit", "autoit3", "mono-"];
+
+// lines of `limits` on both kinds of Linux desktop
+const CHROME: &str = "Chrome, VS Code and other Electron apps show their controls only when they were started with \
+    --force-renderer-accessibility, and then the agent can only press. To use them, close them and start them that way.";
+const REOPEN: &str = "A Qt app that was open before you turned this on may show no controls: close it and open it again.";
+const INTERPRETED: &str = "Apps run by an interpreter, such as Python scripts, are never used: their id would count for every program \
+    of that interpreter.";
+const NO_PERMISSION: &str = "Linux asks no permission for this: an agent that runs without the sandbox can reach your apps past these \
+    questions.";
 const VERSIONED: &[&str] = &["pypy", "py", "pyw", "node", "nodejs", "bun", "deno", "electron", "gjs", "gjs-console", "perl", "wperl", "ruby", "rubyw", "php", "lua",
     "tclsh", "wish", "mono", "dotnet", "qml", "qmlscene", "sh", "bash", "dash", "zsh", "fish", "busybox", "env", "flatpak", "snap", "bwrap", "xdg-dbus-proxy"];
 
@@ -214,7 +277,7 @@ fn no_name(id: &str) -> bool {
     id.is_empty() || id.contains(['/', '\\']) || id.ends_with(" (deleted)") || short()
 }
 
-fn interpreter(id: &str) -> bool {
+pub fn interpreter(id: &str) -> bool {
     let name = id.trim_end_matches(|c: char| c.is_ascii_digit() || ".-".contains(c));
     INTERPRETERS.iter().any(|i| id.starts_with(i)) || VERSIONED.contains(&name)
 }
@@ -288,6 +351,9 @@ mod tests {
             ("x", "com.apple.coreservices.uiagent"), ("x", "com.apple.tcc.AuthorizationPromptService"),
             ("x", "com.apple.installer"), ("x", "com.apple.Installer-Progress"),
             ("x", "com.apple.authkit.AuthKitHeadlessUIHelper"), ("x", ""), ("Script Editor", "com.apple.ScriptEditor2"),
+            ("x", "org.virtualbox.app.VirtualBoxVM"), ("VirtualBox", "x.y"), ("x", "com.vmware.fusion"), ("VMware Fusion", "x.y"),
+            ("x", "com.parallels.desktop.console"), ("Parallels Desktop", "x.y"), ("x", "com.utmapp.UTM"), ("x", "com.teamviewer.TeamViewer"),
+            ("AnyDesk", "x.y"), ("x", "com.carriez.rustdesk"),
         ] {
             assert!(never(name, id), "{name} {id}");
         }
@@ -315,12 +381,41 @@ mod tests {
             assert!(never(Windows, "x", id), "{id}");
         }
         for name in ["Terminal", "Windows PowerShell", "Command Prompt", "Settings", "Control Panel", "Task Manager", "Registry Editor",
-                     "Windows Security", "Power Automate", "Remote Desktop Connection", "cmd", "1Password", "Practorum"] {
+                     "Windows Security", "Power Automate", "Remote Desktop Connection", "cmd", "1Password", "Practorum", "Oracle VM VirtualBox", "VMware Workstation", "Hyper-V Manager"] {
             assert!(never(Windows, name, "x.exe") && never(Windows, name, name), "{name}");
         }
         for (name, id) in [("Notepad", "notepad.exe"), ("Notepad", "Microsoft.WindowsNotepad_8wekyb3d8bbwe"), ("File Explorer", "explorer.exe"),
                            ("Microsoft Edge", "msedge.exe"), ("Visual Studio Code", "Code.exe"), ("Excel", "EXCEL.EXE"), ("Photos", "Microsoft.Windows.Photos_8wekyb3d8bbwe")] {
             assert!(!never(Windows, name, id) && !never(Windows, name, name), "{name} {id}");
+        }
+    }
+
+    #[test]
+    fn each_kind_that_windows_never_gives_linux_never_gives_either() {
+        for (kind, windows, linux) in [
+            ("remote shell", &["ssh.exe", "putty.exe", "plink.exe", "telnet.exe"][..], &["ssh", "putty", "pterm", "plink", "telnet"][..]),
+            ("remote desktop", &["mstsc.exe", "msrdc.exe", "AnyDesk.exe", "TeamViewer.exe", "rustdesk.exe"], &["anydesk", "com.anydesk.Anydesk", "teamviewer",
+                "com.teamviewer.TeamViewer", "rustdesk", "com.rustdesk.RustDesk", "nxplayer.bin", "x2goclient", "parsecd", "com.parsecgaming.parsec", "moonlight",
+                "com.moonlight_stream.Moonlight", "remmina", "org.remmina.Remmina", "krdc", "org.kde.krdc", "vinagre", "gnome-connections",
+                "org.gnome.Connections", "xfreerdp", "wlfreerdp", "sdl-freerdp", "sdl-freerdp3", "xtigervncviewer", "remote-viewer", "virt-viewer"]),
+            ("virtual machine", &["CanonicalGroupLimited.Ubuntu_79rhkp1fndgsc", "wsl.exe", "VirtualBox.exe", "VirtualBoxVM.exe", "vmware.exe", "vmplayer.exe", "vmconnect.exe"], &["virt-manager", "gnome-boxes", "org.gnome.Boxes",
+                "VirtualBox", "VirtualBoxVM", "vmware", "vmplayer-vmware", "vmplayer", "appLoader", "qemu-system-x86_64"]),
+            ("system", &["regedit.exe", "control.exe", "mmc.exe", "msconfig.exe"], &["gparted", "gparted-pkexec", "gnome-disks", "org.gnome.DiskUtility",
+                "partitionmanager", "org.kde.partitionmanager", "dconf-editor", "gnome-control-center"]),
+            ("task manager", &["Taskmgr.exe"], &["gnome-system-monitor", "org.gnome.SystemMonitor", "plasma-systemmonitor", "ksysguard", "xfce4-taskmanager", "lxtask",
+                "qps", "missioncenter", "io.missioncenter.MissionCenter", "net.nokyan.Resources", "resources"]),
+            ("automation", &["AutoHotkey64.exe", "Microsoft.PowerAutomateDesktop_8wekyb3d8bbwe"], &["autokey-gtk", "autokey-qt"]),
+            ("installer", &["msiexec.exe", "appinstaller.exe"], &["gdebi-gtk", "gnome-software", "plasma-discover"]),
+            ("credential question", &["CredentialUIBroker.exe", "consent.exe"], &["pinentry-gnome3", "ssh-askpass", "gcr-prompter", "polkit-gnome-authentication-agent-1"]),
+            ("launcher", &["SearchHost.exe"], &["krunner", "rofi", "ulauncher"]),
+        ] {
+            assert!(windows.iter().all(|id| never(Windows, "x", id)), "{kind} on Windows");
+            for id in linux {
+                assert!(LINUX.iter().all(|s| never(*s, "x", id)), "{kind}: {id}");
+            }
+        }
+        for name in ["Remote Desktop Viewer", "Connections", "Boxes", "Virtual Machine Manager", "Disks", "GParted", "KDE Partition Manager", "System Monitor", "Remmina", "Task Manager", "Mission Center", "NoMachine"] {
+            assert!(LINUX.iter().all(|s| never(*s, name, "x")), "{name}");
         }
     }
 
@@ -399,15 +494,46 @@ mod tests {
         }
         assert!(!Windows.editor("Microsoft.WindowsNotepad_somebodyelse") && !Windows.editor("code.exe") && !X11.editor("code"));
         assert!(!Windows.browser("notepad.exe") && !Windows.messenger("notepad.exe") && !X11.files("firefox"));
+        // a copy outside the system's folders still counts as a browser where that adds care, but never as an editor or File Explorer
+        assert!(Windows.browser("msedge.exe#1a2b3c4d") && !Windows.editor("notepad.exe#1a2b3c4d") && !Windows.files("explorer.exe#1a2b3c4d"));
         assert!(!X11.messenger("inkscape-outline") && !X11.messenger("io.elementary.code"));
     }
 
     #[test]
     fn no_text_for_windows_or_linux_speaks_of_a_mac() {
         for sys in [Windows, X11, Wayland] {
-            for t in [sys.name().to_string(), format!("this {}", sys.computer()), sys.keys().into(), sys.not_allowed("to read it"), sys.no_mouse().into()] {
+            let limits = sys.limits().iter().map(|l| l.to_string());
+            for t in [sys.name().to_string(), format!("this {}", sys.computer()), sys.keys().into(), sys.not_allowed("to read it"), sys.no_mouse().into()].into_iter().chain(limits) {
                 assert!(["mac", "cmd", "system settings"].iter().all(|w| !t.to_lowercase().contains(w)), "{sys:?}: {t}");
             }
         }
+    }
+
+    #[test]
+    fn the_dialog_says_what_does_not_work_on_windows_as_measured() {
+        let all = Windows.limits().join(" ");
+        for said in ["as administrator", "Electron", "set a field's text", "your mouse", "Notepad", "without the sandbox"] {
+            assert!(all.contains(said), "{said}: {all}");
+        }
+        assert!(Windows.limits().iter().all(|l| l.ends_with('.') && l.len() < 300), "{all}");
+        assert!(Mac.limits().is_empty(), "the Mac's dialog stays as it is");
+    }
+
+    #[test]
+    fn the_dialog_says_what_works_on_x11_and_on_wayland_as_measured() {
+        let (x11, wayland) = (X11.limits().join(" "), Wayland.limits().join(" "));
+        for both in ["press and set the text of fields in GTK and Qt apps", "--force-renderer-accessibility", "can only press",
+            "close it and open it again", "interpreter", "without the sandbox", "check boxes in GTK 4"] {
+            assert!(x11.contains(both) && wayland.contains(both), "{both}:\n{x11}\n{wayland}");
+        }
+        for x in ["and in Firefox", "scroll only in Firefox", "need your mouse", "Firefox on Ubuntu 22.04"] {
+            assert!(x11.contains(x) && !wayland.contains(x), "{x}");
+        }
+        for w in ["cannot use your mouse", "Choose its window", "GNOME 48 or later, or KDE", "Firefox, Chrome and Electron apps were not tried"] {
+            assert!(wayland.contains(w) && !x11.contains(w), "{w}");
+        }
+        assert!([X11, Wayland].iter().flat_map(|s| s.limits()).all(|l| l.ends_with('.') && l.len() < 300), "{x11}\n{wayland}");
+        // what was seen of Chrome on X11 is not said of Wayland, where nobody tried it
+        assert!(Wayland.limits().iter().filter(|l| l.contains("Chrome")).all(|l| l.starts_with("On X11, ") || l.contains("not tried")), "{wayland}");
     }
 }

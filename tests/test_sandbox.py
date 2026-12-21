@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -56,6 +57,15 @@ print(json.dumps(worked))"""
 
 def _last(argv: list, word: str) -> int:
     return len(argv) - 1 - argv[::-1].index(word)
+
+
+# the user's own temp and cache folders as libSystem gives them to this process (getconf does not see DIRHELPER_USER_DIR_SUFFIX)
+CONFSTR = ("import ctypes; c = ctypes.CDLL(None); b = ctypes.create_string_buffer(1024); "
+           "[print((c.confstr(n, b, 1024), b.value.decode())[1]) for n in (65537, 65538)]")
+
+
+def _within(a: str, b: str) -> bool:
+    return a == b or a.startswith(b.rstrip("/") + "/")
 
 
 def _fixed(prof: str) -> str:
@@ -129,6 +139,74 @@ class ProfileTest(unittest.TestCase):
             with mock.patch.object(sandbox, "kind", return_value=none), self.assertRaises(RuntimeError):
                 sandbox.wrap(["x"], ["/w"], launch=True, mark="a")
 
+    def test_a_bundled_xpc_service_lookup_is_denied_in_every_profile_variant(self):
+        # launchd starts a bundled XPC service outside the sandbox, so a program's own .app could escape through one.
+        # Every variant must deny the lookup, with no name allowlist: the com.apple.* namespace is not Apple-gated, so a
+        # third-party bundle can squat com.apple.WebKit.* and launchd still starts it (see sandbox-fix-report.md).
+        deny = '(deny mach-lookup (xpc-service-name-regex #"."))'
+        for name, p in {"common": sandbox.profile(["/w"]),
+                        "launch": sandbox.profile(["/w"], launch=True),
+                        "limited": sandbox.profile(["/w"], limited=True, ports=[8080]),
+                        "sockets": sandbox.profile(["/w"], sockets=["/w/s"]),
+                        "own": sandbox.profile(["/w"], own=["/w"], git_under=["/w"])}.items():
+            with self.subTest(variant=name):
+                self.assertIn(deny, p)
+                self.assertLess(p.index(deny), p.index("(deny appleevent-send)"))
+                self.assertNotIn("(allow mach-lookup (xpc-service-name", p)   # no name allowlist reopens the escape
+
+    def test_writes_to_preferences_are_denied_in_every_profile_variant(self):
+        # cfprefsd saves for the program into the real ~/Library/Preferences, which the file rules do not see: another app's
+        # settings would be read later, outside the sandbox. No variant opens any domain again
+        deny = "(deny user-preference-write)\n"
+        for name, p in {"common": sandbox.profile(["/w"]),
+                        "launch": sandbox.profile(["/w"], launch=True),
+                        "limited": sandbox.profile(["/w"], limited=True, ports=[8080]),
+                        "sockets": sandbox.profile(["/w"], sockets=["/w/s"]),
+                        "own": sandbox.profile(["/w"], own=["/w"], git_under=["/w"]),
+                        "keychain": sandbox.profile(["/w"], ["/k/login.keychain-db"])}.items():
+            with self.subTest(variant=name):
+                self.assertIn(deny, p)
+                self.assertNotIn("(allow user-preference-write", p)
+
+    def test_launchd_jobs_are_denied_in_every_profile_variant(self):
+        for p in (sandbox.profile(["/w"]), sandbox.profile(["/w"], launch=True), sandbox.profile(["/w"], limited=True, ports=[1]),
+                  sandbox.profile(["/w"], sockets=["/w/s"]), sandbox.profile(["/w"], ["/k/login.keychain-db"])):
+            self.assertIn("(deny job-creation)\n", p)
+            self.assertNotIn("(allow job-creation", p)
+
+    def test_the_shared_caches_and_the_users_temp_folder_are_not_writable_but_a_cache_of_the_owners_own_is(self):
+        home, tmp = os.path.realpath(Path.home()), os.path.realpath(tempfile.gettempdir())
+        shared = [f"{home}/{d}" for d in (".cache", "Library/Caches", ".npm", ".cargo/registry", ".cargo/git")]
+        with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
+            argv = sandbox.wrap(["make"], ["/w/tree"])
+        prof, env = argv[2], dict(a.split("=", 1) for a in argv[3:] if "=" in a)
+        for root in [*shared, "/private/var/folders", *([tmp] if tmp.startswith("/private/var/folders") else [])]:
+            self.assertNotIn(f'(subpath "{root}")', prof)
+        own = sandbox.cache_dir("/w/tree")
+        self.assertIn(f'(subpath "{own}")', prof)
+        self.assertFalse(any(_within(own, s) for s in shared), "never inside a shared cache")
+        for name in sandbox.CACHE_VARS:
+            self.assertTrue(_within(env[name], own), name)
+        self.assertEqual((env["TMPDIR"], env["MAC_CHROMIUM_TMPDIR"]), (sandbox.run_temp(), sandbox.run_temp()))
+        with mock.patch.object(sandbox, "kind", return_value="bwrap"):
+            a = sandbox.wrap(["make"], ["/w/tree"])
+        binds = {a[i + 1] for i, x in enumerate(a) if x in ("--bind-try", "--bind")}
+        self.assertFalse(binds & set(shared))
+        self.assertIn(own, binds)
+        got = {a[i + 1]: a[i + 2] for i, x in enumerate(a) if x == "--setenv"}
+        for name in sandbox.CACHE_VARS:
+            self.assertTrue(_within(got[name], own), name)
+        self.assertEqual(got["TMPDIR"], sandbox.run_temp())
+
+    @unittest.skipUnless(sandbox._user_bases(), "macOS")
+    def test_no_link_in_the_users_shared_temp_folder_and_that_rule_comes_after_every_allow(self):
+        lines = sandbox.profile(["/w"], own=["/w"], git_under=["/w"], private=["/q"], launch=True).splitlines()
+        i = next(i for i, ln in enumerate(lines) if ln.startswith("(deny file-write-create (require-all (vnode-type SYMLINK)") and "TemporaryItems" in ln)
+        self.assertEqual([ln for ln in lines[i + 1:] if ln.startswith("(allow file-")], [], "the last matching rule wins")
+        t = sandbox._user_bases()[0]
+        for kind, name, _ in sandbox._UNSUFFIXED:
+            self.assertIn(f'({kind} "{t}/{name}")', lines[i])
+
     def test_odd_paths_are_refused(self):
         with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             for bad in ("relative/dir", "/a\nb", "/a\x00b"):
@@ -144,10 +222,11 @@ class ProfileTest(unittest.TestCase):
             argv = sandbox.wrap(["claude", "-p", "hi"], ["/w/tree"])
         self.assertEqual(argv[:2], [sandbox.SANDBOX_EXEC, "-p"])
         own = sandbox.run_temp()
-        self.assertEqual(argv[3:], ["/usr/bin/env", "-u", "TMUX", "-u", "TMUX_PANE", "-u", "STY", f"TMUX_TMPDIR={own}", f"SCREENDIR={own}", "claude", "-p", "hi"])
+        self.assertEqual(argv[3:12], ["/usr/bin/env", "-u", "TMUX", "-u", "TMUX_PANE", "-u", "STY", f"TMUX_TMPDIR={own}", f"SCREENDIR={own}"])
+        self.assertEqual(argv[-3:], ["claude", "-p", "hi"])
         prof = argv[2]
         home = os.path.realpath(Path.home())
-        for root in ("/w/tree", "/private/tmp", "/dev", f"{home}/.npm", f"{home}/Library/Caches"):
+        for root in ("/w/tree", "/private/tmp", "/dev"):
             self.assertIn(f'(subpath "{root}")', prof)
         self.assertNotIn(f'"{home}/.claude', prof)   # its settings and hooks run unsandboxed later
 
@@ -213,6 +292,111 @@ class ProfileTest(unittest.TestCase):
         eng.execute(Feature(id="f", description="d"), "/w")
         self.assertEqual(seen[0][0], "claude")
         self.assertEqual(eng.build_sandbox(), "")
+
+
+class OwnCacheTest(unittest.TestCase):
+    """Each owner (a command's first folder, its worktree) has caches of its own, in the app's state; they go with it."""
+    def setUp(self):
+        self.tmp = Path(os.path.realpath(self.enterContext(tempfile.TemporaryDirectory())))
+        self.home, self.state = self.tmp / "home", self.tmp / "state"
+        self.home.mkdir()
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(self.home), "PRACTORUM_STATE": str(self.state)}))
+        for n in ("PLAYWRIGHT_BROWSERS_PATH", "CARGO_HOME"):   # the user's own, restored by the patch above
+            os.environ.pop(n, None)
+
+    def tree(self, name: str) -> str:
+        (self.tmp / name).mkdir(exist_ok=True)
+        return str(self.tmp / name)
+
+    def test_one_folder_per_owner_and_it_goes_when_its_owner_is_gone(self):
+        a, b = self.tree("a"), self.tree("b")
+        ca, cb = sandbox.cache_dir(a), sandbox.cache_dir(b)
+        self.assertNotEqual(ca, cb)
+        self.assertEqual(sandbox.cache_dir(a), ca, "the same owner keeps its folder: a second command finds it warm")
+        self.assertTrue(_within(ca, str(self.state)))
+        Path(ca, "f").write_text("x")
+        os.rmdir(b)
+        sandbox.cache_dir(a)
+        self.assertFalse(os.path.lexists(cb), "the owner is gone, so is its cache")
+        self.assertEqual(Path(ca, "f").read_text(), "x")
+        old = time.time() - 31 * 86400
+        os.utime(Path(ca).parent, (old, old))
+        sandbox.prune_caches()
+        self.assertFalse(os.path.lexists(ca), "one not used for 30 days is removed")
+
+    @unittest.skipUnless(sandbox._user_bases(), "macOS")
+    def test_an_owners_folders_among_the_users_go_with_it(self):
+        a = self.tree("a")
+        users = sandbox._user_dirs(a)
+        sandbox.cache_dir(a)
+        self.assertTrue(all(map(os.path.isdir, users)))
+        os.rmdir(a)
+        sandbox.prune_caches()
+        self.assertFalse(any(map(os.path.lexists, users)))
+        left = Path(sandbox._user_bases()[0]) / f"practorum-left-{os.getpid()}"   # of a state folder that is gone
+        left.mkdir()
+        self.addCleanup(shutil.rmtree, left, True)
+        old = time.time() - 31 * 86400
+        os.utime(left, (old, old))
+        sandbox.prune_caches()
+        self.assertTrue(left.exists(), "the user's temp folder is looked through once a day: it can hold many files")
+        os.utime(sandbox._caches() / "swept", (time.time() - 86401,) * 2)
+        sandbox.prune_caches()
+        self.assertFalse(left.exists(), "unused for 30 days")
+
+    def test_removing_a_worktree_removes_its_caches(self):
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"], check=True)
+        wt = gitutil.worktree_add(repo, self.tmp / "wt", "b1", "HEAD")
+        c = sandbox.cache_dir(str(wt))
+        gitutil.discard_work(repo, wt, "b1")
+        self.assertFalse(os.path.lexists(c))
+
+    def test_downloaded_browsers_and_the_cargo_settings_are_reused_read_only(self):
+        shared = self.home / ("Library/Caches" if sys.platform == "darwin" else ".cache") / "ms-playwright"
+        for n in ("chromium-1", "firefox-2", ".links"):
+            (shared / n).mkdir(parents=True)
+        (self.home / ".cargo").mkdir()
+        (self.home / ".cargo/config.toml").write_text("[net]\n")
+        (self.home / ".cargo/credentials.toml").write_text("secret")
+        env = sandbox.cache_env(sandbox.cache_dir(self.tree("a")))
+        pw, cargo = Path(env["PLAYWRIGHT_BROWSERS_PATH"]), Path(env["CARGO_HOME"])
+        self.assertEqual(sorted(p.name for p in pw.iterdir()), ["chromium-1", "firefox-2"])
+        self.assertEqual(os.readlink(pw / "chromium-1"), str(shared / "chromium-1"))
+        self.assertEqual(os.readlink(cargo / "config.toml"), str(self.home / ".cargo/config.toml"))
+        self.assertFalse(os.path.lexists(cargo / "credentials.toml"), "no sign-in of the user's")
+
+    def test_a_cache_folder_or_owner_name_made_a_link_is_not_followed(self):
+        # where the state folder is under one a command may write (a temp folder), it could leave links there
+        a, victim = self.tree("a"), self.tmp / "victim"
+        victim.mkdir()
+        (victim / "f").write_text("mine")
+        c = Path(sandbox.cache_dir(a))
+        (c.parent / "owner").unlink()
+        (c.parent / "owner").symlink_to(victim / "f")
+        sandbox.cache_dir(a)
+        self.assertEqual((victim / "f").read_text(), "mine")
+        shutil.rmtree(c)
+        c.symlink_to(victim)
+        with self.assertRaises(gitutil.Moved):
+            sandbox.cache_dir(a)
+
+    def test_a_link_a_command_left_in_its_cache_is_not_followed(self):
+        victim = self.tmp / "victim"
+        victim.mkdir()
+        shared = self.home / ("Library/Caches" if sys.platform == "darwin" else ".cache") / "ms-playwright"
+        (shared / "chromium-1").mkdir(parents=True)
+        c = Path(sandbox.cache_dir(self.tree("a")))
+        for sub in ("ms-playwright", "cargo"):
+            shutil.rmtree(c / sub, ignore_errors=True)
+            (c / sub).symlink_to(victim)
+        (self.home / ".cargo").mkdir()
+        (self.home / ".cargo/config.toml").write_text("")
+        sandbox.cache_env(str(c))
+        self.assertEqual(list(victim.iterdir()), [])
+        self.assertTrue((c / "ms-playwright").is_symlink())
 
 
 LOOK_UP = ("import ctypes, sys\nlib = ctypes.CDLL(None)\nport = ctypes.c_uint(0)\n"
@@ -289,13 +473,15 @@ class RealSandboxTest(unittest.TestCase):
         gone()
         self.addCleanup(gone)
         env = {k: v for k, v in os.environ.items() if k != "CFFIXED_USER_HOME"}
-        def writes(mark: str) -> bool:
+        def writes(mark: str, denied: bool = True) -> bool:
             prof = sandbox.profile([str(self.tree)], launch=True, mark=mark, home=sandbox._account_home() if mark else "")
+            prof = prof if denied else prof.replace("(deny user-preference-write)\n", "")
             subprocess.run([sandbox.SANDBOX_EXEC, "-p", prof, "/usr/bin/defaults", "write", domain, "k", "planted"], capture_output=True, env=env)
             return subprocess.run(["/usr/bin/defaults", "read", domain, "k"], capture_output=True, text=True).stdout.strip() == "planted"
         self.assertFalse(writes("t-1"), "a marked program wrote preferences of a domain")
         self.assertFalse(plist.exists())
-        self.assertTrue(writes(""), "without the mark it does write: so the test asks something")
+        # every profile denies it now: the marked one without that line does write, so the test asks something
+        self.assertTrue(writes("t-1", denied=False), "without the deny it does write: so the test asks something")
 
     def test_no_sandboxed_command_may_write_the_copies_that_built_apps_run_from(self):
         # the app starts a built app bundle from a copy there (desk/mac/built.rs), checked after it was made: no agent may change it
@@ -340,7 +526,7 @@ class RealSandboxTest(unittest.TestCase):
 
     def test_a_command_cannot_replace_a_folder_it_may_write(self):
         home = self.at_home("work/cache")
-        for place in (self.tree, home / "work/cache", home / ".cache"):
+        for place in (self.tree, home / "work/cache", Path(sandbox.cache_dir(str(self.tree)))):
             with self.subTest(place=place.name):
                 self.assertEqual(self.swaps(place), [])
                 self.assertEqual((place.is_symlink(), place.is_dir()), (False, True))
@@ -354,16 +540,13 @@ class RealSandboxTest(unittest.TestCase):
         self.tree.mkdir()
         for place in (self.tree, deep, deep.parent, home / "work"):
             with self.subTest(place=place.name):
-                self.assertEqual(self.swaps(place, home / ".cache"), [])
+                self.assertEqual(self.swaps(place, sandbox.cache_dir(str(self.tree))), [])
         self.assertTrue(self.tree.is_dir())
 
-    def test_a_default_folder_that_is_not_there_can_be_made_but_not_as_a_link(self):
+    def test_a_shared_cache_that_is_not_there_is_not_made_by_a_command(self):
         home = self.at_home()
-        self.assertEqual(self.swaps(home / ".npm"), ["a folder moved over it"], "a folder, no link, and then it stays")
-        (home / ".npm").rmdir()
-        made = self.sh(f"mkdir '{home}/.npm' && mkdir '{home}/.npm/_cacache' && echo x > '{home}/.npm/_cacache/f'")
-        self.assertEqual(made.returncode, 0, made.stderr)
-        self.assertEqual((home / ".npm/_cacache/f").read_text(), "x\n")
+        self.assertEqual(self.swaps(home / ".npm"), [])
+        self.assertFalse(os.path.lexists(home / ".npm"))
 
     def test_the_keychain_file_of_the_agent_is_saved_by_a_new_file_never_by_a_link(self):
         chains = self.at_home() / "Library/Keychains"
@@ -401,7 +584,7 @@ class RealSandboxTest(unittest.TestCase):
             self.assertNotIn("key", bad.stdout)
             link = self.sh(f"ln '{home}/.ssh/id_ed25519' '{self.tree}/k'; cat '{self.tree}/k'; ln -s '{home}/.ssh/id_ed25519' '{self.tree}/s'; cat '{self.tree}/s'")
             self.assertNotIn("key", link.stdout, "nor through a hard or symbolic link")
-            state.mkdir()
+            state.mkdir(exist_ok=True)
             (state / "permissions.json").write_text('{"deny_secret_reads": false}')
             self.assertEqual(self.sh(f"cat '{home}/.ssh/id_ed25519'").stdout, "key\n", "the switch turns it off")
 
@@ -463,6 +646,223 @@ class RealSandboxTest(unittest.TestCase):
     def test_apps_cannot_be_started_through_launchservices(self):
         r = self.sh("/usr/bin/open -g -j -a TextEdit")   # refused before it starts anything
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_bundled_xpc_service_cannot_be_started_out_of_the_sandbox(self):
+        # the escape: an .app the engine runs carries an XPC service; launchd would start it outside the sandbox. Two-sided,
+        # with the same harmless probe (the service only writes a marker file and exits): WITHOUT the deny it starts (marker
+        # appears) — proving the guard bites — and WITH the deny the lookup is refused and launchd never starts it. No
+        # escape is produced; the probe writes one marker and nothing else, and the bundle is removed with the test's temp dir.
+        if not shutil.which("clang"):
+            self.skipTest("needs clang to build the probe")
+        name, marker = f"com.example.escape.{os.getpid()}", self.outside / "xpc-marker"
+        app = self.outside / "Probe.app"
+        (app / "Contents/MacOS").mkdir(parents=True)
+        (app / f"Contents/XPCServices/{name}.xpc/Contents/MacOS").mkdir(parents=True)
+        svc = ('#include <xpc/xpc.h>\n#include <stdio.h>\n#include <stdlib.h>\n'
+               'static void peer(xpc_connection_t c){ xpc_connection_set_event_handler(c, ^(xpc_object_t m){\n'
+               '  if (xpc_get_type(m)==XPC_TYPE_DICTIONARY){ FILE *f=fopen("%s","w"); if(f){fputs("started",f);fclose(f);} exit(0); } });\n'
+               '  xpc_connection_resume(c); }\nint main(void){ xpc_main(peer); return 0; }\n') % marker
+        host = ('#include <xpc/xpc.h>\n#include <dispatch/dispatch.h>\n#include <stdio.h>\n#include <stdlib.h>\n'
+                'static volatile int done=0;\nint main(void){\n'
+                '  xpc_connection_t c=xpc_connection_create("%s",NULL);\n'
+                '  xpc_connection_set_event_handler(c, ^(xpc_object_t e){ if(xpc_get_type(e)==XPC_TYPE_ERROR) printf("ERR %%s\\n", xpc_dictionary_get_string(e,XPC_ERROR_KEY_DESCRIPTION)); });\n'
+                '  xpc_connection_resume(c);\n'
+                '  xpc_connection_send_message_with_reply(c, xpc_dictionary_create(NULL,NULL,0), dispatch_get_main_queue(), ^(xpc_object_t r){\n'
+                '    printf(xpc_get_type(r)==XPC_TYPE_ERROR?"REPLY-ERR\\n":"REPLY-ALIVE\\n"); done=1; exit(0); });\n'
+                '  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4LL*NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if(!done){printf("TIMEOUT\\n"); exit(0);} });\n'
+                '  dispatch_main(); }\n') % name
+        self.assertEqual(subprocess.run(["clang", "-x", "c", "-", "-o", str(app / "Contents/MacOS/host")],
+                                        input=host, text=True, capture_output=True).returncode, 0)
+        self.assertEqual(subprocess.run(["clang", "-x", "c", "-", "-o", str(app / f"Contents/XPCServices/{name}.xpc/Contents/MacOS/{name}")],
+                                        input=svc, text=True, capture_output=True).returncode, 0)
+        (app / "Contents/Info.plist").write_text(
+            '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.probe.host</string>'
+            '<key>CFBundleExecutable</key><string>host</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>')
+        (app / f"Contents/XPCServices/{name}.xpc/Contents/Info.plist").write_text(
+            f'<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{name}</string>'
+            f'<key>CFBundleExecutable</key><string>{name}</string><key>CFBundlePackageType</key><string>XPC!</string>'
+            '<key>XPCService</key><dict><key>ServiceType</key><string>Application</string></dict></dict></plist>')
+        deny = '(deny mach-lookup (xpc-service-name-regex #"."))'
+
+        def run(with_deny: bool):
+            argv = sandbox.wrap([str(app / "Contents/MacOS/host")], [self.tree])
+            self.assertIn(deny, argv[2])
+            if not with_deny:
+                argv = [*argv[:2], argv[2].replace(deny + "\n", ""), *argv[3:]]
+            if marker.exists():
+                marker.unlink()
+            return subprocess.run(argv, capture_output=True, text=True, timeout=30)
+
+        r0 = run(with_deny=False)   # the pre-fix profile: launchd starts the bundled service, the marker proves it ran
+        self.assertTrue(marker.exists(), f"probe did not start even without the deny: {r0.stdout} {r0.stderr}")
+        r1 = run(with_deny=True)    # the fix: the lookup is refused, launchd never starts it
+        self.assertFalse(marker.exists(), f"the bundled XPC service started under the deny: {r1.stdout}")
+        self.assertNotIn("REPLY-ALIVE", r1.stdout, r1.stdout + r1.stderr)
+
+    def test_a_command_cannot_change_any_apps_preferences(self):
+        # a Terminal start command, set through cfprefsd, would run when the user next opens Terminal, outside the sandbox. A
+        # domain of the test's own stands in, by name, by its file's path and per host; the same argv without the rule writes it,
+        # so the test asks something. All is taken away again
+        domain = f"com.practorum.test.{os.getpid()}"
+        prefs = Path(os.path.expanduser("~/Library/Preferences"))
+        plists = [prefs / f"{domain}.plist", *prefs.glob(f"ByHost/{domain}.*.plist")]
+        def gone():
+            for host in ([], ["-currentHost"]):
+                subprocess.run(["/usr/bin/defaults", *host, "delete", domain], capture_output=True)
+            for f in [prefs / f"{domain}.plist", *prefs.glob(f"ByHost/{domain}.*.plist")]:
+                f.unlink(missing_ok=True)
+        gone()
+        self.addCleanup(gone)
+        deny = "(deny user-preference-write)\n"
+        ways = {"by name": [domain], "by its file": [str(prefs / domain)], "per host": ["-currentHost", domain]}
+
+        def written(way: list, with_deny: bool) -> bool:
+            argv = sandbox.wrap(["/usr/bin/defaults", *way[:-1], "write", way[-1], "k", "planted"], [self.tree])
+            self.assertIn(deny, argv[2])
+            if not with_deny:
+                argv = [*argv[:2], argv[2].replace(deny, ""), *argv[3:]]
+            subprocess.run(argv, capture_output=True, timeout=30)
+            r = subprocess.run(["/usr/bin/defaults", *way[:-1], "read", way[-1], "k"], capture_output=True, text=True)
+            return r.stdout.strip() == "planted"
+
+        for name, way in ways.items():
+            with self.subTest(way=name):
+                self.assertFalse(written(way, True), "a sandboxed command saved preferences")
+                self.assertEqual([f for f in plists + list(prefs.glob(f"ByHost/{domain}.*.plist")) if f.exists()], [])
+                self.assertTrue(written(way, False), "without the rule it does write: so the test asks something")
+                gone()
+
+    def test_a_command_cannot_plant_files_in_the_shared_caches_but_writes_its_own(self):
+        # what is in them runs later, outside: a shell start file in ~/.cache, an npx package, an unpacked crate, clang's module
+        # cache in the user's cache folder. Two-sided: the same script writes them all outside the sandbox
+        home = self.at_home()
+        shared = [home / d for d in (".cache", "Library/Caches", ".npm", ".cargo/registry", ".cargo/git")]
+        for d in shared:
+            d.mkdir(parents=True, exist_ok=True)
+        user = subprocess.run(["/usr/bin/getconf", "DARWIN_USER_CACHE_DIR"], capture_output=True, text=True).stdout.strip()
+        places = [*shared, Path(os.path.realpath(user)), Path(os.path.realpath(tempfile.gettempdir()))]
+        name = f"planted-{os.getpid()}"
+        script = "; ".join(f"echo x > '{d}/{name}'" for d in places)
+        self.sh(script)
+        self.assertEqual([d for d in places if (d / name).exists()], [], "a sandboxed command planted a file")
+        subprocess.run(["sh", "-c", script], check=True)   # outside it does: so the test asks something
+        for d in places:
+            self.assertTrue((d / name).exists(), d)
+            (d / name).unlink()
+        names = [*sandbox.CACHE_VARS, "TMPDIR"]
+        own = self.sh('for v in ' + " ".join(f'"${n}"' for n in names) + '; do mkdir -p "$v" && echo x > "$v/f" || exit 1; done')
+        self.assertEqual(own.returncode, 0, own.stderr)
+        mine = sandbox.cache_dir(str(self.tree))
+        self.assertTrue(all(_within(p, mine) for p in map(str, Path(mine).rglob("f"))))
+        self.assertEqual(len(list(Path(mine).rglob("f"))), len(sandbox.CACHE_VARS))
+
+    def test_a_run_has_temp_and_cache_folders_of_its_own_among_the_users_and_no_other_place_there(self):
+        # Foundation, xcrun, clang and Xcode use the user's temp and cache folders whatever TMPDIR says; xcrun keeps there the list
+        # of where each developer tool is, which runs outside. Places programs outside (or another run) use there stand in
+        getconf = lambda w: subprocess.run(["/usr/bin/getconf", w], capture_output=True, text=True).stdout.strip()   # noqa: E731
+        t, c = (Path(os.path.realpath(getconf(w))) for w in ("DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR"))
+        name = f"probe-{os.getpid()}"
+        other = t / "practorum-pr-another-run"   # another run's own, made outside
+        theirs = [t / f"xcrun_db-{name}", t / f"swbuild.tmp.{name}/f", t / f"TemporaryItems/NSIRD_{name}/f", other / "f",
+                  t / f"TemporaryDirectory.{name}x/f", t / f"TemporaryItems/NSIRD_xcodebuild_{name}x/f"]
+        for f in theirs:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("outside")
+        made = t / f"TemporaryDirectory.{name}"   # what a task that does not see the suffix makes: new, so it may
+        self.addCleanup(lambda: [shutil.rmtree(d, True) for d in (t / f"swbuild.tmp.{name}", t / f"TemporaryItems/NSIRD_{name}", other,
+                                                                  t / f"TemporaryDirectory.{name}x", made,
+                                                                  t / f"TemporaryItems/NSIRD_xcodebuild_{name}x")])
+        self.addCleanup(lambda: (t / f"xcrun_db-{name}").unlink(missing_ok=True))
+        mine = sandbox._user_dirs(os.path.realpath(self.tree))
+        self.assertEqual([os.path.dirname(d) for d in mine], [str(t), str(c)])
+        new = [t / "xcrun_db", t / f"TemporaryItems/{name}", t / f"TemporaryDirectory.{name}l", c / f"clang/{name}", t / name, made / "l",
+               t / f"TemporaryItems/NSIRD_xcodebuild_{name}l"]
+        src = self.tree / "src"   # a file the command may write: a hard link to it there would be a name it writes through
+        hard = [t / f"TemporaryDirectory.{name}h", made / "h", t / f"TemporaryItems/NSIRD_xcodebuild_{name}h"]
+        script = ("; ".join(f"echo planted >> '{f}' || echo refused" for f in theirs)
+                  + "; " + "; ".join(f"ln -s '{self.outside}' '{f}' || echo nolink" for f in new)
+                  + f"; echo x > '{src}'; mkdir '{made}'; " + "; ".join(f"ln '{src}' '{f}' || echo nohard" for f in hard)
+                  + "; " + "; ".join(f"ln '{f}' '{self.tree}/out{i}' || echo noout" for i, f in enumerate(theirs[-2:]))
+                  + f"; echo x > '{made}/f'"
+                  + f"; {sys.executable} -c '{CONFSTR}'"
+                  + '; mkdir -p "$T/TemporaryItems/x" && echo x > "$T/TemporaryItems/x/f" && rm -r "$T/TemporaryItems/x" && echo own'
+                  + "; xcrun -f clang >/dev/null")
+        r = self.sh(script.replace("$T", "$(" + sys.executable + " -c '" + CONFSTR + "' | head -1)"))
+        out = r.stdout.split()
+        self.assertEqual(out[:len(theirs) + len(new) + len(hard) + 2],   # nor a name, out where it writes, for a file there
+                         ["refused"] * len(theirs) + ["nolink"] * len(new) + ["nohard"] * len(hard) + ["noout"] * 2, r.stderr)
+        self.assertEqual([os.path.realpath(p) for p in out[-3:-1]], list(mine), "getconf inside names the run's own folders")
+        self.assertEqual(out[-1], "own")
+        self.assertNotIn("xcrun: error", r.stderr, "xcrun keeps its list in the run's own folder")
+        self.assertEqual([f.read_text() for f in theirs], ["outside"] * len(theirs))
+        self.assertFalse(any(os.path.lexists(f) for f in [*new, *hard] if f != t / "xcrun_db"))
+        self.assertEqual((made / "f").read_text(), "x\n", "a new folder there takes new files")
+
+    def test_two_owners_in_one_process_have_folders_of_their_own_among_the_users(self):
+        # what one chat leaves there (xcrun's list, clang's modules) another chat's commands would use
+        other = Path(tempfile.mkdtemp(dir=HERE, prefix=".sbx-other-")).resolve()
+        self.addCleanup(shutil.rmtree, other, True)
+        mine, theirs = sandbox._user_dirs(os.path.realpath(self.tree)), sandbox._user_dirs(str(other))
+        self.assertEqual(len(mine), 2)
+        self.assertFalse(set(mine) & set(theirs))
+        r = self.sh(f"echo x > '{theirs[0]}/xcrun_db' || echo refused; echo x > '{theirs[1]}/m.pcm' || echo refused; "
+                    f"echo x > '{mine[0]}/xcrun_db' && echo own")
+        self.assertEqual(r.stdout.split(), ["refused", "refused", "own"], r.stderr)
+        self.assertFalse(os.path.lexists(f"{theirs[0]}/xcrun_db") or os.path.lexists(f"{theirs[1]}/m.pcm"))
+        argv = sandbox.wrap(["true"], [other])
+        self.assertIn(f"DIRHELPER_USER_DIR_SUFFIX={os.path.basename(theirs[0])}", argv)
+
+    def test_a_command_cannot_have_launchd_start_a_job(self):
+        # launchd would run the job outside the sandbox. Two-sided, with a harmless job that only touches one marker; launchd
+        # on macOS 27 already refuses a sandboxed process, the profile's rule keeps it so
+        marker, plist = self.outside / "job-marker", self.tree / "job.plist"
+
+        def ran(how: str, inside: bool) -> bool:
+            label = f"com.practorum.test.job.{os.getpid()}.{how}.{int(inside)}"
+            plist.write_text(f'<plist version="1.0"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array>'
+                             f'<string>/usr/bin/touch</string><string>{marker}</string></array><key>RunAtLoad</key><true/></dict></plist>')
+            argv = ["/bin/launchctl", *(["submit", "-l", label, "--", "/usr/bin/touch", str(marker)] if how == "submit"
+                                        else ["bootstrap", f"gui/{os.getuid()}", str(plist)])]
+            try:
+                subprocess.run(sandbox.wrap(argv, [self.tree]) if inside else argv, capture_output=True, timeout=30)
+                end = time.monotonic() + 3
+                while not marker.exists() and time.monotonic() < end:
+                    time.sleep(0.1)
+                return marker.exists()
+            finally:
+                subprocess.run(["/bin/launchctl", "remove", label], capture_output=True)
+                marker.unlink(missing_ok=True)
+
+        for how in ("submit", "bootstrap"):
+            with self.subTest(how=how):
+                self.assertTrue(ran(how, False), "outside, launchd runs it: so the test asks something")
+                self.assertFalse(ran(how, True), "launchd ran a job for a sandboxed command")
+
+    def test_a_compile_with_clang_modules_keeps_its_module_cache_in_the_owners_cache(self):
+        if not shutil.which("clang"):
+            self.skipTest("needs clang")
+        (self.tree / "m.m").write_text('@import Foundation;\nint main(void) { NSLog(@"ok"); return 0; }\n')
+        r = subprocess.run(sandbox.wrap(["clang", "-fmodules", "-c", "m.m", "-o", "m.o"], [self.tree]), cwd=self.tree,
+                           capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        self.assertTrue(list(Path(sandbox.cache_env(sandbox.cache_dir(str(self.tree)))["CLANG_MODULE_CACHE_PATH"]).rglob("*.pcm")))
+
+    def test_a_normal_toolchain_build_still_runs_under_the_xpc_deny(self):
+        # the XPC-service deny must not break a real compile/link. swift build's own manifest sandbox cannot nest inside
+        # ours (a pre-existing limit, the same with or without the deny), so --disable-sandbox; the compile and link run
+        # under the deny. xcodebuild/XCBBuildService was also confirmed by hand to build under the deny (sandbox-fix-report.md).
+        if not shutil.which("swift"):
+            self.skipTest("needs the Swift toolchain")
+        pkg = self.tree / "hello"
+        (pkg / "Sources/hello").mkdir(parents=True)
+        (pkg / "Package.swift").write_text('// swift-tools-version:5.9\nimport PackageDescription\n'
+                                            'let package = Package(name: "hello", targets: [.executableTarget(name: "hello")])\n')
+        (pkg / "Sources/hello/main.swift").write_text('print("ok")\n')
+        argv = sandbox.wrap(["swift", "build", "--disable-sandbox"], [self.tree])
+        self.assertIn('(deny mach-lookup (xpc-service-name-regex #"."))', argv[2])
+        self.assertIn("(deny user-preference-write)", argv[2])
+        r = subprocess.run(argv, cwd=pkg, capture_output=True, text=True, timeout=400)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
 
     def test_a_sandboxed_check_cannot_write_outside(self):
         c = Check(id="c", kind="tests_pass", params={"command": f"sh -c 'echo x > {self.outside}/f'"})
@@ -557,7 +957,8 @@ class NetworkLimitTest(unittest.TestCase):
         for p in (sandbox.qa_root(), sandbox.desk_jobs_root()):   # no socket of a QA pass's browser, or in a job
             self.assertIn(f'(deny network-outbound (remote unix-socket (subpath "{os.path.realpath(p)}")))', rules)
         self.assertEqual([r for r in rules if "(deny network-outbound (remote unix-socket (subpath" not in r], [], "only named sockets")
-        self.assertEqual(argv[-2:], [f"SCREENDIR={sandbox.run_temp()}", "true"])
+        own = sandbox.run_temp()
+        self.assertEqual(argv[-3:], [f"TMPDIR={own}", f"MAC_CHROMIUM_TMPDIR={own}", "true"])
 
     def test_a_bad_settings_file_is_refused_not_read_as_open(self):
         for bad in ('{"network": "off"}', "[]", "{", '{"network": "limited", "hosts": ["a b"]}'):
@@ -831,7 +1232,7 @@ class UserPathsTest(unittest.TestCase):
         self.assertIn(f'(deny file-read* (subpath "{self.home}/private"))', prof)
         with mock.patch.object(sandbox, "kind", return_value="bwrap"):
             argv = sandbox.wrap(["true"], ["/w/tree"])
-        self.assertIn(str(self.home / "work/cache"), argv[argv.index("--bind-try", 8):])
+        self.assertIn(str(self.home / "work/cache"), argv[argv.index("--bind-try"):])
         self.assertEqual(argv[argv.index(str(self.home / "private")) - 1], "--tmpfs")
 
     def test_an_extra_folder_that_leads_elsewhere_than_when_it_was_saved_is_refused(self):

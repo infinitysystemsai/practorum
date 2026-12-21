@@ -325,7 +325,8 @@ class EntryTest(World):
         self.assertIsNone(gateway.opening)
         with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             argv = sandbox.wrap(["tool"], [self.root / "w"])
-        self.assertEqual(argv[-2:], [f"SCREENDIR={sandbox.run_temp()}", "tool"], "no proxy and no placeholder")
+        own = sandbox.run_temp()
+        self.assertEqual(argv[-3:], [f"TMPDIR={own}", f"MAC_CHROMIUM_TMPDIR={own}", "tool"], "no proxy and no placeholder")
         self.assertNotIn("mDNSResponder", argv[2])
 
     def test_one_that_cannot_be_hidden_is_not_given_at_all(self):
@@ -450,10 +451,13 @@ class DoorsTest(World):
         got = run()
         for p in doors:
             self.assertEqual(got[p], [False] * 3, p)
-            self.assertEqual(got["file beside " + p], sandbox.kind() == "sandbox-exec", "only the socket is closed; bwrap shows an empty temp folder")
+            # only the socket is closed; bwrap shows an empty temp folder, and the user's own one on macOS is not writable
+            self.assertEqual(got["file beside " + p], sandbox.kind() == "sandbox-exec" and p.startswith(os.path.realpath("/tmp") + "/"), p)
         self.assertTrue(got["own"], "its own tools' sockets work")
         runsecrets.HIDING.clear()
-        self.assertEqual([x[0] for p, x in run().items() if p in doors], [True] * len(doors), "and with no hidden secret all is as before")
+        # and with no hidden secret all is as before, but a pipe in the user's own temp folder (macOS), which is not writable
+        shut = lambda p: sandbox.kind() == "sandbox-exec" and p.endswith("/p") and not p.startswith(os.path.realpath("/tmp") + "/")   # noqa: E731
+        self.assertEqual([x[0] for p, x in run().items() if p in doors], [not shut(p) for p in doors])
 
 
 @unittest.skipUnless(sys.platform == "darwin", "a keychain file")

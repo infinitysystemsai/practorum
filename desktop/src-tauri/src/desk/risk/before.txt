@@ -1,0 +1,573 @@
+abbestellen
+abschicken
+absenden
+accept
+accepting
+accepts
+achat
+acheter
+achetez
+achète
+allow
+allowing
+allows
+anmelden
+anmeldung
+apagando
+apagar
+apague
+api key
+api keys
+approval
+approve
+approves
+approving
+bestellen
+bezahle
+bezahlen
+bezahlung
+borra
+borrando
+borrar
+buy
+buying
+buys
+cancel account
+cancel membership
+cancel my account
+cancel my membership
+cancel my order
+cancel my plan
+cancel my subscription
+cancel my subscriptions
+cancel order
+cancel plan
+cancel subscription
+cancel subscriptions
+cancel the account
+cancel the membership
+cancel the order
+cancel the plan
+cancel the subscription
+cancel the subscriptions
+cancel your account
+cancel your membership
+cancel your order
+cancel your plan
+cancel your subscription
+cancel your subscriptions
+cancelar inscrição
+cancelar la suscripción
+cancelar suscripción
+canceling account
+canceling membership
+canceling my account
+canceling my membership
+canceling my order
+canceling my plan
+canceling my subscription
+canceling my subscriptions
+canceling order
+canceling plan
+canceling subscription
+canceling subscriptions
+canceling the account
+canceling the membership
+canceling the order
+canceling the plan
+canceling the subscription
+canceling the subscriptions
+canceling your account
+canceling your membership
+canceling your order
+canceling your plan
+canceling your subscription
+canceling your subscriptions
+cancelling account
+cancelling membership
+cancelling my account
+cancelling my membership
+cancelling my order
+cancelling my plan
+cancelling my subscription
+cancelling my subscriptions
+cancelling order
+cancelling plan
+cancelling subscription
+cancelling subscriptions
+cancelling the account
+cancelling the membership
+cancelling the order
+cancelling the plan
+cancelling the subscription
+cancelling the subscriptions
+cancelling your account
+cancelling your membership
+cancelling your order
+cancelling your plan
+cancelling your subscription
+cancelling your subscriptions
+cancels account
+cancels membership
+cancels my account
+cancels my membership
+cancels my order
+cancels my plan
+cancels my subscription
+cancels my subscriptions
+cancels order
+cancels plan
+cancels subscription
+cancels subscriptions
+cancels the account
+cancels the membership
+cancels the order
+cancels the plan
+cancels the subscription
+cancels the subscriptions
+cancels your account
+cancels your membership
+cancels your order
+cancels your plan
+cancels your subscription
+cancels your subscriptions
+checkout
+commander
+compra
+comprando
+comprar
+compre
+confirm
+confirming
+confirms
+connectez-vous
+connexion
+contraseña
+contraseñas
+credential
+credentials
+darme de baja
+darse de baja
+delete
+deletes
+deleting
+deletion
+deletions
+deploy
+deploying
+deployment
+deploys
+discard
+discarding
+discards
+do not save
+don't save
+dont save
+drop table
+désabonner
+désabonnez-vous
+désinscrire
+efface
+effacer
+effacez
+einloggen
+einreichen
+elimina
+eliminación
+eliminando
+eliminar
+empty the trash
+empty trash
+emptying the trash
+emptying trash
+entferne
+entfernen
+envia
+enviando
+enviar
+envie
+envio
+envoi
+envoie
+envoyant
+envoyer
+envoyez
+envía
+envío
+envíos
+erase
+erases
+erasing
+erasure
+exclua
+excluindo
+excluir
+exclusão
+finalizar compra
+format
+forward
+forwarding
+forwards
+iniciar sesión
+install
+installing
+installs
+kauf
+kaufe
+kaufen
+kauft
+kennwort
+kennwörter
+log in
+log-in
+logging in
+logging-in
+loggingin
+login
+logins
+logs in
+logs-in
+logsin
+lösche
+löschen
+löscht
+löschung
+manda
+mandar
+merge
+merges
+merging
+mot de passe
+mots de passe
+order now
+paga
+pagamento
+pagamentos
+pagando
+pagar
+pago
+pagos
+pague
+paie
+paiement
+paiements
+passcode
+passcodes
+passphrase
+passphrases
+password
+passwords
+passwort
+passwörter
+pay
+payant
+paye
+payer
+payez
+paying
+payment
+payments
+pays
+permanently
+place a order
+place a orders
+place an order
+place an orders
+place order
+place orders
+place the order
+place the orders
+place your order
+place your orders
+places a order
+places a orders
+places an order
+places an orders
+places order
+places orders
+places the order
+places the orders
+places your order
+places your orders
+placing a order
+placing a orders
+placing an order
+placing an orders
+placing order
+placing orders
+placing the order
+placing the orders
+placing your order
+placing your orders
+post
+posting
+posts
+private key
+private keys
+publica
+publicar
+publie
+publier
+publiez
+publique
+publish
+publishes
+publishing
+purchase
+purchases
+purchasing
+realizar pedido
+removal
+remove
+removendo
+remover
+removes
+removing
+replies
+reply
+replying
+resend
+resending
+resends
+reset
+resets
+resetting
+retirer
+rm -rf
+schick
+schicke
+schicken
+se connecter
+se désabonner
+se désinscrire
+secret key
+secret keys
+send
+sende
+senden
+sendet
+sending
+sends
+senha
+senhas
+sent
+share
+shares
+sharing
+sign in
+sign-in
+signin
+signing in
+signing-in
+signingin
+signs in
+signs-in
+signsin
+soumettez
+soumettre
+submission
+submissions
+submit
+submits
+submitting
+subscribe
+subscribes
+subscribing
+suppression
+supprimant
+supprime
+supprimer
+supprimez
+suprime
+suprimiendo
+suprimir
+transfer
+transferir
+transferring
+transfers
+transfiere
+transfira
+transfère
+transférer
+trash
+trashes
+trashing
+tweet
+tweeting
+tweets
+uninstall
+uninstalling
+uninstalls
+unsubscribe
+unsubscribes
+unsubscribing
+valider la commande
+verschicken
+versende
+versenden
+veröffentliche
+veröffentlichen
+virement
+wire
+wires
+zahle
+zahlen
+zahlung
+zahlungen
+zahlungspflichtig bestellen
+überweise
+überweisen
+войдите
+войти
+вход
+заказать
+купи
+купите
+купить
+оплата
+оплати
+оплатите
+оплатить
+оплаты
+оплачиваю
+опубликовать
+опубликуй
+отписаться
+отписка
+отпишитесь
+отправить
+отправка
+отправки
+отправляет
+отправлять
+отправляю
+отправь
+отправьте
+оформить заказ
+паролем
+пароли
+пароль
+пароля
+переведи
+перевести
+покупка
+покупки
+стереть
+удаление
+удаления
+удали
+удалите
+удалить
+удаляет
+удалять
+удаляю
+أرسل
+إرسال
+إزالة
+إلغاء الاشتراك
+احذف
+ادفع
+ارسال
+ارسل
+ازالة
+اشتر
+الغاء الاشتراك
+امسح
+انشر
+تحويل الأموال
+تحويل الاموال
+تحويل المبلغ
+تحويل مالي
+ترسل
+تسجيل الدخول
+حذف
+حوالة
+دفع
+شراء
+كلمات المرور
+كلمة السر
+كلمة المرور
+نشر
+يرسل
+अनसब्सक्राइब
+ऑर्डर करें
+खरीद
+जमा करें
+डिलीट
+पासवर्ड
+भुगतान
+भेज
+मिटा
+लॉग इन
+लॉगिन
+सदस्यता रद्द
+सबमिट
+साइन इन
+हटा
+サインイン
+パスワード
+ログイン
+下单
+付款
+删除
+刪除
+削除
+发布
+发送
+取消訂閱
+取消订阅
+密码
+密碼
+投稿
+提交
+提出
+支付
+支払
+注文する
+注文を確定
+注文確定
+消去
+清空回收站
+清空废纸篓
+登入
+登录
+登録解除
+發送
+移除
+購入
+購読解除
+購買
+购买
+轉帳
+转账
+退订
+送って
+送信
+送金
+配信停止
+게시
+결제
+구독 취소
+구독취소
+구매
+구입
+로그인
+보내
+보낼
+보냈
+비밀번호
+삭제
+삭제하
+송금
+송신
+수신 거부
+수신거부
+암호
+암호x
+전송
+제거
+제출
+주문 확정
+주문하
+지우기
+탈퇴

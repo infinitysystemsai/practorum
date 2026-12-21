@@ -9,6 +9,14 @@ Tests and the code layout.
     (cd desktop/src-tauri && cargo test --lib)         # Rust core
     (cd desktop && node demo/build.mjs && node demo/check.mjs)   # the website's scripted demo
 
+The live tests of computer use (in `desktop/src-tauri/src/desk`) start real apps and take the front. They run only with
+`PRACTORUM_LIVE_DESK=1`, which only the `desk` workflow sets, on Windows (Server 2025 and 11 on ARM), Linux with X11
+(Xvfb) and GNOME on Wayland without a screen: never set it on your own computer (the Mac's need `PRACTORUM_LIVE_MAC=1`,
+which no workflow sets). The `app` workflow installs the built app on Windows, Ubuntu and Fedora. On Windows and Ubuntu it
+drives it with `desktop/tests/app-e2e.mjs`, which also tries computer use there; on Fedora it only checks that the package
+installs and finds its libraries. `desktop/src-tauri/tests-live/spike` is
+the program that measured what each system allows; `desk` still runs it and keeps its tables.
+
 ## Layout
 
     practorum/

@@ -1,0 +1,15 @@
+[package]
+name = "voice-try"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+# the versions the app is built with, so the windows here are the app's windows
+[dependencies]
+tao = "0.38"
+wry = { version = "0.58.2", features = ["linux-body"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "3.1", features = ["v2_38"] }

@@ -120,8 +120,10 @@ def port(s: str) -> tuple[str, int]:
     return m[1], int(m[2])
 
 
-def env_for(ports: dict[str, int], home: str = "") -> dict[str, str]:
+def env_for(ports: dict[str, int], home: str = "", executable: str = "") -> dict[str, str]:
+    """`executable`: the venv link by which a Python that starts by its real path finds the venv (desk/mac/built.rs `venv_refused`)."""
     return {**{k: v for k, v in os.environ.items() if _ENV.fullmatch(k)}, **{k: str(v) for k, v in ports.items()},
+            **({"PYTHONEXECUTABLE": executable} if executable else {}),
             "ELECTRON_DISABLE_SANDBOX": "1",   # macOS takes no sandbox inside a sandbox: Electron's own would only end it
             **({"CFFIXED_USER_HOME": home} if home else {})}   # where the system's own calls look for Library; HOME stays for tools
             # this moves its own files, not its preferences: the marked sandbox denies the real ~/Library and preference writes (_marked)
@@ -166,14 +168,15 @@ def _program(pid: int) -> str:
     return os.fsdecode(buf.value)
 
 
-def start(program: list[str], worktree: str, folder: str, mark: str, ports: dict[str, int], home: str = "") -> subprocess.Popen:
+def start(program: list[str], worktree: str, folder: str, mark: str, ports: dict[str, int], home: str = "",
+          executable: str = "") -> subprocess.Popen:
     """The program, once it runs in its sandbox. RuntimeError, ValueError, OSError: it does not, and why."""
     wt, cwd = gitutil.real(worktree), gitutil.real(folder)   # each looked at once: these values are used from here on
     if not sandbox._within(cwd, wt):
         raise ValueError(f"{folder} is not in the worktree of this run")
     reads_marks(mark, wt)
     home = home and os.path.realpath(home)
-    p = _spawn(program, wt, mark, home, cwd=cwd, env=env_for(ports, home), stdin=subprocess.DEVNULL, stdout=2, stderr=2)
+    p = _spawn(program, wt, mark, home, cwd=cwd, env=env_for(ports, home, executable), stdin=subprocess.DEVNULL, stdout=2, stderr=2)
     before = (sandbox.SANDBOX_EXEC, "/usr/bin/env")   # what becomes the program, in the same process
     try:
         if not _until(p, lambda: marked(p.pid, mark) and _program(p.pid) not in before, START) and p.poll() is None:
@@ -211,6 +214,7 @@ def main(argv: list[str]) -> int:
     a.add_argument("--mark")
     a.add_argument("--hidden")
     a.add_argument("--home", default="")
+    a.add_argument("--executable", default="")
     a.add_argument("--port", type=port, action="append", default=[])
     a.add_argument("--end", nargs="+")
     o = a.parse_args(own)
@@ -233,7 +237,7 @@ def main(argv: list[str]) -> int:
         with ExitStack() as reach:
             for _, n in o.port:
                 reach.enter_context(sandbox.service_port(n))
-            p = start(program, o.worktree, o.folder, o.mark, dict(o.port), o.home)
+            p = start(program, o.worktree, o.folder, o.mark, dict(o.port), o.home, o.executable)
             _say({"pid": p.pid, "started": desk_job.proc_started(p.pid)})
             _wait(app)
     except (RuntimeError, ValueError, OSError) as e:

@@ -2,33 +2,13 @@ use std::time::{Duration, Instant};
 
 use super::super::driver::{Effect, NO_DIALOG_TEXT};
 use super::super::risk::{risk, Risk};
-use super::read::{all_names, covered, name_of, words};
+use super::read::{all_names, name_of};
 use super::*;
 
 mod arrow;
 use arrow::{ax_win, Host};
 
 const NEVER: AtomicBool = AtomicBool::new(false);
-const SCREEN: [Frame; 1] = [[0.0, 0.0, 1000.0, 800.0]];
-
-#[test]
-fn a_window_is_covered_only_when_no_part_on_a_screen_is_left() {
-    let win = [100.0, 100.0, 400.0, 300.0];
-    let c = |above: &[Frame]| covered(win, &SCREEN, above);
-    assert!(!c(&[]));
-    assert!(c(&[win]));
-    assert!(c(&[[0.0, 0.0, 1000.0, 800.0]]));
-    assert!(!c(&[[100.0, 100.0, 399.0, 300.0]]), "one point of it shows");
-    assert!(c(&[[100.0, 100.0, 200.0, 300.0], [300.0, 50.0, 300.0, 400.0]]), "two windows together");
-    assert!(!c(&[[100.0, 100.0, 200.0, 300.0], [301.0, 50.0, 300.0, 400.0]]), "a gap between two windows");
-    assert!(!c(&[[200.0, 150.0, 100.0, 100.0]]), "a hole in the middle leaves a frame");
-    assert!(!c(&[[600.0, 100.0, 200.0, 300.0]]), "beside it");
-    // the part off every screen does not show
-    let half = [900.0, 100.0, 400.0, 300.0];
-    assert!(covered(half, &SCREEN, &[[900.0, 0.0, 100.0, 800.0]]));
-    assert!(!covered(half, &[SCREEN[0], [1000.0, 0.0, 1000.0, 800.0]], &[[900.0, 0.0, 100.0, 800.0]]));
-}
-
 #[test]
 fn an_installed_app_comes_before_a_running_one_that_only_calls_itself_so() {
     let app = |id: &str, pid| Some(AppId { name: "Notes".into(), id: id.into(), pid, started: 1 });
@@ -72,19 +52,6 @@ fn which_flag_wakes_which_app() {
 }
 
 #[test]
-fn an_identifier_is_read_as_words() {
-    for (id, want) in [("sendButton", "send button"), ("send_button", "send button"), ("btn-delete-all", "btn delete all"),
-                       ("SendButton", "send button"), ("URLField", "url field"), ("payNOW", "pay now"), ("toolbar.share", "toolbar share"),
-                       ("send2Button", "send 2 button"), ("обришиСве", "обриши све")] {
-        assert_eq!(words(id), want, "{id}");
-    }
-    // made by the system or a number: says nothing, so the control stays without a name
-    for id in ["_NS:87", "42", "", "--", "a1", ":r1:"] {
-        assert_eq!(words(id), "", "{id}");
-    }
-}
-
-#[test]
 fn the_name_is_the_first_thing_that_says_something() {
     let n = |t, d, l, r, v, p, i| name_of(t, d, l, r, v, p, i);
     assert_eq!(n("Send", "d", "l", "AXButton", "v", "p", "i"), "Send");
@@ -116,7 +83,7 @@ fn a_text_area_that_did_not_say_its_description_is_named_by_all_else() {
         let area = Control { id: "2".into(), role: "AXTextArea".into(), name: name.clone(), secure: false, can_press: false, frame: [0.0; 4] };
         let card = Control { id: "1".into(), role: "AXButton".into(), name: "Open".into(), can_press: true, ..area.clone() };
         let t = Target { control: Some(card), under: vec![area], unsaid: true, ..Default::default() };
-        assert!(matches!(risk(System::Mac, &Act::Press("1".into()), &t, Effect::None, "x"), Risk::Risky(_)), "{name}");
+        assert!(matches!(risk(System::Mac, &Act::Press("1".into()), &t, Effect::None, "x"), Risk::Risky(..)), "{name}");
     }
 }
 
@@ -555,7 +522,7 @@ fn live_acts_in_an_app_that_is_not_in_front() {
         let point = Act::Click(c.frame[0] + 20.0, c.frame[1] + 10.0);   // beside the area
         for act in [press_of(&s, name), point] {
             let r = judged(&act);
-            assert!(if risky { matches!(r, Risk::Risky(_)) } else { matches!(r, Risk::Unsure(_)) }, "{name} {act:?}: {r:?}");
+            assert!(if risky { matches!(r, Risk::Risky(..)) } else { matches!(r, Risk::Unsure(_)) }, "{name} {act:?}: {r:?}");
         }
     }
 
@@ -609,7 +576,7 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     let enter = d.target(&app, &Act::Key("enter".into())).unwrap();
     assert_eq!(enter.dialog, target.dialog, "the button is no part of what the dialog says");
     assert_eq!(enter.default.as_ref().unwrap().name, "Delete", "what Return would press");
-    assert!(matches!(risk(System::Mac, &Act::Key("enter".into()), &enter, Effect::None, "com.apple.TextEdit"), Risk::Risky(_)), "{enter:?}");
+    assert!(matches!(risk(System::Mac, &Act::Key("enter".into()), &enter, Effect::None, "com.apple.TextEdit"), Risk::Risky(..)), "{enter:?}");
     done(Act::Press(pick(&s, "Cancel").id.clone()), "Kept");
 
     // with no dialog open Return has a button too
@@ -633,18 +600,18 @@ fn live_acts_in_an_app_that_is_not_in_front() {
     println!("{t1:?}");
     assert_eq!(t1.control.as_ref().unwrap().name, "Open");
     assert_eq!(t1.under.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Delete everything"]);
-    assert!(matches!(risk(System::Mac, &card, &t1, Effect::None, &app.id), Risk::Risky(_)));
+    assert!(matches!(risk(System::Mac, &card, &t1, Effect::None, &app.id), Risk::Risky(..)));
     done(card, "Card opened");
     let by_id = d.target(&app, &press_of(&s, "Open")).unwrap();
     assert_eq!(by_id.under.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Delete everything"], "also without a point");
-    assert!(matches!(risk(System::Mac, &press_of(&s, "Open"), &by_id, Effect::None, &app.id), Risk::Risky(_)));
+    assert!(matches!(risk(System::Mac, &press_of(&s, "Open"), &by_id, Effect::None, &app.id), Risk::Risky(..)));
     // Space and Return press what has the focus; a letter does not
     let held = Ax::app(app.pid).unwrap().el("AXFocusedUIElement").unwrap();
     d.notes().values().flat_map(|n| &n.controls).find(|(c, _)| c.name == "Open").unwrap().1.set_flag("AXFocused", true);
     for (act, count) in [(Act::Key("space".into()), 1), (Act::Key("enter".into()), 1), (Act::Type("a b".into()), 1), (Act::Type("ab".into()), 0)] {
         let t1 = d.target(&app, &act).unwrap();
         assert_eq!((t1.control.as_ref().unwrap().name.as_str(), t1.under.len()), ("Open", count), "{act:?}");
-        assert_eq!(matches!(risk(System::Mac, &act, &t1, Effect::None, &app.id), Risk::Risky(_)), count > 0, "{act:?}");
+        assert_eq!(matches!(risk(System::Mac, &act, &t1, Effect::None, &app.id), Risk::Risky(..)), count > 0, "{act:?}");
     }
     held.set_flag("AXFocused", true);
     let point = d.target(&app, &middle(s.controls.iter().find(|c| c.secure).unwrap())).unwrap();
@@ -858,7 +825,7 @@ fn acts_in_a_page(web: &Web, flag: &str) {
     let item = Act::Press(s.controls.iter().find(|c| c.role == "AXGroup" && c.can_press).unwrap().id.clone());
     let target = d.target(app, &item).unwrap();
     println!("the row says {:?}", target.under.iter().map(|c| &c.name).collect::<Vec<_>>());
-    assert!(matches!(risk(System::Mac, &item, &target, Effect::None, &app.id), Risk::Risky(_)));
+    assert!(matches!(risk(System::Mac, &item, &target, Effect::None, &app.id), Risk::Risky(..)));
     row("press a row", &item, "item");
     d.notes().values().flat_map(|n| &n.controls).find(|(c, _)| Act::Press(c.id.clone()) == item).unwrap().1.set_flag("AXFocused", true);
     sleep(Duration::from_millis(300));
@@ -885,7 +852,7 @@ fn acts_in_a_page(web: &Web, flag: &str) {
     let target = d.target(app, &ok).unwrap();
     println!("the dialog: {target:?}");
     assert!(target.dialog.contains("Delete Report 12? This cannot be undone."));
-    assert!(matches!(risk(System::Mac, &ok, &target, Effect::None, &app.id), Risk::Risky(_)));
+    assert!(matches!(risk(System::Mac, &ok, &target, Effect::None, &app.id), Risk::Risky(..)));
     row("OK in the dialog", &ok, "deleted");
 
     // covered by a window of the test
@@ -1028,7 +995,7 @@ fn live_while_a_menu_is_open_only_its_lines_and_escape_work() {
             let press = press_of(&s, line);
             let t = d.target(&app, &press).unwrap();
             assert_eq!(t.control.as_ref().unwrap().name, line);
-            assert_eq!(matches!(risk(System::Mac, &press, &t, Effect::None, &app.id), Risk::Risky(_)), risky, "{name} {line}: {t:?}");
+            assert_eq!(matches!(risk(System::Mac, &press, &t, Effect::None, &app.id), Risk::Risky(..)), risky, "{name} {line}: {t:?}");
             assert!(d.act(&app, &press, &t, false).is_ok());
             assert!(wait(moment, || label(&app) == format!("Chose {line}") && !menu()), "{name} {line}: {}", label(&app));
         }

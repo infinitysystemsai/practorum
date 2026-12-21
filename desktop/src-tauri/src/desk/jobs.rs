@@ -9,7 +9,8 @@ use std::collections::HashSet;
 
 use serde::Deserialize;
 
-use super::rules::{project_of, App as Listed, Rules, Scope};
+use super::rules::{project_of, App as Listed, Nobody, Rules, Scope};
+use super::session::Before;
 use super::*;
 
 /// Whose agent it is: a chat's, or a job's. With the id.
@@ -71,10 +72,16 @@ pub struct JobFile {
     pub engine_started: u64,
     /// Its agent's process, once it runs: the pid, and when it started (as `started` gives it).
     pub tester: Option<(i32, u64)>,
+    /// Whether its agent program keeps a tool call open while the user is asked. Not said: it does not, so Wait acts as Skip.
+    #[serde(default)]
+    pub can_wait: bool,
 }
 
 /// The apps on the list for this job, or why its agent may not use any app. `project`: as `project_for_rules` gives it.
 fn apps_of(rules: &Rules, j: &JobFile, project: &Path) -> Result<Vec<Listed>, String> {
+    if j.kind == "qa" {
+        return Err("A QA pass may not use the apps on this computer.".into());
+    }
     if j.kind != "task" {
         let testers = rules.project(project).testers;
         return if testers { Ok(rules.apps_for(&Scope::Run { project })) } else { Err("Testers may not use apps on this computer in this project.".into()) };
@@ -82,6 +89,30 @@ fn apps_of(rules: &Rules, j: &JobFile, project: &Path) -> Result<Vec<Listed>, St
     let apps = rules.apps_for(&Scope::Automation { name: j.automation.as_deref().unwrap_or(""), project });
     if apps.is_empty() { Err("No app is on the list for this automation.".into()) } else { Ok(apps) }
 }
+
+/// What happens to an act of this job that needs a yes.
+fn nobody_of(rules: &Rules, j: &JobFile) -> Nobody {
+    let n = match j.kind.as_str() {
+        "run" => rules.nobody_for(None),
+        "task" => rules.nobody_for(j.automation.as_deref()),
+        _ => Nobody::Skip,   // a QA pass reads what a stranger wrote
+    };
+    // an agent program that does not keep the call open would ask again and again, at a cost: Settings says so
+    if n == Nobody::Wait && !j.can_wait { Nobody::Skip } else { n }
+}
+
+/// The engine reads `<id>.app.json` while the jobs thread and the requests thread both write it: one change at a time.
+static APP_JSON: Mutex<()> = Mutex::new(());
+
+/// A question that waited is over: the clocks of the engine run again. What it was about, when one was open.
+fn wait_ends(v: &mut Map<String, Value>) -> Option<Value> {
+    v.remove("waiting_since")?;
+    v.remove("app");
+    v.remove("asked")
+}
+
+/// What the agent is told when this app quit while its question waited.
+const CLOSED: &str = "Practorum was closed while the question waited for the user.";
 
 /// The rules know a project by the main folder of its repo.
 fn project_for_rules(repo: &Path) -> PathBuf {
@@ -315,6 +346,17 @@ impl App {
     }
 
     /// Then the open jobs end. A job that opens from `jobs_hold` on sees the Stop itself (`job_opens`). Gives how many there were.
+    /// This app quits: what waits for the user ends as it would at the next start, so no agent waits for hours meanwhile.
+    pub(super) fn jobs_quit(&self) {
+        let ids: Vec<String> = lock(&self.jobs).keys().cloned().collect();
+        for id in ids {
+            let waits = read_plain(&self.jobs_dir().join(format!("{id}.app.json")), FILE_MAX).is_some_and(|v| !v["waiting_since"].is_null());
+            if let Some(asked) = waits.then(|| self.app_json(&id, wait_ends)).flatten() {
+                self.closed_while_asked(&id, &asked, true);
+            }
+        }
+    }
+
     pub(super) fn jobs_stop(&self) -> usize {
         let open = self.jobs_open();
         for (owner, _) in &open {
@@ -322,7 +364,7 @@ impl App {
             if let Some(o) = lock(&self.jobs).get_mut(id) {
                 o.is = Err(STOPPED.into());
             }
-            self.job_answer(id, &Err(STOPPED.into()));
+            self.job_answer(id, &Err(STOPPED.into()), false);
         }
         open.len()
     }
@@ -396,9 +438,11 @@ struct Live {
     repo: PathBuf,
     project: PathBuf,
     title: String,
+    /// It got the longer tool limit when it opened: only then may a question wait for the user, for the limit stays.
+    waits: bool,
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     id.len() == 12 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -484,7 +528,7 @@ impl App {
             if gone {
                 self.clear_answers(&Owner::Job(id));
             } else {
-                self.job_answer(&id, &Err(why));
+                self.job_answer(&id, &Err(why), false);
             }
             ended.push(n);
         }
@@ -496,7 +540,7 @@ impl App {
 
     /// Whether any job may use apps on this computer. The mark: without it the engine leaves the folder open to some agents.
     fn jobs_may(&self) -> Result<(), String> {
-        if self.jobs_on && self.rules.marked() { Ok(()) } else { Err("Only chats may use apps on this computer.".into()) }
+        if self.rules.marked() { Ok(()) } else { Err("Only chats may use apps on this computer.".into()) }
     }
 
     fn job_opens(&self, id: &str, rules: &Rules, w: &dyn Facts) {
@@ -504,11 +548,15 @@ impl App {
         let before = stops();
         let file = self.job_file(id);
         let engine = file.as_ref().map(|f| (f.engine_pid, f.engine_started));
+        // an answer from an earlier start of this app: the engine read its tool limit then, once, so Wait only if it was Wait then
+        let earlier = read_plain(&self.jobs_dir().join(format!("{id}.app.json")), FILE_MAX).filter(|v| v.get("ok").is_some());
+        let waited = earlier.is_none_or(|v| v["wait"] == true);
         let mut is = match file {
             None => Err(UNREADABLE.into()),
             Some(file) => self.jobs_may().and_then(|()| check(&file, rules, w)).map(|repo| {
                 let title = if file.kind == "run" { crate::run_title(Path::new(&crate::wsl::from_wsl(&file.space))) } else { file.automation.clone().unwrap_or_default() };
-                Live { title: if title.is_empty() { file.kind.clone() } else { title }, file, project: project_for_rules(&repo), repo }
+                let waits = waited && nobody_of(rules, &file) == Nobody::Wait;
+                Live { title: if title.is_empty() { file.kind.clone() } else { title }, file, project: project_for_rules(&repo), repo, waits }
             }),
         };
         let owner = Owner::Job(id.into());
@@ -521,18 +569,60 @@ impl App {
         jobs.insert(id.into(), Open { n: number(), since: seconds(), next: self.now() + AGAIN, engine, is });
         drop(jobs);
         let says = says.map(|()| self.known(&owner).apps.iter().map(|a| label(&a.0)).collect());
-        self.job_answer(id, &says);
+        // a Wait job may hold a tool call open for the user, so the engine gives it the longer tool limit (desk_job.py)
+        let waits = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok()).is_some_and(|l| l.waits);
+        if let Some(asked) = self.job_answer(id, &says, waits) {
+            self.closed_while_asked(id, &asked, false);
+        }
         self.changed();   // Stop has something to stop now
     }
 
-    /// For the engine: the names for the prompt, or why not.
-    fn job_answer(&self, id: &str, says: &Result<Vec<String>, String>) {
-        let v = match says {
-            Ok(apps) => json!({ "ok": true, "why": "", "apps": apps }),
-            Err(why) => json!({ "ok": false, "why": why, "apps": [] }),
+    /// This app quit while a question of this job waited (the job is new to this start, but its answer says it waits): the act
+    /// is skipped, for the Inbox and the log, and the calls its agent still waits on get that answer.
+    /// `quits`: this app quits now, and knows which calls still wait. Else it starts: a call whose answer is there was answered
+    /// before (refused while the question waited).
+    fn closed_while_asked(&self, id: &str, asked: &Value, quits: bool) {
+        let text = |k: &str| asked[k].as_str().unwrap_or("").to_string();
+        let n = self.job_skipped(id).last.saturating_add(1);
+        let s = super::session::Skipped { n, times: 1, app: text("app"), what: text("what"), says: String::new(), why: "Practorum was closed".into(), picture: Err("Practorum was closed".into()) };
+        self.job_skips(id, &s);
+        let reply = no(format!("{}{n}): {}. {CLOSED} Go on without it and say so in your report.", super::session::SKIPPED, s.what));
+        let owner = Owner::Job(id.into());
+        // shortcut: a refusal the agent already read cannot be told from a call that still waits, so after a start that one gets
+        // an answer nobody reads; keep the asking rid alone if that ever matters
+        let waits = |rid: &str| if quits {
+            lock(&self.open).contains(&(owner.clone(), rid.to_string()))
+        } else {
+            fs::symlink_metadata(self.jobs_dir().join(id).join("desk/responses").join(format!("{rid}.json"))).is_err()
         };
+        for rid in asked["rids"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|r| valid_rid(r) && waits(r)) {
+            self.respond(&owner, rid, &reply);
+        }
+    }
+
+    /// For the engine: the names for the prompt, or why not. `waits`: the job may wait for the user (Nobody::Wait), so it gets the
+    /// longer tool limit. A question that waited is over with it (a Stop, a pause, a quit): what it was about, when one was open.
+    fn job_answer(&self, id: &str, says: &Result<Vec<String>, String>, waits: bool) -> Option<Value> {
         // when it cannot be written, the engine goes on without it: no answer is a no
-        let _ = Folder::open(&self.jobs_dir()).map(|d| d.write(&format!("{id}.app.json"), v.to_string().as_bytes()));
+        self.app_json(id, |v| {
+            let asked = wait_ends(v);
+            v.clear();
+            match says {
+                Ok(apps) => v.extend([("ok".into(), json!(true)), ("why".into(), json!("")), ("apps".into(), json!(apps)), ("wait".into(), json!(waits))]),
+                Err(why) => v.extend([("ok".into(), json!(false)), ("why".into(), json!(why)), ("apps".into(), json!([]))]),
+            }
+            asked
+        })
+    }
+
+    /// Read, change and write `<id>.app.json` in one step. The engine reads it whole: it is replaced, never written in part.
+    fn app_json<T>(&self, id: &str, f: impl FnOnce(&mut Map<String, Value>) -> T) -> T {
+        let _one = lock(&APP_JSON);
+        let dir = self.jobs_dir();
+        let mut v = read_plain(&dir.join(format!("{id}.app.json")), FILE_MAX).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        let out = f(&mut v);
+        let _ = Folder::open(&dir).map(|d| d.write(&format!("{id}.app.json"), Value::Object(v).to_string().as_bytes()));
+        out
     }
 
     /// The jobs whose agent may work now, with their numbers.
@@ -549,12 +639,83 @@ impl App {
     /// Read from the rules each time: what the user takes away ends with the next act.
     pub(super) fn job_known(&self, id: &str) -> Known {
         let Some(live) = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok().cloned()) else { return Known::default() };
-        let apps = apps_of(&self.rules.rules(), &live.file, &live.project);
-        Known { title: live.title, trusted: crate::permissions::trusted(&self.state, &live.repo), on: apps.is_ok(), apps: apps.unwrap_or_default(), ..Default::default() }
+        let rules = self.rules.rules();
+        let apps = apps_of(&rules, &live.file, &live.project);
+        // Skip widened to Wait during the job: its calls keep the short limit, so a question would outlive the call that asked it
+        let nobody = match nobody_of(&rules, &live.file) {
+            Nobody::Wait if !live.waits => Nobody::Skip,
+            n => n,
+        };
+        Known { nobody, title: live.title, trusted: crate::permissions::trusted(&self.state, &live.repo), on: apps.is_ok(), apps: apps.unwrap_or_default(), ..Default::default() }
+    }
+
+    /// What the log and the records say this job skipped before this app started. The log has each skip, but may have been lost.
+    pub(super) fn job_skipped(&self, id: &str) -> Before {
+        let mut b = Before { last: asked::last(&self.state, id), ..Default::default() };
+        let mut o = fs::OpenOptions::new();
+        crate::no_follow(o.read(true));
+        let Ok(f) = o.open(self.jobs_dir().join(format!("{id}.log.jsonl"))) else { return Before { count: b.last, ..b } };
+        for line in std::io::BufRead::lines(std::io::BufReader::new(f)).map_while(Result::ok) {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            // by the fields only: the text is for the reader
+            if v["kind"] == "skipped" {
+                b.count = b.count.saturating_add(1);
+                b.last = b.last.max(v["n"].as_u64().unwrap_or(0).try_into().unwrap_or(u8::MAX));
+            }
+        }
+        Before { count: b.count.max(b.last), ..b }
+    }
+
+    /// The log first: its numbers go on after a restart. Then for the Inbox. The job is known still: its agent just asked.
+    pub(super) fn job_skips(&self, id: &str, s: &super::session::Skipped) {
+        self.job_writes(id, json!({ "at": seconds(), "kind": "skipped", "n": s.n, "text": s.what }));
+        let Some(of) = self.job_of(id) else { return };
+        asked::keep(&self.state, id, of, s);
+    }
+
+    /// Whose a job is, for the Inbox: its kind, the run's folder, the repo and the run's or automation's title.
+    pub(super) fn job_of(&self, id: &str) -> Option<Value> {
+        let live = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok().cloned())?;
+        Some(json!({ "kind": live.file.kind, "space": crate::wsl::from_wsl(&live.file.space), "repo": live.repo, "title": live.title }))
+    }
+
+    /// Its agent's process, while it lives.
+    pub(super) fn job_asker(&self, id: &str) -> Option<(i32, u64)> {
+        let tester = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok()).and_then(|l| l.file.tester)?;
+        // shortcut: the agent runs in WSL, whose processes this side may not see, so only a replaced agent counts; a dead one waits
+        // for the 12 h or the next start
+        if cfg!(windows) {
+            return Some(tester);
+        }
+        (started(tester.0) == Some(tester.1)).then_some(tester)
+    }
+
+    /// The job's agent waits for the user: while `waiting_since` is in its answer, the clocks of the engine stand still
+    /// (practorum/desk_job.py `Clock`). `about`: the app and the act, kept with the calls that wait, for a next start of this app
+    /// should it quit meanwhile (`closed_while_asked`). None: the question is over.
+    pub(super) fn job_waiting(&self, id: &str, about: Option<(&str, &str)>) {
+        let rids: Vec<String> = lock(&self.open).iter().filter(|o| o.0 == Owner::Job(id.into())).map(|o| o.1.clone()).collect();
+        self.app_json(id, |v| match about {
+            Some((app, what)) => {
+                v.insert("waiting_since".into(), json!(seconds()));
+                // the engine counts the wait only while this app lives, should it end without quitting. The engine of Windows runs
+                // in WSL, where this process is not seen
+                #[cfg(not(windows))]
+                if let Some(at) = started(std::process::id() as i32) {
+                    v.insert("app".into(), json!([std::process::id(), at]));
+                }
+                v.insert("asked".into(), json!({ "app": app, "what": what, "rids": rids }));
+            }
+            None => _ = wait_ends(v),
+        });
     }
 
     /// A line in the job's log, which its agent can neither read nor write. None once the engine closed the job: it would stay.
     pub(super) fn job_log(&self, id: &str, kind: &str, text: &str) {
+        self.job_writes(id, json!({ "at": seconds(), "kind": kind, "text": text }));
+    }
+
+    fn job_writes(&self, id: &str, line: Value) {
         if fs::symlink_metadata(self.jobs_dir().join(format!("{id}.json"))).is_err() {
             return;
         }
@@ -563,8 +724,8 @@ impl App {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
         let Ok(mut f) = o.open(self.jobs_dir().join(format!("{id}.log.jsonl"))) else { return };
-        if kind == "act" || f.metadata().is_ok_and(|m| m.len() < LOG_MAX) {
-            let _ = f.write_all(format!("{}\n", json!({ "at": seconds(), "kind": kind, "text": text })).as_bytes());
+        if line["kind"] != "refused" || f.metadata().is_ok_and(|m| m.len() < LOG_MAX) {
+            let _ = f.write_all(format!("{line}\n").as_bytes());
         }
     }
 }

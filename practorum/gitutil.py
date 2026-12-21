@@ -181,6 +181,8 @@ def discard_work(repo: str | Path, worktree_dir: str | Path, branch: str) -> Non
     except GitError:
         pass
     branch_delete(repo, branch)
+    from . import sandbox   # here: it imports this module
+    sandbox.prune_caches()   # the checkout's own tool caches go with it
 
 
 def discard_run(repo: str | Path, worktrees_dir: str | Path, branch_prefix: str) -> None:

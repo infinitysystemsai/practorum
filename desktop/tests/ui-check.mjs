@@ -24,7 +24,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stub = (cfg) => `
 window.__calls = []; window.__csp = 0; let liveReads = 0, logReads = 0; const cfg = ${JSON.stringify(cfg)};
 window.__cspLog = []; document.addEventListener("securitypolicyviolation", (e) => { window.__csp++; window.__cspLog.push(e.violatedDirective + " " + e.blockedURI); });
-localStorage.clear(); for (const [k, v] of Object.entries(cfg.storage || {})) localStorage.setItem(k, v);
+localStorage.clear(); if (!cfg.keychainNote) localStorage.setItem("practorum.keychainNoted", "1");   // its one-time toast only where a check asks for it
+for (const [k, v] of Object.entries(cfg.storage || {})) localStorage.setItem(k, v);
 if (cfg.settingsRaw != null) localStorage.setItem("practorum.settings", cfg.settingsRaw);
 else if (cfg.settings) localStorage.setItem("practorum.settings", JSON.stringify(cfg.settings));
 window.__sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1265,8 +1266,8 @@ const CHECKS = [
     const bar = __q("#chat-input").closest(".rounded-xl").lastElementChild, fits = bar.scrollWidth <= bar.clientWidth;
     let sent = null;
     if (${JSON.stringify(lowText)}) {
-      __q("#chat-model").click(); await __until(() => [...document.querySelectorAll('[role="menuitemradio"]')].some((x) => x.textContent === ${JSON.stringify(lowText)}));
-      [...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent === ${JSON.stringify(lowText)}).click(); await __sleep(150);
+      __q("#chat-model").click(); __key(await __until(() => __q('#model-effort input[type="range"]')), "Home");
+      await __until(() => __q("#chat-model").textContent.includes(${JSON.stringify(lowText)})); __key(document.activeElement, "Escape"); await __sleep(150);
       __set(__q("#chat-input"), "x"); await __sleep(20); __key(__q("#chat-input"), "Enter"); await __until(() => __count("send_chat") === 1);
       sent = __calls.find((x) => x.cmd === "send_chat").args;
     }
@@ -1740,7 +1741,7 @@ const CHECKS = [
     const inSettings = document.querySelectorAll("select").length;
     ${toChat} const inChat = document.querySelectorAll("select").length;
     const combos = document.querySelectorAll('[role="combobox"]').length;
-    const menu = !!__q('#chat-model[aria-haspopup="menu"]');   // model and effort share one menu; autonomy is a custom select
+    const menu = !!__q('#chat-model[aria-haspopup="dialog"]');   // model and effort share one panel; autonomy is a custom select
     return { ok: inRun + inSettings + inChat === 0 && combos >= 1 && menu, detail: "native selects: new run=" + inRun + " settings=" + inSettings + " chat=" + inChat + " custom pickers=" + combos + " model menu=" + menu };` },
   { name: "a chat reply shows up even when the turn is slow to start", cfg: { replyDelay: 1500, turnMs: 600 }, body: `
     ${toChat} ${say("hello")} await __sleep(3600);
@@ -1830,13 +1831,13 @@ const CHECKS = [
     const saved = JSON.parse(localStorage.getItem("practorum.settings")).confirmStop;
     ${toChat} await __until(() => __q("#chat-stop")); __q("#chat-stop").click(); const once = await __until(() => __count("stop_chat") === 2);
     return { ok: asked && stopped && saved === false && once, detail: JSON.stringify({ asked, stopped, saved, once }) };` },
-  { name: "Esc Esc clears the box; Tab steps the reasoning level, and Esc then Tab leaves the box", cfg: {}, body: `
+  { name: "Esc Esc clears the box; Tab steps the reasoning level from High, and Esc then Tab leaves the box", cfg: {}, body: `
     ${toChat} const i = __q("#chat-input"); __set(i, "draft"); await __sleep(20);
     __key(i, "Escape"); __key(i, "Escape"); const cleared = await __until(() => i.value === "");
     const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }); i.dispatchEvent(tab);
-    const low = await __until(() => __q("#chat-model").textContent.includes("Low effort"));   // model and effort share one control
+    const low = await __until(() => __q("#chat-model").textContent.includes("Extra high effort"));   // model and effort share one control
     __key(i, "Escape"); const out = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }); i.dispatchEvent(out); await __sleep(50);
-    return { ok: cleared && tab.defaultPrevented && low && !out.defaultPrevented && __q("#chat-model").textContent.includes("Low effort"),
+    return { ok: cleared && tab.defaultPrevented && low && !out.defaultPrevented && __q("#chat-model").textContent.includes("Extra high effort"),
              detail: JSON.stringify({ cleared, cycled: tab.defaultPrevented, low, leaves: !out.defaultPrevented, effort: __q("#chat-model").textContent }) };` },
   { name: "a chat starts from the Settings defaults of its engine; spec mode uses its own model", cfg: { settings: { chat: { "claude-code": { autonomy: "low", effort: "high", model: "claude-haiku-5-5", specModel: "claude-opus-5-5" } } } }, body: `
     ${toChat} await __until(() => __q("#chat-auto").textContent.includes("Low")); ${say("a")}
@@ -1939,18 +1940,20 @@ const CHECKS = [
     ${toChat} const card = await __until(() => __q(".e-recap")); const text = card ? card.textContent : "";
     return { ok: text.includes("written by the agent") && text.includes("Next: open a PR."), detail: text };
   ` },
-  { name: "the model picker lists recent picks first and Codex models", cfg: { storage: { "practorum.recentModels": JSON.stringify({ "claude-code": ["claude-haiku-5-5"] }) },
-      codexModels: [["gpt-x", "GPT-X"]] }, body: `
-    ${toChat} __q("#chat-model").click(); await __until(() => __q('[role="menuitemradio"]'));
-    const first = __q('[role="menuitemradio"]'), recent = first.textContent === "Haiku 5.5" && !!first.closest(".model-recent");
-    [...document.querySelectorAll('[role="menuitemradio"]')].find((r) => r.textContent.replace(/\\$+$/, "") === "Sonnet 5.5").click(); await __sleep(150);   // its cost hint ($$) follows the name
-    const stored = JSON.parse(localStorage.getItem("practorum.recentModels") || "{}")["claude-code"];
+  { name: "the model picker searches its models, sets a default for new chats, and lists Codex models", cfg: { codexModels: [["gpt-x", "GPT-X"]] }, body: `
+    ${toChat} __q("#chat-model").click(); const search = await __until(() => __q("#model-menu [cmdk-input]"));
+    __set(search, "sonn"); const one = await __until(() => document.querySelectorAll(".model-item").length === 1);
+    const row = __q(".model-item"), named = row.textContent.startsWith("Sonnet 5.5");
+    row.querySelector(".model-set-default").click(); await __sleep(100);
+    const saved = JSON.parse(localStorage.getItem("practorum.settings") || "{}").chat?.["claude-code"]?.model, marked = !!row.querySelector(".model-default");
+    row.click(); const picked = await __until(() => __q("#chat-model").textContent.startsWith("Sonnet 5.5"));
+    __set(search, "zzz"); const none = await __until(() => !document.querySelector(".model-item"));
     __key(document.activeElement || document.body, "Escape"); await __sleep(150);
     const two = [...document.querySelectorAll("#chatlist .run")].find((r) => r.textContent.includes("chat two")); two.click();
     await __until(() => __q("#chat-title") && __q("#chat-title").textContent === "chat two"); __q("#chat-model").click();
-    const gpt = await __until(() => [...document.querySelectorAll('[role="menuitemradio"]')].some((r) => r.textContent === "GPT-X"));
-    return { ok: recent && JSON.stringify(stored) === JSON.stringify(["claude-sonnet-5-5", "claude-haiku-5-5"]) && !!gpt && __count("codex_models") === 1,
-             detail: JSON.stringify({ recent, first: first.textContent, stored, gpt: !!gpt, asked: __count("codex_models") }) };
+    const gpt = await __until(() => [...document.querySelectorAll(".model-item")].some((r) => r.textContent.startsWith("GPT-X")));
+    return { ok: !!one && named && saved === "claude-sonnet-5-5" && marked && !!picked && !!none && !!gpt && __count("codex_models") === 1,
+             detail: JSON.stringify({ one: !!one, named, saved, marked, picked: !!picked, none: !!none, gpt: !!gpt, asked: __count("codex_models") }) };
   ` },
   { name: "a new claude chat picks an agent profile; codex chats offer none", cfg: { chatCwd: "/demo", axe: true,
       agents: [{ name: "reviewer", description: "", source: "user" }, { name: "deploy", description: "", source: "project" }] }, body: axeScan + PICK + `
@@ -2387,8 +2390,8 @@ const CHECKS = [
     ${toChat} document.querySelectorAll("#chatlist .run")[1].click(); await __sleep(400);
     ${say("go")} await __sleep(150);
     const c = __calls.find((x) => x.cmd === "send_chat");
-    __q("#chat-model").click(); await __until(() => document.querySelectorAll('[role="menuitemradio"]').length);
-    const names = [...document.querySelectorAll('[role="menuitemradio"]')].map((r) => r.textContent), models = names.length - 5;   // and its 5 effort levels
+    __q("#chat-model").click(); await __until(() => document.querySelectorAll(".model-item").length);
+    const names = [...document.querySelectorAll(".model-item")].map((r) => r.textContent), models = names.length;
     return { ok: !!c && c.args.id === "c2" && c.args.engine === "codex" && c.args.model === "" && models >= 1 && !names.some((n) => /Opus|Sonnet|Haiku/.test(n)),
              detail: c ? "engine=" + c.args.engine + " model='" + c.args.model + "' models=" + models : "no send" };` },
   { name: "Esc in a form field or in the other mode does not stop the run", cfg: {}, body: `
@@ -2508,9 +2511,9 @@ const CHECKS = [
     const page = document.body.innerText, quiet = !__q("[cmdk-input]");
     return { ok: hint.includes("(Ctrl+[)") && hint.includes("Ctrl+K") && took && palette && !altGr && !copy && quiet && heard.join(" ") === "w,true,false C,true,false 3,false,false" && !/[⌘⌥⌃⇧]|this Mac|macOS/.test(page + hint),
              detail: JSON.stringify({ hint, took, palette, altGr, copy, quiet, heard, mac: page.match(/.{0,30}([⌘⌥⌃⇧]|this Mac|macOS).{0,30}/g) }) };` },
-  ...["Win32", "Linux x86_64", "MacIntel"].map((platform) => ({ name: "the menu of a chat offers computer use only on a Mac: " + platform, cfg: { platform }, body: `
+  ...["Win32", "Linux x86_64", "MacIntel"].map((platform) => ({ name: "the menu of a chat offers computer use on a Mac, on Windows and on Linux: " + platform, cfg: { platform }, body: `
     ${toChat} __q("#chat-tools").click(); await __until(() => __q('[data-tool="details"]'));
-    const there = !!__q('[data-tool="computer"]'); return { ok: there === ${platform === "MacIntel"}, detail: "there=" + there };` })),
+    const there = !!__q('[data-tool="computer"]'); return { ok: there, detail: "there=" + there };` })),
   { name: "a Windows folder and the WSL path the agents write name the same place", node: async () => {
     const p = await import(pathToFileURL(path.join(DIST, "..", "src", "lib", "paths.ts")).href), W = String.raw`\\?\C:\work\demo`, L = String.raw`\\wsl.localhost\Ubuntu\home\me\demo`;
     const got = [p.unixPath(W), p.unixPath(L), p.unixPath("/Users/me/a"), p.base(W), p.shownPath(W), p.repoOf(W + String.raw`\.practorum\run-1`), p.repoOf("/r/.practorum/run-1"),
@@ -3665,8 +3668,8 @@ const CHECKS = [
     const spec = __q("#chat-spec").getAttribute("aria-pressed");
     const cmd = (k) => i.dispatchEvent(new KeyboardEvent("keydown", { key: k, metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
     const a0 = __q("#chat-auto").textContent; cmd("p"); await __sleep(150); const a1 = __q("#chat-auto").textContent;
-    cmd("m"); await __until(() => document.querySelectorAll('[role="menuitemradio"]').length);
-    const models = [...document.querySelectorAll('[role="menuitemradio"]')].map((o) => o.textContent);
+    cmd("m"); await __until(() => document.querySelectorAll(".model-item").length);
+    const models = [...document.querySelectorAll(".model-item")].map((o) => o.textContent);
     __key(document.activeElement, "Escape"); await __sleep(300); const newBefore = __count("new_chat");
     __key(document.body, "n", true); await __sleep(400);
     __key(document.body, "/", true); await __sleep(300); const keys = (__q("#shortcuts") || {}).textContent || "";
@@ -4520,6 +4523,23 @@ const CHECKS = [
     const gone = await __until(() => !__q("#computer-unconfirmed")), bar = await __until(() => __q("#chat-computer-bar .computer-state").textContent.startsWith("The agent may use “Notes”, “Safari”"));
     const r = { part, old, said, nothing, args: c.args, gone, bar, axe: found };
     return { ok: part && old && said.includes("“Notes”, “Safari”") && nothing && c.args.id === "c1" && c.args.on === true && c.args.apps.join() === "Notes,Safari" && gone && bar && !found.length, detail: JSON.stringify(r) };` },
+  { name: "background mode: where pictures need it, each confirmed app has a button for its window, and the dialog shows what was chosen", cfg: { axe: true }, body: `
+    ${axeScan} ${desk}
+    const r = {}, picks = [], before = __TAURI__.core.invoke, buttons = () => [...document.querySelectorAll(".computer-window")], says = () => __q("#computer-windows")?.textContent || "";
+    let answer; __TAURI__.core.invoke = (cmd, args) => cmd !== "pick_window" ? before(cmd, args) : (picks.push(args), new Promise((yes, no) => { answer = { yes, no }; }));
+    const is = (k) => { __desk.known = { on: true, apps: ["Notes", "Safari"], open: [], ...k }; __tell(); };
+    is({}); await __until(() => __q("#chat-tools")); __q("#chat-tools").click(); await __until(() => __q('[data-tool="computer"]')); __q('[data-tool="computer"]').click(); await __until(() => __q("#computer-dialog .computer-app"));
+    await __sleep(100); r.none = !buttons().length && !says();
+    is({ shares: [false, false] }); r.two = await __until(() => buttons().length === 2 && buttons().every((b) => b.textContent === "Choose its window")); await scan("to choose");
+    buttons()[1].click(); r.waits = await __until(() => says().includes("Choose the window of “Safari” in the list that your desktop shows") && buttons().every((b) => b.disabled));
+    answer.no("No window was chosen."); r.closed = await __until(() => document.body.textContent.includes("No window was chosen.") && buttons().every((b) => !b.disabled)) && !__q("#computer-shown");
+    buttons()[1].click(); picture(400, 300); is({ shares: [false, true] }); answer.yes(__desk.pic.jpeg_base64);
+    r.shown = await __until(() => __q("#computer-shown")?.textContent.includes("If it is not “Safari”, choose another one") && __q("#computer-shown img").naturalWidth === 400 && buttons()[1].textContent === "Choose another window"); await scan("chosen");
+    is({ shares: [false, false] }); r.ended = await __until(() => !__q("#computer-shown") && buttons()[1].textContent === "Choose its window");
+    is({ on: false, shares: [false, false] }); r.off = await __until(() => !buttons().length);
+    is({ open: ["Evil"], shares: [false, false] }); r.unconfirmed = await __until(() => buttons().length === 2 && buttons().every((b) => b.disabled));
+    const asked = picks.map((p) => p.chat + ":" + p.app).join();
+    return { ok: Object.values(r).every(Boolean) && asked === "c1:Safari,c1:Safari" && !found.length, detail: JSON.stringify({ ...r, asked, axe: found }) };` },
   { name: "background mode: a question in a chat that is not open gives one notification that names app and chat, not the text, and an Inbox item that cannot be answered there", cfg: {}, body: `
     ${desk}
     document.querySelectorAll("#chatlist .run")[1].click(); await __until(() => __q('#chat[data-chat="c2"]'));
@@ -4626,13 +4646,13 @@ const CHECKS = [
     const r = { alt, out, arrow, inside: !!inside, all: __q(".desk-text").textContent === text, n: q.length, body: q[1], tint, more: !!__q(".desk-more"), wide: __q(".desk-scroll").scrollWidth <= __q(".desk-scroll").clientWidth };
     return { ok: !alt.includes("arrow") && out === "The place is outside this picture." && !arrow && r.inside && r.all && r.n === 3 && r.body === "“Body”" && tint && r.more && r.wide, detail: JSON.stringify(r) };` },
   { name: "background mode: the agent's calls have a plain name in the chat, and the menu item is red only for the mouse", cfg: { chatTail: [
-      { event: "tool_call", name: "mcp__practorum_mac__set_text", id: "t1", ok: true, output: "Done." }, { event: "tool_call", name: "press", detail: "practorum_mac", id: "t2", ok: true },
+      { event: "tool_call", name: "mcp__practorum_mac__set_text", id: "t1", ok: true, output: "Done." }, { event: "tool_call", name: "press", detail: "practorum_mac", id: "t2", ok: true }, { event: "tool_call", name: "mcp__practorum_computer__click", id: "t4", ok: true }, { event: "tool_call", name: "scroll", detail: "practorum_computer", id: "t5", ok: true },
       { event: "tool_call", name: "mcp__practorum_mac_x__press", id: "t3", ok: true }] }, body: `
     ${desk}
     const names = [...document.querySelectorAll(".e-tool_call")].map((e) => e.textContent.trim()), all = __q("#chat-thread").textContent;
     const red = async () => { __q("#chat-tools").click(); const i = await __until(() => __q('[data-tool="computer"]')); const v = i.className.split(" ").includes("text-destructive"), t = i.textContent; __key(document.activeElement, "Escape"); await __until(() => !__q('[data-tool="computer"]')); return [t, v].join(); };
     await __until(() => __q("#chat-computer-bar")); const on = await red(); rows(row({ mode: "front" })); await __until(() => __q("#chat-computer-bar").className.includes("destructive")); const mouse = await red();
-    const r = { on, mouse, plain: all.includes("Computer use: set text") && all.includes("Computer use: press") && !all.includes("mcp__practorum_mac__") && all.includes("mcp__practorum_mac_x__press"), names };
+    const r = { on, mouse, plain: all.includes("Computer use: set text") && all.includes("Computer use: press") && all.includes("Computer use: click") && all.includes("Computer use: scroll") && !/mcp__practorum_(mac|computer)__/.test(all) && all.includes("mcp__practorum_mac_x__press"), names };
     return { ok: r.plain && on === "Computer use is on…,false" && mouse === "Computer use is on…,true", detail: JSON.stringify(r) };` },
   { name: "background mode: each question has its own sound, also the second one of the same chat and app", cfg: { settings: { notifySound: "/demo/ping.wav" } }, body: `
     ${desk}
@@ -4954,7 +4974,10 @@ WAVES.forEach((m, i) => CHECKS.push(...m.default(HELPERS).map((c) => ({ ...c, fi
 
 if (!fs.existsSync(CHROME)) { console.error("Chrome not found at " + CHROME + " (set CHROME=...)"); process.exit(2); }
 if (!fs.existsSync(path.join(DIST, "index.html"))) { console.error("No UI build: run npm --prefix desktop/ui run build"); process.exit(2); }
+const WAVE_JS = Object.assign({}, ...WAVES.map((m) => m.files || {}));   // a wave's own scripts, at the app's origin: its `files` export, a path and what makes the script
+for (const k of Object.keys(WAVE_JS)) WAVE_JS[k] = await WAVE_JS[k]();
 const srv = http.createServer((req, res) => {
+  if (WAVE_JS[req.url]) { res.writeHead(200, { "content-type": "text/javascript", "content-security-policy": CSP }); return res.end(WAVE_JS[req.url]); }
   const p = path.join(DIST, decodeURIComponent(req.url.split("?")[0]).replace(/^\/+/, "") || "index.html");
   fs.readFile(p, (e, b) => {
     if (e) { res.writeHead(404, { "content-security-policy": CSP }); return res.end(); }
@@ -4999,6 +5022,8 @@ const chrome = spawn(CHROME, ["--headless=new", `--remote-debugging-port=${cdp}`
   "--no-default-browser-check", `--user-data-dir=${profile}`,
   // checks run side by side, each in its own window: none may be slowed as a background one
   "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
+  // no check may open this computer's microphone or be heard; sound starts without a click, as in the app
+  "--use-fake-device-for-media-stream", "--mute-audio", "--autoplay-policy=no-user-gesture-required",
   "about:blank"], { stdio: "ignore" });
 const done = (code) => {
   chrome.kill(); srv.close(); previewSrv.close();
@@ -5031,6 +5056,7 @@ try {
     const S = (method, params = {}) => send(method, params, sessionId);
     try {
       await S("Page.enable"); await S("Runtime.enable");
+      if (c.cfg.mic) await send("Browser.grantPermissions", { permissions: ["audioCapture"], browserContextId });   // else the browser refuses
       // headless defaults to a 756 px window, which is the narrow layout
       await S("Emulation.setDeviceMetricsOverride", { width: c.cfg.width || 1280, height: c.cfg.height || 860, deviceScaleFactor: 1, mobile: false });
       await S("Emulation.setFocusEmulationEnabled", { enabled: true });   // every window acts as the focused one

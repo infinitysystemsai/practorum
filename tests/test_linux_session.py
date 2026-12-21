@@ -289,6 +289,23 @@ class LinuxFoldersTest(unittest.TestCase):
         self.assertEqual(self.swaps(self.home / ".npm"), [])
         self.assertFalse(os.path.lexists(self.home / ".npm"))
 
+    def test_a_command_cannot_plant_files_in_the_shared_caches_but_writes_its_own(self):
+        # what is in them runs later, outside (a shell start file in ~/.cache, an npx package, an unpacked crate). Two-sided
+        shared = [self.home / d for d in (".cache", ".npm", ".cargo/registry", ".cargo/git")]
+        for d in shared:
+            d.mkdir(parents=True, exist_ok=True)
+        script = "; ".join(f"echo x > '{d}/planted'" for d in shared)
+        names = [*sandbox.CACHE_VARS, "TMPDIR"]
+        own = 'for v in ' + " ".join(f'"${n}"' for n in names) + '; do mkdir -p "$v" && echo x > "$v/f" || exit 1; done'
+        for hiding in (set(), {"KEY"}):   # in a run with a hidden secret /tmp is the run's own
+            with self.subTest(hiding=bool(hiding)), mock.patch.object(runsecrets, "HIDING", hiding):
+                subprocess.run(sandbox.wrap(["sh", "-c", script], [self.tree]), capture_output=True, timeout=60)
+                self.assertEqual([d for d in shared if (d / "planted").exists()], [])
+                r = subprocess.run(sandbox.wrap(["sh", "-c", own], [self.tree]), capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 0, r.stderr)
+        subprocess.run(["sh", "-c", script], check=True)   # outside it does: so the test asks something
+        self.assertEqual([d for d in shared if not (d / "planted").exists()], [])
+
     def test_the_folder_itself_takes_what_tools_do_to_it(self):
         sh = f"cd '{self.tree}' && mkdir -p src/sub && echo x > src/sub/f && touch . && chmod 750 . && tar -C src -cf s.tar . && tar -xpf s.tar && cp -a src/. . && mv sub other && rm -r other"
         r = subprocess.run(sandbox.wrap(["sh", "-c", sh], [self.tree]), capture_output=True, text=True, timeout=60)

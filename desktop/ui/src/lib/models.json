@@ -1,19 +1,19 @@
 {
-  "_about": "The models each engine offers, in picker order. cost: relative per token within the engine ($ least, $$$ most). added: the day the model joined this list (it shows as new for 30 days). deprecated: the id that replaces a retired model; a saved retired id runs as it. Codex also lists what its installed CLI's own catalog offers.",
+  "_about": "The models each engine offers, in picker order. deprecated: the id that replaces a retired model; a saved retired id runs as it. Codex also lists what its installed CLI's own catalog offers.",
   "claude-code": [
-    { "id": "", "label": "Default" },
-    { "id": "claude-fable-5-2", "label": "Fable 5.2", "added": "2026-12-14" },
-    { "id": "claude-opus-5-5", "label": "Opus 5.5", "cost": "$$$" },
-    { "id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "cost": "$$" },
-    { "id": "claude-haiku-5-5", "label": "Haiku 5.5", "cost": "$" },
+    { "id": "", "label": "Engine's choice" },
+    { "id": "claude-fable-5-2", "label": "Fable 5.2" },
+    { "id": "claude-opus-5-5", "label": "Opus 5.5" },
+    { "id": "claude-sonnet-5-5", "label": "Sonnet 5.5" },
+    { "id": "claude-haiku-5-5", "label": "Haiku 5.5" },
     { "id": "claude-opus-4-5", "label": "Opus 4.5", "deprecated": "claude-opus-5-5" },
     { "id": "claude-sonnet-4-5", "label": "Sonnet 4.5", "deprecated": "claude-sonnet-5-5" },
     { "id": "claude-haiku-4-5", "label": "Haiku 4.5", "deprecated": "claude-haiku-5-5" }
   ],
   "codex": [
-    { "id": "", "label": "Default" },
-    { "id": "gpt-6-luna", "label": "GPT-6-Luna", "added": "2026-12-13" },
-    { "id": "gpt-5.6-luna", "label": "GPT-5.6-Luna", "added": "2026-12-13" }
+    { "id": "", "label": "Engine's choice" },
+    { "id": "gpt-6-luna", "label": "GPT-6-Luna" },
+    { "id": "gpt-5.6-luna", "label": "GPT-5.6-Luna" }
   ],
   "fake": [{ "id": "", "label": "—" }]
 }

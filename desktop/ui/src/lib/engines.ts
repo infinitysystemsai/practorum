@@ -9,18 +9,13 @@ export const ENGINES = [
 ]
 /** Where each agent CLI's install steps are. */
 export const INSTALL_URL: Record<string, string> = { "claude-code": "https://docs.anthropic.com/en/docs/claude-code/setup", codex: "https://github.com/openai/codex" }
-type Model = { id: string; label: string; cost?: string; added?: string; deprecated?: string }
+type Model = { id: string; label: string; deprecated?: string }
 const LIST = MODEL_LIST as unknown as Record<string, Model[]>
 // known models per engine ("" = the engine's own default), from models.json; retired ones are left out
 export const MODELS: Record<string, [string, string][]> = {
   ...Object.fromEntries(Object.entries(LIST).filter(([k]) => !k.startsWith("_")).map(([e, l]) => [e, l.filter((m) => !m.deprecated).map((m): [string, string] => [m.id, m.label])])),
   "": [["", "—"]],
 }
-const all = Object.values(LIST).filter(Array.isArray).flat()
-// relative cost per token against the engine's other models: $ least, $$$ most (a hint, not a price)
-export const COST: Record<string, string> = Object.fromEntries(all.filter((m) => m.cost).map((m) => [m.id, m.cost!]))
-/** A model that joined the list in the last 30 days. */
-export const isNew = (id: string) => { const a = all.find((m) => m.id === id && !m.deprecated)?.added; return !!a && Date.now() - Date.parse(a) < 30 * 86400e3 }
 /** A retired model's replacement and both names, or null for a model that is not retired. */
 export function retired(engine: string, id: string): { to: string; from: string; toName: string } | null {
   const m = (LIST[engine] || []).find((x) => x.id === id && x.deprecated)
@@ -51,19 +46,6 @@ export function useModels(engine: string): [string, string][] {
   return engine === "codex" ? [...base, ...extra.filter(([id]) => !base.some(([b]) => b === id))] : base
 }
 
-const RECENT = "practorum.recentModels"
-/** The last picks of an engine's models (not the default), newest first. */
-export function recentModels(engine: string): string[] {
-  try { const r = JSON.parse(localStorage.getItem(RECENT) || "{}")[engine]; return Array.isArray(r) ? r.filter((x) => typeof x === "string") : [] } catch { return [] }
-}
-export function rememberModel(engine: string, model: string) {
-  if (!model) return
-  let all: Record<string, string[]> = {}
-  try { all = JSON.parse(localStorage.getItem(RECENT) || "{}") || {} } catch { /* a bad value starts over */ }
-  all[engine] = [model, ...recentModels(engine).filter((m) => m !== model)].slice(0, 3)
-  try { localStorage.setItem(RECENT, JSON.stringify(all)) } catch { /* storage full: kept for this session only */ }
-}
-
 export const engineName = (id?: string) => ENGINES.find((e) => e.id === id)?.name ?? "None"
 // reasoning effort per run role ("" = the CLI's own default)
 export const EFFORTS: [string, string][] = [["", "Default effort"], ["low", "Low effort"], ["medium", "Medium effort"], ["high", "High effort"]]
@@ -72,5 +54,11 @@ const LEVELS: Record<string, [string, string][]> = {
   "claude-code": [...EFFORTS.slice(1), ["xhigh", "Extra high effort"], ["max", "Max effort"]],
   codex: [["minimal", "Minimal effort"], ...EFFORTS.slice(1)],
 }
+/** The levels `engine` takes, lowest first, without the CLI's own default (the chat's effort slider). */
+export const effortLevels = (engine: string): [string, string][] => LEVELS[engine] || EFFORTS.slice(1)
+/** The first of `want` that `engine` takes as a level, else High: where a chat's effort slider starts. */
+export const startLevel = (engine: string, ...want: (string | undefined)[]) => {
+  const l = effortLevels(engine); return want.find((w) => l.some(([v]) => v === w)) ?? (l.some(([v]) => v === "high") ? "high" : l[l.length - 1][0])
+}
 /** The efforts `engine` takes, its own default first. */
-export const effortsFor = (engine: string): [string, string][] => [EFFORTS[0], ...(LEVELS[engine] || EFFORTS.slice(1))]
+export const effortsFor = (engine: string): [string, string][] => [EFFORTS[0], ...effortLevels(engine)]

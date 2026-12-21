@@ -45,10 +45,12 @@ mod shell;
 mod stats;
 mod tray;
 mod skills;
+mod voice;
 mod watch;
 mod tracks;
 mod wiki;
 mod worktrees;
+mod ws;
 mod wsl;
 mod pty;
 mod preview;
@@ -1573,6 +1575,12 @@ pub(crate) fn git_ok() -> Result<(), String> {
     Ok(())
 }
 
+/// Windows gives a folder inside WSL with a `\` at its end, so that one does not count.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let name = |p: &Path| p.to_string_lossy().trim_end_matches(std::path::is_separator).to_string();
+    name(a).eq_ignore_ascii_case(&name(b))
+}
+
 /// Everything in a project's `.practorum` folder was made by the app or the engine, so no link is followed there: a command that
 /// worked in such a checkout could have left one in its place. Above it a link is the user's own (gitutil.py `real`).
 fn still_there(dir: &Path) -> Result<(), String> {
@@ -1580,7 +1588,7 @@ fn still_there(dir: &Path) -> Result<(), String> {
     let Some(base) = dir.ancestors().filter(|d| d.file_name().is_some_and(|n| n == ".practorum") && *d != state).last() else { return Ok(()) };
     let (Ok(now), Ok(top), Ok(rest)) = (dir.canonicalize(), base.canonicalize(), dir.strip_prefix(base)) else { return Ok(()) };
     let made = if rest.as_os_str().is_empty() { top } else { top.join(rest) };
-    if now.to_string_lossy().eq_ignore_ascii_case(&made.to_string_lossy()) {
+    if same_folder(&now, &made) {
         return Ok(());
     }
     Err(format!("{} is not the folder that was made here: it was moved or replaced by a link, so nothing is done in it", dir.display()))
@@ -2509,6 +2517,7 @@ fn launch_chat(mut cmd: Command, root: &Path, id: &str, message: String, read_on
     // `--message -`: a message that starts with "-" must not be parsed as an option
     cmd.arg("--store").arg(root).arg("--id").arg(id).arg("--message").arg("-");
     let turn = desk::turn_starts(id, read_only, &desk::read_meta(&dir).unwrap_or_default());
+    if desk::shares_list(id) { cmd.arg("--shared-apps"); }
     spawn_engine(cmd, &dir, "chat.pid", Some(message), env).inspect_err(|e| {
         desk::turn_ends(turn);
         // no engine will close this turn
@@ -2906,6 +2915,9 @@ pub fn run() {
         .on_window_event(shell::on_window)
         .setup(|app| {
             use tauri::Manager as _;
+            if let Some(w) = app.get_webview_window("main") {
+                shell::show_soon(w);
+            }
             #[cfg(windows)]
             wsl::keep_up();
             // dev builds keep using the checkout, so engine edits apply without a rebuild
@@ -2931,7 +2943,7 @@ pub fn run() {
             shell::setup(app)?;
             shell::restore_frame(app);
             tray::setup(app)?;
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
             desk::hotkey::start(app.handle());   // after desk::start, which read what the user confirmed
             #[cfg(not(target_os = "macos"))]
             shell::listen_links(app);
@@ -2971,7 +2983,7 @@ pub fn run() {
             reviews::pr_from_link, reviews::pr_set_state, reviews::pr_pick_lists, reviews::pr_edit_people, reviews::pr_merge_status,
             reviews::pr_stack, reviews::pr_threads, reviews::pr_comment_act, reviews::pr_autofix, reviews::pr_autofix_list,
             reviews::pr_autofix_tick, reviews::pr_autofix_take, reviews::pr_autofix_record, reviews::pr_fix_status, reviews::pr_fix_push, reviews::pr_qa, reviews::run_summary, stats::read_stats, stats::list_sessions,
-            shell::set_badge, shell::set_zoom, shell::set_window_title, shell::quit_app, menu::set_menu_shortcuts, menu::set_menu_state, menu::open_window, tray::set_tray_paused,
+            shell::set_badge, shell::set_zoom, shell::window_ready, shell::set_window_title, shell::quit_app, menu::set_menu_shortcuts, menu::set_menu_state, menu::open_window, tray::set_tray_paused,
             organize::get_organize, organize::set_organize,
             skills::list_skills, skills::read_skill, skills::reveal_skill, skills::create_skill,
             skills::set_skill_enabled, skills::set_plugin_enabled,
@@ -2980,7 +2992,7 @@ pub fn run() {
             tracks::answer_track_request,
             computer::set_chat_computer, computer::stop_computer, loops::start_loop, loops::stop_loop,
             wiki::wiki_generate, wiki::wiki_read, wiki::wiki_export,
-            secrets::list_secrets, secrets::replace_secret, secrets::delete_secret,
+            secrets::list_secrets, secrets::replace_secret, secrets::delete_secret, voice::voice_keys, voice::set_voice_key,
             plugins::plugin_catalog, plugins::plugin_action,
             diagnostics::diagnostics, diagnostics::save_bug_report, diagnostics::setup_status,
             worktrees::read_worktree_profiles, worktrees::write_worktree_profiles, worktrees::list_worktrees,
@@ -3051,8 +3063,8 @@ pub fn run() {
             // wave 7: its own commands
             readiness::print_page, readiness::readiness_criteria, readiness::set_readiness_criteria,
             worktrees::disk_space, diagnostics::network_check,
-            computer::computer_permissions, computer::open_privacy_pane,
-            desk::desk_answer, desk::desk_allow_run, desk::desk_run_stopped, desk::desk_status, desk::desk_picture, desk::desk_confirmed, desk::rules::desk_rules, desk::rules::set_desk_rules, desk::hotkey::stop_keys, desk::hotkey::set_stop_keys, desk::hotkey::pause_stop_keys,
+            computer::computer_permissions, computer::computer_here, computer::open_privacy_pane, computer::pick_window,
+            desk::desk_answer, desk::desk_allow_run, desk::desk_run_stopped, desk::desk_status, desk::desk_picture, desk::desk_wait_picture, desk::desk_skipped_picture, desk::desk_confirmed, desk::rules::desk_rules, desk::rules::set_desk_rules, desk::hotkey::stop_keys, desk::hotkey::set_stop_keys, desk::hotkey::pause_stop_keys,
             stats::plan_limits, diagnostics::update_cli,
             // end of wave 7
             // wave 8-sessions: its own commands
@@ -3098,9 +3110,14 @@ pub fn run() {
             telemetry::telemetry_get, telemetry::telemetry_set,
             // end of paid features
         ])
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("error while running tauri application")
         .run(shell::on_run);
+}
+
+/// The app as tauri.conf.json has it. A test needs it too, and it may be made in one place only.
+pub(crate) fn context() -> tauri::Context {
+    tauri::generate_context!()
 }
 
 #[cfg(all(test, unix))]
@@ -4639,6 +4656,15 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         let plan = read_json(&dir.join("documents").join("features.json")).unwrap();
         assert_eq!(plan["features"][0]["id"], "only");
         assert!(!repo.join("only.txt").exists(), "a new plan builds nothing");
+    }
+
+    #[test]
+    fn a_separator_at_the_end_makes_no_other_folder() {
+        let end = |s: &str| format!("{s}{}", std::path::MAIN_SEPARATOR);
+        assert!(same_folder(Path::new(&end("/p/.practorum/chat-1")), Path::new("/p/.practorum/chat-1")));
+        assert!(!same_folder(Path::new(&end("/p/other")), Path::new("/p/.practorum/chat-1")));
+        #[cfg(windows)]
+        assert!(same_folder(Path::new(r"\\?\UNC\wsl.localhost\U\p\chat-1\"), Path::new(r"\\?\UNC\wsl.localhost\U\p\chat-1")));
     }
 
     #[cfg(unix)]

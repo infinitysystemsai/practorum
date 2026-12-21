@@ -26,6 +26,7 @@ use system::System;
 
 #[cfg(target_os = "macos")]
 mod arrow;
+pub(crate) mod asked;
 #[allow(dead_code)]   // not asked by the gate yet
 pub mod built;
 pub mod driver;
@@ -34,6 +35,7 @@ pub(crate) mod files;
 pub mod gate;
 pub mod hotkey;
 mod jobs;
+mod look;
 #[cfg(target_os = "macos")]
 pub mod mac;
 #[allow(dead_code)]
@@ -43,13 +45,10 @@ pub mod rules;
 pub mod session;
 pub mod system;
 // the drivers of the other systems; their pure rules are tested on every system
-#[cfg(target_os = "linux")]
+// (of the Linux driver everything but the calls to the system)
+#[cfg(any(test, target_os = "linux"))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]   // elsewhere only its tests use it
 mod linux;
-#[cfg(all(test, not(target_os = "linux")))]
-#[allow(dead_code)]
-mod linux {
-    mod rules;
-}
 #[cfg(windows)]
 mod win;
 #[cfg(all(test, not(windows)))]
@@ -95,8 +94,6 @@ struct App {
     /// The jobs this app saw since its start, by id.
     jobs: Mutex<BTreeMap<String, jobs::Open>>,
     rules: rules::Store,
-    /// Whether jobs may open at all.
-    jobs_on: bool,
     /// The QA passes this app started, by token.
     passes: Mutex<BTreeMap<String, jobs::Pass>>,
     stops: Mutex<Option<jobs::Stops>>,
@@ -163,9 +160,7 @@ fn is_track(meta: &Value) -> bool {
 
 impl App {
     fn new(sys: System, root: PathBuf, state: PathBuf) -> App {
-        // a job has no user who answers: off until the gate says what happens then, by `Rules::nobody_for`. With that, true
-        let jobs_on = false;
-        App { rules: rules::Store::new(sys, &state), jobs_on, sys, root, state, start: Instant::now(), turns: Mutex::default(), confirmed: Mutex::default(), offs: AtomicU64::new(0), open: Mutex::default(), jobs: Mutex::default(), passes: Mutex::default(), stops: Mutex::default(), halts: AtomicU64::new(0), window: OnceLock::new() }
+        App { rules: rules::Store::new(sys, &state), sys, root, state, start: Instant::now(), turns: Mutex::default(), confirmed: Mutex::default(), offs: AtomicU64::new(0), open: Mutex::default(), jobs: Mutex::default(), passes: Mutex::default(), stops: Mutex::default(), halts: AtomicU64::new(0), window: OnceLock::new() }
     }
 
     fn turn_starts(&self, chat: &str, read_only: bool, meta: &Value) -> u64 {
@@ -214,21 +209,24 @@ impl App {
     /// The user saved the switch and these apps for a chat: the name as typed, and the id. `offs`: the count when the
     /// user did that; a Stop since then wins over on. `shown`: the shared list the window showed, as `list` gave it.
     fn allow(&self, chat: &str, on: bool, apps: &[(String, String)], offs: u64, shown: Option<&Value>) -> Result<(), String> {
-        let (rules, here) = (self.rules.rules(), self.project_now(chat, &self.meta_of(chat)));
-        // an agent can write the folder in the chat's file: a yes counts only for what the user saw
-        if on && rules.shared(&here).as_ref() != shown {
-            return Err("this chat uses another list now than the one you saw, so nothing was confirmed: look at it and try again".into());
-        }
-        let mut copy = rules.beside(&here);
-        self.with_confirmed(|file, all| {
-            if on && self.offs.load(Ordering::Relaxed) != offs {
-                return Err("computer use was switched off in the meantime".into());
+        let here = self.project_now(chat, &self.meta_of(chat));
+        // the rules stay as they are until the yes is in: their lock first, then the one of `confirmed`, as in `Store::set`
+        self.rules.with(|l| {
+            // an agent can write the folder in the chat's file: a yes counts only for what the user saw
+            if on && l.rules.shared(&here).as_ref() != shown {
+                return Err("this chat uses another list now than the one you saw, so nothing was confirmed: look at it and try again".into());
             }
-            let apps: Vec<Value> = apps.iter().map(|(name, id)| json!({ "name": name, "id": id })).collect();
-            (copy["on"], copy["apps"]) = (json!(on), json!(apps));
-            all.insert(chat.into(), copy);
-            let saved = crate::permissions::write_json(file, &Value::Object(all.clone()));
-            saved.inspect_err(|_| _ = all.remove(chat))
+            let mut copy = l.rules.beside(&here);
+            self.with_confirmed(|file, all| {
+                if on && self.offs.load(Ordering::Relaxed) != offs {
+                    return Err("computer use was switched off in the meantime".into());
+                }
+                let apps: Vec<Value> = apps.iter().map(|(name, id)| json!({ "name": name, "id": id })).collect();
+                (copy["on"], copy["apps"]) = (json!(on), json!(apps));
+                all.insert(chat.into(), copy);
+                let saved = crate::permissions::write_json(file, &Value::Object(all.clone()));
+                saved.inspect_err(|_| _ = all.remove(chat))
+            })
         })
     }
 
@@ -357,7 +355,10 @@ impl App {
     /// Writes the answer, and forgets the request.
     fn respond(&self, owner: &Owner, id: &str, r: &Reply) {
         if let (Owner::Job(job), false) = (owner, r.ok) {
-            self.job_log(job, "refused", &r.text);
+            // a skip is in the log already, with its number
+            if !r.text.starts_with(session::SKIPPED) {
+                self.job_log(job, "refused", &r.text);
+            }
         }
         let mut v = json!({ "ok": r.ok, "text": r.text });
         if let Some(i) = &r.image {
@@ -404,6 +405,9 @@ fn check(sys: System, r: &Value, at: Option<f64>, runs: Result<(u64, f64), Strin
 impl World for App {
     fn now(&self) -> Duration {
         self.start.elapsed()
+    }
+    fn wall(&self) -> Duration {
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
     }
     fn sleep(&self, d: Duration) {
         std::thread::sleep(d);
@@ -452,6 +456,28 @@ impl World for App {
             self.clear_answers(owner);
         }
     }
+    fn skips_before(&self, owner: &Owner) -> session::Before {
+        match owner {
+            Owner::Job(id) => self.job_skipped(id),
+            Owner::Chat(_) => Default::default(),
+        }
+    }
+    fn skipped(&self, owner: &Owner, what: &session::Skipped) {
+        if let Owner::Job(id) = owner {
+            self.job_skips(id, what);
+        }
+    }
+    fn waiting(&self, owner: &Owner, about: Option<(&str, &str)>) {
+        if let Owner::Job(id) = owner {
+            self.job_waiting(id, about);
+        }
+    }
+    fn asker(&self, owner: &Owner) -> Option<(i32, u64)> {
+        match owner {
+            Owner::Job(id) => self.job_asker(id),
+            Owner::Chat(_) => None,
+        }
+    }
 }
 
 impl App {
@@ -478,7 +504,8 @@ struct Request {
 fn work(desk: &Arc<Desk>, app: &App, open: &mut Vec<Request>) {
     let mut seen = HashSet::new();
     open.retain_mut(|r| {
-        if !seen.insert(r.job.owner.clone()) {
+        // one request of an owner at a time, but nothing waits in line behind a question to the user that may take hours
+        if !seen.insert(r.job.owner.clone()) && !desk.waits_for_user(&r.job.owner) {
             return true;
         }
         let step = catch_unwind(AssertUnwindSafe(|| desk.step(&mut r.job))).unwrap_or_else(|_| {
@@ -514,6 +541,14 @@ fn driver() -> Option<Arc<dyn Driver>> {
     return linux::driver();
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     None
+}
+
+/// The app quits: no agent waits on for an answer.
+pub fn quit() {
+    APP.jobs_quit();
+    if let Some(d) = DESK.as_ref() {
+        d.quit();
+    }
 }
 
 /// What an agent can do in other apps on this computer. None: nothing.
@@ -569,6 +604,11 @@ fn threads(app: &'static App, desk: Option<&'static Arc<Desk>>, w: impl jobs::Fa
 /// A turn of this chat is about to start. `meta`: the chat's file as it is now. Gives the number for `turn_ends`.
 pub(crate) fn turn_starts(chat: &str, read_only: bool, meta: &Value) -> u64 {
     APP.turn_starts(chat, read_only, meta)
+}
+
+/// Whether a chat uses a list that is not its own.
+pub(crate) fn shares_list(chat: &str) -> bool {
+    APP.chat_now(chat).1.is_some()
 }
 
 /// The turn that was started last in this chat folder.
@@ -639,6 +679,34 @@ pub(crate) fn qa_starts(repo: &Path, outside: bool) -> Result<jobs::PassGuard, S
     Ok(jobs::PassGuard(token))
 }
 
+/// The user's click on "Choose its window" beside an app in the list of a chat, `app` as it is shown there: opens the picker of the
+/// desktop and gives a picture of what they chose. `most`: as in `Driver::choose_window`.
+pub(crate) fn choose_window(chat: &str, app: &str, most: f64) -> Result<Vec<u8>, String> {
+    choose_with(DESK.as_ref().ok_or("Computer use does not work here.")?, &APP, chat, app, most)
+}
+
+fn choose_with(desk: &Arc<Desk>, app: &App, chat: &str, name: &str, most: f64) -> Result<Vec<u8>, String> {
+    const OFF: &str = "Turn computer use on for this chat, with this app in its list, then choose its window.";
+    let owner = Owner::Chat(chat.into());
+    let may = || {
+        let k = app.known(&owner);
+        k.apps.into_iter().find(|a| k.on && label(&a.0) == name)
+    };
+    let (typed, id) = may().ok_or(OFF)?;
+    let id = if id.is_empty() { desk.app_of(&typed).map(|a| a.1).unwrap_or_default() } else { id };
+    if id.is_empty() {
+        return Err(format!("{name} is not on this computer."));
+    }
+    let picture = desk.choose_window(chat, &id, most)?;
+    // a Stop from before the picker was open
+    if may().is_none() {
+        desk.reset(Some(&owner));
+        return Err(OFF.into());
+    }
+    desk.changed();
+    Ok(picture)
+}
+
 /// A chat's title for a place outside the windows: cleaned and cut like the names in a question.
 pub(crate) fn chat_title(chat: &str) -> String {
     let title = label(&APP.known(&Owner::Chat(chat.into())).title);
@@ -646,9 +714,9 @@ pub(crate) fn chat_title(chat: &str) -> String {
 }
 
 /// Whether Stop has something to stop: a chat with computer use on, a job, or an agent that has an app.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 fn in_use() -> bool {
-    APP.confirmed().values().any(is_on) || !APP.jobs_open().is_empty() || !desk_status().is_empty()
+    DESK.is_some() && (APP.confirmed().values().any(is_on) || !APP.jobs_open().is_empty() || !desk_status().is_empty())
 }
 
 // ---------- commands ----------
@@ -674,20 +742,46 @@ pub fn desk_run_stopped(space: String) -> bool {
 /// Which chat (`chat`) or job (`job`) works in which app, how, and what it waits for: `question` is what the user must answer, if anything.
 #[tauri::command(async)]
 pub fn desk_status() -> Vec<Value> {
-    DESK.as_ref().map(|d| d.status()).unwrap_or_default()
+    let mut rows = DESK.as_ref().map(|d| d.status()).unwrap_or_default();
+    // whose a job is: the Inbox card of its question names the run or automation that asks
+    for r in &mut rows {
+        if let Some(of) = r["job"].as_str().and_then(|id| APP.job_of(id)) {
+            r["of"] = of;
+        }
+    }
+    rows
 }
 
-/// What of a chat's switch and app list the user confirmed in the app: `{on, apps, open, more, shared}`; `open` waits for a confirmation;
-/// `shared`: null, or `{project}`, whose list it is (null: the one for everything).
+/// What of a chat's switch and app list the user confirmed in the app: `{on, apps, open, more, shared, shares}`; `open` waits for a
+/// confirmation; `shared`: null, or whose list it is: `{project, ids}` (project null: the one for everything). `shares`: for each
+/// of `apps`, whether the user shares a window of it for pictures; not there where they need not.
 #[tauri::command(async)]
 pub fn desk_confirmed(chat: String) -> Value {
-    APP.list(&chat)
+    let mut v = APP.list(&chat);
+    let shares = |desk: &Arc<Desk>| APP.known(&Owner::Chat(chat.clone())).apps.iter().map(|a| desk.shares(&chat, &a.1)).collect::<Option<Vec<bool>>>();
+    if let Some(s) = DESK.as_ref().and_then(shares) {
+        v["shares"] = json!(s);
+    }
+    v
+}
+
+/// The picture of an act of a job that was skipped, as base64.
+#[tauri::command(async)]
+pub fn desk_skipped_picture(job: String, n: u8) -> Option<String> {
+    asked::picture(&APP.state, &job, n).map(|b| crate::run_settings::base64(&b))
 }
 
 /// The newest picture a chat's agent took, with the point it acts on. Kept in memory only.
 #[tauri::command(async)]
 pub fn desk_picture(chat: String) -> Option<Value> {
     let p = DESK.as_ref()?.picture(&Owner::Chat(chat))?;
+    Some(json!({ "jpeg_base64": crate::run_settings::base64(&p.jpeg), "arrow": p.arrow, "app": p.app }))
+}
+
+/// The picture of the app a job's "wait for me" question is about, for the Inbox card. Kept in memory only.
+#[tauri::command(async)]
+pub fn desk_wait_picture(job: String) -> Option<Value> {
+    let p = DESK.as_ref()?.wait_picture(&Owner::Job(job))?;
     Some(json!({ "jpeg_base64": crate::run_settings::base64(&p.jpeg), "arrow": p.arrow, "app": p.app }))
 }
 

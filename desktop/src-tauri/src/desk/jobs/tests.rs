@@ -56,6 +56,13 @@ fn record(id: &str) -> Value {
             "sandbox": true, "brief_sha": "", "engine_pid": 4242, "engine_started": 77, "tester": null })
 }
 
+/// The record of an engine whose agent program keeps a tool call open.
+fn can_wait(id: &str) -> Value {
+    let mut v = record(id);
+    v["can_wait"] = json!(true);
+    v
+}
+
 fn notes() -> AppId {
     AppId { name: "Notes".into(), id: "com.apple.Notes".into(), pid: 100, started: 7 }
 }
@@ -84,7 +91,7 @@ fn place() -> Place {
     let repo = base.join("repo").canonicalize().unwrap();
     crate::permissions::set_trust_in(&base.join("state"), repo.to_str().unwrap(), Some(true)).unwrap();
     fs::write(base.join("state/desk-jobs-on"), "").unwrap();
-    let app = Arc::new(App { jobs_on: true, ..App::new(System::Mac, base.join("chats"), base.join("state")) });
+    let app = Arc::new(App::new(System::Mac, base.join("chats"), base.join("state")));
     app.rules.with(|l| l.rules = rules(&repo));
     let d = Arc::new(FakeDriver::default().with_app(notes()).with_app(AppId { name: "Mail".into(), id: "com.apple.mail".into(), pid: 101, started: 7 }));
     let bold = Control { id: "1-1".into(), role: "AXButton".into(), name: "Bold".into(), secure: false, can_press: true, frame: [0.0, 0.0, 9.0, 9.0] };
@@ -143,11 +150,12 @@ fn each_thing_that_must_be_so_refuses_with_its_own_words() {
     let file = |f: fn(&mut Value)| { let mut v = record(ID); f(&mut v); serde_json::from_value::<JobFile>(v).unwrap() };
     let auto = Auto { apps: vec![("Notes".into(), "com.apple.Notes".into())], nobody: None };
     let judge = |j: &JobFile, w: &World_| check(j, &Rules { automations: [("a".to_string(), auto.clone())].into(), ..rules(Path::new("/r")) }, w);
-    for kind in ["run", "qa", "task"] {
+    for kind in ["run", "task"] {
         let mut j = file(|_| {});
         (j.kind, j.automation) = (kind.into(), Some("a".into()));
         assert_eq!(judge(&j, &World_::default()), Ok("/r".into()), "{kind}");
     }
+    assert!(judge(&file(|v| v["kind"] = json!("qa")), &World_::default()).unwrap_err().contains("A QA pass may not"));
     let mut texts = vec![];
     let records: [(&str, fn(&mut Value)); 4] = [
         ("kind", |v| v["kind"] = json!("chat")), ("sandbox", |v| v["sandbox"] = json!(false)), ("outside", |v| v["outside"] = json!(true)),
@@ -190,20 +198,267 @@ fn each_thing_that_must_be_so_refuses_with_its_own_words() {
 }
 
 #[test]
-fn no_job_opens_while_jobs_are_off_or_the_mark_is_missing() {
+fn a_job_opens_only_with_the_mark() {
     let p = place();
-    let off = App::new(System::Mac, p.app.root.clone(), p.app.state.clone());
-    assert!(!off.jobs_on, "until a job knows what happens when nobody answers");
-    off.rules.with(|l| l.rules = rules(&p.w.repo));
     p.job(ID);
-    off.jobs_round(&p.w);
-    assert_eq!(p.says(ID), json!({ "ok": false, "why": "Only chats may use apps on this computer.", "apps": [] }));
+    p.round();
+    assert_eq!(p.says(ID)["ok"], true, "{}", p.says(ID));
     let q = place();
     fs::remove_file(q.app.state.join("desk-jobs-on")).unwrap();
     q.job(ID);
     q.round();
     assert_eq!((q.says(ID)["ok"].clone(), q.says(ID)["why"].clone()), (json!(false), json!("Only chats may use apps on this computer.")));
-    assert!(off.turns().is_empty() && q.app.turns().is_empty());
+    assert!(q.app.turns().is_empty());
+}
+
+#[test]
+fn a_wait_job_gets_the_longer_tool_limit_only_when_its_agent_program_keeps_the_call_open() {
+    let p = place();   // the default rule is Skip: a tool call is never held open
+    p.job(ID);
+    p.round();
+    assert_eq!((p.says(ID)["ok"].clone(), p.says(ID)["wait"].clone()), (json!(true), json!(false)), "{}", p.says(ID));
+    let q = place();
+    q.waits();
+    q.file(ID, &can_wait(ID));
+    q.round();
+    assert_eq!((q.says(ID)["ok"].clone(), q.says(ID)["wait"].clone()), (json!(true), json!(true)), "{}", q.says(ID));
+    // the second agent program does not keep a call open: Wait acts as Skip for it, also when the record does not say
+    let r = place();
+    r.waits();
+    r.job(ID);
+    r.round();
+    assert_eq!(r.says(ID)["wait"], false);
+    assert!(text(&r.done(ID, 1, "see", json!({"app": "Notes"}))).contains("window"));
+    let a = r.done(ID, 2, "press", json!({"id": "1-2"}));
+    assert!(text(&a).starts_with("Skipped (s1)") && text(&a).contains("Nobody is there"), "{a}");
+    assert!(r.desk.status().iter().all(|s| s["question"].is_null()));
+}
+
+impl Place {
+    /// The user chose Wait, and Notes has a Send button.
+    fn waits(&self) {
+        self.app.rules.with(|l| l.rules.nobody = Nobody::Wait);
+        let send = Control { id: "1-2".into(), role: "AXButton".into(), name: "Send".into(), secure: false, can_press: true, frame: [0.0, 0.0, 9.0, 9.0] };
+        self.d.set_seen(&notes(), Seen { jpeg: vec![1, 2, 3], scale: 1.0, controls: vec![send], covered: false, left_out: false, no_page: false, no_picture: None });
+    }
+    /// A job whose agent program waits, with a question open about pressing Send: request 2 waits for the user. It is given back.
+    fn asking(&self) -> Vec<Request> {
+        self.asking_as(&can_wait(ID))
+    }
+    fn asking_as(&self, record: &Value) -> Vec<Request> {
+        self.waits();
+        self.file(ID, record);
+        fs::create_dir_all(self.jobs.join(ID).join("desk/requests")).unwrap();
+        fs::create_dir_all(self.jobs.join(ID).join("desk/responses")).unwrap();
+        self.round();
+        assert_eq!(self.done(ID, 1, "see", json!({"app": "Notes"}))["ok"], true);
+        self.ask(ID, 2, "press", json!({"id": "1-2"}));
+        let open = self.work();
+        assert_eq!(open.len(), 1, "it waits for the user");
+        assert!(self.says(ID)["waiting_since"].is_f64(), "{}", self.says(ID));
+        open
+    }
+    /// A round of the requests that wait.
+    fn again(&self, open: &mut Vec<Request>) {
+        work(&self.desk, &self.app, open);
+        assert!(open.is_empty(), "answered");
+    }
+    /// This app quits and starts again, on the same files.
+    fn restart(self) -> Place {
+        let state = self.jobs.parent().unwrap().to_path_buf();
+        let app = Arc::new(App::new(System::Mac, state.parent().unwrap().join("chats"), state));
+        app.rules.with(|l| l.rules = self.app.rules.rules());
+        let desk = Arc::new(Desk::new(System::Mac, self.d.clone(), app.clone()));
+        Place { app, desk, ..self }
+    }
+}
+
+#[test]
+fn a_question_open_when_practorum_quits_is_skipped_at_the_next_start_and_the_clock_runs_again() {
+    let p = place();
+    let _gone = p.asking();
+    let qid = p.desk.status().iter().find_map(|s| s["question"]["id"].as_str().map(String::from)).unwrap();
+    assert!(p.answer(ID, 2).is_none());
+    let p = p.restart();
+    p.round();
+    let a = p.answer(ID, 2).expect("the call that waited gets an answer");
+    assert!(a["ok"] == false && text(&a).starts_with("Skipped (s1): Press “Send” in “Notes”. Practorum was closed"), "{a}");
+    assert!(p.says(ID)["waiting_since"].is_null() && p.says(ID)["ok"] == true, "{}", p.says(ID));
+    assert!(p.log(ID).iter().any(|l| l.0 == "skipped"), "{:?}", p.log(ID));
+    let kept = crate::desk::asked::all(p.jobs.parent().unwrap());
+    assert!(kept.iter().any(|k| k["why"] == "Practorum was closed"), "{kept:?}");
+    // a late answer to the old card counts for nothing
+    assert!(p.desk.answer(&qid, "do_it_once").is_err());
+    // the next skip of the job goes on counting
+    assert!(text(&p.done(ID, 3, "see", json!({"app": "Notes"}))).contains("window"));
+    p.app.rules.with(|l| l.rules.nobody = Nobody::Skip);
+    assert!(text(&p.done(ID, 4, "press", json!({"id": "1-2"}))).starts_with("Skipped (s2)"));
+}
+
+#[test]
+fn while_a_question_waits_the_other_calls_of_the_job_are_refused_at_once() {
+    let p = place();
+    let mut open = p.asking();
+    p.ask(ID, 3, "see", json!({"app": "Notes"}));
+    p.ask(ID, 4, "set_text", json!({"id": "1-3", "text": "x"}));
+    open.extend(p.app.take());
+    work(&p.desk, &p.app, &mut open);
+    assert_eq!(open.len(), 1, "only the question waits");
+    for n in [3, 4] {
+        let a = p.answer(ID, n).unwrap_or_else(|| panic!("no answer to {n}"));
+        assert!(a["ok"] == false && text(&a).contains("is waiting for the user"), "{a}");
+    }
+    assert!(p.answer(ID, 2).is_none());
+}
+
+#[test]
+fn skip_widened_to_wait_during_a_job_stays_skip_for_it() {
+    let p = place();   // Skip when the job opens: its calls get the short limit
+    p.file(ID, &can_wait(ID));
+    fs::create_dir_all(p.jobs.join(ID).join("desk/requests")).unwrap();
+    fs::create_dir_all(p.jobs.join(ID).join("desk/responses")).unwrap();
+    p.round();
+    assert_eq!(p.says(ID)["wait"], false);
+    p.waits();
+    p.round();
+    assert!(text(&p.done(ID, 1, "see", json!({"app": "Notes"}))).contains("window"));
+    let a = p.done(ID, 2, "press", json!({"id": "1-2"}));
+    assert!(text(&a).starts_with("Skipped (s1)") && text(&a).contains("Nobody is there"), "{a}");
+    assert!(p.says(ID)["waiting_since"].is_null(), "{}", p.says(ID));
+}
+
+#[test]
+fn skip_widened_to_wait_during_a_job_stays_skip_for_it_after_a_restart_of_practorum() {
+    let p = place();   // Skip when the job opens: its calls get the short limit, read once by the engine
+    p.file(ID, &can_wait(ID));
+    fs::create_dir_all(p.jobs.join(ID).join("desk/requests")).unwrap();
+    fs::create_dir_all(p.jobs.join(ID).join("desk/responses")).unwrap();
+    p.round();
+    assert_eq!(p.says(ID)["wait"], false);
+    p.waits();
+    let p = p.restart();
+    p.round();
+    assert_eq!(p.says(ID)["wait"], false, "{}", p.says(ID));
+    assert!(text(&p.done(ID, 1, "see", json!({"app": "Notes"}))).contains("window"));
+    let a = p.done(ID, 2, "press", json!({"id": "1-2"}));
+    assert!(text(&a).starts_with("Skipped (s1)"), "{a}");
+    assert!(p.says(ID)["waiting_since"].is_null(), "{}", p.says(ID));
+    // a job that opened with Wait keeps it across a restart
+    let q = place();
+    q.waits();
+    q.file(ID, &can_wait(ID));
+    q.round();
+    let q = q.restart();
+    q.round();
+    assert_eq!(q.says(ID)["wait"], true, "{}", q.says(ID));
+}
+
+#[test]
+fn a_question_is_over_when_the_agent_process_of_the_job_changes() {
+    let p = place();
+    let me = std::process::id() as i32;
+    // Windows: the app reads no start of a process in WSL (`job_asker`), so any number stands for it there
+    let at = if cfg!(windows) { 1 } else { super::started(me).unwrap() };
+    let mut v = can_wait(ID);
+    v["tester"] = json!([me, at]);
+    p.file(ID, &v);
+    let mut open = p.asking_as(&v);
+    // the engine started another agent: nobody waits on the question any more
+    v["tester"] = json!([me, at + 1]);
+    p.file(ID, &v);
+    p.round();
+    p.again(&mut open);
+    let a = p.answer(ID, 2).unwrap();
+    assert!(text(&a).starts_with("Skipped (s1)") && text(&a).contains("ended first"), "{a}");
+    assert!(p.says(ID)["waiting_since"].is_null(), "{}", p.says(ID));
+}
+
+#[test]
+fn when_practorum_quits_a_question_that_waits_is_a_skip_at_once() {
+    let p = place();
+    let _open = p.asking();
+    // the engine counts the wait only while this app lives
+    #[cfg(not(windows))]
+    assert_eq!(p.says(ID)["app"], json!([std::process::id(), super::started(std::process::id() as i32).unwrap()]), "{}", p.says(ID));
+    p.app.jobs_quit();
+    let a = p.answer(ID, 2).expect("the call that waited gets an answer");
+    assert!(a["ok"] == false && text(&a).starts_with("Skipped (s1): Press “Send” in “Notes”. Practorum was closed"), "{a}");
+    assert!(p.says(ID)["waiting_since"].is_null() && p.says(ID)["app"].is_null() && p.says(ID)["ok"] == true, "{}", p.says(ID));
+    // the next start finds nothing more to skip
+    let p = p.restart();
+    p.round();
+    assert_eq!(p.log(ID).iter().filter(|l| l.0 == "skipped").count(), 1, "{:?}", p.log(ID));
+}
+
+impl Place {
+    /// A question waits for request 2, and request 3 came in the same moment and was refused.
+    fn asking_with_another(&self) -> Vec<Request> {
+        self.waits();
+        self.file(ID, &can_wait(ID));
+        fs::create_dir_all(self.jobs.join(ID).join("desk/requests")).unwrap();
+        fs::create_dir_all(self.jobs.join(ID).join("desk/responses")).unwrap();
+        self.round();
+        assert_eq!(self.done(ID, 1, "see", json!({"app": "Notes"}))["ok"], true);
+        self.ask(ID, 2, "press", json!({"id": "1-2"}));
+        let mut open = self.app.take();
+        work(&self.desk, &self.app, &mut open);
+        self.ask(ID, 3, "set_text", json!({"id": "1-3", "text": "x"}));
+        // as if it was taken before the question opened
+        let asked = self.says(ID)["asked"].clone();
+        let mut v = self.says(ID);
+        v["asked"]["rids"] = json!([asked["rids"][0], "d-000000000003"]);
+        fs::write(self.jobs.join(format!("{ID}.app.json")), v.to_string()).unwrap();
+        open.extend(self.app.take());
+        work(&self.desk, &self.app, &mut open);
+        assert!(text(&self.answer(ID, 3).unwrap()).contains("is waiting for the user"));
+        open
+    }
+}
+
+#[test]
+fn a_quit_or_the_next_start_answers_only_the_call_that_waits() {
+    let p = place();
+    let _open = p.asking_with_another();
+    p.app.jobs_quit();
+    assert!(text(&p.answer(ID, 2).unwrap()).starts_with("Skipped (s1)"));
+    assert!(text(&p.answer(ID, 3).unwrap()).contains("is waiting for the user"), "the refusal stays");
+    // the next start, after Practorum ended without quitting: an answer not read yet stays too
+    let p = place();
+    let _open = p.asking_with_another();
+    let p = p.restart();
+    p.round();
+    assert!(text(&p.answer(ID, 2).unwrap()).starts_with("Skipped (s1)"));
+    assert!(text(&p.answer(ID, 3).unwrap()).contains("is waiting for the user"), "the refusal stays");
+}
+
+#[test]
+fn stop_and_pause_close_a_question_and_the_clock_runs_again() {
+    // Stop
+    let p = place();
+    let mut open = p.asking();
+    p.app.jobs_stop();
+    p.round();
+    p.again(&mut open);
+    assert!(p.answer(ID, 2).unwrap()["stop"] == true);
+    assert!(p.says(ID)["waiting_since"].is_null(), "{}", p.says(ID));
+    p.desk.tidy();
+    assert!(p.desk.status().iter().all(|s| s["question"].is_null()));
+    // the run is paused
+    let p = place();
+    let mut open = p.asking();
+    p.w.state.set("paused");
+    p.round();
+    p.again(&mut open);
+    assert_eq!(text(&p.answer(ID, 2).unwrap()), "The run was paused.");
+    assert!(p.says(ID)["waiting_since"].is_null(), "{}", p.says(ID));
+    // an answer closes it as well
+    let p = place();
+    let mut open = p.asking();
+    let qid = p.desk.status().iter().find_map(|s| s["question"]["id"].as_str().map(String::from)).unwrap();
+    p.desk.answer(&qid, "dont").unwrap();
+    p.again(&mut open);
+    assert!(text(&p.answer(ID, 2).unwrap()).contains("The user said no"));
+    assert!(p.says(ID)["waiting_since"].is_null() && p.says(ID)["asked"].is_null(), "{}", p.says(ID));
 }
 
 #[test]
@@ -211,21 +466,29 @@ fn each_mode_says_which_apps_a_job_gets() {
     let app = |n: &str| (n.to_string(), format!("com.example.{n}"));
     let mut r = rules(Path::new("/r"));
     r.all = vec![app("all")];
-    let file = |kind: &str, name: Value| { let mut v = record(ID); (v["kind"], v["automation"]) = (json!(kind), name); serde_json::from_value::<JobFile>(v).unwrap() };
+    let file = |kind: &str, name: Value| { let mut v = can_wait(ID); (v["kind"], v["automation"]) = (json!(kind), name); serde_json::from_value::<JobFile>(v).unwrap() };
     let got = |r: &Rules, j: &JobFile| apps_of(r, j, Path::new("/r")).map(|a| a.into_iter().map(|a| a.0).collect::<Vec<_>>().join(","));
     r.automations = [("a".to_string(), Auto { apps: vec![app("its own")], nobody: None })].into();
     for (lists, run, task) in [(Lists::Own, "Notes", "its own"), (Lists::Project, "Notes", "Notes"), (Lists::All, "all", "all")] {
         r.lists = lists;
-        for kind in ["run", "qa"] {
-            assert_eq!(got(&r, &file(kind, json!("a"))).unwrap(), run, "{lists:?} {kind}");
-            let off = Rules { projects: [("/r".into(), Project { testers: false, ..r.project(Path::new("/r")) })].into(), ..r.clone() };
-            assert!(got(&off, &file(kind, json!("a"))).unwrap_err().contains("Testers may not"), "{lists:?} {kind}");
-        }
+        assert_eq!(got(&r, &file("run", json!("a"))).unwrap(), run, "{lists:?}");
+        let off = Rules { projects: [("/r".into(), Project { testers: false, ..r.project(Path::new("/r")) })].into(), ..r.clone() };
+        assert!(got(&off, &file("run", json!("a"))).unwrap_err().contains("Testers may not"), "{lists:?}");
+        assert!(got(&r, &file("qa", json!("a"))).unwrap_err().contains("A QA pass may not"), "{lists:?}");
         assert_eq!(got(&r, &file("task", json!("a"))).unwrap(), task, "{lists:?}");
         for none in [json!("b"), Value::Null] {
             assert!(got(&r, &file("task", none)).unwrap_err().contains("No app is on the list"), "{lists:?}");
         }
     }
+    r.nobody = Nobody::Wait;
+    r.automations.get_mut("a").unwrap().nobody = Some(Nobody::Allow(vec![]));
+    for (kind, name, want) in [("run", json!("a"), Nobody::Wait), ("task", json!("a"), Nobody::Allow(vec![])), ("task", json!("b"), Nobody::Wait), ("qa", json!("a"), Nobody::Skip)] {
+        assert_eq!(nobody_of(&r, &file(kind, name)), want, "{kind}");
+    }
+    // an agent program that does not keep a call open: Wait acts as Skip, other choices stay
+    let no_wait = |kind: &str, name: Value| JobFile { can_wait: false, ..file(kind, name) };
+    assert_eq!(nobody_of(&r, &no_wait("run", json!("a"))), Nobody::Skip);
+    assert_eq!(nobody_of(&r, &no_wait("task", json!("a"))), Nobody::Allow(vec![]));
     let damaged = Rules { closed: Some(1), ..Default::default() };
     assert!(got(&damaged, &file("run", Value::Null)).is_err() && got(&damaged, &file("task", json!("a"))).is_err());
 }
@@ -277,7 +540,7 @@ fn the_engine_gets_an_answer_and_what_the_record_asks_for_counts_for_nothing() {
     v["kind"] = json!("chat");
     p.file(OTHER, &v);
     p.round();
-    assert_eq!(p.says(ID), json!({ "ok": true, "why": "", "apps": ["Notes"] }));
+    assert_eq!(p.says(ID), json!({ "ok": true, "why": "", "apps": ["Notes"], "wait": false }));
     assert_eq!(p.says(OTHER)["ok"], false);
     assert_eq!(p.app.turns().iter().map(|t| t.0.clone()).collect::<Vec<_>>(), [Owner::Job(ID.into())]);
     let k = p.app.known(&Owner::Job(ID.into()));
@@ -334,8 +597,6 @@ fn the_agent_of_a_job_works_in_its_listed_app_and_the_log_tells_it() {
     // no refusal in a job speaks of a chat
     p.job(OTHER);
     p.round();
-    let busy = p.done(OTHER, 1, "see", json!({"app": "Notes"}));
-    assert!(text(&busy).starts_with("The job “run” uses “Notes” now."), "{busy}");
     p.app.rules.with(|l| l.rules = Rules::default());
     for (n, tool) in [(2, "setup"), (3, "see")] {
         let a = p.done(OTHER, n, tool, if tool == "see" { json!({"app": "Notes"}) } else { json!({}) });
@@ -834,4 +1095,210 @@ fn the_facts_come_from_this_computer() {
     fs::write(mine.join("run.pause"), "").unwrap();
     assert_eq!(here.run_state(mine.to_str().unwrap()), "paused");
     assert!(here.about().is_some() && Here(&p.app, None).about().is_none());
+}
+
+/// Its agent looks at Notes and presses "Send": with no box ticked.
+fn skips(p: &Place, id: &str, n: u32) -> Value {
+    let send = Control { id: "1-9".into(), role: "AXButton".into(), name: "Send".into(), secure: false, can_press: true, frame: [0.0; 4] };
+    p.d.set_seen(&notes(), Seen { jpeg: vec![1, 2, 3], scale: 1.0, controls: vec![send], covered: false, left_out: false, no_page: false, no_picture: None });
+    assert_eq!(p.done(id, n, "see", json!({"app": "Notes"}))["ok"], true);
+    p.done(id, n + 1, "press", json!({"id": "1-9"}))
+}
+
+#[test]
+fn a_skipped_act_is_kept_for_the_user_until_they_are_done_with_it() {
+    let p = place();
+    p.job(ID);
+    p.round();
+    let state = &p.app.state;
+    let a = skips(&p, ID, 1);
+    assert!(a["ok"] == false && text(&a).starts_with("Skipped (s1): Press “Send” in “Notes”."), "{a}");
+    let log = fs::read_to_string(p.jobs.join(format!("{ID}.log.jsonl"))).unwrap();
+    let line: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!((&line["kind"], &line["n"], &line["text"]), (&json!("skipped"), &json!(1), &json!("Press “Send” in “Notes”")));
+    assert_eq!(p.log(ID).iter().filter(|l| l.0 == "refused").count(), 0, "one line for it");
+    let asked = p.jobs.join("asked");
+    let files = || { let mut f: Vec<String> = fs::read_dir(&asked).into_iter().flatten().map(|f| f.unwrap().file_name().into_string().unwrap()).collect(); f.sort(); f };
+    assert_eq!(files(), [format!("{ID}-1.jpg"), format!("{ID}-1.json")]);
+    #[cfg(unix)]
+    for f in files() {
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(asked.join(&f)).unwrap().permissions()) & 0o777, 0o600, "{f}");
+    }
+    let all = asked::all(state);
+    assert_eq!((all.len(), &all[0]["what"], &all[0]["title"], &all[0]["kind"]), (1, &json!("Press “Send” in “Notes”"), &json!("run"), &json!("run")));
+    assert!(all[0]["no_picture"].is_null());
+    assert_eq!(asked::picture(state, ID, 1), Some(vec![1, 2, 3]));
+    fs::write(p.jobs.join("x-1.jpg"), "x").unwrap();
+    assert_eq!(asked::picture(state, "../x", 1), None);
+    // it outlives the job and the next start of the app
+    fs::remove_file(p.jobs.join(format!("{ID}.json"))).unwrap();
+    p.round();
+    p.app.jobs_left(&p.w);
+    assert_eq!(files().len(), 2);
+    // of this job, and only what the user saw
+    let (of, at) = (asked::whose(&all[0]), asked::time(&all[0]));
+    asked::done(state, "run:/another", at);
+    asked::done(state, &of, at - 1);
+    assert_eq!(files().len(), 2);
+    asked::done(state, &of, at);
+    assert!(files().is_empty());
+}
+
+#[test]
+fn after_a_week_a_skipped_act_is_forgotten() {
+    let p = place();
+    p.job(ID);
+    p.round();
+    skips(&p, ID, 1);
+    let asked = p.jobs.join("asked");
+    let age = |days: u64| {
+        for f in fs::read_dir(&asked).unwrap().flatten() {
+            fs::File::options().write(true).open(f.path()).unwrap().set_modified(SystemTime::now() - Duration::from_secs(days * 24 * 3600 + 60)).unwrap();
+        }
+    };
+    age(6);
+    assert_eq!(asked::all(&p.app.state).len(), 1);
+    age(7);
+    assert!(asked::all(&p.app.state).is_empty());
+    assert_eq!(fs::read_dir(&asked).unwrap().count(), 0, "the picture too");
+}
+
+#[test]
+fn a_skip_works_also_when_it_cannot_be_kept() {
+    let p = place();
+    p.job(ID);
+    p.round();
+    fs::write(p.jobs.join("asked"), "no folder").unwrap();
+    assert!(text(&skips(&p, ID, 1)).starts_with("Skipped (s1)"));
+    assert!(p.d.acts().is_empty());
+    assert!(asked::all(&p.app.state).is_empty());
+}
+
+#[test]
+fn what_nobody_allows_is_read_from_the_rules_each_time() {
+    let p = place();
+    p.job(ID);
+    p.round();
+    assert!(text(&skips(&p, ID, 1)).starts_with("Skipped"));
+    p.app.rules.with(|l| l.rules.nobody = super::super::rules::Nobody::Allow(vec![super::super::rules::Kind::Send]));
+    assert_eq!(skips(&p, ID, 3)["ok"], true);
+    assert_eq!(p.d.acts().len(), 1);
+    // an automation may have its own answer
+    let auto = Auto { apps: vec![("Notes".into(), "com.apple.Notes".into())], nobody: Some(super::super::rules::Nobody::Skip) };
+    p.app.rules.with(|l| l.rules.automations = [("a".to_string(), auto)].into());
+    assert_eq!(p.done(ID, 5, "release", json!({}))["ok"], true);
+    p.job(OTHER);
+    let mut v = record(OTHER);
+    (v["kind"], v["automation"]) = (json!("task"), json!("a"));
+    p.file(OTHER, &v);
+    p.round();
+    assert_eq!(p.says(OTHER)["ok"], true, "{}", p.says(OTHER));
+    assert!(text(&skips(&p, OTHER, 1)).starts_with("Skipped"));
+}
+
+/// The app starts again on the same files, while the engine of the job runs on.
+fn again(p: Place) -> Place {
+    let app = Arc::new(App::new(System::Mac, p.app.root.clone(), p.app.state.clone()));
+    app.rules.with(|l| l.rules = p.app.rules.rules());
+    let desk = Arc::new(Desk::new(System::Mac, p.d.clone(), app.clone()));
+    let p = Place { app, desk, ..p };
+    p.round();
+    p
+}
+
+#[test]
+fn after_a_restart_no_skipped_act_takes_the_place_of_another() {
+    let p = place();
+    p.job(ID);
+    p.round();
+    skips(&p, ID, 1);
+    skips(&p, ID, 3);
+    let p = again(p);
+    assert!(text(&skips(&p, ID, 5)).starts_with("Skipped (s2)"));
+    let of = |p: &Place| { let mut v: Vec<_> = asked::all(&p.app.state).iter().map(|v| (v["n"].as_u64().unwrap(), v["times"].as_u64().unwrap())).collect(); v.sort(); v };
+    assert_eq!(of(&p), [(1, 2), (2, 1)]);
+    assert_eq!(p.app.job_skipped(ID), super::super::session::Before { last: 2, count: 3 });
+    // by the fields: the text of a line counts for nothing
+    let log = p.jobs.join(format!("{ID}.log.jsonl"));
+    let mut lines = fs::read_to_string(&log).unwrap();
+    lines += &format!("{}\n{}\n", json!({ "kind": "act", "text": "Skipped (s9): Press" }), json!({ "kind": "refused", "n": 12, "text": "Skipped (s12)" }));
+    fs::write(&log, lines).unwrap();
+    assert_eq!(p.app.job_skipped(ID), super::super::session::Before { last: 2, count: 3 });
+    // also when the user is done with them: the log knows
+    fs::remove_dir_all(p.jobs.join("asked")).unwrap();
+    let p = again(p);
+    assert!(text(&skips(&p, ID, 7)).starts_with("Skipped (s3)"));
+    // and when the log is lost: the records know
+    fs::remove_file(p.jobs.join(format!("{ID}.log.jsonl"))).unwrap();
+    let p = again(p);
+    assert!(text(&skips(&p, ID, 9)).starts_with("Skipped (s4)"));
+}
+
+#[test]
+fn a_flood_of_refusals_does_not_hide_a_skip_from_the_next_start() {
+    let p = place();
+    p.job(ID);
+    p.round();
+    fs::write(p.jobs.join(format!("{ID}.log.jsonl")), "x".repeat(LOG_MAX as usize) + "\n").unwrap();
+    skips(&p, ID, 1);
+    fs::remove_dir_all(p.jobs.join("asked")).unwrap();
+    assert_eq!(p.app.job_skipped(ID).count, 1);
+}
+
+fn kept(p: &Place, job: &str, n: u8, times: u8, picture: usize) {
+    let s = super::super::session::Skipped { n, times, app: "Mail".into(), what: "Press".into(), says: "".into(), why: "w".into(), picture: Ok(Arc::new(vec![n; picture])) };
+    asked::keep(&p.app.state, job, json!({ "kind": "task", "space": "", "repo": "/r", "title": "a" }), &s);
+}
+
+#[test]
+fn the_same_act_again_is_counted_in_its_record_and_the_first_picture_stays() {
+    let p = place();
+    kept(&p, ID, 1, 1, 3);
+    let first = asked::all(&p.app.state).remove(0);
+    std::thread::sleep(Duration::from_millis(5));
+    kept(&p, ID, 1, 2, 9);
+    let v = asked::all(&p.app.state).remove(0);
+    assert_eq!((&v["times"], asked::picture(&p.app.state, ID, 1).unwrap().len()), (&json!(2), 3));
+    // the user saw it before that
+    asked::done(&p.app.state, &asked::whose(&first), asked::time(&first));
+    assert_eq!(asked::all(&p.app.state).len(), 1);
+    asked::done(&p.app.state, &asked::whose(&v), asked::time(&v));
+    kept(&p, ID, 1, 3, 9);
+    assert_eq!(asked::picture(&p.app.state, ID, 1).unwrap().len(), 9, "it is new for the user");
+}
+
+#[test]
+fn a_picture_too_large_to_show_is_not_written_and_the_record_says_so() {
+    let p = place();
+    kept(&p, ID, 1, 1, (4 << 20) + 1);
+    kept(&p, ID, 2, 1, 4 << 20);
+    let all = asked::all(&p.app.state);
+    let why = |n: u64| all.iter().find(|v| v["n"] == n).unwrap()["no_picture"].clone();
+    assert_eq!((why(1), why(2)), (json!("it is too large to keep"), Value::Null));
+    assert!(!p.jobs.join("asked").join(format!("{ID}-1.jpg")).exists());
+}
+
+#[test]
+fn only_the_newest_200_records_stay_and_a_number_is_not_used_again() {
+    let p = place();
+    let asked = p.jobs.join("asked");
+    let old = |job: &str, n: u8, ago: u64| for end in ["json", "jpg"] {
+        let f = fs::File::options().write(true).open(asked.join(format!("{job}-{n}.{end}"))).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(ago)).unwrap();
+    };
+    p.job(ID);
+    p.round();
+    skips(&p, ID, 1);
+    old(ID, 1, 9999);
+    for i in 0..199u64 {
+        let job = format!("f{i:011x}");
+        kept(&p, &job, 1, 1, 1);
+        old(&job, 1, 5000 - i);
+    }
+    assert_eq!(fs::read_dir(&asked).unwrap().count(), 400);
+    kept(&p, OTHER, 1, 1, 1);
+    assert_eq!(fs::read_dir(&asked).unwrap().count(), 400);
+    assert!(!asked.join(format!("{ID}-1.json")).exists() && !asked.join(format!("{ID}-1.jpg")).exists(), "the oldest went");
+    let p = again(p);
+    assert!(text(&skips(&p, ID, 3)).starts_with("Skipped (s2)"));
 }

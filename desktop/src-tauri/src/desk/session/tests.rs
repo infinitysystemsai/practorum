@@ -4,6 +4,8 @@ use super::*;
 use crate::desk::driver::fake::FakeDriver;
 use crate::desk::driver::{About, Seen};
 
+mod nobody;
+
 const S: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
@@ -13,14 +15,25 @@ struct Place {
     known: Mutex<HashMap<Owner, Known>>,
     notes: Mutex<Vec<(Owner, String)>>,
     over: Mutex<Vec<Owner>>,
+    skipped: Mutex<Vec<Skipped>>,
+    before: Mutex<Before>,
     changes: Mutex<usize>,
+    /// The owners whose question waits for the user now, with the app and the act.
+    waiting: Mutex<Vec<(Owner, String, String)>>,
+    /// How long the computer slept: the wall clock went on, `now` did not.
+    slept: Mutex<Duration>,
     /// What happens during the next sleep.
     asleep: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The process of a job's agent.
+    asker: Mutex<Option<(i32, u64)>>,
 }
 
 impl World for Place {
     fn now(&self) -> Duration {
         *self.now.lock().unwrap()
+    }
+    fn wall(&self) -> Duration {
+        Duration::from_secs(1_800_000_000) + self.now() + *self.slept.lock().unwrap()
     }
     fn sleep(&self, d: Duration) {
         *self.now.lock().unwrap() += d;
@@ -42,6 +55,22 @@ impl World for Place {
     }
     fn over(&self, owner: &Owner) {
         self.over.lock().unwrap().push(owner.clone());
+    }
+    fn skips_before(&self, _: &Owner) -> Before {
+        self.before.lock().unwrap().clone()
+    }
+    fn skipped(&self, _: &Owner, what: &Skipped) {
+        self.skipped.lock().unwrap().push(what.clone());
+    }
+    fn waiting(&self, owner: &Owner, about: Option<(&str, &str)>) {
+        let mut w = self.waiting.lock().unwrap();
+        w.retain(|o| o.0 != *owner);
+        if let Some((app, what)) = about {
+            w.push((owner.clone(), app.into(), what.into()));
+        }
+    }
+    fn asker(&self, _: &Owner) -> Option<(i32, u64)> {
+        *self.asker.lock().unwrap()
     }
 }
 
@@ -675,6 +704,80 @@ fn an_app_that_comes_forward_is_put_back_and_the_second_time_needs_the_mouse() {
 }
 
 #[test]
+fn on_windows_a_third_app_that_an_act_brings_is_put_back_only_when_the_user_touched_nothing() {
+    let after = |sys: System, idle: Option<Duration>, clicked: bool| {
+        let r = rig_on(sys);
+        r.look("a", "Notes");
+        r.d.on("act", move |d| {
+            d.set_front(Some(app("Photos", 102)));
+            d.set_idle(idle);
+            if clicked {
+                d.set_clicked(Duration::ZERO, &[app("Photos", 102)]);
+            }
+        });
+        let t = r.done("a", "press", press("1-1")).text;
+        (r.d.front() == Some(editor()), t)
+    };
+    let (back, t) = after(System::Windows, None, false);
+    assert!(back && t.contains("Another app came to the front, and the app of the user was put back"), "{t}");
+    assert!(!t.contains("Photos"), "the agent may not use it: {t}");
+    // where the system does not let it, the agent hears why, and the user hears it too
+    let r = rig_on(System::Windows);
+    r.look("a", "Notes");
+    r.d.on("act", |d| {
+        d.set_front(Some(app("Photos", 102)));
+        d.set_idle(None);
+        d.lock_front();
+    });
+    let t = r.done("a", "press", press("1-1")).text;
+    assert!(t.contains("could not be put back: Windows does not let Practorum take the front from an app that Practorum did not start"), "{t}");
+    assert!(r.w.notes.lock().unwrap().iter().any(|n| n.1 == "Another app came to the front, and Windows did not let Practorum put your app back"), "{:?}", r.w.notes.lock().unwrap());
+    for (sys, idle, clicked) in [(System::Windows, Some(Duration::ZERO), false), (System::Windows, None, true), (System::Mac, None, false)] {
+        assert_eq!(after(sys, idle, clicked), (false, "Done.".into()), "{sys:?} {idle:?} {clicked}");
+    }
+}
+
+#[test]
+fn the_user_hears_once_in_a_turn_what_the_system_did_not_let_practorum_do() {
+    let r = rig_on(System::Windows);
+    let said = |what: &str| r.w.notes.lock().unwrap().iter().filter(|n| n.1.contains(what)).count();
+    for _ in 0..2 {
+        r.look("a", "Notes");
+        r.d.on("act", |d| {
+            d.set_front(Some(app("Photos", 102)));
+            d.set_idle(None);
+            d.lock_front();
+            d.set_unheard();
+        });
+        let t = r.done("a", "press", press("1-1")).text;
+        assert!(t.contains("could not be put back"), "the agent hears it each time: {t}");
+        r.d.set_front(Some(editor()));
+    }
+    assert_eq!((said("did not let Practorum put your app back"), said("A single key may not be noticed")), (1, 1), "{:?}", r.w.notes.lock().unwrap());
+    // and again in the next turn; Notes came forward twice, and would need the mouse now
+    *r.w.turns.lock().unwrap() = vec![("a".into(), 3)];
+    r.d.set_seen(&app("Mail", 101), seen(vec![ctl("2-1", "AXButton", "Bold")]));
+    r.look("a", "Mail");
+    r.d.on("act", |d| d.set_unheard());
+    let t = r.done("a", "press", press("2-1")).text;
+    assert_eq!(said("A single key may not be noticed"), 2, "{t} {:?}", r.w.notes.lock().unwrap());
+}
+
+#[test]
+fn on_windows_the_mouse_is_ours_only_while_the_user_presses_nothing() {
+    for (sys, waits) in [(System::Windows, true), (System::Mac, false)] {
+        let r = rig_on(sys);
+        mouse(&r);
+        assert!(r.done("a", "press", press("1-1")).ok);
+        r.d.set_idle(Some(S));
+        let step = r.step("a", "press", press("1-1"));
+        assert_eq!((step == Step::Wait, r.d.acts().len()), (waits, if waits { 1 } else { 2 }), "{sys:?}");
+        r.d.set_idle(Some(4 * S));
+        assert!(r.done("a", "press", press("1-1")).ok, "once they are through");
+    }
+}
+
+#[test]
 fn an_app_the_user_brought_forward_stays() {
     let r = rig();
     r.look("a", "Notes");
@@ -1138,6 +1241,16 @@ fn an_id_never_reaches_another_process() {
     let t = r.done("a", "press", press("1-1"));
     assert!(!t.ok && t.text.contains("Look again"), "{}", t.text);
     assert!(r.d.acts().is_empty());
+}
+
+#[test]
+fn nobody_is_asked_about_an_act_that_needs_the_mouse() {
+    let r = rig();
+    r.look("a", "Notes");
+    r.d.set_refused(Fail::NeedsMouse("no press".into()));
+    let t = r.done("a", "press", press("1-2"));   // Send: it would ask
+    assert!(!t.ok && t.text.contains("ask_for_mouse"), "{}", t.text);
+    assert!(r.question("a").is_null() && r.d.acts().is_empty());
 }
 
 // ---------- answers ----------

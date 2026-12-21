@@ -561,6 +561,45 @@ fn a_script_starts_only_by_a_checked_interpreter_with_no_more_than_its_plain_opt
 }
 
 #[test]
+fn what_runs_a_script_by_an_interpreters_link_is_the_file_checked_not_the_link() {
+    let w = Work::new();
+    fs::create_dir_all(w.wt.join("venv/bin")).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/python3", w.wt.join("venv/bin/python")).unwrap();
+    fs::write(w.wt.join("app.py"), "").unwrap();
+    let plan = w.plan("venv/bin/python", &["app.py"]).unwrap();
+    let head = what_runs(&plan, &w.wt.canonicalize().unwrap(), &w.dir.join("copy"), &w.state).unwrap();
+    // the agent swaps the link between the check and the start: what starts is still the file that was checked
+    fs::remove_file(w.wt.join("venv/bin/python")).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", w.wt.join("venv/bin/python")).unwrap();
+    assert_eq!(head, [PathBuf::from("/usr/bin/python3")]);
+    // a venv's packages are found by the path it was started by: a Python that cannot be told that path is refused
+    fs::remove_file(w.wt.join("venv/bin/python")).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/python3", w.wt.join("venv/bin/python")).unwrap();
+    fs::write(w.wt.join("venv/pyvenv.cfg"), "home = /usr/bin\nversion = 3.9.6\n").unwrap();
+    let e = what_runs(&w.plan("venv/bin/python", &["app.py"]).unwrap(), &w.wt.canonicalize().unwrap(), &w.dir.join("copy"), &w.state).unwrap_err();
+    assert!(e.contains("3.10"), "{e}");
+}
+
+#[test]
+fn a_venv_in_the_worktree_still_finds_its_packages() {
+    let w = Work::new();
+    let py = Command::new("python3").args(["-c", "import sys; print(sys.executable)"]).output().unwrap();
+    let py = PathBuf::from(String::from_utf8(py.stdout).unwrap().trim()).canonicalize().unwrap();
+    if interpreter_refused(&py, &writable(&w.state, &w.wt).unwrap()).is_some() {
+        return println!("skipped: {py:?} may not run a script");
+    }
+    assert!(Command::new(&py).args(["-m", "venv", "--without-pip"]).arg(w.wt.join("venv")).status().unwrap().success());
+    let site = Command::new(w.wt.join("venv/bin/python")).args(["-c", "import site; print(site.getsitepackages()[0])"]).output().unwrap();
+    fs::write(Path::new(String::from_utf8(site.stdout).unwrap().trim()).join("mine_mod.py"), "").unwrap();
+    // it ends at once, and so fails to start, unless it finds its package
+    fs::write(w.wt.join("app.py"), "import mine_mod, time\ntime.sleep(60)\n").unwrap();
+    let runs = Runs::default();
+    runs.start("0a1b", w.plan("venv/bin/python", &["app.py"]).unwrap(), &Disk, |p| start(w.job("0a1b"), p))
+        .unwrap_or_else(|e| panic!("{e}: {}", w.log()));
+    assert_eq!(runs.end("0a1b"), End::Gone);
+}
+
+#[test]
 fn an_interpreter_counts_only_from_where_no_sandboxed_command_writes_and_not_from_a_bundle() {
     let w = Work::new();
     let app = w.dir.join("I.app/Contents/MacOS");
@@ -577,10 +616,6 @@ fn an_interpreter_counts_only_from_where_no_sandboxed_command_writes_and_not_fro
     for p in [w.wt.join("x"), w.state.join("x"), "/private/var/folders/x".into(), "/tmp/x".into(), "/PRIVATE/TMP/x".into()] {
         assert!(interpreter_refused(&p, &roots).is_some_and(|why| why.contains("may write")), "{p:?}");
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap();
-    for d in [".cache", "Library/Caches", ".npm", ".cargo/registry", ".cargo/git"] {
-        assert!(roots.contains(&home.join(d)), "{d}");
-    }
     let mut fine = vec![PathBuf::from("/usr/bin/python3"), "/bin/sh".into()];
     fine.extend(fs::read_dir("/opt/homebrew/bin").into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.ends_with("python3") || p.ends_with("node")));
     for p in fine {
@@ -592,8 +627,10 @@ fn an_interpreter_counts_only_from_where_no_sandboxed_command_writes_and_not_fro
 #[test]
 fn the_folders_an_interpreter_may_not_be_in_are_those_the_sandbox_lets_commands_write() {
     let py = include_str!("../../../../../../practorum/sandbox.py");
-    assert!(py.contains(r#"[os.environ.get("TMPDIR") or "/tmp", "/tmp", "/private/tmp", "/private/var/folders"]"#));
-    assert!(py.contains(r#"home / ".cache", home / "Library/Caches", home / ".npm", home / ".cargo/registry", home / ".cargo/git"]"#));
+    assert!(py.contains(r#"folders = ["/tmp", "/private/tmp", "/dev"]"#));
+    // each worktree's own caches in the state folder, its own temp and cache folders in /private/var/folders
+    assert!(py.contains(r#"return state_dir() / "caches""#) && py.contains(r#"folders += [cache, *users]"#));
+    assert!(py.contains(r#"for w in ("DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR")"#));
     assert!(py.contains(r#"p = state_dir() / "sandbox.json""#) && py.contains(r#""writable": [f for f in map(_as_saved, data.get("writable") or []) if f]"#));
 }
 
@@ -915,7 +952,8 @@ fn live_a_program_gives_the_system_no_job() {
 }
 
 /// A built program must not leave a login or background item that outlives the job: not a Service-Management agent
-/// (SMAppService), nor a login item of the older call (SMLoginItemSetEnabled). In the marked sandbox each is refused and nothing
+/// (SMAppService), nor the app itself as a login item (SMAppService.mainApp), nor a login item of the older call
+/// (SMLoginItemSetEnabled). In the marked sandbox each is refused and nothing
 /// is in launchd, during the job or after it. The same program without the sandbox does register each, so the test asks something;
 /// then all it made is taken away again, and seen to be gone.
 /// `plan` refuses such an app (its Contents/Library holds LaunchAgents and LoginItems), so this starts its program past `plan` and
@@ -946,8 +984,18 @@ fn live_a_program_cannot_leave_a_background_item_behind() {
     let said = w.wt.join("sm-said");
     let said_s = said.to_string_lossy().into_owned();
     // how it asks, what it names, the label of the launchd job it would leave, our job (an ended one does not start again)
-    let cases = [("agent", format!("{label}.plist"), label.clone(), "0a1b"), ("login", format!("{label}.login"), format!("{label}.login"), "0a1c")];
-    let registered = |job: &str| Command::new("/bin/launchctl").arg("print").arg(format!("gui/{uid}/{job}")).output().unwrap().status.success();
+    // "main": the app itself as a login item (SMAppService.mainApp), which launchd learns of only at the next login: the system
+    // is asked for its status instead
+    let cases = [("agent", format!("{label}.plist"), label.clone(), "0a1b"), ("login", format!("{label}.login"), format!("{label}.login"), "0a1c"),
+        ("main", "-".into(), "main".into(), "0a1d")];
+    let status = w.wt.join("sm-status");
+    let registered = |job: &str| if job == "main" {
+        let _ = fs::remove_file(&status);
+        Command::new(&sm).args(["main", "-"]).arg(&status).arg("status").status().unwrap();
+        fs::read_to_string(&status).is_ok_and(|s| s.trim() != "0" && s.trim() != "3")   // 0: not registered, 3: not found
+    } else {
+        Command::new("/bin/launchctl").arg("print").arg(format!("gui/{uid}/{job}")).output().unwrap().status.success()
+    };
     let undo = |how: &str, name: &str, job: &str| {   // leave nothing behind, whatever came of it
         let _ = Command::new(&sm).args([how, name, "/dev/null", "unregister"]).status();
         let _ = Command::new("/bin/launchctl").arg("bootout").arg(format!("gui/{uid}/{job}")).status();
