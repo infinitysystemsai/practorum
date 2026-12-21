@@ -669,7 +669,6 @@ class Practorum:
                     before = gitutil.head(self.repo)
                     conflict, reason = self._land(f, base, branch, worktree, contract, orch)
                     if f.id in self._asks:   # it waits for the user, the first time or again
-                        _persist(space, contract)
                         continue
                     if answered:
                         merge_answer(space.root, f.id).unlink(missing_ok=True)
@@ -1162,6 +1161,7 @@ class Practorum:
                                                "said yes to: it asks again"})
                 if shown or self.merge_approval != "high" or level == "high":
                     f.status = "merge_waiting"   # first: a stop right after the record keeps the work
+                    _persist(space, contract)   # before the record: the app shows these check results once it reads it
                     self._ask(space, orch, {"event": "merge_waiting", "feature": f.id, "risk": level, "reasons": reasons,
                                             "files": len(files), "lines": sum(c.lines for c in files),
                                             "base": now, "commit": branch})

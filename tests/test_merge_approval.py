@@ -165,6 +165,18 @@ class AskTest(MergeCase):
         self.assertEqual(list(merge_answer(self.space, "f1").parent.iterdir()), [], "an answer is used once")
         self.assertEqual(_branches(self.repo), ["main"])
 
+    def test_the_check_results_are_saved_before_the_question(self):
+        """The app reads the plan as soon as it sees the record: it must not show the checks as not run."""
+        real, saved = Practorum._ask, []
+
+        def ask(p, space, orch, rec):
+            plan = json.loads((self.space / "documents" / "features.json").read_text())
+            saved.append((plan["features"][0]["status"], plan["features"][0]["checks"][0]["status"]))
+            real(p, space, orch, rec)
+        with mock.patch.object(Practorum, "_ask", ask):
+            self.go(self.yes)
+        self.assertEqual(saved, [("merge_waiting", "pass")])
+
     def test_high_waits_only_for_a_risky_change(self):
         rep = self.go(self.yes, "f1 :: a :: writefile a.txt = a\nf2 :: b :: writefile login.py = b\n", mode="high")
         self.assertEqual(rep.status, "done", rep.reason)
