@@ -194,7 +194,7 @@ pub fn open_window<R: Runtime>(app: AppHandle<R>, target: Option<Value>) -> Resu
     let label = format!("win-{}", NEXT.fetch_add(1, Ordering::SeqCst));
     let mut b = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
         .title(app.package_info().name.clone()).inner_size(1120.0, 760.0).min_inner_size(720.0, 520.0)
-        .transparent(true);   // like the first window: the page stays solid unless the translucent sidebar is on
+        .transparent(true).visible(false);   // like the first window: the page stays solid unless the translucent sidebar is on; shown when it has drawn
     #[cfg(target_os = "macos")]
     {   // like the first window (tauri.conf.json): the title bar is part of the page, the traffic lights over the sidebar
         b = b.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true)
@@ -203,7 +203,7 @@ pub fn open_window<R: Runtime>(app: AppHandle<R>, target: Option<Value>) -> Resu
     if let Some(t) = open {
         b = b.initialization_script(format!("window.__practorumOpen = {t};"));
     }
-    b.build().map_err(|e| e.to_string())?;
+    super::shell::show_soon(b.build().map_err(|e| e.to_string())?);
     Ok(label)
 }
 

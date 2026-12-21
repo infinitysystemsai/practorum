@@ -41,6 +41,22 @@ fn window_title(title: &str) -> String {
     if t.trim().is_empty() { "practorum".into() } else { format!("{} — practorum", t.trim()) }
 }
 
+/// The page has drawn: a window starts hidden (tauri.conf.json, `open_window`), so its empty frame never shows first.
+#[tauri::command]
+pub fn window_ready(window: tauri::Window) -> Result<(), String> {
+    window.show().map_err(|e| e.to_string())
+}
+
+/// Shows `w` after a few seconds if its page never said it was ready (a page that failed to load still gets a window).
+pub fn show_soon<R: Runtime>(w: WebviewWindow<R>) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        if !w.is_visible().unwrap_or(true) {
+            let _ = w.show();
+        }
+    });
+}
+
 #[tauri::command]
 pub fn set_window_title(window: tauri::Window, title: String) -> Result<(), String> {
     window.set_title(&window_title(&title)).map_err(|e| e.to_string())
