@@ -80,9 +80,14 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
     catch (e) { toastError(e, t("Could not save it")); return false }
     finally { setBusy(false); onChanged() }
   }
+  // the field is off while a save or a read of the list runs (an app typed then would be lost); the focus comes back after
+  const field = useRef<HTMLInputElement>(null), refocus = useRef(false)
+  useEffect(() => { if (!open) refocus.current = false; else if (!held && refocus.current && document.activeElement === document.body) field.current?.focus() }, [held, open])
   async function add() {
     const a = app.trim()
-    if (a && !held && await save({ on: !!known?.on, apps: [...yes, a] })) setApp("")
+    if (!a || held) return
+    refocus.current = document.activeElement === field.current
+    if (await save({ on: !!known?.on, apps: [...yes, a] })) setApp("")
   }
   // off always works, also when it is not known what was confirmed
   const turn = (v: boolean) => v ? save({ on: true, apps: yes }) : known ? save({ on: false, apps: yes }) : stopComputer(chat).then(onChanged)
@@ -149,7 +154,7 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
             </div>
           ) : (
             <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); add() }}>
-              <Input id="computer-app" value={app} onChange={(e) => setApp(e.target.value)} placeholder={t("App name")} aria-label={t("App name")} spellCheck={false} className="h-8" disabled={known === null || unconfirmed} />
+              <Input id="computer-app" value={app} onChange={(e) => setApp(e.target.value)} placeholder={t("App name")} aria-label={t("App name")} spellCheck={false} className="h-8" ref={field} disabled={held} />
               <Button type="submit" size="sm" variant="outline" disabled={held || !app.trim()}><Plus />{t("Add")}</Button>
             </form>
           )}
