@@ -94,6 +94,20 @@ class ProfileTest(unittest.TestCase):
                 self.assertLess(p.index(deny), p.index("(deny appleevent-send)"))
                 self.assertNotIn("(allow mach-lookup (xpc-service-name", p)   # no name allowlist reopens the escape
 
+    def test_writes_to_preferences_are_denied_in_every_profile_variant(self):
+        # cfprefsd saves for the program into the real ~/Library/Preferences, which the file rules do not see: another app's
+        # settings would be read later, outside the sandbox. No variant opens any domain again
+        deny = "(deny user-preference-write)\n"
+        for name, p in {"common": sandbox.profile(["/w"]),
+                        "launch": sandbox.profile(["/w"], launch=True),
+                        "limited": sandbox.profile(["/w"], limited=True, ports=[8080]),
+                        "sockets": sandbox.profile(["/w"], sockets=["/w/s"]),
+                        "own": sandbox.profile(["/w"], own=["/w"], git_under=["/w"]),
+                        "keychain": sandbox.profile(["/w"], ["/k/login.keychain-db"])}.items():
+            with self.subTest(variant=name):
+                self.assertIn(deny, p)
+                self.assertNotIn("(allow user-preference-write", p)
+
     def test_odd_paths_are_refused(self):
         with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             for bad in ("relative/dir", "/a\nb", "/a\x00b"):
@@ -385,6 +399,39 @@ class RealSandboxTest(unittest.TestCase):
         self.assertFalse(marker.exists(), f"the bundled XPC service started under the deny: {r1.stdout}")
         self.assertNotIn("REPLY-ALIVE", r1.stdout, r1.stdout + r1.stderr)
 
+    def test_a_command_cannot_change_any_apps_preferences(self):
+        # a Terminal start command, set through cfprefsd, would run when the user next opens Terminal, outside the sandbox. A
+        # domain of the test's own stands in, by name, by its file's path and per host; the same argv without the rule writes it,
+        # so the test asks something. All is taken away again
+        domain = f"com.practorum.test.{os.getpid()}"
+        prefs = Path(os.path.expanduser("~/Library/Preferences"))
+        plists = [prefs / f"{domain}.plist", *prefs.glob(f"ByHost/{domain}.*.plist")]
+        def gone():
+            for host in ([], ["-currentHost"]):
+                subprocess.run(["/usr/bin/defaults", *host, "delete", domain], capture_output=True)
+            for f in [prefs / f"{domain}.plist", *prefs.glob(f"ByHost/{domain}.*.plist")]:
+                f.unlink(missing_ok=True)
+        gone()
+        self.addCleanup(gone)
+        deny = "(deny user-preference-write)\n"
+        ways = {"by name": [domain], "by its file": [str(prefs / domain)], "per host": ["-currentHost", domain]}
+
+        def written(way: list, with_deny: bool) -> bool:
+            argv = sandbox.wrap(["/usr/bin/defaults", *way[:-1], "write", way[-1], "k", "planted"], [self.tree])
+            self.assertIn(deny, argv[2])
+            if not with_deny:
+                argv = [*argv[:2], argv[2].replace(deny, ""), *argv[3:]]
+            subprocess.run(argv, capture_output=True, timeout=30)
+            r = subprocess.run(["/usr/bin/defaults", *way[:-1], "read", way[-1], "k"], capture_output=True, text=True)
+            return r.stdout.strip() == "planted"
+
+        for name, way in ways.items():
+            with self.subTest(way=name):
+                self.assertFalse(written(way, True), "a sandboxed command saved preferences")
+                self.assertEqual([f for f in plists + list(prefs.glob(f"ByHost/{domain}.*.plist")) if f.exists()], [])
+                self.assertTrue(written(way, False), "without the rule it does write: so the test asks something")
+                gone()
+
     def test_a_normal_toolchain_build_still_runs_under_the_xpc_deny(self):
         # the XPC-service deny must not break a real compile/link. swift build's own manifest sandbox cannot nest inside
         # ours (a pre-existing limit, the same with or without the deny), so --disable-sandbox; the compile and link run
@@ -398,6 +445,7 @@ class RealSandboxTest(unittest.TestCase):
         (pkg / "Sources/hello/main.swift").write_text('print("ok")\n')
         argv = sandbox.wrap(["swift", "build", "--disable-sandbox"], [self.tree])
         self.assertIn('(deny mach-lookup (xpc-service-name-regex #"."))', argv[2])
+        self.assertIn("(deny user-preference-write)", argv[2])
         r = subprocess.run(argv, cwd=pkg, capture_output=True, text=True, timeout=400)
         self.assertEqual(r.returncode, 0, r.stderr[-800:])
 
