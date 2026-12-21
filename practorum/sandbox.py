@@ -10,7 +10,7 @@ Elsewhere, or when neither tool is there, `kind()` is "" and `wrap` leaves the c
 What may be written besides the roots a caller gives (see docs/safety.md, Sandbox):
   temp folders  /tmp, /private/tmp and /dev (/dev/null, ttys); TMPDIR is the run's own (`run_temp`). In a run with a
                 hidden secret it is the only one for sockets, as another program's socket in a shared one is a way out.
-                On macOS each run has its own temp and cache folders among the user's (`_user_dirs`), which
+                On macOS each owner has its own temp and cache folders among the user's (`_user_dirs`), which
                 Foundation, xcrun and clang use; the rest of /private/var/folders is not writable (xcrun's list of
                 where each tool is, clang's modules, every app's cache), but for what `_UNSUFFIXED` names.
                 The sockets of tmux and screen are closed in every run (`_terminals`)
@@ -405,8 +405,9 @@ def _defaults(home: Path, signin: bool = False) -> tuple[list[str], list[str]]:
     """(folders, path prefixes) every sandboxed command may write; `signin`: the agent CLI's, which saves its sign-in. Not the
     tool caches the user's own programs share (~/.cache, ~/Library/Caches, ~/.npm, ~/.cargo), nor the user's temp and cache
     folders in /private/var/folders: what is planted there runs later outside (a shell start file, an npx package, an unpacked
-    crate, clang's modules). Each owner has caches of its own instead (`cache_dir`), and each run a TMPDIR (`run_temp`)."""
-    folders = ["/tmp", "/private/tmp", "/dev", *_user_dirs()]
+    crate, clang's modules). Each owner has caches and such folders of its own instead (`cache_dir`, `_user_dirs`), and each
+    run a TMPDIR (`run_temp`)."""
+    folders = ["/tmp", "/private/tmp", "/dev"]
     if signin and sys.platform.startswith("linux"):   # Linux has no Keychain: the claude CLI refreshes its sign-in in this file
         folders.append(Path(_agent_homes()[0]) / ".credentials.json")
     # the keychain is one database file plus temp files saved beside it, so a prefix, not a folder. A save renames a new
@@ -415,27 +416,33 @@ def _defaults(home: Path, signin: bool = False) -> tuple[list[str], list[str]]:
 
 
 @functools.cache
-def _user_dirs() -> tuple[str, ...]:
-    """This run's own temp and cache folders among the user's (macOS: /private/var/folders/../T/<name>, ../C/<name>), which
-    Foundation, xcrun, clang and Xcode use whatever TMPDIR says, once DIRHELPER_USER_DIR_SUFFIX names them (`_SUFFIX`). Made now,
-    before any command, and removed when this process ends; the shared ones stay closed (xcrun's list of where each developer
-    tool is, clang's modules, every app's cache)."""
+def _user_bases() -> tuple[str, ...]:
+    """The user's own temp and cache folders (macOS: /private/var/folders/../T and ../C), which Foundation, xcrun, clang and Xcode
+    use whatever TMPDIR says; () elsewhere."""
     if sys.platform != "darwin":
         return ()
+    out = [subprocess.run(["/usr/bin/getconf", w], capture_output=True, text=True).stdout.strip()
+           for w in ("DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR")]
+    return tuple(os.path.realpath(d) for d in out) if all(out) else ()
+
+
+def _user_suffix(owner: str) -> str:
+    """The name of `owner`'s own folders in those (DIRHELPER_USER_DIR_SUFFIX: libSystem then gives them to the command as the
+    user's), one per owner and state folder: another owner's commands never see what this one's left there."""
+    from .worker import state_dir
+    return "practorum-" + hashlib.sha256(f"{os.path.realpath(state_dir())}\0{owner}".encode()).hexdigest()[:16]
+
+
+def _user_dirs(owner: str) -> list[str]:
+    """`owner`'s own temp and cache folders among the user's, made now, before its command; gone with its caches (`prune_caches`).
+    The shared ones stay closed (xcrun's list of where each developer tool is, clang's modules, every app's cache)."""
     out = []
-    for which in ("DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR"):
-        r = subprocess.run(["/usr/bin/getconf", which], capture_output=True, text=True)
-        if r.returncode == 0 and r.stdout.strip():
-            d = os.path.join(os.path.realpath(r.stdout.strip()), _suffix())
-            os.makedirs(d, 0o700, exist_ok=True)
-            atexit.register(shutil.rmtree, d, True)
-            gitutil.keep(d)
-            out.append(gitutil.real(d))
-    return tuple(out)
-
-
-def _suffix() -> str:
-    return "practorum-" + os.path.basename(run_temp())
+    for base in _user_bases():
+        d = os.path.join(base, _user_suffix(owner))
+        os.makedirs(d, 0o700, exist_ok=True)
+        os.utime(d)
+        out.append(_real(d))
+    return out
 
 
 # what tools that do not see the suffix still make in the user's own temp folder: (place, what they may do there). A task of swift
@@ -449,9 +456,9 @@ def _user_temp_rules() -> tuple[str, str]:
     """(the allows, the deny that goes after every allow) for `_UNSUFFIXED`. A new file takes what is written as it is made; one that
     is there, of a program outside, cannot be written. shortcut: a file of an xcodebuild outside, in the moment it stages a save,
     could be removed and made again; and what a swift build task leaves there is not removed by it (macOS removes old temp files)"""
-    if not _user_dirs():
+    if not _user_bases():
         return "", ""
-    t = os.path.dirname(_user_dirs()[0])
+    t = _user_bases()[0]
     place = lambda k, n: f"({k} {_quote(os.path.join(t, n))})"   # noqa: E731
     return ("".join(f"(allow {ops} {place(k, n)})\n" for k, n, ops in _UNSUFFIXED),
             f"(deny file-write-create (require-all (vnode-type SYMLINK) (require-any {' '.join(place(k, n) for k, n, _ in _UNSUFFIXED)})))\n")
@@ -473,16 +480,24 @@ def _caches() -> Path:
 
 
 def prune_caches() -> None:
-    """Remove the caches of owners that are gone, or idle for 30 days. The owner's name, outside the folder a command may
-    write, goes last: a removal cut short is done again."""
+    """Remove the caches of owners that are gone, or idle for 30 days, with their folders among the user's; and those folders
+    unused for 30 days (of a state folder that is gone). The owner's name, outside the folder a command may write, goes last: a
+    removal cut short is done again."""
+    old = time.time() - _IDLE
     for d in _caches().glob("*/owner"):
         try:
             owner, used = d.read_text(), d.parent.stat().st_mtime
         except OSError:
             continue
-        if not os.path.lexists(owner) or used < time.time() - _IDLE:
+        if not os.path.lexists(owner) or used < old:
+            for base in _user_bases():
+                shutil.rmtree(os.path.join(base, _user_suffix(owner)), ignore_errors=True)
             shutil.rmtree(d.parent / "c", ignore_errors=True)
             shutil.rmtree(d.parent, ignore_errors=True)
+    for d in (d for base in _user_bases() for d in Path(base).glob("practorum-*")):
+        with suppress(OSError):
+            if d.lstat().st_mtime < old:
+                shutil.rmtree(d, ignore_errors=True)
 
 
 def cache_dir(owner: str) -> str:
@@ -758,8 +773,9 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
         return list(argv)
     folders, prefixes = _defaults(Path.home(), signin)
     own = [_real(p) for p in writable]
-    cache = cache_dir(own[0] if own else run_temp())
-    folders.append(cache)
+    owner = own[0] if own else run_temp()
+    cache, users = cache_dir(owner), _user_dirs(owner)
+    folders += [cache, *users]
     env = cache_env(cache)
     mine = own + net["writable"]
     folders = mine + folders
@@ -804,7 +820,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
                 # its own tmux and screen keep their sockets elsewhere
                 "/usr/bin/env", *(x for n in _TERMINAL for x in ("-u", n)), f"TMUX_TMPDIR={run_temp()}", f"SCREENDIR={run_temp()}",
                 # the run's own temp folder: Chrome, and what is built on it, reads only a variable of its own
-                *(f"{n}={v}" for n, v in env.items()), *([f"DIRHELPER_USER_DIR_SUFFIX={_suffix()}"] if _user_dirs() else []),
+                *(f"{n}={v}" for n, v in env.items()), *([f"DIRHELPER_USER_DIR_SUFFIX={_user_suffix(owner)}"] if users else []),
                 f"TMPDIR={run_temp()}", f"MAC_CHROMIUM_TMPDIR={run_temp()}", *via, *argv]
     inside = [p for f in net["writable"] for p in _git_inside(f, names=(".git", ".practorum"))]
     protect += [p for p in inside if os.path.basename(p) == ".git"]   # a checkout in an extra folder keeps its .git

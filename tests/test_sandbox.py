@@ -148,12 +148,12 @@ class ProfileTest(unittest.TestCase):
             self.assertTrue(_within(got[name], own), name)
         self.assertEqual(got["TMPDIR"], sandbox.run_temp())
 
-    @unittest.skipUnless(sandbox._user_dirs(), "macOS")
+    @unittest.skipUnless(sandbox._user_bases(), "macOS")
     def test_no_link_in_the_users_shared_temp_folder_and_that_rule_comes_after_every_allow(self):
         lines = sandbox.profile(["/w"], own=["/w"], git_under=["/w"], private=["/q"], launch=True).splitlines()
         i = next(i for i, ln in enumerate(lines) if ln.startswith("(deny file-write-create (require-all (vnode-type SYMLINK)") and "TemporaryItems" in ln)
         self.assertEqual([ln for ln in lines[i + 1:] if ln.startswith("(allow file-")], [], "the last matching rule wins")
-        t = os.path.dirname(sandbox._user_dirs()[0])
+        t = sandbox._user_bases()[0]
         for kind, name, _ in sandbox._UNSUFFIXED:
             self.assertIn(f'({kind} "{t}/{name}")', lines[i])
 
@@ -263,6 +263,23 @@ class OwnCacheTest(unittest.TestCase):
         os.utime(Path(ca).parent, (old, old))
         sandbox.prune_caches()
         self.assertFalse(os.path.lexists(ca), "one not used for 30 days is removed")
+
+    @unittest.skipUnless(sandbox._user_bases(), "macOS")
+    def test_an_owners_folders_among_the_users_go_with_it(self):
+        a = self.tree("a")
+        users = sandbox._user_dirs(a)
+        sandbox.cache_dir(a)
+        self.assertTrue(all(map(os.path.isdir, users)))
+        os.rmdir(a)
+        sandbox.prune_caches()
+        self.assertFalse(any(map(os.path.lexists, users)))
+        left = Path(sandbox._user_bases()[0]) / f"practorum-left-{os.getpid()}"   # of a state folder that is gone
+        left.mkdir()
+        self.addCleanup(shutil.rmtree, left, True)
+        old = time.time() - 31 * 86400
+        os.utime(left, (old, old))
+        sandbox.prune_caches()
+        self.assertFalse(left.exists(), "unused for 30 days")
 
     def test_removing_a_worktree_removes_its_caches(self):
         repo = self.tmp / "repo"
@@ -605,7 +622,7 @@ class RealSandboxTest(unittest.TestCase):
                                                                   t / f"TemporaryDirectory.{name}x", made,
                                                                   t / f"TemporaryItems/NSIRD_xcodebuild_{name}x")])
         self.addCleanup(lambda: (t / f"xcrun_db-{name}").unlink(missing_ok=True))
-        mine = sandbox._user_dirs()
+        mine = sandbox._user_dirs(os.path.realpath(self.tree))
         self.assertEqual([os.path.dirname(d) for d in mine], [str(t), str(c)])
         new = [t / "xcrun_db", t / f"TemporaryItems/{name}", t / f"TemporaryDirectory.{name}l", c / f"clang/{name}", t / name, made / "l",
                t / f"TemporaryItems/NSIRD_xcodebuild_{name}l"]
@@ -624,6 +641,20 @@ class RealSandboxTest(unittest.TestCase):
         self.assertEqual([f.read_text() for f in theirs], ["outside"] * len(theirs))
         self.assertFalse(any(os.path.lexists(f) for f in new if f != t / "xcrun_db"))
         self.assertEqual((made / "f").read_text(), "x\n", "a new folder there takes new files")
+
+    def test_two_owners_in_one_process_have_folders_of_their_own_among_the_users(self):
+        # what one chat leaves there (xcrun's list, clang's modules) another chat's commands would use
+        other = Path(tempfile.mkdtemp(dir=HERE, prefix=".sbx-other-")).resolve()
+        self.addCleanup(shutil.rmtree, other, True)
+        mine, theirs = sandbox._user_dirs(os.path.realpath(self.tree)), sandbox._user_dirs(str(other))
+        self.assertEqual(len(mine), 2)
+        self.assertFalse(set(mine) & set(theirs))
+        r = self.sh(f"echo x > '{theirs[0]}/xcrun_db' || echo refused; echo x > '{theirs[1]}/m.pcm' || echo refused; "
+                    f"echo x > '{mine[0]}/xcrun_db' && echo own")
+        self.assertEqual(r.stdout.split(), ["refused", "refused", "own"], r.stderr)
+        self.assertFalse(os.path.lexists(f"{theirs[0]}/xcrun_db") or os.path.lexists(f"{theirs[1]}/m.pcm"))
+        argv = sandbox.wrap(["true"], [other])
+        self.assertIn(f"DIRHELPER_USER_DIR_SUFFIX={os.path.basename(theirs[0])}", argv)
 
     def test_a_command_cannot_have_launchd_start_a_job(self):
         # launchd would run the job outside the sandbox. Two-sided, with a harmless job that only touches one marker; launchd
