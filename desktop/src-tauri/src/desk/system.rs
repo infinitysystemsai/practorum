@@ -222,7 +222,7 @@ const WINDOWS_NEVER_PARTS: &[&str] = &["terminal", "command prompt", "powershell
     "windows security", "sechealth", "securityhealth", "smartscreen", "credential", "experiencehost",
     // Linux distributions for WSL, as packages and as the programs that start them
     "ubuntu", "debian", "opensuse", "suselinux", "sles-", "kalilinux", "fedora", "archlinux", "archwsl", "alpinewsl", "almalinux", "oraclelinux", "rockylinux",
-    "pengwin", "whitewaterfoundry"];
+    "pengwin", "whitewaterfoundry", "anydesk", "teamviewer", "rustdesk"];
 // ... and whole ones. The second block is what starts programs or asks the user something; the frame of a Store app is not
 // the app itself.
 const WINDOWS_NEVER: &[&str] = &["cmd", "pwsh", "wt", "conhost", "openconsole", "wsl", "wslg", "wslhost", "canonicalgrouplimited.", "kali", "arch", "alpine",
@@ -240,10 +240,12 @@ const LINUX_NEVER_PARTS: &[&str] = &["terminal", "terminator", "terminology", "k
     // the kinds of the Windows lists: remote shells and desktops, virtual machines, disks, the task manager, automation
     "putty", "remmina", "freerdp", "vncviewer", "remote desktop", "gnome-connections", "org.gnome.connections", "virt-viewer", "remote-viewer",
     "virt-manager", "virtual machine", "gnome-boxes", "org.gnome.boxes", "virtualbox", "vmware", "qemu-system", "gparted", "gnome-disks",
-    "diskutility", "partitionmanager", "partition manager", "system-monitor", "systemmonitor", "system monitor", "ksysguard", "autokey"];
+    "diskutility", "partitionmanager", "partition manager", "system-monitor", "systemmonitor", "system monitor", "ksysguard", "autokey",
+    "taskmanager", "task manager", "lxtask", "missioncenter", "mission center", "nokyan.resources",
+    "anydesk", "teamviewer", "rustdesk", "nxplayer", "nomachine", "x2go", "parsec", "moonlight"];
 const LINUX_NEVER: &[&str] = &["console", "org.gnome.console", "kgx", "foot", "footclient", "org.codeberg.dnkl.foot", "st", "stterm", "hyper", "tabby", "org.tabby.tabby", "tilda", "termite", "zutty", "nu", "warp", "dev.warp.",
     "com.raggesilver.blackbox", "blackbox", "contour", "rio", "sakura", "software", "discover", "krunner", "rofi", "wofi", "dmenu", "ulauncher",
-    "ssh", "telnet", "plink", "pterm", "krdc", "org.kde.krdc", "vinagre", "connections", "boxes", "disks"];
+    "ssh", "telnet", "plink", "pterm", "krdc", "org.kde.krdc", "vinagre", "connections", "boxes", "disks", "qps", "resources", "apploader", "vmplayer"];
 // Programs that run other programs: one yes would count for all of these. Some have a version in the name.
 const INTERPRETERS: &[&str] = &["python", "java", "wine", "luajit", "autoit3", "mono-"];
 
@@ -359,13 +361,16 @@ mod tests {
     fn each_kind_that_windows_never_gives_linux_never_gives_either() {
         for (kind, windows, linux) in [
             ("remote shell", &["ssh.exe", "putty.exe", "plink.exe", "telnet.exe"][..], &["ssh", "putty", "pterm", "plink", "telnet"][..]),
-            ("remote desktop", &["mstsc.exe", "msrdc.exe"], &["remmina", "org.remmina.Remmina", "krdc", "org.kde.krdc", "vinagre", "gnome-connections",
+            ("remote desktop", &["mstsc.exe", "msrdc.exe", "AnyDesk.exe", "TeamViewer.exe", "rustdesk.exe"], &["anydesk", "com.anydesk.Anydesk", "teamviewer",
+                "com.teamviewer.TeamViewer", "rustdesk", "com.rustdesk.RustDesk", "nxplayer.bin", "x2goclient", "parsecd", "com.parsecgaming.parsec", "moonlight",
+                "com.moonlight_stream.Moonlight", "remmina", "org.remmina.Remmina", "krdc", "org.kde.krdc", "vinagre", "gnome-connections",
                 "org.gnome.Connections", "xfreerdp", "wlfreerdp", "sdl-freerdp", "sdl-freerdp3", "xtigervncviewer", "remote-viewer", "virt-viewer"]),
             ("virtual machine", &["CanonicalGroupLimited.Ubuntu_79rhkp1fndgsc", "wsl.exe"], &["virt-manager", "gnome-boxes", "org.gnome.Boxes",
-                "VirtualBox", "VirtualBoxVM", "vmware", "vmplayer-vmware", "qemu-system-x86_64"]),
+                "VirtualBox", "VirtualBoxVM", "vmware", "vmplayer-vmware", "vmplayer", "appLoader", "qemu-system-x86_64"]),
             ("system", &["regedit.exe", "control.exe", "mmc.exe", "msconfig.exe"], &["gparted", "gparted-pkexec", "gnome-disks", "org.gnome.DiskUtility",
                 "partitionmanager", "org.kde.partitionmanager", "dconf-editor", "gnome-control-center"]),
-            ("task manager", &["Taskmgr.exe"], &["gnome-system-monitor", "org.gnome.SystemMonitor", "plasma-systemmonitor", "ksysguard"]),
+            ("task manager", &["Taskmgr.exe"], &["gnome-system-monitor", "org.gnome.SystemMonitor", "plasma-systemmonitor", "ksysguard", "xfce4-taskmanager", "lxtask",
+                "qps", "missioncenter", "io.missioncenter.MissionCenter", "net.nokyan.Resources", "resources"]),
             ("automation", &["AutoHotkey64.exe", "Microsoft.PowerAutomateDesktop_8wekyb3d8bbwe"], &["autokey-gtk", "autokey-qt"]),
             ("installer", &["msiexec.exe", "appinstaller.exe"], &["gdebi-gtk", "gnome-software", "plasma-discover"]),
             ("credential question", &["CredentialUIBroker.exe", "consent.exe"], &["pinentry-gnome3", "ssh-askpass", "gcr-prompter", "polkit-gnome-authentication-agent-1"]),
@@ -376,7 +381,7 @@ mod tests {
                 assert!(LINUX.iter().all(|s| never(*s, "x", id)), "{kind}: {id}");
             }
         }
-        for name in ["Remote Desktop Viewer", "Connections", "Boxes", "Virtual Machine Manager", "Disks", "GParted", "KDE Partition Manager", "System Monitor", "Remmina"] {
+        for name in ["Remote Desktop Viewer", "Connections", "Boxes", "Virtual Machine Manager", "Disks", "GParted", "KDE Partition Manager", "System Monitor", "Remmina", "Task Manager", "Mission Center", "NoMachine"] {
             assert!(LINUX.iter().all(|s| never(*s, name, "x")), "{name}");
         }
     }
