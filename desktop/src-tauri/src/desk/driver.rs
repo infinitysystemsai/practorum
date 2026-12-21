@@ -169,6 +169,13 @@ pub struct About {
     pub missing: Vec<String>,
 }
 
+impl About {
+    /// Why it does not work.
+    pub fn why(&self) -> String {
+        if self.missing.is_empty() { "This does not work on this computer now.".into() } else { self.missing.join(" ") }
+    }
+}
+
 pub trait Driver: Send + Sync {
     /// What has an id is said in system.rs; when it is not sure, the id is "". Names cannot hold back all of it, so on Windows
     /// the driver must: a window of the class `ConsoleWindowClass` has no id, whatever program it belongs to, and of

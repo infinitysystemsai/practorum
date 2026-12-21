@@ -1,5 +1,5 @@
-// Background mode: what the agents of the chats do in the user's other apps. `Desk` keeps every yes of the user, in memory
-// only; `step` takes one request of one chat a step further. Files, threads and the app's own facts are behind `World`.
+// Background mode: what the agents of the chats and of the jobs (jobs.rs) do in the user's other apps. `Desk` keeps every yes of
+// the user, in memory only; `step` takes one request of one of them a step further. Files, threads and the app's own facts are behind `World`.
 // The lock guards short reads and writes only: it is never held while the driver runs or a question is open.
 
 use std::collections::HashMap;
@@ -10,9 +10,11 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::driver::{parse_combo, private_use, stayed, About, Act, AppId, Combo, Control, Dir, Driver, Effect, Fail, Outcome, Target};
+use super::driver::{parse_combo, private_use, stayed, About, Act, AppId, Combo, Control, Dir, Driver, Effect, Fail, Outcome, Seen, Target};
 use super::gate::{access, decide, Now, Session as Gate, Verdict};
-use super::risk::{invisible, is_secret, line_break, returns, risk, Risk};
+use super::jobs::Owner;
+use super::risk::{invisible, is_secret, line_break, returns, risk, with_amounts, Kinds, Risk};
+use super::rules::Nobody;
 use super::system::{never, System};
 
 #[cfg(test)]
@@ -32,6 +34,16 @@ const SETTLED: Duration = Duration::from_secs(3);
 const ASKS_MAX: u8 = 3;
 /// So often the same act may change nothing; then it is not done again.
 const VAIN_MAX: u8 = 3;
+/// So long a job stands in line for an app that another agent uses.
+const LINE_MAX: Duration = Duration::from_secs(300);
+/// From this skip of the same act on, its agent is told to leave it.
+const SAME_MAX: u8 = 4;
+/// After so many skips a job has no more tools.
+const SKIPS_MAX: u8 = 20;
+/// How long a "wait for me" question stays open for the user to answer; after that it is a skip.
+const WAIT_FOR_USER: Duration = Duration::from_secs(12 * 3600);
+/// After a yes the agent may do that one act on that one target this long, once.
+const ONCE_GOOD: Duration = Duration::from_secs(600);
 const TEXT_MAX: usize = 8 * 1024;
 /// As base64, which is what is sent.
 pub const PICTURE_MAX: usize = 1_500_000;
@@ -51,7 +63,7 @@ pub enum Call {
     Act(Option<String>, Act, Effect),
 }
 
-/// What the app knows of a chat now.
+/// What the app knows of a chat or a job now.
 #[derive(Clone, Debug, Default)]
 pub struct Known {
     pub title: String,
@@ -65,21 +77,57 @@ pub struct Known {
     pub apps: Vec<(String, String)>,
     /// In the chat's file only.
     pub claims: Vec<String>,
+    /// For a job: what happens to an act that needs a yes.
+    pub nobody: Nobody,
 }
 
 /// Time, files and what the app knows; a fake in the tests.
 pub trait World: Send + Sync {
     fn now(&self) -> Duration;
+    /// The wall clock, since 1970. Unlike `now` it goes on while the computer sleeps.
+    fn wall(&self) -> Duration;
     fn sleep(&self, d: Duration);
-    /// The chats in which this app runs a turn now, each with a number no other turn has.
-    fn turns(&self) -> Vec<(String, u64)>;
-    fn known(&self, chat: &str) -> Known;
-    /// A line in the chat for the record. Nothing reads it back.
-    fn note(&self, chat: &str, text: &str);
+    /// The chats in which this app runs a turn now and the open jobs, each with a number no other turn has.
+    fn turns(&self) -> Vec<(Owner, u64)>;
+    fn known(&self, owner: &Owner) -> Known;
+    /// A line in the chat or the job's log for the record. Nothing here reads it back.
+    fn note(&self, owner: &Owner, text: &str);
     /// What `status` says changed.
     fn changed(&self);
     /// The turn that used apps is over.
-    fn over(&self, chat: &str);
+    fn over(&self, owner: &Owner);
+    /// What a job skipped before this app started: its run may go on over a restart.
+    fn skips_before(&self, owner: &Owner) -> Before;
+    /// An act of a job nobody was there to allow, for the Inbox. When it cannot be kept, the act is skipped all the same.
+    fn skipped(&self, owner: &Owner, what: &Skipped);
+    /// A job's question opened, with the app's name and what the act is (`Some`), or ended (`None`): while open, the job's
+    /// clocks stand still, and should this app quit meanwhile, its next start records the act as skipped.
+    fn waiting(&self, owner: &Owner, about: Option<(&str, &str)>);
+    /// The process of a job's agent, while it lives: a question it asked is over when another process or none waits on it.
+    fn asker(&self, owner: &Owner) -> Option<(i32, u64)>;
+}
+
+/// What is known of the skips of a job from an earlier start of this app.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Before {
+    pub last: u8,
+    pub count: u8,
+}
+
+/// What the user finds of an act that was skipped. No value of a field for a secret is in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Skipped {
+    /// Counted in the job: "s3".
+    pub n: u8,
+    /// How often its agent tried the same act.
+    pub times: u8,
+    pub app: String,
+    pub what: String,
+    /// What the window says about it. With the name in `what` at most 300 characters are the app's.
+    pub says: String,
+    pub why: String,
+    /// The newest picture of the window the agent had, or why there is none.
+    pub picture: Result<Arc<Vec<u8>>, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -102,7 +150,7 @@ pub enum Step {
 
 /// One request of an agent, until it is answered.
 pub struct Job {
-    pub chat: String,
+    pub owner: Owner,
     pub turn: u64,
     call: Call,
     /// Nothing is done after this time of `World::now`.
@@ -113,11 +161,16 @@ pub struct Job {
     asks: u8,
     /// Since when it waits for the user, and for what target.
     waits: Option<(Duration, Target)>,
+    /// Since when it stands in line for its app.
+    lined: Option<Duration>,
+    /// A "wait for me" yes, taken from the session by this act: it is good for the next act only, whatever that is.
+    once: Option<Once>,
+    took_once: bool,
 }
 
 impl Job {
-    pub fn new(chat: &str, turn: u64, call: Call, until: Duration) -> Job {
-        Job { chat: chat.into(), turn, call, until, question: None, approved: None, asks: 0, waits: None }
+    pub fn new(owner: Owner, turn: u64, call: Call, until: Duration) -> Job {
+        Job { owner, turn, call, until, question: None, approved: None, asks: 0, waits: None, lined: None, once: None, took_once: false }
     }
 }
 
@@ -225,7 +278,9 @@ fn key_allowed(sys: System, c: &Combo) -> bool {
 
 // ---------- texts ----------
 
-const STOPPED: &str = "The user pressed Stop. Do not use these tools again in this turn.";
+use super::jobs::STOPPED;
+pub(super) const SKIPPED: &str = "Skipped (s";
+const MANY: &str = "Too many acts were skipped, so these tools are off for the rest of this job. Go on without them and say in your report what is left to do.";
 const MOVED: &str = "The user moved the mouse, so the work in other apps stopped. Do not use these tools again in this turn. \
                      Tell the user what is left to do.";
 const CHANGED: &str = "The settings of computer use changed. Nothing was done. Try again.";
@@ -252,13 +307,17 @@ fn clean(s: &str, max: usize) -> String {
         c if c.is_control() => ' ',
         c => c,
     }).collect();
-    let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    cut(plain.split_whitespace().collect::<Vec<_>>().join(" "), max)
+}
+
+/// The beginning of a text. What is cut off is counted.
+fn cut(line: String, max: usize) -> String {
     let more = line.chars().count().saturating_sub(max);
     if more == 0 { line } else { format!("{}… ({more} more characters)", line.chars().take(max).collect::<String>()) }
 }
 
 /// All of a text to type: line breaks and what a reader would not see are made visible.
-fn whole(s: &str) -> String {
+pub(super) fn whole(s: &str) -> String {
     s.replace("\r\n", "\n").chars().map(|c| match c {
         c if line_break(c) => "⏎".into(),
         '“' | '”' => "\"".into(),
@@ -378,6 +437,11 @@ fn same(a: &AppId, b: &AppId) -> bool {
 const APP: &[&str] = &["allow_app", "deny"];
 const ONCE: &[&str] = &["allow_once", "deny"];
 const UNSURE: &[&str] = &["allow_once", "allow_unnamed", "deny"];
+/// A job's "wait for me" question in the Inbox: do the one act once, or leave it.
+const WAIT_ANSWERS: &[&str] = &["do_it_once", "dont"];
+/// Not an answer of the user: the agent that waited for one is gone.
+const GONE: &str = "gone";
+const WAIT_FIRST: &str = "A question about this job is waiting for the user. Wait for that answer first.";
 
 struct Question {
     id: String,
@@ -391,6 +455,20 @@ struct Question {
     answers: &'static [&'static str],
     answer: Option<&'static str>,
     until: Duration,
+    /// A job's "wait for me" question: the act it waits to do, to redo once after a yes or to record as a skip after a no.
+    act: Option<(Act, Effect, bool)>,
+    /// The kinds of risk the user saw, so a yes never covers an act that later has a new kind.
+    kinds: Kinds,
+    /// A "wait for me" question also ends by the wall clock: its 12 hours go on while the computer sleeps.
+    wall_until: Option<Duration>,
+    /// The agent's process that asked a "wait for me" question: no other call of the job waits on it.
+    asker: Option<(i32, u64)>,
+}
+
+impl Question {
+    fn open(&self, now: Duration, wall: Duration) -> bool {
+        self.answer.is_none() && now < self.until && self.wall_until.is_none_or(|w| wall < w)
+    }
 }
 
 /// What the window shows of an app, and the point where the agent acts.
@@ -428,11 +506,51 @@ impl Vain {
     }
     fn is(&self, app: &AppId, act: &Act, target: &Target, front_mode: bool) -> bool {
         let thing = |t: &Target| t.control.as_ref().map(|c| (c.role.clone(), c.name.clone(), c.frame));
-        let act = match (&self.act, Vain::bare(act)) {
-            (Act::Click(x, y), Act::Click(u, v)) => (x - u).hypot(y - v) < 8.0,
-            (a, b) => *a == b,
-        };
-        act && same(&self.app, app) && self.front_mode == front_mode && self.target.dialog == target.dialog && thing(&self.target) == thing(target)
+        act_same(&self.act, act) && same(&self.app, app) && self.front_mode == front_mode && self.target.dialog == target.dialog && thing(&self.target) == thing(target)
+    }
+}
+
+/// What a look shows: the picture and the controls, without their ids. `jpeg`: empty when the look had no picture.
+fn look_hash(jpeg: &[u8], controls: &[Control]) -> u64 {
+    hash((jpeg, controls.iter().map(|c| (&c.role, &c.name, c.frame.map(f64::to_bits))).collect::<Vec<_>>()))
+}
+
+/// The text with its first letter as a capital.
+fn first_up(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().into_iter().flat_map(char::to_uppercase).chain(c).collect()
+}
+
+/// The same act, by its bare form; a click within 8 points is the same place. `bare`: an act already put through `Vain::bare`.
+fn act_same(bare: &Act, act: &Act) -> bool {
+    match (bare, Vain::bare(act)) {
+        (Act::Click(x, y), Act::Click(u, v)) => (x - u).hypot(y - v) < 8.0,
+        (a, b) => *a == b,
+    }
+}
+
+/// A "wait for me" yes: the one act the agent may redo once, until `until`. The match is as strict as the question the user saw:
+/// the same process, front mode and act, the whole target still holds (`Target::holds` checks the control, what is under the
+/// point, the default button, the dialog and whether less was read), and no kind of risk the user did not see.
+struct Once {
+    app: AppId,
+    act: Act,
+    target: Target,
+    kinds: Kinds,
+    front_mode: bool,
+    /// The app's look when the user was asked; a later look that changes it clears the yes.
+    shows: Option<u64>,
+    until: Duration,
+}
+
+impl Once {
+    fn covers(&self, app: &AppId, act: &Act, target: &Target, kinds: Kinds, front_mode: bool, now: Duration) -> bool {
+        now < self.until
+            && same(&self.app, app)
+            && self.front_mode == front_mode
+            && act_same(&self.act, act)
+            && self.target.holds(target)
+            && kinds.within(self.kinds)
     }
 }
 
@@ -443,6 +561,8 @@ struct Look {
     jpeg: Arc<Vec<u8>>,
     /// The agent got that picture: there was one, and it was not too large.
     pictured: bool,
+    /// Why the user finds no picture of it beside an act that was skipped.
+    unkept: Option<String>,
     /// As in `Seen`.
     scale: f64,
     /// Another one for each look.
@@ -451,7 +571,7 @@ struct Look {
     shows: u64,
 }
 
-/// What one chat has: the yes of the user (until Stop, a changed list, or the end of the app), and what its turn uses.
+/// What one chat or job has: the yes of the user (until Stop, a changed list, or the end of the app), and what its turn uses.
 #[derive(Default)]
 struct Session {
     gate: Gate,
@@ -466,6 +586,8 @@ struct Session {
     /// Where the agent acts in the picture of that app.
     arrow: Option<(AppId, [f64; 2])>,
     question: Option<Question>,
+    /// After a "wait for me" yes: the one act on the one target the agent may redo. One use.
+    once: Option<Once>,
     waits: Option<AppId>,
     /// What changed nothing, since an act may last have worked or a look showed something new.
     vain: Vec<Vain>,
@@ -473,6 +595,9 @@ struct Session {
     pointer: Option<(f64, f64)>,
     /// What the user was told in this turn that is said only once in it.
     told: Vec<&'static str>,
+    /// A job's front mode, which a "wait for me" yes gave while the user was there: each app's ends at its time. Kept with the
+    /// gate, and `tidy` ends it on time on any path.
+    front_until: Vec<(AppId, Duration)>,
 }
 
 impl Session {
@@ -491,29 +616,41 @@ impl Session {
     fn end_turn(&mut self) -> Vec<AppId> {
         let gone = self.let_go(|_| true);
         let old = std::mem::take(self);
-        (self.gate, self.forward) = (old.gate, old.forward);
+        (self.gate, self.forward, self.front_until) = (old.gate, old.forward, old.front_until);
         gone
     }
     /// Ends holds, and the right to the mouse with them.
     fn let_go(&mut self, which: impl Fn(&Duration) -> bool) -> Vec<AppId> {
         let gone: Vec<AppId> = self.holds.extract_if(.., |h| which(&h.1)).map(|h| h.0).collect();
         gone.iter().for_each(|a| self.gate.end_front_mode(a));
+        self.front_until.retain(|f| !gone.iter().any(|a| same(a, &f.0)));
         gone
     }
 }
 
 #[derive(Default)]
 struct State {
-    sessions: HashMap<String, Session>,
+    sessions: HashMap<Owner, Session>,
     /// The turns that may do nothing more, and what their agent is told.
-    halted: HashMap<String, (u64, &'static str)>,
+    halted: HashMap<Owner, (u64, &'static str)>,
     /// When an app was last seen in front.
     front: Vec<(AppId, Duration)>,
+    /// The jobs that wait for an app another agent uses, the first one first.
+    line: Vec<(Owner, AppId)>,
+    /// Not in the session: a changed list ends that, and the count goes on.
+    skips: HashMap<Owner, Skips>,
+}
+
+/// What must outlive the session of a job: its skips, how many and each act once with its number.
+#[derive(Default)]
+struct Skips {
+    before: Before,
+    acts: Vec<(u8, Vain)>,
 }
 
 impl State {
     fn halted(&self, job: &Job) -> Result<(), Reply> {
-        match self.halted.get(&job.chat) {
+        match self.halted.get(&job.owner) {
             Some((n, why)) if *n == job.turn => Err(Reply { stop: true, ..no(*why) }),
             _ => Ok(()),
         }
@@ -521,7 +658,7 @@ impl State {
     /// The session of a request. Stop and a changed list end it.
     fn mine(&mut self, job: &Job) -> Result<&mut Session, Reply> {
         self.halted(job)?;
-        self.sessions.get_mut(&job.chat).filter(|s| s.turn == job.turn).ok_or_else(|| no(CHANGED))
+        self.sessions.get_mut(&job.owner).filter(|s| s.turn == job.turn).ok_or_else(|| no(CHANGED))
     }
     fn in_front(&mut self, app: &AppId, now: Duration) {
         self.front.retain(|(a, at)| !same(a, app) && now.saturating_sub(*at) < WAIT_MAX);
@@ -541,21 +678,30 @@ impl Desk {
         Desk { sys, driver, world, state: Mutex::default() }
     }
 
-    /// The id of an app by its name; "" when it is not on this computer.
-    pub fn id_of(&self, name: &str) -> String {
-        self.driver.resolve(name).map(|a| a.id).unwrap_or_default()
+    /// The app a name stands for: its own name, and the id.
+    pub fn app_of(&self, name: &str) -> Option<(String, String)> {
+        self.driver.resolve(name).map(|a| (a.name, a.id))
     }
 
     pub fn about(&self) -> About {
         self.driver.about()
     }
 
-    /// As in `Driver`.
+    /// As in `Driver`. Only a chat has a window of its own to choose: a job has nobody there to choose one.
     pub fn shares(&self, chat: &str, id: &str) -> Option<bool> {
         self.driver.shares(chat, id)
     }
     pub fn choose_window(&self, chat: &str, id: &str, most: f64) -> Result<Vec<u8>, String> {
         self.driver.choose_window(chat, id, most)
+    }
+
+    #[cfg(test)]
+    pub fn sessions(&self) -> usize {
+        self.lock().sessions.len()
+    }
+
+    pub fn locked(&self) -> bool {
+        self.driver.locked()
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -569,33 +715,54 @@ impl Desk {
         if let Step::Answer(r) = &mut step {
             cap(&mut r.text);
         }
-        if step != Step::Wait && self.lock().sessions.get_mut(&job.chat).and_then(|s| s.waits.take()).is_some() {
+        if step != Step::Wait {
+            self.lock().line.retain(|l| l.0 != job.owner);
+        }
+        if step != Step::Wait && self.lock().sessions.get_mut(&job.owner).and_then(|s| s.waits.take()).is_some() {
             self.world.changed();
         }
         step
     }
 
+    /// A "wait for me" question of this owner waits for the user: its other requests are refused at once, not kept in line behind it.
+    pub fn waits_for_user(&self, owner: &Owner) -> bool {
+        let (now, wall) = (self.world.now(), self.world.wall());
+        self.lock().sessions.get(owner).and_then(|s| s.question.as_ref()).is_some_and(|q| q.answers == WAIT_ANSWERS && q.open(now, wall))
+    }
+
     /// What time ends: the holds of a turn that is over and of one that asked for nothing for a while.
     pub fn tidy(&self) {
         let (now, turns) = (self.world.now(), self.world.turns());
-        let (mut gone, mut over) = (vec![], vec![]);
+        let (mut gone, mut over, mut waited) = (vec![], vec![], vec![]);
         let works;
         {
             let mut st = self.lock();
             st.halted.retain(|c, (n, _)| turns.iter().any(|t| (&t.0, t.1) == (c, *n)));
+            st.skips.retain(|o, _| turns.iter().any(|t| t.0 == *o));
+            st.line.retain(|l| turns.iter().any(|t| t.0 == l.0));
             if st.sessions.is_empty() {
                 return;
             }
             works = turns.iter().any(|t| st.sessions.contains_key(&t.0));
             for (chat, s) in &mut st.sessions {
+                // the user was there for a yes, not for the hours after it
+                for (app, _) in s.front_until.extract_if(.., |f| now >= f.1) {
+                    s.gate.end_front_mode(&app);
+                }
                 if s.turn != 0 && !turns.iter().any(|t| (&t.0, t.1) == (chat, s.turn)) {
+                    // a question that waited ends with its job (Stop, a pause, the end of the run): the engine's clocks run again
+                    if s.question.as_ref().is_some_and(|q| q.answers == WAIT_ANSWERS) {
+                        waited.push(chat.clone());
+                    }
                     gone.extend(s.end_turn());
                     over.push(chat.clone());
                 } else if s.question.is_none() {
                     gone.extend(s.let_go(|last| now.saturating_sub(*last) >= HOLD_MAX));
                 }
             }
+            over.iter().filter(|o| matches!(o, Owner::Job(_))).for_each(|o| _ = st.sessions.remove(o));
         }
+        waited.iter().for_each(|o| self.world.waiting(o, None));
         if let Some(app) = works.then(|| self.driver.front()).flatten() {
             self.lock().in_front(&app, now);
         }
@@ -609,8 +776,8 @@ impl Desk {
 
     fn live(&self, job: &Job) -> Result<(), Reply> {
         self.lock().halted(job)?;
-        let runs = self.world.turns().iter().any(|t| (&t.0, t.1) == (&job.chat, job.turn));
-        if runs { Ok(()) } else { Err(no("This turn is over.")) }
+        let runs = self.world.turns().iter().any(|t| (&t.0, t.1) == (&job.owner, job.turn));
+        if runs { Ok(()) } else { Err(no(job.owner.over())) }
     }
 
     fn in_time(&self, job: &Job) -> Result<(), Reply> {
@@ -627,35 +794,58 @@ impl Desk {
     }
 
     fn go(&self, job: &mut Job) -> Result<Step, Reply> {
+        if matches!(job.owner, Owner::Job(_)) && !self.lock().skips.contains_key(&job.owner) {
+            let before = self.world.skips_before(&job.owner);
+            let mut st = self.lock();
+            if before.count >= SKIPS_MAX {
+                st.halted.insert(job.owner.clone(), (job.turn, MANY));
+            }
+            st.skips.insert(job.owner.clone(), Skips { before, ..Default::default() });
+        }
         self.live(job)?;
         if self.is_open(job)? {
             return Ok(Step::Ask);
         }
         self.in_time(job)?;
-        let known = self.world.known(&job.chat);
+        if matches!(job.owner, Owner::Job(_)) {
+            let (now, wall) = (self.world.now(), self.world.wall());
+            let mut st = self.lock();
+            if let Some(s) = st.sessions.get_mut(&job.owner).filter(|s| s.turn == job.turn) {
+                // nothing else of this job while its question waits: the app stays free, the picture on the card stays true, and
+                // the clocks stand still only while the agent waits
+                if job.call != Call::Release && s.question.as_ref().is_some_and(|q| q.answers == WAIT_ANSWERS && q.open(now, wall)) {
+                    return Err(no(WAIT_FIRST));
+                }
+                // a yes is good for the very next act only: an act in between (other text, another message) takes it away
+                if matches!(job.call, Call::Act(..) | Call::AskForMouse(_)) && !std::mem::replace(&mut job.took_once, true) {
+                    job.once = s.once.take();
+                }
+            }
+        }
+        let known = self.world.known(&job.owner);
         let call = job.call.clone();
         match call {
-            Call::Setup => return Ok(Step::Answer(self.setup(&known))),
+            Call::Setup => return Ok(Step::Answer(self.setup(&known, job.owner.word()))),
             Call::Release => return Ok(Step::Answer(self.release(job))),
-            _ if !known.on => return Err(no(off(&known))),
+            _ if !known.on => return Err(no(off(&known, job.owner.word()))),
             Call::AskForMouse(_) if !self.driver.about().mouse => return Err(no(self.sys.no_mouse())),
             Call::See(name) => {
-                let app = self.find(&job.chat, &known, &name)?;
+                let app = self.find(&job.owner, &known, &name)?;
                 match self.enter(job, &app, false)? {
                     Some(s) => Ok(s),
                     None => self.see(job, &app),
                 }
             }
             Call::AppState(name) => {
-                let app = self.find(&job.chat, &known, &name)?;
+                let app = self.find(&job.owner, &known, &name)?;
                 match self.enter(job, &app, false)? {
                     Some(s) => Ok(s),
                     None => self.app_state(job, &app),
                 }
             }
             Call::AskForMouse(reason) => {
-                let last = self.lock().sessions.get(&job.chat).and_then(|s| s.last.clone());
-                let app = self.still(&job.chat, &last.ok_or_else(|| no("Look at the app first with see."))?)?;
+                let last = self.lock().sessions.get(&job.owner).and_then(|s| s.last.clone());
+                let app = self.still(&job.owner, &last.ok_or_else(|| no("Look at the app first with see."))?)?;
                 if let Some(s) = self.enter(job, &app, false)? {
                     return Ok(s);
                 }
@@ -663,16 +853,25 @@ impl Desk {
                 if self.lock().mine(job)?.gate.in_front_mode(&app) {
                     return Ok(Step::Answer(yes(format!("You may use the mouse in {name} now. If the user moves it, you must stop."))));
                 }
+                if matches!(job.owner, Owner::Job(_)) {
+                    let why = format!("the agent says: “{}”", clean(&reason, 300));
+                    // the mouse comes to the front, so only Wait asks; Skip and ticks never move it with nobody there
+                    return if known.nobody == Nobody::Wait {
+                        self.wait_for_user(job, app, None, Kinds::default(), &why)
+                    } else {
+                        Err(self.skip(job, &app, None, &why, "Nobody is there to allow it."))
+                    };
+                }
                 let text = format!("Let the agent use your mouse and bring {name} to the front? It starts when you have not used mouse and keyboard for 3 seconds, and stops when you move the mouse.");
                 self.ask(job, app, None, text.clone(), text, format!("The agent says: “{}”", clean(&reason, 300)), ONCE)
             }
             Call::Act(name, act, effect) => {
                 let app = match (&name, &act) {
-                    (Some(n), _) => self.find(&job.chat, &known, n)?,
+                    (Some(n), _) => self.find(&job.owner, &known, n)?,
                     (None, Act::Press(id) | Act::SetText(id, _)) => {
                         let seen = |s: &Session| s.seen.iter().find(|l| l.ids.contains(id)).map(|l| l.app.clone());
-                        let app = self.lock().sessions.get(&job.chat).and_then(seen);
-                        self.still(&job.chat, &app.ok_or_else(|| no(LOOK_FIRST))?)?
+                        let app = self.lock().sessions.get(&job.owner).and_then(seen);
+                        self.still(&job.owner, &app.ok_or_else(|| no(LOOK_FIRST))?)?
                     }
                     _ => return Err(no(LOOK_FIRST)),
                 };
@@ -682,21 +881,21 @@ impl Desk {
     }
 
     /// The app by the name the user confirmed it under, so no other app can call itself that.
-    fn find(&self, chat: &str, known: &Known, name: &str) -> Result<AppId, Reply> {
+    fn find(&self, owner: &Owner, known: &Known, name: &str) -> Result<AppId, Reply> {
         let low = name.to_lowercase();
         let id = known.apps.iter().find(|(n, id)| !id.is_empty() && n.to_lowercase() == low).map_or(name, |a| a.1.as_str());
-        self.one(chat, id).ok_or_else(|| no(format!("No app with the name {} was found.", quoted(name))))
+        self.one(owner, id).ok_or_else(|| no(format!("No app with the name {} was found.", quoted(name))))
     }
 
     /// The app, when it is still that process.
-    fn still(&self, chat: &str, app: &AppId) -> Result<AppId, Reply> {
-        self.one(chat, &app.id).filter(|now| same(now, app)).ok_or_else(|| no(LOOK_AGAIN))
+    fn still(&self, owner: &Owner, app: &AppId) -> Result<AppId, Reply> {
+        self.one(owner, &app.id).filter(|now| same(now, app)).ok_or_else(|| no(LOOK_AGAIN))
     }
 
     /// The app with this name or bundle id. Of several copies that run: the one the user allowed in this chat.
-    fn one(&self, chat: &str, name: &str) -> Option<AppId> {
+    fn one(&self, owner: &Owner, name: &str) -> Option<AppId> {
         let first = self.driver.resolve(name)?;
-        let allowed = |a: &AppId| self.lock().sessions.get(chat).is_some_and(|s| s.gate.allowed(a));
+        let allowed = |a: &AppId| self.lock().sessions.get(owner).is_some_and(|s| s.gate.allowed(a));
         if first.pid == 0 || allowed(&first) {
             return Some(first);
         }
@@ -705,7 +904,7 @@ impl Desk {
 
     /// The world for the gate, read now.
     fn now(&self, job: &Job, app: &AppId, approved: bool) -> (Known, Now) {
-        let known = self.world.known(&job.chat);
+        let known = self.world.known(&job.owner);
         let locked = self.driver.locked();
         let idle = if app.pid > 0 { self.driver.idle_in(app) } else { None };
         let at = self.world.now();
@@ -716,7 +915,7 @@ impl Desk {
             }
             st.front.iter().find(|f| idle.is_none() && same(&f.0, app)).map(|f| at.saturating_sub(f.1))
         };
-        let now = Now { stopped: self.live(job).is_err(), on: known.on, trusted: known.trusted, read_only: known.read_only, locked, idle, left, approved };
+        let now = Now { nobody: matches!(job.owner, Owner::Job(_)).then(|| known.nobody.clone()), stopped: self.live(job).is_err(), on: known.on, trusted: known.trusted, read_only: known.read_only, locked, idle, left, approved };
         (known, now)
     }
 
@@ -731,10 +930,10 @@ impl Desk {
     /// Whether the agent may use this app, and the hold on it. Some: the user is asked first.
     fn enter(&self, job: &mut Job, app: &AppId, open: bool) -> Result<Option<Step>, Reply> {
         let (known, now) = self.now(job, app, false);
-        let ids: Vec<String> = known.apps.iter().map(|a| a.1.clone()).filter(|id| !id.is_empty()).collect();
+        let ids = ids(&known);
         let (verdict, gone) = {
             let mut st = self.lock();
-            let s = st.sessions.entry(job.chat.clone()).or_default();
+            let s = st.sessions.entry(job.owner.clone()).or_default();
             let mut gone = vec![];
             if !s.gate.is_for(&ids) {
                 gone = s.end_turn();
@@ -755,14 +954,23 @@ impl Desk {
         }
         let about = self.driver.about();
         if !about.look || (!about.act && matches!(job.call, Call::Act(..) | Call::AskForMouse(_))) {
-            let why = if about.missing.is_empty() { "This does not work on this computer now.".into() } else { about.missing.join(" ") };
-            return Err(no(why));
+            return Err(no(about.why()));
         }
         let name = quoted(&app.name);
         if app.pid == 0 && !open {
             return Err(no(format!("{name} does not run. Open it first with open_app.")));
         }
-        self.hold(job, app)?;
+        if let Some(other) = self.hold(job, app)? {
+            let who = format!("The {} {}", other.word(), quoted(&self.world.known(&other).title));
+            if matches!(job.owner, Owner::Chat(_)) {
+                return Err(no(format!("{who} uses {name} now. Try again later.")));
+            }
+            let now = self.world.now();
+            if now.saturating_sub(*job.lined.get_or_insert(now)) >= LINE_MAX {
+                return Err(no(format!("{who} is using {name}. Try again later.")));
+            }
+            return Ok(Some(Step::Wait));
+        }
         if verdict.is_none() {
             return Ok(None);
         }
@@ -782,29 +990,32 @@ impl Desk {
         format!(" Another copy of it runs too. {this}")
     }
 
-    fn hold(&self, job: &Job, app: &AppId) -> Result<(), Reply> {
+    /// The hold on an app. Some: who has it, or was in line before this job. A chat stands in no line.
+    fn hold(&self, job: &Job, app: &AppId) -> Result<Option<Owner>, Reply> {
         let now = self.world.now();
-        let other = {
+        {
             let mut st = self.lock();
-            let other = st.sessions.iter().find(|(c, s)| **c != job.chat && s.holds.iter().any(|h| same(&h.0, app))).map(|x| x.0.clone());
-            if other.is_none() {
-                let s = st.mine(job)?;
-                s.last = Some(app.clone());
-                match s.holds.iter_mut().find(|h| same(&h.0, app)) {
-                    Some(h) => {
-                        h.1 = now;
-                        return Ok(());
-                    }
-                    None => s.holds.push((app.clone(), now)),
+            if let Some(h) = st.mine(job)?.holds.iter_mut().find(|h| same(&h.0, app)) {
+                h.1 = now;
+                st.mine(job)?.last = Some(app.clone());
+                return Ok(None);
+            }
+            let mut other = st.sessions.iter().find(|(_, s)| s.holds.iter().any(|h| same(&h.0, app))).map(|x| x.0.clone());
+            if matches!(job.owner, Owner::Job(_)) {
+                other = other.or_else(|| st.line.iter().take_while(|l| l.0 != job.owner).find(|l| same(&l.1, app)).map(|l| l.0.clone()));
+                if other.is_some() && !st.line.iter().any(|l| l.0 == job.owner) {
+                    st.line.push((job.owner.clone(), app.clone()));
                 }
             }
-            other
-        };
-        self.world.changed();
-        match other {
-            None => Ok(()),
-            Some(c) => Err(no(format!("The chat {} uses {} now. Try again later.", quoted(&self.world.known(&c).title), quoted(&app.name)))),
+            if other.is_some() {
+                return Ok(other);
+            }
+            let s = st.mine(job)?;
+            s.last = Some(app.clone());
+            s.holds.push((app.clone(), now));
         }
+        self.world.changed();
+        Ok(None)
     }
 
     // ---------- questions ----------
@@ -812,7 +1023,7 @@ impl Desk {
     #[allow(clippy::too_many_arguments)]
     fn ask(&self, job: &mut Job, app: AppId, target: Option<Target>, text: String, kept: String, why: String, answers: &'static [&'static str]) -> Result<Step, Reply> {
         let id = crate::account::random_token().map_err(no)?;
-        self.lock().mine(job)?.question = Some(Question { id: id.clone(), app, target, text, kept, why, answers, answer: None, until: job.until });
+        self.lock().mine(job)?.question = Some(Question { id: id.clone(), app, target, text, kept, why, answers, answer: None, until: job.until, act: None, kinds: Kinds::default(), wall_until: None, asker: None });
         job.question = Some(id);
         self.driver.asks();
         self.world.changed();
@@ -822,11 +1033,19 @@ impl Desk {
     /// Whether the question of this request still waits. An answer is taken here, once; only a yes goes on.
     fn is_open(&self, job: &mut Job) -> Result<bool, Reply> {
         let Some(id) = job.question.clone() else { return Ok(false) };
-        let now = self.world.now();
+        let (now, wall) = (self.world.now(), self.world.wall());
+        let asker = matches!(job.owner, Owner::Job(_)).then(|| self.world.asker(&job.owner));
         let q = {
             let mut st = self.lock();
             let s = st.mine(job)?;
-            if s.question.as_ref().is_some_and(|q| q.id == id && q.answer.is_none() && now < q.until) {
+            // the agent that waits for the answer is gone (it ended, or its call did): the question is over, and the clocks run again
+            if let Some(q) = s.question.as_mut().filter(|q| q.id == id && q.answers == WAIT_ANSWERS && q.open(now, wall)) {
+                // only a known process that changed: the app learns of a new one up to a second late
+                if q.asker.is_some() && asker.is_some_and(|a| a != q.asker) {
+                    q.answer = Some(GONE);
+                }
+            }
+            if s.question.as_ref().is_some_and(|q| q.id == id && q.open(now, wall)) {
                 return Ok(true);
             }
             let q = s.question.take_if(|q| q.id == id).ok_or_else(|| no(CHANGED))?;
@@ -839,6 +1058,9 @@ impl Desk {
             }
             q
         };
+        if q.answers == WAIT_ANSWERS {
+            return self.resolve_wait(job, q);
+        }
         job.question = None;
         let said = match q.answer {
             Some("deny") => "You said no",
@@ -846,7 +1068,7 @@ impl Desk {
             Some(_) => "You said yes",
             None => "You did not answer in time",
         };
-        self.world.note(&job.chat, &format!("{} {said}.", q.kept));
+        self.world.note(&job.owner, &format!("{} {said}.", q.kept));
         self.world.changed();
         match q.answer {
             Some("deny") => Err(no("The user said no. Do not try to do it in another way.")),
@@ -857,11 +1079,11 @@ impl Desk {
 
     /// The user's answer to a question. Only the app's own window may call this.
     pub fn answer(&self, id: &str, answer: &str) -> Result<(), String> {
-        let (now, turns) = (self.world.now(), self.world.turns());
+        let (now, wall, turns) = (self.world.now(), self.world.wall(), self.world.turns());
         {
             let mut st = self.lock();
             let mut live = st.sessions.iter_mut().filter(|(c, s)| turns.iter().any(|t| (&t.0, t.1) == (*c, s.turn))).map(|(_, s)| s);
-            let s = live.find(|s| s.question.as_ref().is_some_and(|q| q.id == id && q.answer.is_none() && now < q.until));
+            let s = live.find(|s| s.question.as_ref().is_some_and(|q| q.id == id && q.open(now, wall)));
             let s = s.ok_or("this question is not open any more")?;
             let q = s.question.as_mut().ok_or("this question is not open any more")?;
             q.answer = Some(q.answers.iter().find(|a| **a == answer).ok_or("this answer was not offered")?);
@@ -871,38 +1093,69 @@ impl Desk {
         Ok(())
     }
 
-    /// Who works in which app. `picture` changes with what `picture` gives; null: there is none.
+    /// Who works in which app: the id of a `chat` or of a `job`. `picture` changes with what `picture` gives; null: there is none.
     pub fn status(&self) -> Vec<Value> {
-        let now = self.world.now();
+        let (now, wall) = (self.world.now(), self.world.wall());
         let st = self.lock();
         let mut out = vec![];
-        for (chat, s) in &st.sessions {
+        // `since`: when a "wait for me" question was asked, in seconds since 1970
+        let qjson = |q: &Question| json!({ "id": q.id, "text": q.text, "why": q.why, "answers": q.answers, "mouse": q.target.is_none() && q.answers != APP,
+                                           "since": q.wall_until.map(|w| w.saturating_sub(WAIT_FOR_USER).as_secs()) });
+        for (owner, s) in &st.sessions {
+            let (key, id) = match owner {
+                Owner::Chat(id) => ("chat", id),
+                Owner::Job(id) => ("job", id),
+            };
+            let open = s.question.as_ref().filter(|q| q.open(now, wall));
             for (app, _) in &s.holds {
-                let q = s.question.as_ref().filter(|q| q.answer.is_none() && now < q.until && same(&q.app, app));
-                let question = q.map(|q| json!({ "id": q.id, "text": q.text, "why": q.why, "answers": q.answers, "mouse": q.target.is_none() && q.answers == ONCE }));
-                let waits = question.is_some() || s.waits.as_ref().is_some_and(|w| same(w, app));
+                let q = open.filter(|q| same(&q.app, app));
+                let waits = q.is_some() || s.waits.as_ref().is_some_and(|w| same(w, app));
                 let mode = if s.gate.in_front_mode(app) { "front" } else { "background" };
                 let picture = s.shown().map(|(l, arrow)| json!([l.n, arrow]));
-                out.push(json!({ "chat": chat, "app": label(&app.name), "mode": mode, "waiting": waits, "question": question, "picture": picture }));
+                out.push(json!({ key: id, "app": label(&app.name), "mode": mode, "waiting": waits, "question": q.map(qjson), "picture": picture }));
+            }
+            // a "wait for me" question whose app was let go so a chat may use it: still shown, so the user can answer
+            if let Some(q) = open.filter(|q| !s.holds.iter().any(|(a, _)| same(&q.app, a))) {
+                let picture = s.shown().map(|(l, arrow)| json!([l.n, arrow]));
+                let mut question = qjson(q);
+                // the card can be answered even with no picture; it says why there is none
+                question["no_picture"] = json!(s.seen.iter().find(|l| same(&l.app, &q.app)).and_then(|l| l.unkept.clone()));
+                out.push(json!({ key: id, "app": label(&q.app.name), "mode": "background", "waiting": true, "question": question, "picture": picture }));
             }
         }
-        out.sort_by_key(|s| s["chat"].as_str().unwrap_or("").to_string());
+        out.sort_by_key(|s| s["chat"].as_str().or(s["job"].as_str()).unwrap_or("").to_string());
         out
     }
 
     /// The newest picture of the app a chat asks about, else of the one it last looked at, and the point where the agent acts.
-    pub fn picture(&self, chat: &str) -> Option<Picture> {
+    pub fn picture(&self, owner: &Owner) -> Option<Picture> {
         let st = self.lock();
-        let (look, arrow) = st.sessions.get(chat)?.shown()?;
+        let (look, arrow) = st.sessions.get(owner)?.shown()?;
         Some(Picture { jpeg: look.jpeg.clone(), arrow, app: label(&look.app.name) })
     }
 
     // ---------- the end ----------
 
-    /// Ends the sessions of one chat, or of all (None): their yes, questions and holds. Gives the apps to release.
-    fn end(&self, chat: Option<&str>) -> Vec<AppId> {
+    /// The picture for a job's "wait for me" card: only while its question waits.
+    pub fn wait_picture(&self, owner: &Owner) -> Option<Picture> {
+        if self.waits_for_user(owner) { self.picture(owner) } else { None }
+    }
+
+    /// Ends the sessions of one chat or job, or of all (None): their yes, questions and holds. Gives the apps to release.
+    fn end(&self, owner: Option<&Owner>) -> Vec<AppId> {
         let mut st = self.lock();
-        st.sessions.extract_if(|c, _| chat.is_none_or(|x| x == c)).flat_map(|(_, mut s)| s.end_turn()).collect()
+        st.line.retain(|l| owner.is_some_and(|x| *x != l.0));
+        let (mut apps, mut waited) = (vec![], vec![]);
+        for (o, mut s) in st.sessions.extract_if(|c, _| owner.is_none_or(|x| x == c)) {
+            if s.question.as_ref().is_some_and(|q| q.answers == WAIT_ANSWERS) {
+                waited.push(o);
+            }
+            apps.extend(s.end_turn());
+        }
+        drop(st);
+        // a question that waited ends with it: the job's clocks run again, as in `tidy`
+        waited.iter().for_each(|o| self.world.waiting(o, None));
+        apps
     }
 
     fn held(&self, app: &AppId) -> bool {
@@ -926,15 +1179,35 @@ impl Desk {
     }
 
     /// The list or the switch of a chat changed.
-    pub fn reset(self: &Arc<Self>, chat: Option<&str>) {
-        self.driver.stop_sharing(chat);
-        self.release_soon(self.end(chat));
+    pub fn reset(self: &Arc<Self>, owner: Option<&Owner>) {
+        match owner {
+            Some(Owner::Chat(chat)) => self.driver.stop_sharing(Some(chat)),
+            Some(Owner::Job(_)) => {}
+            None => self.driver.stop_sharing(None),
+        }
+        self.release_soon(self.end(owner));
         self.world.changed();
+    }
+
+    /// The rules changed: whoever has another list now, or none, loses every yes, question and app at once.
+    pub fn lists_changed(self: &Arc<Self>) {
+        let owners: Vec<Owner> = self.lock().sessions.keys().cloned().collect();
+        for o in owners {
+            let known = self.world.known(&o);
+            if !known.on || !self.lock().sessions.get(&o).is_some_and(|s| s.gate.is_for(&ids(&known))) {
+                self.reset(Some(&o));
+            }
+        }
     }
 
     /// A turn is over. What still runs of it stops; a yes for work in the background stays.
     pub fn turn_ended(self: &Arc<Self>, turn: u64) {
-        let ended = self.lock().sessions.iter_mut().find(|(_, s)| s.turn == turn).map(|(c, s)| (c.clone(), s.end_turn()));
+        let mut st = self.lock();
+        let ended = st.sessions.iter_mut().find(|(_, s)| s.turn == turn).map(|(c, s)| (c.clone(), s.end_turn()));
+        if let Some((o @ Owner::Job(_), _)) = &ended {
+            st.sessions.remove(o);   // it has no next turn
+        }
+        drop(st);
         if let Some((chat, apps)) = ended {
             self.release_soon(apps);
             self.world.over(&chat);
@@ -942,11 +1215,11 @@ impl Desk {
         }
     }
 
-    /// The user's Stop, for one chat or all (None): these turns do nothing more.
-    pub fn stop(self: &Arc<Self>, chat: Option<&str>) {
-        let turns = self.world.turns().into_iter().filter(|t| chat.is_none_or(|c| c == t.0));
+    /// The user's Stop, for one chat or job, or for all (None): these turns do nothing more.
+    pub fn stop(self: &Arc<Self>, owner: Option<&Owner>) {
+        let turns = self.world.turns().into_iter().filter(|t| owner.is_none_or(|o| *o == t.0));
         self.lock().halted.extend(turns.map(|(c, n)| (c, (n, STOPPED))));
-        self.reset(chat);
+        self.reset(owner);
     }
 
     pub fn quit(&self) {
@@ -954,7 +1227,7 @@ impl Desk {
     }
 
     fn release(&self, job: &Job) -> Reply {
-        let gone: Vec<AppId> = match self.lock().sessions.get_mut(&job.chat) {
+        let gone: Vec<AppId> = match self.lock().sessions.get_mut(&job.owner) {
             Some(s) => s.let_go(|_| true),
             None => vec![],
         };
@@ -965,19 +1238,19 @@ impl Desk {
 
     // ---------- looking ----------
 
-    fn setup(&self, known: &Known) -> Reply {
+    fn setup(&self, known: &Known, whose: &str) -> Reply {
         let mut out = vec![];
         if !known.on {
-            out.push(off(known));
+            out.push(off(known, whose));
         }
         if !known.trusted {
-            out.push("The folder of this chat is not trusted, so you may not use other apps.".into());
+            out.push(format!("The folder of this {whose} is not trusted, so you may not use other apps."));
         }
         if known.read_only {
             out.push("This turn is read-only, so you may not use other apps.".into());
         }
         if known.on && known.apps.is_empty() {
-            out.push("The app list of this chat is empty. Ask the user to add the apps you need.".into());
+            out.push(format!("The app list of this {whose} is empty. Ask the user to add the apps you need."));
         }
         out.extend(known.apps.iter().filter(|a| a.1.is_empty()).map(|a| format!("{} was not found on this {}.", quoted(&a.0), self.sys.computer())));
         out.extend(known.claims.iter().take(20).map(|c| format!("{} is not confirmed: the user must add it in Practorum.", quoted(c))));
@@ -1004,13 +1277,28 @@ impl Desk {
         Ok(Step::Answer(yes(format!("{} runs. {place} You may work in it {how}.", quoted(&app.name)))))
     }
 
+    /// A look for this owner. Wayland: a chat's pictures are of the window the user chose in it; a job has nobody to choose one.
+    fn look_for(&self, owner: &Owner, app: &AppId) -> Result<Seen, Fail> {
+        match owner {
+            Owner::Chat(chat) => self.driver.see_in(chat, app),
+            Owner::Job(_) => self.driver.see(app),
+        }
+    }
+
     fn see(&self, job: &Job, app: &AppId) -> Result<Step, Reply> {
-        let seen = self.driver.see_in(&job.chat, app);
+        let seen = self.look_for(&job.owner, app);
         self.after(job, app)?;
         let seen = seen.map_err(|f| self.failed(app, f))?;
         static N: AtomicU64 = AtomicU64::new(1);
         let (jpeg, n) = (Arc::new(if seen.no_picture.is_some() { vec![] } else { seen.jpeg }), N.fetch_add(1, Ordering::Relaxed));
-        let shows = hash((&jpeg, seen.controls.iter().map(|c| (&c.role, &c.name, c.frame.map(f64::to_bits))).collect::<Vec<_>>()));
+        let unkept = if seen.controls.iter().any(is_secret) {
+            Some("the window has a field for a password or a key".into())
+        } else {
+            seen.no_picture.as_ref().map(|why| clean(why, 300)).or_else(|| jpeg.is_empty().then(|| "there was no picture of the window".into()))
+                // a field for a secret may be in the rest
+                .or_else(|| seen.left_out.then(|| "not all of the window could be read".into()))
+        };
+        let shows = look_hash(&jpeg, &seen.controls);
         let pictured = !jpeg.is_empty() && jpeg.len().div_ceil(3) * 4 <= PICTURE_MAX;
         {
             let mut st = self.lock();
@@ -1020,8 +1308,12 @@ impl Desk {
                 s.vain.retain(|v| !same(&v.app, app));
             }
             s.seen.retain(|l| !same(&l.app, app));
-            s.seen.push(Look { app: app.clone(), ids: seen.controls.iter().map(|c| c.id.clone()).collect(), jpeg: jpeg.clone(), pictured, scale: seen.scale, n, shows });
+            s.seen.push(Look { app: app.clone(), ids: seen.controls.iter().map(|c| c.id.clone()).collect(), jpeg: jpeg.clone(), pictured, unkept, scale: seen.scale, n, shows });
             s.arrow = None;
+            // a yes is for the window the user saw: a later look that changed it takes the yes away
+            if s.once.as_ref().is_some_and(|o| same(&o.app, app) && o.shows != Some(shows)) {
+                s.once = None;
+            }
         }
         self.world.changed();
         let mut text = format!("The window of {}.", quoted(&app.name));
@@ -1116,7 +1408,7 @@ impl Desk {
         // before anybody is asked about it
         if self.lock().mine(job)?.vain.iter().any(|v| v.times >= VAIN_MAX && v.is(&app, act, &target, front_mode)) {
             let what = describe(self.sys, act, &target, effect, &app, true);
-            self.world.note(&job.chat, &format!("Tried to {what}: not done again, nothing visible changed {VAIN_MAX} times"));
+            self.world.note(&job.owner, &format!("Tried to {what}: not done again, nothing visible changed {VAIN_MAX} times"));
             let next = if !front_mode && self.driver.about().mouse { "ask the user for the mouse with ask_for_mouse, " } else { "" };
             return Err(no(format!("You did this {VAIN_MAX} times and nothing visible changed, so it was not done again. Look with see: if the window shows something new, you may go on. Else try another way, {next}or tell the user what does not work.")));
         }
@@ -1129,8 +1421,24 @@ impl Desk {
         if std::mem::replace(&mut self.lock().mine(job)?.arrow, arrow.clone()) != arrow {
             self.world.changed();
         }
-        let risk = risk(self.sys, act, &target, effect, &app.id);
-        let approved = job.approved.as_ref().is_some_and(|(a, t)| same(a, &app) && t.holds(&target));
+        let mut risk = risk(self.sys, act, &target, effect, &app.id);
+        if matches!(job.owner, Owner::Job(_)) {
+            risk = with_amounts(risk, act, &target);
+        }
+        // a "wait for me" yes lets this one act on this one target through once; a restart, other act or text, a changed window
+        // or a new kind of risk does not match
+        let now_kinds = match risk { Risk::Risky(_, k) => k, _ => Kinds::default() };
+        let at = self.world.now();
+        let mut once_hit = job.once.as_ref().is_some_and(|o| o.covers(&app, act, &target, now_kinds, front_mode, at));
+        if once_hit {
+            // the window as the user saw it on the card, at the act and not only at a look: a change in the body, the recipients or
+            // the selected item since then is something they did not see
+            let fresh = self.look_for(&job.owner, &app);
+            self.after(job, &app)?;
+            let shows = fresh.ok().map(|f| look_hash(if f.no_picture.is_some() { &[] } else { &f.jpeg }, &f.controls));
+            once_hit = shows.is_some() && job.once.as_ref().is_some_and(|o| o.shows == shows);
+        }
+        let approved = once_hit || job.approved.as_ref().is_some_and(|(a, t)| same(a, &app) && t.holds(&target));
         // read again: the target took time, and the user may have come, stopped or switched off since
         let (known, now) = self.now(job, &app, approved);
         let verdict = decide(self.sys, &self.lock().mine(job)?.gate, &app, act, risk, &now);
@@ -1148,9 +1456,65 @@ impl Desk {
                 let answers = if matches!(risk, Risk::Unsure(_)) { UNSURE } else { ONCE };
                 self.ask(job, app, Some(target), text, kept, format!("It asks because {why}."), answers)
             }
+            Verdict::Skip(why) => Err(self.skip(job, &app, Some((act, &target, effect)), why, "Nobody is there to allow it.")),
+            Verdict::AskWait(why) => self.wait_for_user(job, app, Some((act.clone(), target, effect, front_mode)), now_kinds, why),
             Verdict::Go if front_mode && !self.settled(job)? => self.wait(job, &app, target),
-            Verdict::Go => self.perform(job, app, act, &target, effect, front_mode).map(Step::Answer),
+            Verdict::Go => {
+                if once_hit {
+                    job.once = None;   // one use
+                }
+                self.perform(job, app, act, &target, effect, front_mode).map(Step::Answer)
+            }
         }
+    }
+
+    /// Nobody is there to allow it: what the agent is told, and what the user finds later. None: it asked for the mouse.
+    /// `said`: the reason in the agent's message (nobody was there, or the user said no to a question that waited).
+    fn skip(&self, job: &Job, app: &AppId, act: Option<(&Act, &Target, Effect)>, why: &str, said: &str) -> Reply {
+        let (what, says, secret) = match act {
+            Some((act, t, effect)) => {
+                (describe(self.sys, act, t, effect, app, true), besides(act, t), effect == Effect::Secret || t.control.as_ref().is_some_and(is_secret))
+            }
+            None => (format!("use the mouse in {}", quoted(&app.name)), String::new(), false),
+        };
+        // the mouse is the only thing that would bring the app to the front
+        let (act, target, front_mode) = act.map_or((Act::Open, Target::default(), true), |(a, t, _)| (a.clone(), t.clone(), false));
+        let (n, times, all) = {
+            let mut st = self.lock();
+            if let Err(r) = st.mine(job) {
+                return r;
+            }
+            let s = st.skips.entry(job.owner.clone()).or_default();
+            s.before.count += 1;
+            let i = s.acts.iter().position(|(_, v)| v.is(app, &act, &target, front_mode)).unwrap_or_else(|| {
+                s.before.last = s.before.last.saturating_add(1);
+                s.acts.push((s.before.last, Vain { app: app.clone(), act: Vain::bare(&act), target, front_mode, times: 0 }));
+                s.acts.len() - 1
+            });
+            s.acts[i].1.times += 1;
+            (s.acts[i].0, s.acts[i].1.times, s.before.count)
+        };
+        let what = first_up(&what);
+        let picture = {
+            let st = self.lock();
+            match st.sessions.get(&job.owner).and_then(|s| s.seen.iter().find(|l| same(&l.app, app))) {
+                _ if secret => Err("the window may show a password or a key".into()),
+                None => Err("the agent had not looked at the window".into()),
+                Some(Look { unkept: Some(why), .. }) => Err(why.clone()),
+                Some(l) => Ok(l.jpeg.clone()),
+            }
+        };
+        let record = Skipped { n, times, app: clean(&app.name, 100), what: cut(what.clone(), TYPE_MAX), says: cut(says, 150), why: why.into(), picture };
+        self.world.skipped(&job.owner, &record);
+        let again = if times >= SAME_MAX { " Do not try this again." } else { "" };
+        let text = format!("{SKIPPED}{n}): {}. {said}{again} Go on without it and say so in your report.", cut(what, 300));
+        if all < SKIPS_MAX {
+            return no(text);
+        }
+        self.lock().halted.insert(job.owner.clone(), (job.turn, MANY));
+        self.end(Some(&job.owner)).iter().for_each(|a| self.driver.release(a));
+        self.world.changed();
+        Reply { stop: true, ..no(format!("{text} {MANY}")) }
     }
 
     fn wait(&self, job: &mut Job, app: &AppId, target: Target) -> Result<Step, Reply> {
@@ -1165,6 +1529,92 @@ impl Desk {
             self.world.changed();
         }
         Ok(Step::Wait)
+    }
+
+    /// "Wait for me": nobody is there, but the user chose to be asked. A question goes to the Inbox and the tool call stays open;
+    /// meanwhile the app is free for a chat and the job's clocks stand still. `what` None: the agent asked for the mouse.
+    fn wait_for_user(&self, job: &mut Job, app: AppId, what: Option<(Act, Target, Effect, bool)>, kinds: Kinds, why: &str) -> Result<Step, Reply> {
+        // one question at a time: a second request of the same job waits for the first answer
+        if self.lock().mine(job)?.question.is_some() {
+            return Err(no(WAIT_FIRST));
+        }
+        let (now, wall) = (self.world.now(), self.world.wall());
+        let kept_what = first_up(&match &what {
+            Some((a, t, e, _)) => describe(self.sys, a, t, *e, &app, true),
+            None => format!("use the mouse in {}", quoted(&app.name)),
+        });
+        let (target, act) = match &what {
+            Some((a, t, e, fm)) => (Some(t.clone()), Some((a.clone(), *e, *fm))),
+            None => (None, None),
+        };
+        let (text, kept) = match &what {
+            Some((a, t, e, _)) => {
+                let d = |kept| format!("Let the agent {}?{}", describe(self.sys, a, t, *e, &app, kept), besides(a, t));
+                (d(false), d(true))
+            }
+            None => {
+                let t = format!("Let the agent use the mouse and bring {} to the front?", quoted(&app.name));
+                (t.clone(), t)
+            }
+        };
+        let asker = self.world.asker(&job.owner);
+        {
+            let mut st = self.lock();
+            let s = st.mine(job)?;
+            let id = crate::account::random_token().map_err(no)?;
+            s.question = Some(Question { id: id.clone(), app: app.clone(), target, text, kept, why: why.into(), answers: WAIT_ANSWERS, answer: None, until: now + WAIT_FOR_USER, act, kinds, wall_until: Some(wall + WAIT_FOR_USER), asker });
+            job.question = Some(id);
+            // let go of the app so a chat may use it; its look stays for the picture and the re-try
+            s.holds.retain(|h| !same(&h.0, &app));
+            s.gate.end_front_mode(&app);
+        }
+        if !self.held(&app) {
+            self.driver.release(&app);
+        }
+        self.world.waiting(&job.owner, Some((&clean(&app.name, 100), &cut(kept_what, TYPE_MAX))));
+        self.driver.asks();
+        self.world.changed();
+        Ok(Step::Ask)
+    }
+
+    /// A "wait for me" question was answered or ran out. A yes lets the act be redone once; anything else records a skip.
+    fn resolve_wait(&self, job: &mut Job, q: Question) -> Result<bool, Reply> {
+        job.question = None;
+        self.world.waiting(&job.owner, None);   // the clocks run again
+        let (act, effect, front_mode) = q.act.clone().unwrap_or((Act::Open, Effect::None, true));
+        if q.answer == Some("do_it_once") {
+            let until = self.world.now() + ONCE_GOOD;
+            let mut st = self.lock();
+            let s = st.mine(job)?;
+            if let Some(t) = &q.target {
+                let shows = s.seen.iter().find(|l| same(&l.app, &q.app)).map(|l| l.shows);
+                s.once = Some(Once { app: q.app.clone(), act: Vain::bare(&act), target: t.clone(), kinds: q.kinds, front_mode, shows, until });
+            }
+            // the mouse, or an act asked in front mode, which the question ended: the user is there now
+            if front_mode {
+                s.gate.use_front_mode(&q.app);
+                s.front_until.retain(|f| !same(&f.0, &q.app));
+                s.front_until.push((q.app.clone(), until));
+            }
+            drop(st);
+            self.world.note(&job.owner, &format!("{} You said yes.", q.kept));
+            self.world.changed();
+            return Err(yes(match &q.target {
+                Some(_) => format!("The user said yes to: {} Look at the app again with see, then do exactly this once.", q.kept),
+                None => format!("You may use the mouse in {} now. It starts when the user has left the mouse and keyboard alone for 3 seconds, and stops if they move it.", quoted(&q.app.name)),
+            }));
+        }
+        let (said, note) = match q.answer {
+            None => ("Nobody answered in 12 hours.", "You did not answer in time."),
+            Some(GONE) => ("The call that waited for the answer ended first.", "The agent stopped waiting."),
+            Some(_) => ("The user said no.", "You said no."),
+        };
+        self.world.note(&job.owner, &format!("{} {note}", q.kept));
+        self.world.changed();
+        Err(match &q.target {
+            Some(t) => self.skip(job, &q.app, Some((&act, t, effect)), &q.why, said),
+            None => self.skip(job, &q.app, None, &q.why, said),
+        })
     }
 
     /// Front mode: whether the mouse is ours. After an answer it is so once the user left it alone, at the place where it is then.
@@ -1186,7 +1636,7 @@ impl Desk {
     fn note_once(&self, job: &Job, what: &'static str, text: &str) {
         let new = self.lock().mine(job).map_or(true, |s| !s.told.contains(&what) && { s.told.push(what); true });
         if new {
-            self.world.note(&job.chat, text);
+            self.world.note(&job.owner, text);
         }
     }
 
@@ -1196,9 +1646,9 @@ impl Desk {
         if left.is_none() || stayed(left, self.driver.pointer()) {
             return Ok(());
         }
-        self.lock().halted.insert(job.chat.clone(), (job.turn, MOVED));
-        self.end(Some(&job.chat)).iter().for_each(|a| self.driver.release(a));
-        self.world.note(&job.chat, "You moved the mouse: the agent stopped");
+        self.lock().halted.insert(job.owner.clone(), (job.turn, MOVED));
+        self.end(Some(&job.owner)).iter().for_each(|a| self.driver.release(a));
+        self.world.note(&job.owner, "You moved the mouse: the agent stopped");
         self.world.changed();
         Err(Reply { stop: true, ..no(MOVED) })
     }
@@ -1214,6 +1664,8 @@ impl Desk {
             Ok(Outcome::Done) => format!("{}: done", did(&what)),
             Ok(Outcome::NoVisibleChange) => format!("{}: nothing visible changed", did(&what)),
             Ok(Outcome::AlreadyOpen) => format!("Tried to {what}: it was open already"),
+            // the log of a job is all there is of it
+            Ok(Outcome::NotKnownBecause(why)) if matches!(job.owner, Owner::Job(_)) => format!("{}: not known if it worked: {why}", did(&what)),
             Ok(Outcome::NotKnown | Outcome::NotKnownBecause(_)) => format!("{}: not known if it worked", did(&what)),
             Err(Fail::Partly(_, Some((n, of)))) => format!("Tried to {what}: stopped after {n} of {of} characters"),
             Err(Fail::Partly(..)) => format!("Tried to {what}: it did not work, or only in part"),
@@ -1238,7 +1690,7 @@ impl Desk {
             Ok(Outcome::NotKnownBecause(why)) => yes(format!("It is not known if this worked: {why}. Look with see before you send or press again.")),
             Err(f) => self.failed(&app, f),
         };
-        self.world.note(&job.chat, &line);
+        self.world.note(&job.owner, &line);
         if self.driver.keys_unheard() {
             self.note_once(job, "unheard", UNHEARD);
         }
@@ -1313,10 +1765,15 @@ impl Desk {
     }
 }
 
-fn off(known: &Known) -> String {
+/// What a yes is for: the apps on the list that were found.
+fn ids(known: &Known) -> Vec<String> {
+    known.apps.iter().map(|a| a.1.clone()).filter(|id| !id.is_empty()).collect()
+}
+
+fn off(known: &Known, whose: &str) -> String {
     if known.claims_on {
-        "Computer use is not confirmed for this chat. The user must turn it on in Practorum.".into()
+        format!("Computer use is not confirmed for this {whose}. The user must turn it on in Practorum.")
     } else {
-        "Computer use is off for this chat. The user can turn it on in Practorum.".into()
+        format!("Computer use is off for this {whose}. The user can turn it on in Practorum.")
     }
 }

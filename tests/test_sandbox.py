@@ -805,9 +805,9 @@ class NetworkLimitTest(unittest.TestCase):
         self.assertEqual(sandbox.settings()["network"], "open")
         with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             argv = sandbox.wrap(["true"], ["/w"], hosts=["api.example.com"])
-        qa = os.path.realpath(sandbox.qa_root())   # the one rule: no socket of a QA pass's browser
         rules = [r for r in argv[2].splitlines() if "network-outbound" in r]
-        self.assertIn(f'(deny network-outbound (remote unix-socket (subpath "{qa}")))', rules)
+        for p in (sandbox.qa_root(), sandbox.desk_jobs_root()):   # no socket of a QA pass's browser, or in a job
+            self.assertIn(f'(deny network-outbound (remote unix-socket (subpath "{os.path.realpath(p)}")))', rules)
         self.assertEqual([r for r in rules if "(deny network-outbound (remote unix-socket (subpath" not in r], [], "only named sockets")
         own = sandbox.run_temp()
         self.assertEqual(argv[-3:], [f"TMPDIR={own}", f"MAC_CHROMIUM_TMPDIR={own}", "true"])
@@ -1161,6 +1161,12 @@ class UserPathsTest(unittest.TestCase):
                 argv = CliAgentEngine(CODEX, sandbox=True)._codex_network(["codex", "exec", "-"], True, notes.append)
             self.assertEqual(argv, ["codex", "exec", "-"], "the user's choice stays")
             self.assertEqual(len([n for n in notes if "network_access" in n["text"]]), said, (text, platform))
+            # where its profile closes the folder of the jobs, the network is off
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(codex)}), mock.patch.object(sandbox.sys, "platform", platform), \
+                    mock.patch.object(cli_agent.desk_job, "wanted", return_value=True), mock.patch.object(cli_agent, "_codex_closes", return_value=True):
+                closed = []
+                CliAgentEngine(CODEX, sandbox=True)._codex_network(["codex", "exec", "-"], True, closed.append)
+            self.assertTrue(closed and not any("network_access" in n["text"] for n in closed), closed)
 
     def test_the_keychain_is_the_agent_clis_alone(self):
         kc = self.home / "Library/Keychains"

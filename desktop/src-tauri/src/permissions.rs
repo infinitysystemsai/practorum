@@ -314,12 +314,22 @@ pub(crate) fn ask_native(app: &tauri::AppHandle, title: &str, text: &str, yes: &
         Some(no) => MessageDialogButtons::YesNoCancelCustom(yes.into(), no.into(), cancel),
         None => MessageDialogButtons::OkCancelCustom(yes.into(), cancel),
     };
-    match app.dialog().message(text).title(title).kind(MessageDialogKind::Warning).buttons(buttons).blocking_show_with_result() {
+    seen(|| match app.dialog().message(text).title(title).kind(MessageDialogKind::Warning).buttons(buttons.clone()).blocking_show_with_result() {
         MessageDialogResult::Yes | MessageDialogResult::Ok => Some(true),
         MessageDialogResult::No => Some(false),
         MessageDialogResult::Custom(b) if b == yes => Some(true),
         MessageDialogResult::Custom(b) if no == Some(b.as_str()) => Some(false),
         _ => None,
+    })
+}
+
+/// A yes in the first half second was an Enter or a click meant for something else: the dialog shows once more. Enter presses its
+/// first button, the yes, and the library cannot make Cancel that one.
+fn seen(mut show: impl FnMut() -> Option<bool>) -> Option<bool> {
+    loop {
+        let since = std::time::Instant::now();
+        let said = show();
+        if said != Some(true) || since.elapsed() >= std::time::Duration::from_millis(500) { return said }
     }
 }
 
@@ -409,6 +419,17 @@ mod tests {
         set_trust_in(&state, &repo.to_string_lossy(), Some(true)).unwrap();
         assert_eq!(agent_untrusted_in(&state, &repo), Ok(false));
         assert_eq!(agent_untrusted_in(&state, &repo.join(".practorum/pr-3")), Ok(true), "a trusted repo's PR checkout stays untrusted");
+    }
+
+    #[test]
+    fn a_yes_that_comes_at_once_is_asked_again() {
+        let ask = |says: &[(u64, Option<bool>)]| {
+            let mut left = says.iter();
+            let said = seen(|| { let (ms, said) = *left.next().unwrap(); std::thread::sleep(std::time::Duration::from_millis(ms)); said });
+            (said, says.len() - left.len())
+        };
+        assert_eq!(ask(&[(0, Some(true)), (20, Some(true)), (510, Some(true)), (0, None)]), (Some(true), 3));
+        assert_eq!((ask(&[(0, Some(true)), (0, None)]), ask(&[(0, Some(false))]), ask(&[(0, None)])), ((None, 2), (Some(false), 1), (None, 1)), "a no counts at once");
     }
 
     #[test]

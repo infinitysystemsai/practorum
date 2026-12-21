@@ -4,7 +4,8 @@ use serde_json::{json, Value};
 
 use super::acts::{act, id, lines, raise, User};
 use super::*;
-use crate::desk::session::{parse, Desk, Job, Known, Reply, Step, World, DEADLINE};
+use crate::desk::jobs::Owner;
+use crate::desk::session::{parse, Before, Desk, Job, Known, Reply, Skipped, Step, World, DEADLINE};
 
 pub(super) const ASIDE: [i32; 4] = [710, 40, 290, 300];
 
@@ -163,14 +164,19 @@ struct Room {
 
 impl World for Room {
     fn now(&self) -> Duration { Duration::from_secs(1000) + self.began.elapsed() }
+    fn wall(&self) -> Duration { Duration::from_secs(1_800_000_000) + self.now() }
     fn sleep(&self, t: Duration) { sleep(t) }
-    fn turns(&self) -> Vec<(String, u64)> { vec![("a".into(), 1)] }
-    fn known(&self, _: &str) -> Known {
+    fn turns(&self) -> Vec<(Owner, u64)> { vec![("a".into(), 1)] }
+    fn known(&self, _: &Owner) -> Known {
         Known { trusted: true, on: true, apps: vec![(self.app.name.clone(), self.app.id.clone())], ..Default::default() }
     }
-    fn note(&self, _: &str, text: &str) { self.notes.lock().unwrap().push(text.into()) }
+    fn note(&self, _: &Owner, text: &str) { self.notes.lock().unwrap().push(text.into()) }
     fn changed(&self) {}
-    fn over(&self, _: &str) {}
+    fn over(&self, _: &Owner) {}
+    fn skips_before(&self, _: &Owner) -> Before { Before::default() }
+    fn skipped(&self, _: &Owner, _: &Skipped) {}
+    fn waiting(&self, _: &Owner, _: Option<(&str, &str)>) {}
+    fn asker(&self, _: &Owner) -> Option<(i32, u64)> { None }
 }
 
 pub(super) struct Chat(pub(super) Arc<Desk>, Arc<Room>);
@@ -182,7 +188,7 @@ impl Chat {
     }
     /// The user says yes to everything. Gives how often the agent had to wait for them.
     pub(super) fn asks(&self, tool: &str, args: Value) -> (Reply, usize) {
-        let mut job = Job::new("a", 1, parse(System::Windows, tool, &args).unwrap(), self.1.now() + DEADLINE);
+        let mut job = Job::new("a".into(), 1, parse(System::Windows, tool, &args).unwrap(), self.1.now() + DEADLINE);
         let mut waits = 0;
         loop {
             match self.0.step(&mut job) {

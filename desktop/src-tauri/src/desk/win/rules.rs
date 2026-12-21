@@ -1499,7 +1499,7 @@ mod tests {
         let (i, target) = t.find(&Act::Press("1-1".into()), &seen).unwrap();
         assert_eq!((i, target.control.as_ref().map(|c| c.name.as_str())), (Some(1), Some("Delete")));
         assert_eq!(target.under.iter().map(|c| (c.id.as_str(), c.name.as_str())).collect::<Vec<_>>(), [("1-2", "all reports")]);
-        assert!(matches!(risk(System::Windows, &Act::Press("1-1".into()), &target, Effect::None, "x.exe"), Risk::Risky(_)));
+        assert!(matches!(risk(System::Windows, &Act::Press("1-1".into()), &target, Effect::None, "x.exe"), Risk::Risky(..)));
         let again = |f: fn(&mut Node)| {
             let mut t = t.clone();
             f(&mut t.nodes[1]);
@@ -1577,7 +1577,7 @@ mod tests {
         assert_eq!(waits.dialog(), NO_DIALOG_TEXT, "something holds it that is not shown here");
         let t = box_("Delete Report 12?");
         let ok = Act::Press("1-2".into());
-        assert!(matches!(risk(System::Windows, &ok, &t.find(&ok, &look(&t)).unwrap().1, Effect::None, "x.exe"), Risk::Risky(_)));
+        assert!(matches!(risk(System::Windows, &ok, &t.find(&ok, &look(&t)).unwrap().1, Effect::None, "x.exe"), Risk::Risky(..)));
     }
 
     #[test]

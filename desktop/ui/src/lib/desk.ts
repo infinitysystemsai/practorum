@@ -1,7 +1,7 @@
 // Background mode: what the chats' agents do in the user's other apps, as the core says it. Read at the start, on each
 // `desk-changed` and when the window gets the focus; every window reads it for itself, so an answer in one shows in all.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react"
-import { invoke, onEvent, type Computer, type DeskKnown, type DeskPicture, type DeskRow, type StopKeys } from "@/lib/tauri"
+import { invoke, onEvent, type Computer, type DeskKnown, type DeskPicture, type DeskRow, type DeskRules, type StopKeys } from "@/lib/tauri"
 import { COMPUTER, here, MAC } from "@/lib/platform"
 import { keyOf, keySigns, signsOf, type Shortcut } from "@/lib/shortcuts"
 
@@ -65,17 +65,18 @@ export function useStopKeys() {
     signsOf: (s: Shortcut, all?: Record<string, string>) => s.everywhere && choice === keyOf(s, all) ? (words ? [keys] : keySigns(keys).map(here)) : signsOf(s, all) }
 }
 
-/** The newest picture of a chat's agent, in memory only; null: there is none, undefined: not read yet. `row`: its picture
- *  is read again only when that says it is another one. `about`: what it is for; one read for something else is never given. */
+/** The newest picture of a chat's or a job's agent, in memory only; null: there is none, undefined: not read yet. `row`: its
+ *  picture is read again only when that says it is another one. `about`: what it is for; one read for something else is never given. */
 export function useDeskPicture(row: DeskRow | undefined, about: string, on: boolean): DeskPicture | null | undefined {
-  const chat = row?.chat, key = JSON.stringify(row?.picture ?? null), read = on && !!chat && key !== "null"
+  const chat = row?.chat, job = row?.job, key = JSON.stringify(row?.picture ?? null), read = on && !!(chat || job) && key !== "null"
   const [got, setGot] = useState<{ about: string; pic: DeskPicture | null } | null>(null)
   useEffect(() => {
     if (!read) { setGot(null); return }
     let live = true
-    invoke<DeskPicture | null>("desk_picture", { chat }).then((p) => p || null, () => null).then((pic) => { if (live) setGot({ about, pic }) })
+    const asked = chat ? invoke<DeskPicture | null>("desk_picture", { chat }) : invoke<DeskPicture | null>("desk_wait_picture", { job })
+    asked.then((p) => p || null, () => null).then((pic) => { if (live) setGot({ about, pic }) })
     return () => { live = false }
-  }, [chat, about, read, key])
+  }, [chat, job, about, read, key])
   return !read ? (on ? null : undefined) : got?.about === about ? got.pic : undefined
 }
 
@@ -89,6 +90,18 @@ export function useDeskKnown(chat: string, computer: Computer | undefined, want:
     return () => { live = false }
   }, [chat, key, n])
   return key && got?.key === key ? got.known : undefined
+}
+
+/** The rules of Settings › Computer use. undefined: not read yet; null: it failed. */
+export function useDeskRules(want: boolean): DeskRules | null | undefined {
+  const n = useChange(), [got, setGot] = useState<DeskRules | null | undefined>(undefined)
+  useEffect(() => {
+    if (!want) { setGot(undefined); return }
+    let live = true
+    invoke<DeskRules | null>("desk_rules").then((r) => r || null, () => null).then((r) => { if (live) setGot(r) })
+    return () => { live = false }
+  }, [want, n])
+  return got
 }
 
 const STILL = 500

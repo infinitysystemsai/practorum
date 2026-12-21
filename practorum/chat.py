@@ -250,7 +250,8 @@ LOGBOOK_REMINDER = ("\n\n---\n\n(From the app) Before you end this turn: update 
 
 
 def chat_turn(store: ChatStore, cid: str, message: str, engine, spec: bool = False,
-              autonomy: str = "high", effort: str = "", attachments: list[str] = (), max_usd: float = 0.0) -> str:
+              autonomy: str = "high", effort: str = "", attachments: list[str] = (), max_usd: float = 0.0,
+              shared_apps: bool = False) -> str:
     """Run one conversational turn, streaming the agent's work into the thread.
 
     Whatever happens, the thread ends with `turn_done`, after an `error` record
@@ -288,7 +289,7 @@ def chat_turn(store: ChatStore, cid: str, message: str, engine, spec: bool = Fal
             prompt = meta["seed"] + "\n\n---\n\n" + prompt
         _point_questions(store, cid, engine)
         _point_track(store, meta, engine)
-        prompt += _point_computer(store, cid, engine, spec, autonomy)
+        prompt += _point_computer(store, cid, engine, spec, autonomy, shared_apps)
         prompt += _point_browser(store, cid, engine, spec, autonomy)
         if meta.get("track") and not message.startswith("/"):   # a CLI command must stay alone
             prompt += LOGBOOK_REMINDER
@@ -411,8 +412,9 @@ def computer_allowed(meta: dict, spec: bool = False, autonomy: str = "high") -> 
     return bool(c.get("on")) and not meta.get("untrusted") and not spec and autonomy != "off"
 
 
-def _point_computer(store: ChatStore, cid: str, engine, spec: bool, autonomy: str) -> str:
-    """Give the turn the computer-use server when it may have it; returns what the prompt adds about it."""
+def _point_computer(store: ChatStore, cid: str, engine, spec: bool, autonomy: str, shared: bool = False) -> str:
+    """Give the turn the computer-use server when it may have it; returns what the prompt adds about it. `shared`: the list that
+    counts is not the chat's own, and only the app knows it."""
     if not hasattr(engine, "computer"):
         return ""
     meta = store.meta(cid)
@@ -422,7 +424,9 @@ def _point_computer(store: ChatStore, cid: str, engine, spec: bool, autonomy: st
     system = app_system()
     engine.computer = {"dir": str(store._dir(cid)), "system": system}
     apps = ", ".join(meta["computer"].get("apps") or []) or "none yet"
-    return (f"\n\n(You may use the practorum_mac tools to see and work in these apps on the user's {'Mac' if system == 'mac' else 'computer'}: " + apps
+    where = "Mac" if system == "mac" else "computer"
+    return ("\n\n(You may use the practorum_mac tools to see and work in "
+            + (f"the apps on a list of the user's {where}: setup names them" if shared else f"these apps on the user's {where}: " + apps)
             + ". You work in the background, so the user keeps the mouse and the app in front. Practorum asks the user at "
             "the first use of each app and before each risky act, and some apps are never allowed.)")
 

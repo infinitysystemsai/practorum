@@ -1,16 +1,17 @@
-"""Background mode: a small MCP server (JSON-RPC over stdio) that lets a chat's agent work in the user's other apps.
+"""Background mode: a small MCP server (JSON-RPC over stdio) that lets an agent work in the user's other apps.
 
-Only a chat where the user turned computer use on gets it (practorum/chat.py). It decides nothing and asks nobody: each
-call files a request in the chat folder, and the app (desktop/src-tauri/src/desk) checks it, asks the user, acts and answers:
+Only a chat where the user turned computer use on gets it (practorum/chat.py), and a job that the app said yes to
+(practorum/desk_job.py). It decides nothing and asks nobody: each call files a request in the folder of the chat or the job,
+and the app (desktop/src-tauri/src/desk) checks it, asks the user, acts and answers:
 
     desk/requests/<id>.json    {"tool", "args", "at"}            (the app renames it <id>.taken, reads it and removes it)
     desk/responses/<id>.json   {"ok", "text", "image"?, "stop"?}  ("image": a JPEG in base64)
 
 An answer with "stop" ends the tools for the rest of this turn (this process). The text of an app comes marked as data and
-cut to size. The agent can write in the chat folder too: no link is followed there and every read is capped.
+cut to size. The agent can write in that folder too: no link is followed there and every read is capped.
 
 Stdlib only, and run by path:
-  python3 -I practorum/desk_mcp.py --dir <chat folder> --system mac|windows|linux [--wait seconds]
+  python3 -I practorum/desk_mcp.py --dir <folder of the chat or job> --system mac|windows|linux [--wait seconds] [--job]
 """
 from __future__ import annotations
 import argparse
@@ -97,6 +98,19 @@ def tools(system: str) -> list[dict]:
 
 
 TOOLS = tools("mac")   # the calls themselves are the same on each system
+# in a job what needs a yes does not happen, or waits, as the user chose; the app decides
+NOBODY = (" Nobody is there to answer you. An act that needs the user's yes may be skipped, and its answer says so: go on without it, do "
+          "not try to do it in another way, and name it in your report. Or, when the user chose so, the call waits for them, even for "
+          "hours: wait for its answer, and after a yes do exactly that one act, once.")
+
+
+def _for_a_job(words):
+    """The same words for an agent that has no chat, and nobody who answers."""
+    text = json.dumps(words)
+    for chat, job in (("the user listed for this chat", "on the user's list"), ("of the chat's list", "on the user's list"), ("the chat's list", "the user's list"),
+                      ("and may ask the user.", "and may skip it, since nobody is there to ask.")):
+        text = text.replace(chat, job)
+    return json.loads(text)
 
 
 def _wrong(name: str, args) -> str:
@@ -129,10 +143,13 @@ def _wrong(name: str, args) -> str:
     return ""
 
 
-def _folder(chat: Path, name: str, make: bool = False) -> int:
-    """`desk/<name>` of the chat, opened step by step and never through a link."""
-    fd = os.open(chat, _DIR)
-    for part in ("desk", name):
+def _folder(owner: Path, name: str, make: bool = False) -> int:
+    """`desk/<name>` of the chat or the job, opened step by step and never through a link."""
+    try:
+        fd, parts = os.open(owner, _DIR), ("desk", name)
+    except PermissionError:   # a job: its sandbox opens only `desk` in there, which the engine made and looked at
+        fd, parts = os.open(Path(owner) / "desk", _DIR), (name,)
+    for part in parts:
         try:
             if make:
                 try:
@@ -147,8 +164,9 @@ def _folder(chat: Path, name: str, make: bool = False) -> int:
 
 
 class Desk:
-    def __init__(self, folder: str | Path, wait: float = 630.0, pickup: float = 10.0, queue: float = 45.0, system: str = "mac"):
-        self.dir, self.system = Path(folder), system
+    def __init__(self, folder: str | Path, wait: float = 630.0, pickup: float = 10.0, queue: float = 45.0, system: str = "mac",
+                 job: bool = False):
+        self.dir, self.system, self.job = Path(folder), system, job
         # seconds from the call to the answer (the app gives up 30 s earlier), for the app to take a request, and behind
         # another call: the app refuses a request that is a minute old
         self.wait, self.pickup, self.queue = wait, pickup, queue
@@ -268,12 +286,13 @@ def call_tool(desk: Desk, name: str, args) -> dict:
 
 def handle(desk: Desk, msg: dict) -> dict:
     method, params = msg.get("method"), msg.get("params") or {}
+    words = _for_a_job if desk.job else lambda w: w
     if method == "initialize":
         result = {"protocolVersion": params.get("protocolVersion") or "2025-06-18",
                   "capabilities": {"tools": {}}, "serverInfo": {"name": "practorum_mac", "version": "1"},
-                  "instructions": RULES}
+                  "instructions": words(RULES) + (NOBODY if desk.job else "")}
     elif method == "tools/list":
-        result = {"tools": tools(desk.system)}
+        result = {"tools": words(tools(desk.system))}
     elif method == "tools/call":
         result = call_tool(desk, str(params.get("name") or ""), params.get("arguments", {}))
     elif method == "ping":
@@ -284,14 +303,15 @@ def handle(desk: Desk, msg: dict) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="desk_mcp", description="MCP server: a chat's agent works in the user's other apps")
-    p.add_argument("--dir", required=True, help="the chat's folder")
+    p = argparse.ArgumentParser(prog="desk_mcp", description="MCP server: an agent works in the user's other apps")
+    p.add_argument("--dir", required=True, help="the folder of the chat or the job")
     p.add_argument("--wait", type=float, default=630.0, help="seconds to wait for the app's answer")
     p.add_argument("--system", required=True, choices=("mac", "windows", "linux"), help="the app's system, for the tools' texts")
+    p.add_argument("--job", action="store_true", help="the folder is a job's")
     a = p.parse_args(argv)
-    desk = Desk(a.dir, a.wait, system=a.system)
+    desk = Desk(a.dir, a.wait, system=a.system, job=a.job)
 
-    def stop(*_):   # stopped with the chat
+    def stop(*_):   # stopped with its agent
         desk.close()
         os._exit(0)
     signal.signal(signal.SIGTERM, stop)

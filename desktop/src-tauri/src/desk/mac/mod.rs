@@ -229,6 +229,12 @@ fn installed(name: &str) -> Option<AppId> {
     Some(AppId { name: file.file_stem()?.to_string_lossy().into_owned(), id, pid: 0, started: 0 })
 }
 
+/// An installed app comes first: a running program can call itself anything. The name on disk may differ from the one an app
+/// shows when it runs, so that one counts too.
+fn of_name(installed: impl FnOnce() -> Option<AppId>, running: impl FnOnce() -> Option<AppId>) -> Option<AppId> {
+    installed().or_else(running)
+}
+
 fn is_electron(pid: i32) -> bool {
     ax::running(pid).and_then(|a| a.bundleURL()).and_then(|u| u.path())
         .is_some_and(|p| PathBuf::from(ax::string(&p)).join("Contents/Frameworks/Electron Framework.framework").exists())
@@ -1075,11 +1081,10 @@ impl Driver for MacDriver {
                 return None;
             }
             let by_id = running(|a| is(a.bundleIdentifier())).into_iter().next();
-            by_id.or_else(|| running(|a| is(a.localizedName())).into_iter().next()).or_else(|| {
-                // the name on disk may differ from the one it shows when it runs
-                let app = installed(name.trim())?;
-                copies(&app.id).into_iter().next().or(Some(app))
-            })
+            by_id.or_else(|| of_name(
+                || installed(name.trim()).map(|app| copies(&app.id).into_iter().next().unwrap_or(app)),
+                || running(|a| is(a.localizedName())).into_iter().next(),
+            ))
         })
     }
 
