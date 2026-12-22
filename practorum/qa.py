@@ -276,7 +276,7 @@ def check(engine, title: str, body: str, diff: str, cwd: str, browser: str | Non
     browser = find_browser() if browser is None else browser
     rules, sha = repo_rules(cwd)
     used = bool(rules) and _confirmed(_main_repo(cwd), sha)
-    video, why, in_app = None, "", []
+    video, why, in_app, private = None, "", [], False
     root = sandbox.qa_root()   # no other sandboxed command may reach a pass's recording or its browser there
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     # a short name: the broker's socket path must fit macOS's 104 bytes
@@ -319,12 +319,16 @@ def check(engine, title: str, body: str, diff: str, cwd: str, browser: str | Non
                 stack.close()
                 summary, steps = _steps(reply)
                 if job:
-                    in_app = _app_pictures(apps.did()["pictures"], steps)
+                    private = tester_apps.private(apps.did()["apps"])
+                    if private:   # the report is kept where other agents can read it
+                        summary, why = tester_apps.PRIVATE, "the app may have shown your own data"
+                        steps = [{"action": f"step {n}", "expected": "not kept", "observed": tester_apps.PRIVATE, "pass": st["pass"]} for n, st in enumerate(steps, 1)]
+                    in_app = [] if private else _app_pictures(apps.did()["pictures"], steps)
                     summary += "".join(f" It used {_text(a['app'])} in its window: {a['acts']} acts, {a['skipped']} skipped." for a in apps.did()["apps"])
             if note := sandbox.open_note("QA pass"):
                 summary = f"{summary} {note[0].upper()}{note[1:]}."
-            video = _video(rec)
-        pictures, at = _shots(shots)
+            video = None if private else _video(rec)
+        pictures, at = ([], {}) if private else _shots(shots)
         for st in steps:   # a step's moment in the video, by its screenshot number
             if video and st.get("shot") in video["moments"]:
                 st["at"] = video["moments"][st["shot"]]

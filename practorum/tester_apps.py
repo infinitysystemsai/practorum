@@ -20,6 +20,7 @@ from .wsl import app_system, to_wsl
 OUTSIDE = "This run holds text from outside, so its tester may not use apps on this computer."
 NO_REASON = "Practorum gave no reason."
 UNPROVEN = "The tester did not try it, and the app knows of no reason: "
+PRIVATE = "The tester used an app that may show your own data, so what it saw is not kept."
 NOTE_MAX = 200
 
 ALSO = "\nThe user lets you use apps on this computer, while nobody is watching. "
@@ -67,6 +68,7 @@ class Apps:
         """What the app says the tester did, with its pictures in a folder that is gone after `opened`. Read once the tester has ended."""
         if self._did is None:
             self._did = desk_job.used(self.job, self._pictures) if self.job.ok else {"apps": [], "skips": {}, "pictures": []}
+            self._did["apps"] = [{**a, "private": a.get("private") is not False} for a in self._did["apps"]]
         return self._did
 
     def refused(self) -> str:
@@ -100,10 +102,11 @@ class Apps:
 
     def record(self, evidence: Path | None) -> dict:
         """What the run's record keeps: the apps with how many acts, why there were none, and the app's pictures of the built app,
-        moved into `evidence`. The tester cannot make these: its own screenshots stay beside them."""
+        moved into `evidence`. The tester cannot make these: its own screenshots stay beside them. No pictures when a private app was
+        used: what it showed can be typed into the built one."""
         from .validator import keep_images
         did, out = self.did(), {}
-        kept = keep_images([Path(p["path"]) for p in did["pictures"]], Path(evidence) / "app") if evidence else {}
+        kept = keep_images([Path(p["path"]) for p in did["pictures"]], Path(evidence) / "app") if evidence and not private(did["apps"]) else {}
         if why := self.refused():
             out["no_apps"] = why
         if kept:
@@ -126,12 +129,23 @@ def settle(results: list[dict], apps: Apps | None) -> list[dict]:
     return apps.settle(results) if apps else [_settled(r, lambda n: "") for r in results]
 
 
+def private(apps: list[dict]) -> bool:
+    """Whether one of the apps may have shown the user's own data (the app's word: `did`). Then nothing the tester wrote may go into the
+    run's folder, which every builder can read, nor into a prompt."""
+    return any(a["private"] for a in apps)
+
+
+def hide(results: list[dict]) -> list[dict]:
+    """The results without the tester's words: the plan's scenario, the outcome and the app's reason stay."""
+    return [{**r, "evidence": (UNPROVEN if r["evidence"].startswith(UNPROVEN) else "") + PRIVATE} for r in results]
+
+
 def together(first: list[dict], more: list[dict]) -> list[dict]:
     """The apps of two jobs, one after the other, as one list."""
     out = {(a["app"], a["own"]): dict(a) for a in first}
     for a in more:
         was = out.setdefault((a["app"], a["own"]), {**a, "acts": 0, "skipped": 0})
-        was["acts"], was["skipped"] = was["acts"] + a["acts"], was["skipped"] + a["skipped"]
+        was.update(acts=was["acts"] + a["acts"], skipped=was["skipped"] + a["skipped"], private=was["private"] or a["private"])
     return list(out.values())
 
 

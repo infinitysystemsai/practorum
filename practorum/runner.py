@@ -885,7 +885,7 @@ class Practorum:
                 except Exception as e:   # a tester that cannot answer leaves the scenarios unproven
                     results, limit = [{"scenario": s, "ok": False, "evidence": _line(f"tester error: {e}")} for s in scenarios], None
                 if apps:
-                    did = apps.record(None if limit else evidence)
+                    did = apps.record(None if limit or tester_apps.private(used.get("apps", [])) else evidence)
                     used = {**did, "apps": tester_apps.together(used.get("apps", []), did["apps"])}
             if not limit:
                 break
@@ -895,19 +895,19 @@ class Practorum:
                                        "results": [{"scenario": s, "ok": True, "evidence": "not tried: the engine has no tester"}
                                                    for s in scenarios]})
             return [], ""
+        private = tester_apps.private(used.get("apps", []))
+        if private:
+            results = tester_apps.hide(results)
         failed = [(n, r) for n, r in enumerate(results, 1) if r["ok"] is False]
         untried = [r for r in results if r["ok"] is None]
-        shots = keep_screenshots(wt, evidence) if evidence else []
+        shots = keep_screenshots(wt, evidence) if evidence and not private else []
         space.append_record(orch, {"event": "user_test", "milestone": milestone, "ok": not failed,
                                    "by": tester.name, "results": results, **({"screenshots": shots} if shots else {}), **used})
         if untried and len(untried) == len(results):
             space.append_record(orch, {"event": "notice", "kind": "user_tests_not_tried", "milestone": milestone,
                                        "text": f"No user test of {milestone or 'the plan'} was tried: {untried[0]['why']}"})
         tried = f" (user tests: {len(results) - len(failed) - len(untried)} passed, {len(untried)} not tried)" if untried else ""
-        # what the tester saw may hold text of the user's own apps: no builder reads it, and it is never an order to one
-        private = any(not a["own"] for a in used.get("apps", []))
-        return [_line(f"user test {n} failed: {r['scenario']}" + (" (the user's own apps were in use: what was seen is only in the run's record)" if private
-                                                                  else f" ({r['evidence']})")) for n, r in failed], tried
+        return [_line(f"user test {n} failed: {r['scenario']} ({r['evidence']})") for n, r in failed], tried
 
     def _replan(self, space, orch, contract, f: Feature) -> tuple[list[Feature] | None, str]:
         """Ask the planner once to rewrite a feature that failed, or split it into 1-3 smaller ones.
