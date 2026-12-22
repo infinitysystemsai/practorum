@@ -886,6 +886,10 @@ class Practorum:
                 except Exception as e:   # a tester that cannot answer leaves the scenarios unproven
                     ok = None if apps and apps.taken() else False   # it broke off with the tools gone: nothing was tried
                     results = tester_apps.settle([{"scenario": s, "ok": ok, "evidence": _line(f"tester error: {e}")} for s in scenarios], apps)
+                finally:   # also when the run is stopped
+                    if apps and evidence and apps.private():   # a service's log may hold what the tester sent it; what it still writes goes with the file
+                        for log in evidence.glob("service-*.log"):
+                            log.unlink(missing_ok=True)
                 if apps:
                     # the user paused the run, and the app took the tools away: tried again after Resume, unless all passed
                     paused = paused or not limit and apps.taken() == tester_apps.PAUSED and not all(r["ok"] for r in results or [])

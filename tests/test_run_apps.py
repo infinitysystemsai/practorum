@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from practorum import desk_job, gitutil, qa, sandbox, tester_apps, validator
+from practorum import desk_job, gitutil, qa, sandbox, services, tester_apps, validator
 from practorum.engine import UsageLimit, cli_agent, get_engine
 from practorum.engine.cli_agent import MAC, user_test_results
 from practorum.engine.fake import FakeEngine
@@ -549,6 +549,37 @@ class EndToEndTest(AppCase):
                 holds = [str(p) for p in Path(rep.space).rglob("*") if p.is_file() and secret.encode() in p.read_bytes()]
                 self.assertEqual(holds, [])
                 self.assertNotIn(secret, gitutil._git(self.repo, "log", "--all", "-p"))
+
+    def test_the_services_logs_of_a_private_test_go_and_no_other(self):
+        """What the tester typed or sent may be in them."""
+        self.app()
+        f = services.services_file(self.repo)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"services": [{"name": "web", "start": "while :; do echo PIN 4711; sleep 0.1; done"}]}))
+        before = []   # the second run's records follow the first one's
+        for private in (True, False):
+            with self.subTest(private=private):
+                self.did = {"apps": [], "skips": {}, "pictures": [], "private": private}
+                rep = self.run_it(["see a.txt"], lambda p: (time.sleep(0.3), results({"pass": True}))[1])
+                self.assertEqual(rep.status, "done", rep.reason)
+                logs = [Path(r["log"]) for r in records(rep.space) if r.get("event") == "service" and r["log"] not in before]
+                before += map(str, logs)
+                self.assertGreater(len(logs), 1, "one for the checks of the feature, one for the user test")
+                self.assertEqual([p.exists() for p in logs], [True] * (len(logs) - 1) + [not private])
+
+    def test_the_services_log_goes_also_when_the_run_is_stopped(self):
+        self.app()
+        self.did["private"] = True
+        d = Path(self.tmp.name) / "evidence"
+        d.mkdir()
+        (d / "service-web.log").write_text("PIN")
+        (d / "build.log").write_text("x")
+
+        def answer(prompt):
+            raise KeyboardInterrupt
+        with mock.patch("practorum.runner._evidence", return_value=d):
+            self.run_it(["see a.txt"], answer)
+        self.assertEqual([p.name for p in d.iterdir()], ["build.log"])
 
     def test_all_not_tried_passes_with_a_notice(self):
         self.says = {"ok": False, "why": "The screen was locked.", "apps": []}
