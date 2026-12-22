@@ -454,6 +454,10 @@ fn chrome_says_what_it_needs_and_works_with_it() {
     let front = App::start(&["python3", &file("desk-app-gtk.py"), "3", "front"]);
     front.says("focus Typing");
     sleep(Duration::from_secs(1));
+    // a window manager may give the front to a new window only after a while: what is checked below needs it there
+    if system() == System::X11 {
+        wait("the test app in front of Chrome", || (d.front_pid() == Some(Some(front.pid()))).then_some(()));
+    }
     let before = lock(&front.said).len();
     let typist = Typist::start(&front);
     let seen = d.see(&app);
