@@ -2909,8 +2909,9 @@ fn delete_chat(id: String) -> Result<Option<String>, String> {
 }
 
 // An app started from Finder gets a bare PATH (/usr/bin:/bin:…), so the user's python3, gh and agent CLIs are not
-// found, and no proxy settings, so connectors, link checks and the agent CLIs fail behind a proxy. Ask the login shell.
-const SHELL_VARS: [&str; 9] = ["PATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"];
+// found, no proxy settings, so connectors, link checks and the agent CLIs fail behind a proxy, and no GITLAB_HOST, so a
+// company GitLab reads as GitHub. Ask the login shell.
+const SHELL_VARS: [&str; 10] = ["PATH", "GITLAB_HOST", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"];
 
 /// The login shell's values of `SHELL_VARS` that are set and not empty. `env` is set for the shell only.
 fn login_shell_env(env: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -2956,7 +2957,7 @@ fn shell_vars_in(shell: &str, names: &[&str], env: &[(&str, &str)], wait: std::t
 }
 
 /// The login shell's environment for the engines: PATH always (the GUI one is bare; on macOS only for what the app
-/// starts, grants.rs); a proxy setting only when the app was not given one.
+/// starts, grants.rs); the others only when the app was not given them.
 fn use_login_env() {
     #[allow(unused_mut)]
     let mut vars = login_shell_env(&[]);
@@ -3287,11 +3288,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn login_shell_env_reports_proxy_variables() {
+    fn login_shell_env_reports_the_proxy_and_the_gitlab_host() {
         // set for the shell only, never for this test process
-        let env = login_shell_env(&[("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"), ("HTTPS_PROXY", "http://127.0.0.1:9")]);
+        let env = login_shell_env(&[("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"), ("HTTPS_PROXY", "http://127.0.0.1:9"), ("GITLAB_HOST", "https://git.corp")]);
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         assert_eq!(get("HTTPS_PROXY").as_deref(), Some("http://127.0.0.1:9"));
+        assert_eq!(get("GITLAB_HOST").as_deref(), Some("https://git.corp"), "a company GitLab is known by it");
         assert!(get("PATH").is_some_and(|p| p.split(':').any(|d| d == "/usr/bin")));
         assert!(env.iter().all(|(_, v)| !v.is_empty() && !v.contains("__FP__")), "only set values, markers stripped");
     }
