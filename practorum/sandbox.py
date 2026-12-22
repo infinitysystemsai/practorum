@@ -587,6 +587,13 @@ def desk_jobs_root() -> Path:
     return state_dir() / "desk-jobs"
 
 
+def desk_built_root() -> Path:
+    """Where the app keeps the copies that a run's built app bundles start from (desktop/src-tauri/src/desk/mac/built.rs), checked
+    after they were made: no sandboxed command may write there, so none can change one that was checked."""
+    from .worker import state_dir
+    return state_dir() / "desk-built"
+
+
 def _private_roots() -> list[str]:
     """Closed to every command wrapped here, but for its own folder inside."""
     return [os.path.realpath(p) for p in (qa_root(), desk_jobs_root())]
@@ -702,6 +709,48 @@ def _temps() -> list[str]:
     return list(dict.fromkeys(map(_real, [os.environ.get("TMPDIR") or "/tmp", "/tmp", "/private/tmp", "/private/var/folders"])))
 
 
+def mark_names(mark: str) -> tuple[str, str]:
+    """Two names of services that nobody offers: the first is refused in the sandbox with this mark and nowhere else, the second in
+    no sandbox of ours. Both refused is a sandbox that refuses all it does not know (desktop/src-tauri/src/desk/mac/built.rs)."""
+    if not re.fullmatch(r"[a-z0-9-]{1,64}", mark):
+        raise ValueError(f"{mark!r} is no mark: only a-z, 0-9 and -")
+    return f"com.practorum.job.{mark}", f"com.practorum.nojob.{mark}"
+
+
+def _marked(mark: str, home: str = "", own: list[str] = ()) -> str:
+    """The rules of a marked sandbox: a program a run built, that the tester only clicks around in. Whoever started it ends all
+    that has the mark, so the program may not end that one first, nor have the system start something for it: no signals to others,
+    no helper services, nor leave behind a login or background item, which would outlive the job: not through Service Management
+    (smd), the older login-item calls (loginitemregisterd), Background Task Management, which keeps them all, nor a system
+    extension (sysextd), nor a scheduled notification, whose later click starts the app outside the job (usernotifications);
+    writing a launchd plist to the user's Library and launchctl are already refused by file-write and job-creation, and the legacy
+    login-item list (sharedfilelistd) by the common com.apple.coreservices. deny. Nor may it write any app's preferences through
+    cfprefsd (a Terminal profile with a start command), which writes to the real ~/Library/Preferences even with CFFIXED_USER_HOME.
+    `home`: the real user home. The base profile reads everywhere by default, so it also denies reads and writes of the user's
+    `~/Library` (another app's data and caches, Mail, Messages, Safari; a planted file in a cache another program runs later): a
+    built app has no business there; its own data and caches go to its own home (CFFIXED_USER_HOME), the system's caches are in
+    /var/folders. That home, if under `~/Library` (in `own`), is cut out of this one deny rather than allowed back, so a folder the
+    `hide`/`private` rules before this still closed stays closed.
+    System paths (/System, /Library) are untouched."""
+    library = ""
+    if home:
+        lib = os.path.join(home, "Library")
+        keep = [o for o in own if _within(o, lib)]
+        nots = "".join(f" (require-not (subpath {_quote(k)}))" for k in keep)
+        library = f"(deny file-read* file-write* (require-all (subpath {_quote(lib)}){nots}))\n"
+    return ('(deny signal)\n(allow signal (target same-sandbox))\n(deny mach-lookup (xpc-service-name-regex #"."))\n'
+            '(deny mach-lookup (global-name "com.apple.xpc.smd"))\n(deny mach-lookup (global-name "com.apple.xpc.loginitemregisterd"))\n'
+            '(deny mach-lookup (global-name-prefix "com.apple.backgroundtaskmanagement"))\n(deny mach-lookup (global-name "com.apple.sysextd"))\n'
+            '(deny mach-lookup (global-name-prefix "com.apple.usernotifications"))\n(deny user-preference-write)\n'
+            f"(deny mach-lookup (global-name {_quote(mark_names(mark)[0])}))\n" + library)
+
+
+def _account_home() -> str:
+    """The user's home from the account record, not $HOME: the ~/Library deny must guard the real one whatever HOME says."""
+    import pwd   # not on Windows, where there is no marked sandbox
+    return os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+
+
 def _quote(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -709,10 +758,10 @@ def _quote(s: str) -> str:
 def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (), hide: list[str] = (),
             limited: bool = False, git_under: list[str] = (), own: list[str] = (), ports: list[int] = (),
             fixed: list[str] = (), noexec: list[str] = (), launch: bool = False, private: list[str] = (), sockets: list[str] = (),
-            doors: list[str] = ()) -> str:
+            doors: list[str] = (), mark: str = "", home: str = "") -> str:
     """A sandbox-exec profile: everything allowed, file writes only under `folders` and `prefixes`,
-    never to `protect`; no reads under `hide`; no starting apps through LaunchServices, no bundled XPC service, no
-    Apple events (all three run outside) and no writes to any app's preferences (read later, outside). `limited`: outbound connections only to localhost:`ports` and the unix sockets under `own`: no other local
+    never to `protect`; no reads under `hide`; no starting apps through LaunchServices, no bundled XPC service, no jobs of
+    launchd, no Apple events (all run outside) and no writes to any app's preferences (read later, outside). `limited`: outbound connections only to localhost:`ports` and the unix sockets under `own`: no other local
     program (a docker socket, ssh-agent, a local proxy) and no name lookup, which could carry data out.
     `git_under`: folders in which no `.git` and no `.practorum` (a run's settings and overrides, read outside) may be
     written, at any depth; `own`, the command's own roots, stay writable inside a `.practorum` (a build's worktree).
@@ -723,7 +772,8 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
     write or connect to a socket in (even under a default writable folder), but for its `own` roots inside them.
     `sockets`: when given, the only places (roots of its own) of named pipes it may write to and of unix sockets it may connect
     to, with _SOCKETS. So it may not bring one there: not move one, nor a folder that could have one out of the shared temp
-    folders (which also keeps it from removing a folder there). `doors`: folders whose sockets and named pipes it may not use."""
+    folders (which also keeps it from removing a folder there). `doors`: folders whose sockets and named pipes it may not use.
+    `mark`: see wrap."""
     allow = [f"(subpath {_quote(f)})" for f in dict.fromkeys(folders)] + [f"(prefix {_quote(p)})" for p in prefixes]
     # the last matching rule wins, so the allow list overrides the deny before it, and `protect` overrides both
     # shortcut: a folder with a socket in a tool cache may still be moved, as package managers move folders there
@@ -773,22 +823,30 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
             + '(deny user-preference-write)\n'
             # launchd would run a job it is given outside the sandbox (macOS 27 refuses a sandboxed process already)
             + '(deny job-creation)\n'
-            + '(deny appleevent-send)\n')
+            + '(deny appleevent-send)\n' + (_marked(mark, home, own) if mark else ""))
 
 
 SECURITY = "/usr/bin/security"
 
 
 def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = False, launch: bool = False,
-         source: bool = False) -> list[str]:
+         source: bool = False, mark: str = "") -> list[str]:
     """`argv` run so that it may write only under `writable` (folders or files) and the defaults above. With the
     network limited, it reaches outside only `hosts` (the model host: host:port each) and the user's hosts.
     `signin`: `argv` is the agent CLI, which reads and saves its sign-in in the Keychain (with `security`); anything
     else may neither read the Keychain files nor run `security` (a copy of it would still find no file to read).
     In a run with a hidden secret (gateway.hide) its tools get the placeholders and go through this process's proxy.
     `launch`: `argv` is the QA browser from an app bundle (see profile). `source`: `argv` is the agent CLI on a model
-    source: without `signin` it still reads its settings and skills in its own folder."""
+    source: without `signin` it still reads its settings and skills in its own folder.
+    `mark`: `argv` is a program that a run built (desk_start.py). macOS passes the sandbox on to all that it starts, and nobody can
+    leave it, so the mark in it tells whose a process is."""
     k, net = kind(), settings()
+    if mark:
+        mark_names(mark)
+        if not launch:
+            raise ValueError("a mark is only for a program that may show a window")
+        if k != "sandbox-exec":   # never without it
+            raise RuntimeError("only the sandbox of macOS can mark a program")
     limited = net["network"] == "limited"
     if limited and k != "sandbox-exec":   # never run it open instead
         raise RuntimeError("the network limit for sandboxed builds works only on macOS: set it to open in Settings")
@@ -803,7 +861,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     mine = own + net["writable"]
     folders = mine + folders
     # a checkout's `.git` points git at its data: a build that changed it could make later git run code
-    protect = [os.path.join(f, ".git") for f in mine if os.path.lexists(os.path.join(f, ".git"))]
+    protect = [os.path.join(f, ".git") for f in mine if os.path.lexists(os.path.join(f, ".git"))] + [os.path.realpath(desk_built_root())]
     protect += [h for f in net["writable"] for h in _outside_hooks(f) + _bare_inside(f) if not any(_within(h, o) for o in own)]
     roots = list(dict.fromkeys(folders))
     merge_key = os.path.realpath(merge_key_dir())
@@ -839,7 +897,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
         return [SANDBOX_EXEC, "-p", profile(folders, prefixes, protect + net["hidden"] + closed, hide, limited, net["writable"], own, ports,
                                             [*(f for f in roots if f != "/dev"), run_temp(), *above],
                                             [] if signin else [SECURITY], launch, private,
-                                            [*own, run_temp()] if runsecrets.HIDING else [], terminals),
+                                            [*own, run_temp()] if runsecrets.HIDING else [], terminals, mark, _account_home() if mark else ""),
                 # its own tmux and screen keep their sockets elsewhere
                 "/usr/bin/env", *(x for n in _TERMINAL for x in ("-u", n)), f"TMUX_TMPDIR={run_temp()}", f"SCREENDIR={run_temp()}",
                 # the run's own temp folder: Chrome, and what is built on it, reads only a variable of its own
@@ -874,8 +932,11 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
         out += ["--ro-bind", p, p]
     for f in own if run_dirs else []:   # a build's own worktree inside a run folder stays writable
         out += ["--bind-try", f, f]
+    # the copies of built apps, made now if missing: else a command could make the folder, and what it put there would be near
+    # what a start copies later
+    os.makedirs(os.path.realpath(desk_built_root()), mode=0o700, exist_ok=True)
     for p in protect:   # shortcut: bwrap binds only what is there, so a bare repository's missing commondir may be made
-        out += ["--ro-bind", p, p] if os.path.lexists(p) else []
+        out +=["--ro-bind", p, p] if os.path.lexists(p) else []
     # Linux keeps claude's sign-in in a file and every other secret in Secret Service, reached over the session bus, which is
     # closed to the agent CLI too.
     # A CLI saves a sign-in by renaming a new file over it, which drops a mask on the file itself: so whole folders,

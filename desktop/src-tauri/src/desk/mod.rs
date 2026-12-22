@@ -27,6 +27,8 @@ use system::System;
 #[cfg(target_os = "macos")]
 mod arrow;
 pub(crate) mod asked;
+#[allow(dead_code)]   // not asked by the gate yet
+pub mod built;
 pub mod driver;
 mod evidence;
 pub(crate) mod files;
@@ -36,6 +38,8 @@ mod jobs;
 mod look;
 #[cfg(target_os = "macos")]
 pub mod mac;
+#[allow(dead_code)]
+pub mod own;
 pub mod risk;
 pub mod rules;
 pub mod session;

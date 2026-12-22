@@ -1,6 +1,8 @@
 """Sandbox: the profile, the wrapped argv, and (on macOS) a real write that is refused."""
 import json
 import os
+import pwd
+import re
 import shutil
 import socket
 import stat
@@ -85,9 +87,57 @@ class ProfileTest(unittest.TestCase):
         p = sandbox.profile(["/w"], launch=True)
         self.assertLess(p.index(closed), p.index(lsd))   # the last matching rule wins
         self.assertIn("(deny appleevent-send)", p)
+        self.assertIn("(deny job-creation)", p)
         with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
             self.assertNotIn(lsd, sandbox.wrap(["x"], ["/w"])[2])
             self.assertIn(lsd, sandbox.wrap(["x"], ["/w"], launch=True)[2])
+
+    def test_a_mark_is_one_refused_name_and_only_for_a_program_that_may_show_a_window(self):
+        with mock.patch.object(sandbox, "kind", return_value="sandbox-exec"):
+            p = sandbox.wrap(["x"], ["/w"], launch=True, mark="0a1b-2")[2]
+            self.assertIn('(deny mach-lookup (global-name "com.practorum.job.0a1b-2"))\n', p)
+            # the Service-Management daemon: no login or background item that outlives the job
+            self.assertIn('(deny mach-lookup (global-name "com.apple.xpc.smd"))\n', p)
+            # nor through the older calls (SMLoginItemSetEnabled) and Background Task Management, which keeps such items
+            self.assertIn('(deny mach-lookup (global-name "com.apple.xpc.loginitemregisterd"))\n', p)
+            self.assertIn('(deny mach-lookup (global-name-prefix "com.apple.backgroundtaskmanagement"))\n', p)
+            self.assertIn('(deny mach-lookup (global-name "com.apple.sysextd"))\n', p)   # nor a system extension, which outlives it
+            # nor a scheduled notification, whose later click starts the app outside the job
+            self.assertIn('(deny mach-lookup (global-name-prefix "com.apple.usernotifications"))\n', p)
+            self.assertIn("(deny user-preference-write)\n", p)   # nor another app's preferences through cfprefsd
+            # a built app may neither read nor write the user's real ~/Library: other apps' data, nor a cache another program runs
+            home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+            self.assertIn(f'(deny file-read* file-write* (require-all (subpath "{home}/Library")))\n', p)
+            # cron and at: no writable root of a marked program holds their spool or the user's launchd agents, nor is in them
+            block = p[p.index("(allow file-write*\n"):]
+            writable = re.findall(r'\((?:subpath|prefix) "([^"]*)"\)', block[:block.index("\n(")])
+            writable += re.findall(r'^\(allow (?:file-read\* )?file-write\* \(subpath "([^"]*)"\)\)$', p, re.M)
+            self.assertIn("/w", writable)
+            for job in ("/usr/lib/cron", "/private/var/at", os.path.realpath("/usr/lib/cron"), f"{home}/Library/LaunchAgents"):
+                self.assertFalse([w for w in writable if sandbox._within(job, w) or sandbox._within(w, job)], job)
+            self.assertNotIn("Library/Caches", p.removeprefix(sandbox.wrap(["x"], ["/w"], launch=True)[2]))
+            with mock.patch.dict(os.environ, {"HOME": "/elsewhere"}):   # the home of the account, whatever HOME says
+                self.assertIn(f'(subpath "{home}/Library")', sandbox.wrap(["x"], ["/w"], launch=True, mark="0a1b-2")[2])
+            self.assertNotIn("nojob", p)
+            # all else is as without it
+            extra = sandbox._marked("0a1b-2", home, [sandbox._real("/w")])
+            self.assertTrue(p.endswith(extra))
+            self.assertEqual(p.removesuffix(extra), sandbox.wrap(["x"], ["/w"], launch=True)[2])
+            for bad in ('a"b', "a\nb", "a\n", "A", "a b", "a.b", "é", "x" * 65):
+                with self.assertRaises(ValueError, msg=bad):
+                    sandbox.wrap(["x"], ["/w"], launch=True, mark=bad)
+            with self.assertRaises(ValueError):
+                sandbox.wrap(["x"], ["/w"], mark="a")
+            for how in ({}, {"signin": True}, {"source": True}, {"hosts": ["a.example:443"]}):   # a check and a service; the agents
+                p = sandbox.wrap(["x"], ["/w"], **how)[2]
+                self.assertNotIn("com.practorum.", p)
+                self.assertNotIn("launchservicesd", p)
+                self.assertNotIn("xpc.smd", p)
+                self.assertNotIn("signal", p)
+                self.assertNotIn(f'(subpath "{home}/Library") (require-not', p)   # the ~/Library deny is the marked profile's only
+        for none in ("bwrap", ""):
+            with mock.patch.object(sandbox, "kind", return_value=none), self.assertRaises(RuntimeError):
+                sandbox.wrap(["x"], ["/w"], launch=True, mark="a")
 
     def test_a_bundled_xpc_service_lookup_is_denied_in_every_profile_variant(self):
         # launchd starts a bundled XPC service outside the sandbox, so a program's own .app could escape through one.
@@ -208,6 +258,16 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(qa).st_mode), 0o700)
         i = argv[1].index(qa + "/p1", _last(argv[1], qa))
         self.assertEqual(argv[1][i - 1:i + 2], ["--bind", qa + "/p1", qa + "/p1"])
+
+    def test_linux_closes_the_copies_of_built_apps_also_before_there_is_one(self):
+        # bwrap binds only what exists: made now, else a command could make the folder and leave in it what a start later copies near
+        built = os.path.realpath(sandbox.desk_built_root())
+        shutil.rmtree(built, ignore_errors=True)
+        with mock.patch.object(sandbox, "kind", return_value="bwrap"):
+            argv = sandbox.wrap(["make"], ["/w/tree"])
+        i = argv.index(built)
+        self.assertEqual(argv[i - 1:i + 2], ["--ro-bind", built, built])
+        self.assertEqual(stat.S_IMODE(os.stat(built).st_mode), 0o700)
 
     def test_claude_builds_are_wrapped_and_codex_keeps_its_own_sandbox(self):
         seen = []
@@ -339,6 +399,10 @@ class OwnCacheTest(unittest.TestCase):
         self.assertTrue((c / "ms-playwright").is_symlink())
 
 
+LOOK_UP = ("import ctypes, sys\nlib = ctypes.CDLL(None)\nport = ctypes.c_uint(0)\n"
+           "print(lib.bootstrap_look_up(ctypes.c_uint.in_dll(lib, 'bootstrap_port'), sys.argv[1].encode(), ctypes.byref(port)))\n")
+
+
 @unittest.skipUnless(sandbox.kind() == "sandbox-exec", "needs macOS sandbox-exec")
 class RealSandboxTest(unittest.TestCase):
     """Outside folders are made beside this file: the temp folders are writable on purpose."""
@@ -350,6 +414,90 @@ class RealSandboxTest(unittest.TestCase):
 
     def sh(self, script: str) -> subprocess.CompletedProcess:
         return subprocess.run(sandbox.wrap(["sh", "-c", script], [self.tree]), capture_output=True, text=True)
+
+    def test_a_marked_program_cannot_reach_a_service_that_keeps_a_login_or_background_item(self):
+        # and a scheduled notification, which a later click turns into a start of the app outside the job
+        names = ["com.apple.xpc.smd", "com.apple.xpc.loginitemregisterd", "com.apple.backgroundtaskmanagement",
+                 "com.apple.backgroundtaskmanagement.registrar", "com.apple.backgroundtaskmanagement.sfl",
+                 "com.apple.backgroundtaskmanagement.responses", "com.apple.backgroundtaskmanagementagent", "com.apple.sysextd",
+                 "com.apple.coreservices.sharedfilelistd.xpc", "com.apple.usernotifications.listener",
+                 "com.apple.usernotifications.coreservice", "com.apple.usernotificationsvendor.listener"]
+        prof = sandbox.profile([str(self.tree)], launch=True, mark="t-1")
+        def found(name: str, *jail: str) -> str:   # bootstrap_look_up only finds the service: nothing is started or sent
+            return subprocess.run([*jail, sys.executable, "-c", LOOK_UP, name], capture_output=True, text=True).stdout.strip()
+        self.assertEqual([found(n) for n in names], ["0"] * len(names), "without the sandbox each is there: so the test asks something")
+        self.assertNotIn("0", [found(n, sandbox.SANDBOX_EXEC, "-p", prof) for n in names])
+        self.assertEqual(found("com.apple.windowserver.active", sandbox.SANDBOX_EXEC, "-p", prof), "0")   # what a window needs still is
+
+    def test_the_marked_library_deny_keeps_out_a_hidden_or_private_folder_under_its_exceptions(self):
+        home = Path(os.path.realpath(self.outside)) / "home"
+        lib = home / "Library"
+        own = lib / "Application Support" / "mine"   # the job's own data folder, under ~/Library
+        hidden = lib / "Caches" / "hidden"           # a folder the user kept hidden, under Caches
+        private = own / "secret"                     # a private folder, under the job's own
+        files = {lib / "Caches" / "normal": "cache", hidden / "f": "hidden cache",
+                 lib / "Application Support" / "other": "another app", own / "open" / "f": "own open", private / "f": "own secret"}
+        for p, text in files.items():
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+        # ~/Library/Caches is writable for every sandboxed command (the tool caches): as in wrap
+        prof = sandbox.profile([str(self.tree), str(lib / "Caches"), str(own)], own=[str(own)], hide=[str(hidden)], private=[str(private)],
+                               launch=True, mark="t-1", home=str(home))
+        def read(p) -> bool:
+            r = subprocess.run([sandbox.SANDBOX_EXEC, "-p", prof, "/bin/cat", str(p)], capture_output=True, text=True)
+            return r.returncode == 0
+        def write(p: Path) -> bool:
+            r = subprocess.run([sandbox.SANDBOX_EXEC, "-p", prof, "/bin/sh", "-c", 'echo planted > "$0"', str(p)], capture_output=True)
+            return r.returncode == 0 and p.exists()
+        self.assertFalse(read(lib / "Caches" / "normal"), "another app's cache is denied")
+        # the disk ignores case, the sandbox matches the real name: another spelling of the path reads nothing either
+        for other in (f"{home}/library/caches/normal", f"{home}/LIBRARY/Caches/normal"):
+            self.assertEqual(Path(other).read_text(), "cache", "outside it reads: so the test asks something")
+            self.assertFalse(read(other), other)
+        self.assertFalse(write(lib / "Caches" / "planted"), "no file planted in a cache another program runs later")
+        self.assertFalse(write(Path(f"{home}/library/caches/planted")), "nor through another spelling")
+        self.assertTrue(write(own / "open" / "new"), "its own data folder takes writes")
+        self.assertTrue(read(own / "open" / "f"), "its own data folder still reads")
+        self.assertFalse(read(lib / "Application Support" / "other"), "another app's data under ~/Library is denied")
+        self.assertFalse(read(hidden / "f"), "a hidden folder under Caches stays unreadable")   # fails on the allow-based code
+        self.assertFalse(read(private / "f"), "a private folder under the job's own stays unreadable")   # fails on the allow-based code
+
+    def test_a_marked_program_cannot_write_preferences_through_cfprefsd(self):
+        # cfprefsd writes to the real ~/Library/Preferences, past the file rules and CFFIXED_USER_HOME: a Terminal profile with a
+        # start command would run later, outside the job. A domain of the test's own stands in; it is taken away again.
+        domain = f"com.practorum.test.{os.getpid()}"
+        plist = Path(sandbox._account_home()) / "Library" / "Preferences" / f"{domain}.plist"
+        def gone():
+            subprocess.run(["/usr/bin/defaults", "delete", domain], capture_output=True)
+            plist.unlink(missing_ok=True)
+        gone()
+        self.addCleanup(gone)
+        env = {k: v for k, v in os.environ.items() if k != "CFFIXED_USER_HOME"}
+        def writes(mark: str, denied: bool = True) -> bool:
+            prof = sandbox.profile([str(self.tree)], launch=True, mark=mark, home=sandbox._account_home() if mark else "")
+            prof = prof if denied else prof.replace("(deny user-preference-write)\n", "")
+            subprocess.run([sandbox.SANDBOX_EXEC, "-p", prof, "/usr/bin/defaults", "write", domain, "k", "planted"], capture_output=True, env=env)
+            return subprocess.run(["/usr/bin/defaults", "read", domain, "k"], capture_output=True, text=True).stdout.strip() == "planted"
+        self.assertFalse(writes("t-1"), "a marked program wrote preferences of a domain")
+        self.assertFalse(plist.exists())
+        # every profile denies it now: the marked one without that line does write, so the test asks something
+        self.assertTrue(writes("t-1", denied=False), "without the deny it does write: so the test asks something")
+
+    def test_no_sandboxed_command_may_write_the_copies_that_built_apps_run_from(self):
+        # the app starts a built app bundle from a copy there (desk/mac/built.rs), checked after it was made: no agent may change it
+        from practorum.worker import state_dir
+        state = Path(tempfile.mkdtemp(dir=self.outside))
+        with mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(state)}):
+            self.assertEqual(state_dir(), state)
+            copy = state / "desk-built" / "0a1b" / "0a1b-aabbccddeeff" / "B.app"
+            copy.mkdir(parents=True)
+            for mark in ("", "t-1"):
+                argv = sandbox.wrap(["sh", "-c", 'echo x > "$0/f"; mkdir "$0/Contents"; echo y > "$1/f"', str(copy), str(state / "other")],
+                                    [self.tree, state], launch=bool(mark), mark=mark)   # even where the state folder is writable
+                (state / "other").mkdir(exist_ok=True)
+                subprocess.run(argv, capture_output=True)
+                self.assertEqual(list(copy.iterdir()), [], mark)
+                self.assertEqual((state / "other" / "f").read_text(), "y\n", "a writable folder beside it takes it: so the test asks something")
 
     def test_writes_land_only_in_the_worktree(self):
         bad = self.sh(f"echo x > '{self.outside}/f'")
