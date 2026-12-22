@@ -44,4 +44,13 @@ export default (h) => [
     await __until(() => __q("#preview-path").textContent === "● a.ts");
     __q('#side-panel .pane-tab[data-tab="files"] button').click(); await keep("b.ts");
     return { ok: clean && !!sign("a.ts") && !sign("b.ts"), detail: JSON.stringify({ clean, a: tab("a.ts").textContent, b: tab("b.ts").textContent }) };` },
+  { name: "the same /btw question, and the same quoted text, reach the side chat a second time", cfg: { chatCwd: "/demo", chatTail: [{ event: "agent_message", text: "The port is 8080." }] }, body: `
+    ${h.toChat} const asked = () => __count("side_chat"), answers = (n) => __until(() => document.querySelectorAll(".side-a").length === n);
+    ${h.say("/btw what is X")} await __until(() => asked() === 1); await answers(1);
+    ${h.say("/btw what is X")} const twice = await __until(() => asked() === 2); await answers(2);
+    const quote = async () => { const p = [...document.querySelectorAll("#chat-thread p")].find((x) => x.textContent === "The port is 8080."), r = document.createRange(); r.selectNodeContents(p);
+      const s = getSelection(); s.removeAllRanges(); s.addRange(r); document.dispatchEvent(new Event("selectionchange")); p.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      (await __until(() => __q(".sel-side"))).click(); return __until(() => (__q("#side-input") || {}).value === "> The port is 8080.\\n\\n"); };
+    const first = await quote(); __set(__q("#side-input"), ""); await __until(() => !__q(".sel-side")); const again = await quote();
+    return { ok: twice && first && again && asked() === 2, detail: JSON.stringify({ asked: asked(), first, again }) };` },
 ];

@@ -138,14 +138,14 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
   const [editing, setEditing] = useState(false), [deleting, setDeleting] = useState(false), [changes, setChanges] = useState(false)
   const [computerOpen, setComputerOpen] = useState(false), [changed, setChanged] = useState(0), [connsOpen, setConnsOpen] = useState(false)
   const [upgraded, setUpgraded] = useState<ReturnType<typeof retired>>(null)   // changed: files in the folder's git status
-  const [quote, setQuote] = useState(""), [sideDraft, setSideDraft] = useState("")   // a reply text quoted above the box; one sent to the side chat
+  const [quote, setQuote] = useState(""), [sideDraft, setSideDraft] = useState<{ text: string }>()   // a reply text quoted above the box; one sent to the side chat
   const [files, setFiles] = useKept<string[]>(id, "files", [], true)
   const [ctx, setCtx] = useKept<Ctx[]>(id, "ctx", [], true)
   const [answered, setAnswered] = useState<string[]>([])  // sent; hidden until the agent's answer record arrives
   const [toWs, setToWs] = useState(false)   // wave 4: the Make this a track dialog
   const [queue, setQueue] = useKept<Queued[]>(id, "queue", [], true), [held, setHeld] = useKept(id, "held", restoredHeld)  // messages for after the running turn; held: a Stop paused them
   const [away, setAway] = useKept<number[]>(id, "away", [])  // turn_done indexes of turns that ended while the window was hidden: they get a recap
-  const [finding, setFinding] = useState(false), [side, setSide] = useState<false | "pane" | "sheet">(false), [sideAsk, setSideAsk] = useState(""), [details, setDetails] = useState(false)
+  const [finding, setFinding] = useState(false), [side, setSide] = useState<false | "pane" | "sheet">(false), [sideAsk, setSideAsk] = useState<{ text: string }>(), [details, setDetails] = useState(false)
   const [treeOpen, setTreeOpen] = useState(false)   // wave 8: the session tree
   const [stopArmed, setStopArmed] = useState(false)
   const [composing, setComposing] = useState(false)   // an input method's marked text: the box shows its own text, underlined
@@ -697,7 +697,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
     if (name === "goal") { const p = parseGoal(args); if (typeof p === "string") toast.error(p); else startLoop(p); return }
     if (name === "rename") { if (args) rename(args); else setEditing(true); return }
     if (name === "log" || name === "deliver") { openLogbook(args, name === "deliver"); return }
-    if (name === "btw") { setSideAsk(args); openSide(); return }
+    if (name === "btw") { setSideAsk({ text: args }); openSide(); return }
     if (name === "cwd") { moveTo(args); return }
     if (name === "vim") {
       const on = !vim; setVim(on); setNormal(false); try { localStorage.setItem("practorum.vim", on ? "1" : "0") } catch { /* storage full: kept for this session only */ }
@@ -753,7 +753,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
       if (e.metaKey && e.shiftKey && !e.ctrlKey && !e.altKey && !popup()) {
         const k = e.key.toLowerCase()
         if (k === "d" && folder && shortcutOn("changes")) { e.preventDefault(); setChanges(true) }
-        else if (k === "a" && shortcutOn("side-chat")) { e.preventDefault(); setSideAsk(""); openSide() }
+        else if (k === "a" && shortcutOn("side-chat")) { e.preventDefault(); setSideAsk(undefined); openSide() }
         else if (k === "p" && shortcutOn("autonomy")) { e.preventDefault(); cycleAuto() }
         else if (k === "m" && shortcutOn("model")) { e.preventDefault(); runSlash("model") }
         return
@@ -870,7 +870,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
           <div className="ml-auto flex items-center gap-1">
             {data?.running && <Button id={I("chat-stop")} size="sm" variant="destructive" onClick={() => stop()}><Square className="fill-current" />{stopArmed ? t("Stop the agent?") : t("Stop")}</Button>}
             <Tooltip>
-              <TooltipTrigger render={<Button id={I("chat-side")} size="icon-sm" variant="ghost" aria-label={t("Side chat")} onClick={() => { setSideAsk(""); openSide() }}><MessagesSquare /></Button>} />
+              <TooltipTrigger render={<Button id={I("chat-side")} size="icon-sm" variant="ghost" aria-label={t("Side chat")} onClick={() => { setSideAsk(undefined); openSide() }}><MessagesSquare /></Button>} />
               <TooltipContent>{t("Side chat: ask without interrupting (/btw)")}</TooltipContent>
             </Tooltip>
             {headerExtra}
@@ -1224,7 +1224,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
           style={{ left: picked.x, top: picked.y + 6 }} onMouseDown={(e) => e.preventDefault()}>
           <Button size="xs" variant="ghost" className="sel-reply" onClick={() => { setQuote(picked.text); document.getSelection()?.removeAllRanges(); input.current?.focus() }}>{t("Reply")}</Button>
           <Button size="xs" variant="ghost" className="sel-add" onClick={() => { compose(quoteLines(picked.text) + "\n\n"); document.getSelection()?.removeAllRanges() }}>{t("Quote in message")}</Button>
-          <Button size="xs" variant="ghost" className="sel-side" onClick={() => { setSideDraft(quoteLines(picked.text) + "\n\n"); openSide(); document.getSelection()?.removeAllRanges() }}>{t("Ask on the side")}</Button>
+          <Button size="xs" variant="ghost" className="sel-side" onClick={() => { setSideDraft({ text: quoteLines(picked.text) + "\n\n" }); openSide(); document.getSelection()?.removeAllRanges() }}>{t("Ask on the side")}</Button>
         </div>
       )}
       <SpecPane engine={engine} open={specOpen && (showSpec || liveSpec)} onOpenChange={setSpecOpen} spec={liveSpec ? tail : specText} live={liveSpec} cwd={cwd} doc={"chat:" + id} onComments={comments} onApprove={approveSpec} freed={freed} />
