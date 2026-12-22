@@ -842,10 +842,14 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
             + '(deny user-preference-write)\n'
             # launchd would run a job it is given outside the sandbox (macOS 27 refuses a sandboxed process already)
             + '(deny job-creation)\n' + _LATER
+            + "(deny network-outbound" + "".join(f' (remote ip "localhost:{p}")' for p in PREVIEW_PORTS) + ")\n"
             + '(deny appleevent-send)\n' + (_marked(mark, home, own) if mark else ""))
 
 
 SECURITY = "/usr/bin/security"
+# where the app's preview of a dev server listens (desktop/src-tauri/src/preview.rs PORTS): it sends the user's cookies of the page
+# along, so no command may ask there
+PREVIEW_PORTS = range(47800, 47864)
 
 
 def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = False, launch: bool = False,

@@ -1,4 +1,5 @@
 """Sandbox: the profile, the wrapped argv, and (on macOS) a real write that is refused."""
+import contextlib
 import json
 import os
 import pwd
@@ -657,6 +658,21 @@ class RealSandboxTest(unittest.TestCase):
                 r = subprocess.run(sandbox.wrap([sys.executable, "-c", try_all, str(tmp)], [self.tree], signin=signin), capture_output=True, text=True)
                 self.assertEqual(json.loads(r.stdout or "0"), [{"there": [False, False], "linked": False, "moved": False, "own": True}, []], r.stderr)
 
+    def test_no_command_reaches_the_apps_preview(self):
+        ask = "import socket, sys\nfor p in sys.argv[1:]:\n try: socket.create_connection(('127.0.0.1', int(p)), 3); print('open')\n except OSError: print('closed')"
+        for ports in (sandbox.PREVIEW_PORTS, [0]):   # one of the app's, which it may be using now, and one of another program
+            for p in ports:
+                s = socket.socket()
+                self.addCleanup(s.close)
+                with contextlib.suppress(OSError):
+                    s.bind(("127.0.0.1", p))
+                    s.listen()
+                    break
+            port, said = s.getsockname()[1], "open" if ports == [0] else "closed"
+            argv = [sys.executable, "-c", ask, str(port)]
+            self.assertEqual(subprocess.run(argv, capture_output=True, text=True).stdout.strip(), "open")
+            self.assertEqual(subprocess.run(sandbox.wrap(argv, [self.tree]), capture_output=True, text=True).stdout.strip(), said)
+
     def test_docker_is_closed_unless_the_user_says_so_and_the_ssh_agent_always(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp", prefix="d-"))).resolve()
         for n in ("docker", "agent"):
@@ -993,7 +1009,8 @@ class NetworkLimitTest(unittest.TestCase):
         rules = [r for r in argv[2].splitlines() if "network-outbound" in r]
         for p in (sandbox.qa_root(), sandbox.desk_jobs_root()):   # no socket of a QA pass's browser, or in a job
             self.assertIn(f'(deny network-outbound (remote unix-socket (subpath "{os.path.realpath(p)}")))', rules)
-        self.assertEqual([r for r in rules if "(deny network-outbound (remote unix-socket (subpath" not in r], [], "only named sockets")
+        rest = [r for r in rules if "(deny network-outbound (remote unix-socket (subpath" not in r]
+        self.assertEqual([r[:52] for r in rest], ['(deny network-outbound (remote ip "localhost:47800")'], "only named sockets and the app's preview")
         own = sandbox.run_temp()
         self.assertEqual(argv[-3:], [f"TMPDIR={own}", f"MAC_CHROMIUM_TMPDIR={own}", "true"])
 

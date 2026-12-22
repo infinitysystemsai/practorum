@@ -387,8 +387,13 @@ fn take_pass(line: &str) -> (String, bool) {
     (format!("{m} {t} {v}"), true)
 }
 
+/// Where the proxies listen: practorum/sandbox.py closes these ports to every sandboxed command on macOS, as a proxy sends the
+/// page's cookies along.
+const PORTS: std::ops::Range<u16> = 47800..47864;
+
 fn start(host: String, port: u16, tls: Arc<AtomicBool>) -> io::Result<u16> {
-    let l = TcpListener::bind("127.0.0.1:0")?;
+    let l = PORTS.clone().find_map(|p| TcpListener::bind(("127.0.0.1", p)).ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::AddrInUse, format!("the ports {} to {} are all in use", PORTS.start, PORTS.end - 1)))?;
     let me = l.local_addr()?.port();
     std::thread::spawn(move || {
         for c in l.incoming().flatten() {
@@ -445,6 +450,32 @@ fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
     Err(last)
 }
 
+/// Whether the app's own web view is at the other end of `c`. On Linux the sandbox cannot close single ports, so any program could
+/// ask here and say it is the page: there only a socket of this process or of WebKit's network process, its child, counts.
+#[cfg(target_os = "linux")]
+fn from_web_view(c: &TcpStream) -> bool {
+    let (Ok(std::net::SocketAddr::V4(peer)), Ok(std::net::SocketAddr::V4(here))) = (c.peer_addr(), c.local_addr()) else { return false };
+    let row = |a: std::net::SocketAddrV4| format!("{:08X}:{:04X}", u32::from_ne_bytes(a.ip().octets()), a.port());
+    let (from, to) = (row(peer), row(here));
+    let table = std::fs::read_to_string("/proc/net/tcp").unwrap_or_default();
+    let Some(inode) = table.lines().map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .find(|f| f.len() > 9 && f[1] == from && f[2] == to).map(|f| f[9].to_string()) else { return false };
+    let (me, socket) = (std::process::id().to_string(), format!("socket:[{inode}]"));
+    let holds = |p: &Path| std::fs::read_dir(p.join("fd")).into_iter().flatten().flatten()
+        .any(|f| std::fs::read_link(f.path()).is_ok_and(|l| l.as_os_str() == socket.as_str()));
+    holds(Path::new("/proc/self")) || std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| {
+        // "<pid> (<name>) <state> <parent> ..."; the kernel cuts a name after 15 characters
+        std::fs::read_to_string(e.path().join("stat")).ok().and_then(|s| {
+            let (name, rest) = s.split_once('(')?.1.rsplit_once(')')?;
+            Some(name.starts_with("WebKitNetwork") && rest.split_whitespace().nth(1) == Some(me.as_str()))
+        }).unwrap_or(false) && holds(&e.path())
+    })
+}
+
+/// macOS: the sandbox closes `PORTS`. Windows: builds run in WSL, whose network does not reach this address as it comes.
+#[cfg(not(target_os = "linux"))]
+fn from_web_view(_: &TcpStream) -> bool { true }
+
 fn serve(mut client: TcpStream, host: &str, port: u16, me: u16, tls: &AtomicBool) -> io::Result<()> {
     let mut cr = BufReader::new(client.try_clone()?);
     let _ = cr.get_ref().set_read_timeout(Some(Duration::from_secs(10)));  // a client that never sends its head does not keep a thread
@@ -453,7 +484,7 @@ fn serve(mut client: TcpStream, host: &str, port: u16, me: u16, tls: &AtomicBool
     let (line, passed) = take_pass(&line);
     // the page's own requests (WebKit says same-origin, or none for a typed address) and the panel's load; a request
     // that says nothing (curl, another process) gets no cookie
-    let ours = passed || header(&headers, "sec-fetch-site").is_some_and(|s| s == "same-origin" || s == "none");
+    let ours = passed || header(&headers, "sec-fetch-site").is_some_and(|s| s == "same-origin" || s == "none") && from_web_view(&client);
     let own = [format!("127.0.0.1:{me}"), format!("localhost:{me}")];
     if !header(&headers, "host").is_some_and(|h| own.iter().any(|o| o == h)) {
         return respond(&mut client, "403 Forbidden", "text/plain", b"not for this host");
@@ -523,7 +554,7 @@ fn serve(mut client: TcpStream, host: &str, port: u16, me: u16, tls: &AtomicBool
 /// the one cookie in the body. Only the preview's own page (serve() already refused another Host or Origin, and a
 /// browser's Sec-Fetch-Site says where a request came from).
 fn cookie_api(client: &mut TcpStream, cr: &mut BufReader<TcpStream>, method: &str, path: &str, headers: &[(String, String)], host: &str) -> io::Result<()> {
-    if !header(headers, "sec-fetch-site").is_some_and(|s| s == "same-origin") {   // WebKit always says; another process does not
+    if !header(headers, "sec-fetch-site").is_some_and(|s| s == "same-origin") || !from_web_view(client) {   // WebKit always says
         return respond(client, "403 Forbidden", "text/plain", b"not from the preview");
     }
     let page = path.split_once("?p=").and_then(|(_, p)| unescape(p.split('&').next().unwrap_or(""))).filter(|p| p.starts_with('/'))
@@ -1063,7 +1094,30 @@ mod tests {
         (port, rx)
     }
 
-    fn proxy_port(url: &str) -> u16 { url.trim_start_matches("http://127.0.0.1:").split('/').next().unwrap().parse().unwrap() }
+#[test]
+    fn the_proxies_listen_where_the_sandbox_lets_no_command_ask() {
+        let me = proxy_port(&preview_proxy("http://localhost:9/".into()).unwrap());
+        assert!(PORTS.contains(&me), "{me}");
+        let py = include_str!("../../../practorum/sandbox.py");
+        assert!(py.contains(&format!("PREVIEW_PORTS = range({}, {})", PORTS.start, PORTS.end)), "the same ports in both");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn another_program_is_not_the_web_view() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let own = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        assert!(from_web_view(&l.accept().unwrap().0));
+        drop(own);
+        let mut other = std::process::Command::new("python3").args(["-c", &format!("import socket, time; s = socket.create_connection(('127.0.0.1', {port})); time.sleep(20)")]).spawn().unwrap();
+        let there = l.accept().unwrap().0;
+        let is = from_web_view(&there);
+        let _ = (other.kill(), other.wait());
+        assert!(!is);
+    }
+
+        fn proxy_port(url: &str) -> u16 { url.trim_start_matches("http://127.0.0.1:").split('/').next().unwrap().parse().unwrap() }
 
     #[test]
     fn an_https_dev_server_is_proxied_and_gets_the_script() {

@@ -7,7 +7,7 @@
 //
 // Each repo is an empty git repo with one commit. The app gets a fresh state folder; nothing of the user's is read.
 import { spawn, spawnSync } from "node:child_process"
-import { createServer } from "node:http"
+import { createServer, get } from "node:http"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -420,6 +420,27 @@ await check("sign-in from inside the app", async () => {
 })
 await check("sign-out", async () => { await invoke("account_sign_out"); want(!(await invoke("account_status")).signedIn, "still signed in") })
 await shot("end")
+await check("a page in the preview gets its cookie back, and another program does not get it", async () => {
+  const seen = []
+  const srv = createServer((q, a) => {
+    seen.push([q.url.split("?")[0], q.headers.cookie || ""])
+    a.setHeader("Set-Cookie", "who=me; HttpOnly"); a.setHeader("Content-Type", "text/html")
+    a.end(q.url.startsWith("/page") ? "<script>setTimeout(() => fetch('/again'), 300)</script>" : "ok")
+  })
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r))
+  try {
+    const url = await invoke("preview_proxy", { target: `http://127.0.0.1:${srv.address().port}/page` })
+    await app.run(`const f = document.createElement("iframe"); f.id = "e2e-preview"; f.src = ${JSON.stringify(url)}; document.body.append(f)`)
+    await until(() => seen.find(([u]) => u === "/again"), Boolean, 30, "the page did not load")
+    want(seen.find(([u]) => u === "/again")[1].includes("who=me"), seen)
+    if (!WIN) {   // on Windows builds run in WSL, which does not reach this address
+      await new Promise((ok, no) => get(new URL("/thief", url), { headers: { "Sec-Fetch-Site": "same-origin" } }, (r) => { r.resume(); r.on("end", ok) }).on("error", no))
+      want(seen.find(([u]) => u === "/thief")?.[1] === "", seen)
+    }
+    await app.run(`document.getElementById("e2e-preview").remove()`)
+    return JSON.stringify(seen)
+  } finally { srv.close() }
+})
 await check("Ctrl+K opens the search", async () => {
   await app.key("k", 75)
   await until(() => app.run("return !!document.querySelector('[cmdk-input]')"), Boolean, 10, "it did not open")

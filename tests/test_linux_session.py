@@ -50,6 +50,15 @@ class LinuxClosedTest(unittest.TestCase):
                 self.assertEqual(r.stdout, "ran\n", r.stderr)
                 self.assertEqual((d / "key").read_text(), "the key")
 
+    @unittest.skipUnless(os.path.exists("/usr/lib/practorum/bwrap"), "needs the bwrap of the .deb and its AppArmor profile")
+    def test_a_command_has_no_capability_also_in_a_namespace_of_its_own(self):
+        mine = Path("/proc/self/attr/current").read_text()
+        for signin in (True, False):
+            said = self.sandboxed(["cat", "/proc/self/attr/current"], signin).stdout
+            self.assertIn("practorum-sandboxed", said, mine)
+            r = self.sandboxed(["unshare", "--user", "--map-root-user", "--mount", "mount", "-t", "tmpfs", "none", "/mnt"], signin)
+            self.assertNotEqual(r.returncode, 0, "it mounted")
+
     @unittest.skipUnless(sandbox.wsl(), "needs WSL")
     def test_no_windows_program_starts_from_the_sandbox(self):
         there = shutil.which("cmd.exe") or "/mnt/c/Windows/System32/cmd.exe"

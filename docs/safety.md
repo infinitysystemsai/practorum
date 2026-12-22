@@ -209,6 +209,11 @@ Docker, and the SSH agent has no switch. The usual places of Docker, Podman, con
 Incus are closed, and the ones `DOCKER_HOST` and `SSH_AUTH_SOCK` name. Not covered: Docker on a network port, and a socket that only a Docker
 context names.
 
+**The Browser panel's cookies.** The panel shows a dev server through a small proxy that keeps the page's cookies. On macOS it listens on
+the ports 47800 to 47863, which the sandbox closes, so a build also cannot use a server of its own there. On Linux the proxy gives the
+cookies only to the app's own web view. On Windows a build runs in WSL, which does not reach the proxy, unless you set WSL to mirrored
+networking: then a program in it could use the cookies of a page in the panel. A program outside the sandbox on macOS can too.
+
 **Codex** brings its own sandbox, which closes all this as long as its network is off, as it comes. With `network_access = true` in your own Codex
 settings, its commands reach your desktop session on Linux. Your setting stays as it is, and the run records a `warning`. Only the main part
 of `~/.codex/config.toml` counts: a profile or a repo's own `.codex/config.toml` cannot turn the network on for a build.
