@@ -26,6 +26,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Iterator
 
+from . import runsecrets
 from . import sandbox as sandboxing
 
 KINDS = ("run", "qa", "task")
@@ -288,7 +289,9 @@ def opened(kind: str, *, space, repo, worktree="", automation: str | None = None
         raise ValueError(f"no such kind of job: {kind}")
     job = Job({"kind": kind, "space": str(space or ""), "repo": str(repo), "worktree": str(worktree or ""), "automation": automation,
                "outside": bool(outside), "sandbox": bool(sandbox), "brief_sha": brief_sha, "token": token,
-               "engine_pid": os.getpid(), "engine_started": proc_started(os.getpid()), "tester": None, "can_wait": bool(can_wait), **({"ports": ports} if ports else {})})
+               "engine_pid": os.getpid(), "engine_started": proc_started(os.getpid()), "tester": None, "can_wait": bool(can_wait),
+               "hides": bool(runsecrets.HIDING),   # what such a run built could hand the secret out, so the app starts it only on a plain no
+               **({"ports": ports} if ports else {})})
     if why_not or not (sandbox and sandboxing.kind()) or not wanted():
         job.why = why_not or (NOT_WANTED if sandbox and sandboxing.kind() else NO_SANDBOX)
         yield job

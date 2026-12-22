@@ -84,7 +84,7 @@ class OpenTest(JobCase):
             self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o600)
             self.assertEqual(self.records, [{
                 "id": job.id, "kind": "run", **RUN, "automation": None, "outside": False, "brief_sha": "ab", "token": "", "tester": None,
-                "engine_pid": os.getpid(), "engine_started": desk_job.proc_started(os.getpid()), "can_wait": False}])
+                "engine_pid": os.getpid(), "engine_started": desk_job.proc_started(os.getpid()), "can_wait": False, "hides": False}])
             self.assertEqual(job.wait, 630.0, "no Wait: today's tool limit")
             job.started(os.getpid())
             self.assertEqual(json.loads(file.read_text()), {**self.records[0], "tester": [os.getpid(), desk_job.proc_started(os.getpid())]})
@@ -93,6 +93,12 @@ class OpenTest(JobCase):
             self.assertEqual(job.log(), [{"kind": "act", "text": "Pressed"}], "half a line is none")
         self.assertEqual(list(self.jobs.iterdir()), [], "nothing stays")
         self.assertEqual(job.log(), [{"kind": "act", "text": "Pressed"}], "known after the end too")
+
+    def test_the_record_says_whether_the_run_hides_a_secret(self, _):
+        self.app({"ok": True, "why": "", "apps": []})
+        with mock.patch.object(desk_job.runsecrets, "HIDING", ["STRIPE_KEY"]), desk_job.opened("run", **RUN):
+            self.assertIs(self.records[0]["hides"], True)
+            self.assertNotIn("STRIPE_KEY", json.dumps(self.records[0]))
 
     def test_the_app_says_no_in_its_own_words(self, _):
         self.app({"ok": False, "why": "The run is paused.", "apps": ["Notes"]})
