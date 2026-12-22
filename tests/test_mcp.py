@@ -230,7 +230,7 @@ class ConnectorsFileTests(unittest.TestCase):
         secrets["lin/oauth"] = json.dumps({"expires_at": None})   # a sign-in that names no resource sends nothing
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(connectors.resolve({"mcpServers": {"lin": {"type": "http", "url": "https://x.test/mcp", "oauth": True}}},
-                                                secrets.get), {"mcpServers": {}})
+                                                secrets.get)["mcpServers"], {})
 
     def test_an_expiring_sign_in_is_renewed_and_a_refused_one_is_left_out(self):
         import threading, time, urllib.parse
@@ -269,13 +269,21 @@ class ConnectorsFileTests(unittest.TestCase):
         # refused: the server is left out and the refresh token is gone, so the app shows "sign in again"
         kc["lin/oauth"] = json.dumps({**details, "expires_at": 0})
         kc["lin/oauth/refresh_token"] = "revoked"
-        self.assertEqual(connectors.resolve(cfg, kc.get, put), {"mcpServers": {}})
+        left_out = lambda: connectors.resolve(cfg, kc.get, put).get("left_out")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(left_out(), ["The connector lin was left out: sign in again in the app."])
         self.assertNotIn("lin/oauth/refresh_token", kc)
         # a token endpoint that is not https is never called
         kc.update({"lin/oauth": json.dumps({**details, "expires_at": 0, "token_endpoint": "http://x.test/token"}),
                    "lin/oauth/refresh_token": "ref-2"})
         self.assertIsNone(connectors.access_token("lin", kc.get, put))
         self.assertEqual(len(posts), 2)
+        # no network, or a locked Keychain: signing in again is not what helps
+        kc["lin/oauth"] = json.dumps({**details, "expires_at": 0, "token_endpoint": "http://127.0.0.1:1/token"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(left_out(), ["The connector lin was left out: could not renew the sign-in; the next run tries again."])
+            kc.clear()
+            self.assertEqual(left_out(), ["The connector lin was left out: its sign-in is not in the Keychain, or the Keychain is locked."])
 
     def test_two_renewals_of_one_rotating_sign_in_at_once_keep_it_signed_in(self):
         import threading, time, urllib.parse

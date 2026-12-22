@@ -1177,7 +1177,7 @@ class CliAgentEngine:
         self.build_timeout = build_timeout  # streamed builds and chat turns
         self.name = label or backend.name
         self.mcp_config = mcp_config or None
-        self.left_out: list[str] = []       # why a connector is not in this engine's calls: a chat turn shows it
+        self.left_out = list(connectors.LEFT_OUT)   # why a connector is not in this engine's calls: a chat turn shows it
         self.idle_timeout = 600.0           # a build that streams nothing this long is stopped (0: never)
         self.require_e2e = False            # the planner must give at least one end-to-end check (set by the runner)
         self.notes = ""                     # the run's architecture notes, added to every build prompt

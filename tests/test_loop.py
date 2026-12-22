@@ -9,10 +9,13 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from practorum import connectors
 from practorum.budget import Budget
 from practorum.engine.fake import FakeEngine
 from practorum.runner import Practorum
+from practorum.space import ContextSpace
 from practorum.validator import validate_feature
 from practorum.contract import Feature, Check
 
@@ -71,6 +74,13 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(roles, ["orchestrator", "worker", "worker"])
         state = json.loads((Path(rep.space) / "documents" / "validation-state.json").read_text())
         self.assertTrue(all(v["status"] == "validated" for v in state.values()))
+
+    def test_a_connector_the_app_left_out_is_told_in_the_run(self):
+        why = "The connector gh was left out: could not renew the sign-in: no network."
+        with mock.patch.object(connectors, "LEFT_OUT", [why]):
+            Practorum(self.repo, FakeEngine(), space_root=self.space).run(BRIEF)
+        said = [r.get("text") for r in ContextSpace(self.space).all_records() if r.get("event") == "warning"]
+        self.assertEqual(said.count(why), 1, said)
 
     def test_retry_then_succeed(self):
         eng = FakeEngine(break_once={"f1"})  # f1 wrong on attempt 1, right on attempt 2

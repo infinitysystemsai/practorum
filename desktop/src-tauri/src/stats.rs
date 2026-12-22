@@ -245,11 +245,12 @@ fn run_item(log: &[Value], cfg: &Value) -> Item {
 }
 
 /// How many records a chat starts with that are its parent's: a fork or a "before rewind" copy holds `parent_at` of
-/// them, which the parent counts while it is there.
-fn inherited(dir: &Path, meta: &Value) -> usize {
+/// them, which the parent counts: while it is there, and in `deleted` (deleted_in) after its delete.
+fn inherited(dir: &Path, meta: &Value, deleted: &[Value]) -> usize {
     let parent = meta["parent"].as_str().filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric()));
     match (parent, dir.parent()) {
-        (Some(p), Some(root)) if root.join(p).join("meta.json").is_file() => meta["parent_at"].as_u64().unwrap_or(0) as usize,
+        (Some(p), Some(root)) if root.join(p).join("meta.json").is_file()
+            || deleted.iter().any(|d| d["kind"] == "chat" && d["id"] == p) => meta["parent_at"].as_u64().unwrap_or(0) as usize,
         _ => 0,
     }
 }
@@ -313,19 +314,19 @@ fn remember(state: &Path, line: Value) {
         .and_then(|mut f| writeln!(f, "{line}"));
 }
 
-/// Before a run is deleted: keep what it added up to (its project `repo`, status and item).
+/// Before a run is deleted: keep what it added up to (its project `repo`, status, pull request, validated features and item).
 pub(crate) fn remember_run(state: &Path, repo: &str, space: &Path) {
     let cfg = read_json(&space.join("space.json")).unwrap_or(json!({}));
     let item = with_log(space, |_, log| run_item(log, &cfg));
-    let status = all_runs(repo).into_iter().find(|r| Path::new(&r.space) == space).map(|r| r.status).unwrap_or_default();
-    remember(state, json!({ "kind": "run", "repo": repo, "status": status, "item": item_json(&item) }));
+    let (status, pr, done) = all_runs(repo).into_iter().find(|r| Path::new(&r.space) == space).map(|r| (r.status, r.pr, r.done)).unwrap_or_default();
+    remember(state, json!({ "kind": "run", "repo": repo, "status": status, "pr": pr, "done": done, "item": item_json(&item) }));
 }
 
 /// Before a chat is deleted: keep what it added up to (its own records, not a parent's).
 pub(crate) fn remember_chat(state: &Path, dir: &Path) {
     let Some(meta) = read_json(&dir.join("meta.json")) else { return };
-    let item = chat_item(read_messages(dir).get(inherited(dir, &meta)..).unwrap_or(&[]), &meta);
-    remember(state, json!({ "kind": "chat", "item": item_json(&item) }));
+    let item = chat_item(read_messages(dir).get(inherited(dir, &meta, &deleted_in(state))..).unwrap_or(&[]), &meta);
+    remember(state, json!({ "kind": "chat", "id": dir.file_name().unwrap_or_default().to_string_lossy(), "item": item_json(&item) }));
 }
 
 fn deleted_in(state: &Path) -> Vec<Value> {
@@ -467,6 +468,20 @@ fn stats_in_with(state: &Path, chats: &Path, today: i64, connectors: &[String], 
             _ => {}
         }
     };
+    let mut made = |repo: &str, pr: &str, validated: u64, item: &Item| {
+        if item.usage.values().any(|u| u.priced) {
+            let cost: f64 = item.usage.values().map(|u| u.cost).sum();
+            if !pr.is_empty() {
+                opened += 1;
+                match merged(repo, pr) {
+                    Some(true) => { prs += 1; pr_cost += cost; }
+                    Some(false) => {}
+                    None => unknown += 1,
+                }
+            }
+            if validated > 0 { feats += validated; feat_cost += cost; }
+        }
+    };
     let merge = |into: &mut Item, item: &Item| {
         into.active_ms += item.active_ms;
         for (d, c) in &item.cost_days {
@@ -505,18 +520,7 @@ fn stats_in_with(state: &Path, chats: &Path, today: i64, connectors: &[String], 
             }
             run_days.extend(&item.days);
             ended(&item, &run.status);
-            if item.usage.values().any(|u| u.priced) {
-                let cost: f64 = item.usage.values().map(|u| u.cost).sum();
-                if !run.pr.is_empty() {
-                    opened += 1;
-                    match merged(repo, &run.pr) {
-                        Some(true) => { prs += 1; pr_cost += cost; }
-                        Some(false) => {}
-                        None => unknown += 1,
-                    }
-                }
-                if run.done > 0 { feats += run.done as u64; feat_cost += cost; }
-            }
+            made(repo, &run.pr, run.done as u64, &item);
             merge(&mut proj, &item);
         }
         for d in deleted.iter().filter(|d| d["kind"] == "run" && d["repo"] == repo) {
@@ -526,6 +530,7 @@ fn stats_in_with(state: &Path, chats: &Path, today: i64, connectors: &[String], 
             failed += u64::from(d["status"] == "failed");
             run_days.extend(&item.days);
             ended(&item, d["status"].as_str().unwrap_or(""));
+            made(repo, d["pr"].as_str().unwrap_or(""), d["done"].as_u64().unwrap_or(0), &item);
             merge(&mut proj, &item);
         }
         runs += count;
@@ -541,6 +546,7 @@ fn stats_in_with(state: &Path, chats: &Path, today: i64, connectors: &[String], 
         failed += u64::from(d["status"] == "failed");
         run_days.extend(&item.days);
         ended(&item, d["status"].as_str().unwrap_or(""));
+        made(d["repo"].as_str().unwrap_or(""), d["pr"].as_str().unwrap_or(""), d["done"].as_u64().unwrap_or(0), &item);
         merge(&mut total, &item);
     }
     let (mut chat_count, mut turns) = (0u64, 0u64);
@@ -557,7 +563,7 @@ fn stats_in_with(state: &Path, chats: &Path, today: i64, connectors: &[String], 
         let Some(meta) = read_json(&dir.join("meta.json")) else { continue };
         let file = dir.join("messages.jsonl");
         let size = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-        let from = inherited(&dir, &meta);   // in the key too: the parent's delete changes what is the chat's own
+        let from = inherited(&dir, &meta, &deleted);   // in the key too: it changes when the parent goes uncounted
         let item = cached(&CHATS, &file, size | (from as u64) << 48, || chat_item(read_messages(&dir).get(from..).unwrap_or(&[]), &meta));
         chat_count += 1;
         turns += item.days.len() as u64;
@@ -735,6 +741,7 @@ pub fn plan_limits() -> Vec<Value> {
 fn sessions_in(state: &Path, chats: &Path) -> Vec<Value> {
     let total = |item: &Item| item.usage.values().fold(Use::default(), |a, u| Use { tokens: a.tokens + u.tokens, cost: a.cost + u.cost, priced: a.priced || u.priced });
     let projects = projects::load_or_empty(state);
+    let deleted = deleted_in(state);
     let mut rows = Vec::new();
     let mut repos = HashSet::new();
     for p in &projects {
@@ -756,7 +763,7 @@ fn sessions_in(state: &Path, chats: &Path) -> Vec<Value> {
         let Some(meta) = read_json(&dir.join("meta.json")) else { continue };
         let file = dir.join("messages.jsonl");
         let size = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-        let from = inherited(&dir, &meta);   // in the key too: the parent's delete changes what is the chat's own
+        let from = inherited(&dir, &meta, &deleted);   // in the key too: it changes when the parent goes uncounted
         let item = cached(&CHATS, &file, size | (from as u64) << 48, || chat_item(read_messages(&dir).get(from..).unwrap_or(&[]), &meta));
         let cwd = meta["cwd"].as_str().unwrap_or("");
         let project = projects.iter().find(|p| !cwd.is_empty() && p["repo"].as_str() == Some(cwd)).and_then(|p| p["name"].as_str()).unwrap_or("");
@@ -1002,6 +1009,12 @@ mod tests {
         assert_eq!(s["perFeature"], json!({"count": 3, "costUsd": 0.5}), "(1.0 + 0.5) / 3 validated features");
         assert!(asked.borrow().iter().all(|x| x.starts_with(&*a.to_string_lossy())), "gh is asked in the run's repo");
         assert_eq!(asked.borrow().len(), 3, "never for a link that is not a pull request");
+        for space in [&r1, &r2, &r4] {
+            remember_run(&state, &a.to_string_lossy(), space);
+            fs::remove_dir_all(space).unwrap();
+        }
+        let after = stats_in_with(&state, &chats, days_from_civil(2026, 12, 11), &[], &[], &merged);
+        assert_eq!((&after["perPr"], &after["perFeature"]), (&s["perPr"], &s["perFeature"]), "a deleted run stays in both averages");
     }
 
     #[test]
@@ -1091,8 +1104,14 @@ mod tests {
         fs::write(f.join("messages.jsonl"), lines(&[usage("2026-12-11T09:00:00Z", None, 5, Some(0.1)), usage("2026-12-11T10:00:00Z", None, 5, Some(0.2))])).unwrap();
         let s = stats_in(&state, &chats, days_from_civil(2026, 12, 11));
         assert_eq!(s["costDays"][29], json!({"day": "2026-12-11", "costUsd": 0.3}), "{s}");
-        // once the parent is gone, the fork's copy of its records is the only one left
+        // once the parent is deleted, what it added up to stays, so the fork still adds only its own
+        let deleted = tmp("days-deleted");
+        fs::copy(state.join("projects.json"), deleted.join("projects.json")).unwrap();
+        remember_chat(&deleted, &c);
         fs::remove_dir_all(&c).unwrap();
+        let s = stats_in(&deleted, &chats, days_from_civil(2026, 12, 11));
+        assert_eq!(s["costDays"][29], json!({"day": "2026-12-11", "costUsd": 0.3}), "{s}");
+        // a parent that is gone with no trace: the fork's copy of its records is the only one left
         let s = stats_in(&state, &chats, days_from_civil(2026, 12, 11));
         assert_eq!(s["costDays"][29], json!({"day": "2026-12-11", "costUsd": 0.3}));
     }

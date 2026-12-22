@@ -238,8 +238,8 @@ def _for_url(details: str | None, url: str) -> bool:
 def resolve(cfg: dict, get: Callable[[str], str | None] = keychain_get,
             put: Callable[[str, str | None], None] = keychain_put, lock: Path | None = None) -> dict:
     """The enabled servers with their secrets filled in. A secret that is not found is left out;
-    a signed-in server whose sign-in cannot be renewed is left out."""
-    out = {}
+    a signed-in server whose sign-in cannot be renewed is left out, and `left_out` says why (hide_keys)."""
+    out, left_out = {}, []
     for name, s in (cfg.get("mcpServers") or {}).items():
         if not isinstance(s, dict) or s.get("disabled") is True:
             continue
@@ -253,17 +253,19 @@ def resolve(cfg: dict, get: Callable[[str], str | None] = keychain_get,
                         filled[k] = v
                 s[field] = filled
         if cfg["mcpServers"][name].get("oauth") is True:
-            if not _for_url(get(f"{name}/oauth"), str(s.get("url") or "")):   # its address was edited since
-                print(f"connector {name} left out: its address changed since the sign-in; sign in again in the app",
-                      file=sys.stderr)
-                continue
-            token = access_token(name, get, put, lock)
+            signed, token, why = get(f"{name}/oauth"), None, "its sign-in is not in the Keychain, or the Keychain is locked"
+            if signed and not _for_url(signed, str(s.get("url") or "")):   # its address was edited since
+                why = "its address changed since the sign-in; sign in again in the app"
+            elif signed and not (token := access_token(name, get, put, lock)):   # a refused renewal took the refresh token
+                why = ("could not renew the sign-in; the next run tries again" if get(f"{name}/oauth/refresh_token")
+                       else "sign in again in the app")
             if not token:
-                print(f"connector {name} left out: sign in again in the app", file=sys.stderr)
+                left_out.append(f"The connector {name} was left out: {why}.")
+                print(left_out[-1], file=sys.stderr)
                 continue
             s.setdefault("headers", {})["Authorization"] = f"Bearer {token}"
         out[name] = s
-    return {"mcpServers": out}
+    return {"mcpServers": out, **({"left_out": left_out} if left_out else {})}
 
 
 def private_dir(d: Path) -> Path:
@@ -293,7 +295,7 @@ def resolved_file(path: Path, get: Callable[[str], str | None] = keychain_get) -
     except (OSError, ValueError):
         return None
     resolved = resolve(cfg, get, lock=Path(path).with_name(RENEWAL_LOCK))
-    if not resolved["mcpServers"]:
+    if not resolved["mcpServers"] and not resolved.get("left_out"):
         return None
     try:
         return private_file(resolved, Path(path).parent / "hidden")
@@ -326,6 +328,7 @@ def _signed_in(name: str, url: str, given: str) -> str:
 
 _made: dict[str, str] = {}   # a file this process was given -> the one it made from it
 _taking = threading.Lock()
+LEFT_OUT: list[str] = []   # why an enabled connector is not in the file this process was given, for its chat or run
 
 
 def hide_keys(path) -> str:
@@ -344,6 +347,7 @@ def hide_keys(path) -> str:
             servers = [(n, s) for n, s in cfg["mcpServers"].items() if isinstance(s, dict) and s.get("url") and s.get("headers")]
         except (OSError, ValueError, KeyError, AttributeError):
             return str(path)   # no file, no connectors
+        LEFT_OUT.extend(cfg.pop("left_out", []))
         for name, s in servers:
             url, keys = str(s["url"]), {}
             for h, v in s["headers"].items():
@@ -366,6 +370,10 @@ def hide_keys(path) -> str:
             with contextlib.suppress(OSError):
                 if time.time() - old.stat().st_mtime > 3 * 86400:
                     old.unlink()
+        if not cfg["mcpServers"]:   # it held only why
+            Path(p).unlink()
+            _made[p] = ""
+            return ""
         fd, new = tempfile.mkstemp(prefix=f"cli-{os.getpid()}-", suffix=".json", dir=ours)   # 0600
         atexit.register(Path(new).unlink, missing_ok=True)
         with os.fdopen(fd, "w") as f:
