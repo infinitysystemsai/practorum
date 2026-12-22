@@ -125,15 +125,34 @@ fn chrome_rows(db: &Path, site: &str) -> Result<(Vec<(Raw, Vec<u8>)>, u32), Stri
     }).collect(), ver))
 }
 
+/// The one Keychain item Chrome keeps its cookie key in (macOS asks the user before giving it). Read by the app itself: with
+/// the `security` tool an "Always Allow" would hold for every program that starts that tool.
 #[cfg(target_os = "macos")]
-/// The one Keychain item Chrome keeps its cookie key in (macOS asks the user before giving it).
 fn chrome_password() -> Result<Vec<u8>, String> {
-    let out = Command::new("/usr/bin/security").args(["find-generic-password", "-w", "-s", "Chrome Safe Storage"])
-        .stdin(Stdio::null()).output().map_err(|e| format!("could not run security: {e}"))?;
-    if !out.status.success() { return Err("Chrome's cookie key was not given (the Keychain asked, or Chrome is not set up)".into()) }
-    let mut p = out.stdout;
-    while p.last().is_some_and(|b| *b == b'\n') { p.pop(); }
-    Ok(p)
+    keychain_password("Chrome Safe Storage").ok_or_else(|| "Chrome's cookie key was not given (the Keychain asked, or Chrome is not set up)".into())
+}
+
+/// The password of the first Keychain item of `service`; None when there is none or the user said no.
+#[cfg(target_os = "macos")]
+fn keychain_password(service: &str) -> Option<Vec<u8>> {
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
+    #[link(name = "Security", kind = "framework")]
+    unsafe extern "C" {
+        fn SecKeychainFindGenericPassword(keychain: *const c_void, service_len: u32, service: *const u8, account_len: u32, account: *const u8,
+                                          len: *mut u32, data: *mut *mut c_void, item: *mut *mut c_void) -> i32;
+        fn SecKeychainItemFreeContent(attributes: *mut c_void, data: *mut c_void) -> i32;
+    }
+    let (mut len, mut data) = (0u32, null_mut::<c_void>());
+    // SAFETY: `service` is read for its length only; on 0 `data` holds `len` bytes, copied and then given back
+    unsafe {
+        if SecKeychainFindGenericPassword(null(), service.len() as u32, service.as_ptr(), 0, null(), &mut len, &mut data, null_mut()) != 0 || data.is_null() {
+            return None;
+        }
+        let got = std::slice::from_raw_parts(data.cast::<u8>(), len as usize).to_vec();
+        SecKeychainItemFreeContent(null_mut(), data);
+        Some(got)
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -240,6 +259,24 @@ mod tests {
 
     fn raw(host: &str, name: &str) -> Raw {
         Raw { host: host.into(), name: name.into(), value: "v".into(), path: "/".into(), expires: None, http_only: false }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_item_that_is_not_there_is_no_password() {
+        assert_eq!(keychain_password("com.practorum.test.not-there"), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "uses the real login keychain (with a throwaway service)"]
+    fn the_password_of_an_item_comes_whole() {
+        let service = format!("com.practorum.test.{}", std::process::id());
+        let security = |args: &[&str]| Command::new("/usr/bin/security").args(args).output().unwrap().status.success();
+        assert!(security(&["add-generic-password", "-A", "-a", "test", "-s", &service, "-w", "not a secret \u{e9}"]));
+        let got = keychain_password(&service);
+        assert!(security(&["delete-generic-password", "-s", &service]));
+        assert_eq!(got.as_deref(), Some("not a secret \u{e9}".as_bytes()));
     }
 
     #[test]

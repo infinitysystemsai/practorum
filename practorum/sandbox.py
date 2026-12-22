@@ -743,7 +743,7 @@ _LATER = ('(deny mach-lookup (global-name "com.apple.xpc.smd"))\n(deny mach-look
 def _marked(mark: str, home: str = "", own: list[str] = ()) -> str:
     """The rules of a marked sandbox: a program a run built, that the tester only clicks around in. Whoever started it ends all
     that has the mark, so the program may not end that one first, nor have the system start something for it: no signals to others,
-    no helper services, nor leave behind a login or background item (denied to every command: _LATER). Nor may it write any app's preferences through
+    no helper services, nor leave behind a login or background item (denied to every command: _LATER). Nor may it read or write any app's preferences through
     cfprefsd (a Terminal profile with a start command), which writes to the real ~/Library/Preferences even with CFFIXED_USER_HOME.
     `home`: the real user home. The base profile reads everywhere by default, so it also denies reads and writes of the user's
     `~/Library` (another app's data and caches, Mail, Messages, Safari; a planted file in a cache another program runs later): a
@@ -759,6 +759,8 @@ def _marked(mark: str, home: str = "", own: list[str] = ()) -> str:
         library = f"(deny file-read* file-write* (require-all (subpath {_quote(lib)}){nots}))\n"
     return ('(deny signal)\n(allow signal (target same-sandbox))\n(deny mach-lookup (xpc-service-name-regex #"."))\n'
             '(deny user-preference-write)\n'
+            # nor read another app's, which cfprefsd would hand out also where ~/Library is closed; the settings of all apps stay
+            '(deny user-preference-read)\n(allow user-preference-read (preference-domain "kCFPreferencesAnyApplication"))\n'
             f"(deny mach-lookup (global-name {_quote(mark_names(mark)[0])}))\n" + library)
 
 

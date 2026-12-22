@@ -484,6 +484,19 @@ class RealSandboxTest(unittest.TestCase):
         # every profile denies it now: the marked one without that line does write, so the test asks something
         self.assertTrue(writes("t-1", denied=False), "without the deny it does write: so the test asks something")
 
+    def test_a_marked_program_reads_no_other_apps_preferences_but_those_of_all_apps(self):
+        domain, of_all = f"com.practorum.test.r{os.getpid()}", f"practorum-test-{os.getpid()}"
+        env = {k: v for k, v in os.environ.items() if k != "CFFIXED_USER_HOME"}
+        for d, k in ((domain, "k"), ("-g", of_all)):
+            self.addCleanup(subprocess.run, ["/usr/bin/defaults", "delete", d, k], capture_output=True, env=env)
+            subprocess.run(["/usr/bin/defaults", "write", d, k, "kept"], check=True, capture_output=True, env=env)
+        prof = sandbox.profile([str(self.tree)], launch=True, mark="t-1", home=sandbox._account_home())
+        reads = lambda p, *a: subprocess.run([sandbox.SANDBOX_EXEC, "-p", p, "/usr/bin/defaults", "read", *a],   # noqa: E731
+                                             capture_output=True, text=True, env=env).stdout.strip()
+        self.assertEqual(reads(prof, domain, "k"), "")
+        self.assertEqual(reads(prof.replace("(deny user-preference-read)\n", ""), domain, "k"), "kept", "so the test asks something")
+        self.assertEqual(reads(prof, "-g", of_all), "kept")
+
     def test_no_sandboxed_command_may_write_the_copies_that_built_apps_run_from(self):
         # the app starts a built app bundle from a copy there (desk/mac/built.rs), checked after it was made: no agent may change it
         from practorum.worker import state_dir

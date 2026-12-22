@@ -151,7 +151,7 @@ starting apps, sending Apple events, giving launchd a job, and adding a login or
 XPC service, which a program's own app can carry): it would run outside too. So an app that shows web pages with the macOS
 web view draws nothing while it is tested inside the sandbox. On macOS it also refuses changes to any app's settings
 (its preferences, as `defaults write` makes them), which that app would act on later, outside: a program in it still reads
-back what it sets while it runs, but nothing is saved. It is a guard, not a full security
+back what it sets while it runs, but nothing is saved. An app that a run built also cannot read the settings of your other apps. It is a guard, not a full security
 boundary: do not run work you do not trust with the sandbox as your only guard.
 
 - **macOS**: `sandbox-exec` with a profile that allows everything except file writes, then allows the list.
