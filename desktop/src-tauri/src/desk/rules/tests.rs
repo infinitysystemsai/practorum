@@ -737,7 +737,8 @@ fn nothing_in_a_repo_gives_a_list_or_a_switch() {
     assert_eq!(s.rules(), Rules::default());
     let v = view(&s.rules(), None, &[json!({"name": "p", "repo": a, "apps": ["Notes"], "testers": true})]);
     assert_eq!(v["projects"], json!([{"name": "p", "repo": a, "apps": [], "testers": false, "windows_programs": false, "gone": false}]));
-    // one reader: the file's name stands nowhere else in the app or the engine
+    // the file's name stands nowhere else. The one reader in the engine (`switch` in tester_apps.py) only decides whether the app is
+    // asked at all: with a no there is no job, and with a yes the app judges the job by its own copy. So it can take away, never give
     let top = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut dirs = vec![top.join("src"), top.join("../../practorum")];
     let mut found = vec![];
@@ -751,7 +752,7 @@ fn nothing_in_a_repo_gives_a_list_or_a_switch() {
         }
     }
     found.sort();
-    assert_eq!(found, ["src/desk/rules.rs", "src/desk/rules/tests.rs", "src/desk/tests.rs"]);
+    assert_eq!(found, ["../../practorum/tester_apps.py", "src/desk/rules.rs", "src/desk/rules/tests.rs", "src/desk/tests.rs"]);
 }
 
 #[test]
