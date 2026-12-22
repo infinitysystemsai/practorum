@@ -1,7 +1,7 @@
 # winget installer manifest (template): the NSIS installer the release workflow puts on the GitHub release.
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 PackageIdentifier: InfinitySystems.Practorum
-PackageVersion: 0.2.0
+PackageVersion: 0.2.2
 InstallerType: nullsoft
 Scope: user
 InstallModes:
@@ -10,7 +10,7 @@ InstallModes:
 UpgradeBehavior: install
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/infinitysystemsai/practorum/releases/download/v0.2.0/Practorum_0.2.0_x64-setup.exe
-    InstallerSha256: 18DD5724416BAD0224EECC37861D19D6272EBE4A1DB5C0C5BF27283C91E61628
+    InstallerUrl: https://github.com/infinitysystemsai/practorum/releases/download/v0.2.2/Practorum_0.2.2_x64-setup.exe
+    InstallerSha256: 9677702E7136D24AB7951E0047B9C49FB1A30C8B32DFA120C2E55424BFE89BB1
 ManifestType: installer
 ManifestVersion: 1.28.0
