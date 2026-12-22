@@ -14,6 +14,7 @@ const rows = (tab: string, section: string, labels: string[], words = ""): Entry
 export const SETTINGS_INDEX: Entry[] = [
   ...rows("general", "Safety", ["Show me the plan before anything is built", "Ask me before a merge", "Sandbox the build agent and the checks", "Check readiness before building",
     "Block on failing tests in the readiness check", "Open a pull request when a run finishes", "PR base branch"], "approve plan pr readiness build tests merge risk"),
+  ...rows("general", "Safety", ["Builds may use Docker"], "sandbox container podman socket"),
   ...rows("general", "Run limits", ["Parallel builders", "Attempts per feature", "Step budget", "Time budget (minutes)", "Cost cap per run (USD)", "Stop a build with no output for (minutes)", "Allow plans without an end-to-end check",
     "Don't block on left-undone notes"], "budget money idle timeout e2e parallel attempts steps acknowledge"),
   ...rows("general", "Tools on this Mac", [], "git gh python claude codex installed"),

@@ -222,7 +222,7 @@ class ProfileTest(unittest.TestCase):
             argv = sandbox.wrap(["claude", "-p", "hi"], ["/w/tree"])
         self.assertEqual(argv[:2], [sandbox.SANDBOX_EXEC, "-p"])
         own = sandbox.run_temp()
-        self.assertEqual(argv[3:12], ["/usr/bin/env", "-u", "TMUX", "-u", "TMUX_PANE", "-u", "STY", f"TMUX_TMPDIR={own}", f"SCREENDIR={own}"])
+        self.assertEqual(argv[3:13], ["/usr/bin/env", "-u", "TMUX", "-u", "TMUX_PANE", "-u", "STY", "-u", "SSH_AUTH_SOCK", f"TMUX_TMPDIR={own}"])
         self.assertEqual(argv[-3:], ["claude", "-p", "hi"])
         prof = argv[2]
         home = os.path.realpath(Path.home())
@@ -643,6 +643,29 @@ class RealSandboxTest(unittest.TestCase):
             for signin in (True, False):
                 r = subprocess.run(sandbox.wrap([sys.executable, "-c", try_all, str(tmp)], [self.tree], signin=signin), capture_output=True, text=True)
                 self.assertEqual(json.loads(r.stdout or "0"), [{"there": [False, False], "linked": False, "moved": False, "own": True}, []], r.stderr)
+
+    def test_docker_is_closed_unless_the_user_says_so_and_the_ssh_agent_always(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp", prefix="d-"))).resolve()
+        for n in ("docker", "agent"):
+            s = socket.socket(socket.AF_UNIX)
+            self.addCleanup(s.close)
+            s.bind(f"{tmp}/{n}")
+            s.listen()
+        ask = """if 1:
+            import os, socket, sys
+            for p in sys.argv[1:]:
+                try:
+                    socket.socket(socket.AF_UNIX).connect(p); print("open")
+                except OSError:
+                    print("closed")
+            print("SSH_AUTH_SOCK" in os.environ)"""
+        argv = [sys.executable, "-c", ask, f"{tmp}/docker", f"{tmp}/agent"]
+        with mock.patch.dict(os.environ, {"DOCKER_HOST": f"unix://{tmp}/docker", "SSH_AUTH_SOCK": f"{tmp}/agent"}):
+            self.assertEqual(subprocess.run(argv, capture_output=True, text=True).stdout.split(), ["open", "open", "True"])
+            for docker, said in ((False, "closed"), (True, "open")):
+                with mock.patch.object(sandbox, "settings", return_value={**sandbox.settings(), "docker": docker}):
+                    r = subprocess.run(sandbox.wrap(argv, [self.tree]), capture_output=True, text=True)
+                self.assertEqual(r.stdout.split(), [said, "closed", "False"], r.stderr)
 
     def test_apps_cannot_be_started_through_launchservices(self):
         r = self.sh("/usr/bin/open -g -j -a TextEdit")   # refused before it starts anything
@@ -1308,7 +1331,8 @@ class UserPathsTest(unittest.TestCase):
             notes = []
             with mock.patch.dict(os.environ, {"CODEX_HOME": str(codex)}), mock.patch.object(sandbox.sys, "platform", platform):
                 argv = CliAgentEngine(CODEX, sandbox=True)._codex_network(["codex", "exec", "-"], True, notes.append)
-            self.assertEqual(argv, ["codex", "exec", "-"], "the user's choice stays")
+            off = [] if "true" in text else ["-c", "sandbox_workspace_write.network_access=false"]
+            self.assertEqual(argv, ["codex", "exec", *off, "-"], "the user's choice stays, and no profile or project file makes another")
             self.assertEqual(len([n for n in notes if "network_access" in n["text"]]), said, (text, platform))
             # where its profile closes the folder of the jobs, the network is off
             with mock.patch.dict(os.environ, {"CODEX_HOME": str(codex)}), mock.patch.object(sandbox.sys, "platform", platform), \

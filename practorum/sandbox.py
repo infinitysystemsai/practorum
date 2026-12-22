@@ -283,19 +283,21 @@ def _as_saved(p) -> str:
 
 def settings() -> dict:
     """The user's sandbox settings: {"network": "open" | "limited", "hosts": [host:port, ...], "writable": [...],
-    "hidden": [...]} (folders resolved). A file that is there but not valid is refused (ValueError), never read as open."""
+    "hidden": [...], "docker": bool} (folders resolved). A file that is there but not valid is refused (ValueError), never read as open."""
     from .worker import state_dir   # here: the worker imports this module
     p = state_dir() / "sandbox.json"
     if not p.is_file():
-        return {"network": "open", "hosts": [], "writable": [], "hidden": []}
+        return {"network": "open", "hosts": [], "writable": [], "hidden": [], "docker": False}
     try:
         data = json.loads(p.read_text())
         net = data.get("network", "open")
         if net not in ("open", "limited"):
             raise ValueError(f"network is {net!r}, not open or limited")
+        if not isinstance(data.get("docker", False), bool):
+            raise ValueError("docker is not true or false")
         return {"network": net, "hosts": [host_port(x) for x in data.get("hosts") or []],
                 "writable": [f for f in map(_as_saved, data.get("writable") or []) if f],
-                "hidden": [_user_folder(x, False) for x in data.get("hidden") or []]}
+                "hidden": [_user_folder(x, False) for x in data.get("hidden") or []], "docker": data.get("docker", False)}
     except (ValueError, AttributeError, TypeError, OSError) as e:
         raise ValueError(f"{p} is not valid: {e}") from None
 
@@ -613,8 +615,17 @@ _SOCKETS = ("/private/var/run/mDNSResponder", "/private/var/run/syslog")
 
 
 def _containers(home: Path) -> list[str]:
-    """Where the sockets of container programs are on Linux (a rootless one's is under /run/user, closed as a whole)."""
-    return [os.path.realpath(p) for p in ("/run/docker.sock", "/var/run/docker.sock", "/run/podman", "/run/containerd", "/run/crio",
+    """Where the sockets of container programs are: a container can open any file of the user, and on Linux often as root. A
+    rootless one's on Linux is under /run/user, closed as a whole.
+    shortcut: a socket that only a docker context names is not seen; read ~/.docker/contexts if one is used elsewhere."""
+    named = os.environ.get("DOCKER_HOST", "")
+    if sys.platform == "darwin":
+        return [os.path.realpath(p) for p in ("/var/run/docker.sock", *(home / d for d in (
+            ".docker/run", ".docker/desktop", ".colima", ".config/colima", ".lima", ".orbstack/run", ".rd",
+            ".local/share/containers/podman/machine")), *(os.path.join(t, "podman") for t in _temps()),
+            *([named[7:]] if named.startswith("unix://") else []))]
+    return [os.path.realpath(p) for p in (*([named[7:]] if named.startswith("unix://") else []),
+                                          "/run/docker.sock", "/var/run/docker.sock", "/run/podman", "/run/containerd", "/run/crio",
                                           "/var/lib/lxd/unix.socket", "/var/snap/lxd/common/lxd/unix.socket", "/run/incus",
                                           "/var/lib/incus/unix.socket", home / ".docker/run", home / ".docker/desktop")]
 
@@ -630,28 +641,30 @@ def session_bus() -> tuple[list[str], bool]:
     return paths, other
 
 
-# the variables that name an open tmux or screen
-_TERMINAL = ("TMUX", "TMUX_PANE", "STY")
+# the variables that name an open tmux or screen, and the one that names the agent with the user's SSH keys
+_TERMINAL = ("TMUX", "TMUX_PANE", "STY", "SSH_AUTH_SOCK")
 # and those that name a door to the desktop session on Linux
 _DESKTOP = ("DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS", "IBUS_ADDRESS", "SESSION_MANAGER", "DISPLAY", "XAUTHORITY",
             "WAYLAND_DISPLAY", "WAYLAND_SOCKET")
 
 
 def _terminals() -> list[str]:
-    """Where tmux and screen keep the sockets (or named pipes) of the user's open terminals."""
+    """Where tmux and screen keep the sockets (or named pipes) of the user's open terminals, and the socket of the SSH agent."""
     env, mine = os.environ.get, f"tmux-{os.getuid()}"
     return [os.path.join(env("TMUX_TMPDIR") or "/tmp", mine), f"/tmp/{mine}", env("TMUX", "").split(",")[0], env("SCREENDIR", ""),
             *(os.path.join(t, d) for t in _temps() for d in (".screen", "screens", "uscreens")),
-            str(Path.home() / ".screen"), "/run/screen", "/run/screens"]
+            str(Path.home() / ".screen"), "/run/screen", "/run/screens", env("SSH_AUTH_SOCK", ""), str(Path.home() / ".ssh/agent"),
+            *map(str, Path("/private/var/run").glob("com.apple.launchd.*/Listeners")),
+            *map(str, Path("/private/tmp").glob("com.apple.launchd.*/Listeners"))]   # macOS's own agent
 
 
 def _desktop() -> list[str]:
-    """The sockets of the user's desktop session on Linux outside /run/user, and the files with the keys of its X server.
+    """The sockets of the user's desktop session on Linux outside /run/user, the system's bus, and the files with the keys of its X server.
     shortcut: a mount covers what is there when the command starts, and a key file that is replaced later shows again; what keeps
     the X server closed then is its socket (`scoped`)."""
     env, home = os.environ.get, Path.home()
     run = env("XDG_RUNTIME_DIR", "")
-    return [*session_bus()[0], run, os.path.join(run, env("WAYLAND_DISPLAY", "")), "/tmp/.X11-unix", "/tmp/.ICE-unix",
+    return [*session_bus()[0], "/run/dbus", run, os.path.join(run, env("WAYLAND_DISPLAY", "")), "/tmp/.X11-unix", "/tmp/.ICE-unix",
             str(home / ".cache/at-spi"), str(home / ".cache/ibus"), env("XAUTHORITY", ""), str(home / ".Xauthority"),
             *map(str, home.glob(".serverauth.*")),
             *(str(f) for t in _temps() for g in ("xauth*", ".gdm*", "dbus-*") for f in Path(t).glob(g))]
@@ -870,7 +883,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     roots = list(dict.fromkeys(folders))
     merge_key = os.path.realpath(merge_key_dir())
     closed = [merge_key, os.path.realpath(connectors.hidden_dir())]   # the keys of merge records and of hidden run secrets
-    terminals = _shut(_terminals(), roots)
+    terminals = _shut(_terminals() + (_containers(Path.home()) if k == "sandbox-exec" and (runsecrets.HIDING or not net.get("docker")) else []), roots)
     # a later command is given these folders again, by their paths: none may move one, or a folder above it, and leave a link there
     above = [d for h in [*roots, *protect, *closed, *terminals, *net["hidden"]] for d in _on_the_way(h, roots, prefixes)]
     hide = _hidden(Path.home()) + net["hidden"] + closed
@@ -945,7 +958,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     # closed to the agent CLI too.
     # A CLI saves a sign-in by renaming a new file over it, which drops a mask on the file itself: so whole folders,
     # made now if missing, since bwrap masks only what exists
-    if runsecrets.HIDING:
+    if runsecrets.HIDING or not net.get("docker"):
         hide += _containers(Path.home())
     for d in [] if signin else [claude_home, codex_home]:
         os.makedirs(d, mode=0o700, exist_ok=True)

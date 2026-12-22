@@ -14,7 +14,7 @@ export const stub = `
     case "sandbox_settings": return cfg.sbx || { network: "open", hosts: [] };
     case "save_sandbox_settings": if (args.hosts.some((x) => x.includes(" "))) throw "'a b' is not a host name";
       if ([...args.writable, ...args.hidden].includes("/")) throw "/: not the whole disk or the home folder";
-      return (cfg.sbx = { network: args.network, hosts: args.hosts.map((x) => x.includes(":") ? x : x + ":443"), writable: args.writable, hidden: args.hidden });
+      return (cfg.sbx = { network: args.network, hosts: args.hosts.map((x) => x.includes(":") ? x : x + ":443"), writable: args.writable, hidden: args.hidden, docker: args.docker });
     case "list_hooks": return { own: cfg.ownHooks || [], user: { file: "/Users/me/.claude/settings.json", hooks: [{ event: "PostToolUse", matcher: "Bash", command: "prettier -w" }] },
       project: args.repo ? { file: args.repo + "/.claude/settings.json", hooks: [] } : null };
     case "save_hooks": if (args.hooks.some((x) => !x.command.trim())) throw "a hook's command is one line of at most 1000 characters"; return (cfg.ownHooks = args.hooks);
@@ -239,14 +239,15 @@ export default (h) => [
   { name: "sandbox network: limited with extra hosts is saved, a bad host shows the refusal", cfg: { axe: true }, body: `
     ${h.axeScan}
     __click('.mtab[data-mode="settings"]'); await __sleep(100); __click('[data-tab="general"]'); await __until(() => __q("#sbx-network"));
-    const openFirst = __q('#sbx-network [data-value="open"]').getAttribute("aria-pressed") === "true" && __q("#sbx-save").disabled;
+    const openFirst = __q('#sbx-network [data-value="open"]').getAttribute("aria-pressed") === "true" && __q("#sbx-save").disabled && __sw("#sbx-docker") === "false";
+    __click("#sbx-docker");
     __q('#sbx-network [data-value="limited"]').click(); __set(__q("#sbx-hosts"), "a b"); await __until(() => !__q("#sbx-save").disabled);
     __q("#sbx-save").click(); await __until(() => __q("#sbx-error"));
     const refused = __q("#sbx-error").textContent.includes("not a host name");
     __set(__q("#sbx-hosts"), "registry.npmjs.org\\n\\n"); await __until(() => !__q("#sbx-save").disabled); await scan("sandbox settings");
     __q("#sbx-save").click(); await __until(() => __q("#sbx-hosts").value === "registry.npmjs.org:443" && !__q("#sbx-error"));
     const a = __calls.filter((x) => x.cmd === "save_sandbox_settings").map((x) => x.args).pop();
-    return { ok: openFirst && refused && a.network === "limited" && JSON.stringify(a.hosts) === '["registry.npmjs.org"]' && __q("#sbx-save").disabled && found.length === 0,
+    return { ok: openFirst && refused && a.docker === true && __sw("#sbx-docker") === "true" && a.network === "limited" && JSON.stringify(a.hosts) === '["registry.npmjs.org"]' && __q("#sbx-save").disabled && found.length === 0,
              detail: JSON.stringify({ openFirst, refused, a, axe: found }) };` },
   { name: "secret scan: a commit it stops shows where, asks for a reason, and goes on only with one", cfg: { chatCwd: "/demo", axe: true, diff: h.DIFF }, body: `
     ${h.axeScan}

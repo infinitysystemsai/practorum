@@ -94,6 +94,12 @@ class LinuxSessionTest(unittest.TestCase):
                 doors[name] = self.stand_in(f"{RUN}/{name}")
         env.update(SCREENDIR=str(self.root / "screens"), TMUX_TMPDIR=str(self.root))
         doors["screen"] = self.stand_in(self.root / "screens/1.test")
+        env.update(SSH_AUTH_SOCK=f"{self.root}/ssh/agent.1", DOCKER_HOST=f"unix://{self.root}/docker.sock")
+        self.addCleanup(env.pop, "DOCKER_HOST", None)
+        doors["the ssh agent"] = self.stand_in(env["SSH_AUTH_SOCK"])
+        doors["docker"] = self.stand_in(self.root / "docker.sock")
+        if os.path.exists("/run/dbus/system_bus_socket"):
+            doors["the system bus"] = [[sys.executable, "-c", CONNECT, "/run/dbus/system_bus_socket"], {}]
         for where in (str(self.root), "/tmp"):
             mine = ["tmux", "-L", self.root.name]
             subprocess.run([*mine, "-f", "/dev/null", "new-session", "-d", "sleep 600"], env={**env, "TMUX_TMPDIR": where}, check=True, capture_output=True)
@@ -116,6 +122,13 @@ class LinuxSessionTest(unittest.TestCase):
                     self.assertEqual([n for n in (*sandbox._DESKTOP, *sandbox._TERMINAL) if n in env], [])
                     self.assertEqual(files, [])
         self.assertEqual(len(sandbox.open_doors()), 0 if sandbox.scoped() else 2, "what stays open is told")
+
+    def test_docker_is_open_where_the_user_says_so(self):
+        docker = self.stand_in(self.root / "docker.sock")[0]
+        with mock.patch.dict(os.environ, {"DOCKER_HOST": f"unix://{self.root}/docker.sock"}):
+            for allowed in (False, True):
+                with mock.patch.object(sandbox, "settings", return_value={**sandbox.settings(), "docker": allowed}):
+                    self.assertEqual(self.sandboxed(docker).returncode == 0, allowed)
 
     def test_a_terminal_opened_while_a_command_runs_is_closed_to_it(self):
         path = f"{self.root}/tmux-{os.getuid()}/later"

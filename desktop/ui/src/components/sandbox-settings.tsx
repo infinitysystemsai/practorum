@@ -3,6 +3,7 @@ import { SegPill } from "@/components/ui/seg-pill"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
+import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { t } from "@/lib/i18n"
 import { invoke } from "@/lib/tauri"
@@ -10,7 +11,7 @@ import { cn } from "@/lib/utils"
 import { errorText } from "@/lib/errors"
 
 // sandbox_settings (src-tauri/src/sandbox_settings.rs): <state>/sandbox.json, read by practorum/sandbox.py
-type Sandbox = { network: "open" | "limited"; hosts: string[]; writable: string[]; hidden: string[] }
+type Sandbox = { network: "open" | "limited"; hosts: string[]; writable: string[]; hidden: string[]; docker?: boolean }
 type List = "hosts" | "writable" | "hidden"
 // [key, label, placeholder]
 const LISTS: [List, string, string][] = [["hosts", "Also allowed while limited (one host per line)", "registry.npmjs.org"],
@@ -21,14 +22,14 @@ const lines = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean)
 /** What sandboxed builds, checks and services may reach on the network, and the folders the user adds or protects. */
 export function SandboxSettings() {
   const [saved, setSaved] = useState<Sandbox>({ network: "open", hosts: [], writable: [], hidden: [] })
-  const [network, setNetwork] = useState<Sandbox["network"]>("open"), [error, setError] = useState("")
+  const [network, setNetwork] = useState<Sandbox["network"]>("open"), [docker, setDocker] = useState(false), [error, setError] = useState("")
   const [text, setText] = useState<Record<List, string>>({ hosts: "", writable: "", hidden: "" })
-  const show = (v: Sandbox) => { setSaved(v); setNetwork(v.network); setText({ hosts: (v.hosts || []).join("\n"), writable: (v.writable || []).join("\n"), hidden: (v.hidden || []).join("\n") }) }
+  const show = (v: Sandbox) => { setSaved(v); setNetwork(v.network); setDocker(!!v.docker); setText({ hosts: (v.hosts || []).join("\n"), writable: (v.writable || []).join("\n"), hidden: (v.hidden || []).join("\n") }) }
   useEffect(() => { invoke<Sandbox>("sandbox_settings").then((v) => v && show(v), () => {}) }, [])
-  const changed = network !== saved.network || LISTS.some(([k]) => lines(text[k]).join("\n") !== (saved[k] || []).join("\n"))
+  const changed = network !== saved.network || docker !== !!saved.docker || LISTS.some(([k]) => lines(text[k]).join("\n") !== (saved[k] || []).join("\n"))
   async function save() {
     try {
-      show(await invoke<Sandbox>("save_sandbox_settings", { network, hosts: lines(text.hosts), writable: lines(text.writable), hidden: lines(text.hidden) }))
+      show(await invoke<Sandbox>("save_sandbox_settings", { network, hosts: lines(text.hosts), writable: lines(text.writable), hidden: lines(text.hidden), docker }))
       setError(""); toast.success(t("Sandbox settings saved"))
     }
     catch (e) { setError(errorText(e)) }
@@ -57,6 +58,13 @@ export function SandboxSettings() {
         </div>
       ))}
       <p className="text-xs text-muted-foreground">{t("Not the whole disk or the home folder. An extra writable folder is a folder inside the home folder or a volume, but not a hidden folder of the home folder, ~/Library, ~/bin or ~/Applications; a .git inside it stays read only. Files in a protected folder are never attached to a chat either.")}</p>
+      <div className="flex items-start justify-between gap-6">
+        <div>
+          <Label htmlFor="sbx-docker">{t("Builds may use Docker")}</Label>
+          <p id="sbx-docker-about" className="text-xs text-muted-foreground">{t("For tests that start containers. A container can read and change every file of yours, so with this on the sandbox no longer protects them. A run with a hidden secret never gets it.")}</p>
+        </div>
+        <Switch id="sbx-docker" checked={docker} onCheckedChange={setDocker} aria-describedby="sbx-docker-about" />
+      </div>
       {error && <p id="sbx-error" role="alert" className="text-xs text-destructive">{error}</p>}
       <div><Button id="sbx-save" size="sm" variant="outline" disabled={!changed} onClick={save}>{t("Save")}</Button></div>
     </section>

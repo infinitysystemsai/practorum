@@ -509,7 +509,7 @@ class AgentTest(World):
     def test_codex_gets_no_network_no_review_and_no_placeholder_and_the_run_says_so(self):
         e = CliAgentEngine(CODEX, sandbox=True)
         before = e._codex_network(["codex", "exec", "--approve-for-me", "-"], True)
-        self.assertEqual(before, ["codex", "exec", "--approve-for-me", "-"])
+        self.assertEqual(before, ["codex", "exec", "-c", "sandbox_workspace_write.network_access=false", "--approve-for-me", "-"])
         self.hide()
         said = []
         argv = e._codex_network(["codex", "exec", "--approve-for-me", "-"], True, said.append)

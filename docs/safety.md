@@ -121,7 +121,7 @@ the environment of another one, also from inside the sandbox (its rules have no 
 same time can read it. Hide a secret that matters.
 
 Not covered: a run with no sandbox; a chat; a program of yours that takes commands on a network port (Docker, a browser's
-debugging port) or, on a Linux older than 6.12, through X11; a run with no hidden secret of its own that uses Docker, or Codex with the network on:
+debugging port) or, on a Linux older than 6.12, through X11; a run with no hidden secret of its own that may use Docker, or Codex with the network on:
 it can ask for the store. On macOS a command of another run can see the placeholder and use the key while this run goes on, but
 not read it.
 
@@ -181,6 +181,7 @@ agent signs in with, except for what the last line of the table and "What stays 
 |---|---|
 | All of `/run/user/<your id>`: the session bus, the accessibility bus, the keyring, Wayland, sound, rootless Docker and Podman. The command sees an empty folder | every Linux with `bwrap` |
 | The key files of your X server, its socket in `/tmp/.X11-unix`, and the variables that name any of these (`DISPLAY`, `DBUS_SESSION_BUS_ADDRESS` and others) | every Linux with `bwrap` |
+| The system's bus (`/run/dbus`) | every Linux with `bwrap` |
 | Sockets that have a name but no file, as X servers and some buses also open | Linux 6.12 or later, where its Landlock is on |
 
 Where the last line does not hold and an X server or a bus listens on such a socket, the run records a `warning` once, in the same place
@@ -199,11 +200,18 @@ What this stops inside a run, on purpose:
 The sandbox closes what is there when a command starts. A key file of the X server that is replaced while the command runs, or a `tmux` with a
 socket in a place of its own (`tmux -S`), is not covered.
 
-What stays open: the network with the ports on this computer, the Docker socket (but not in a run with a hidden secret), the services of the
-system itself, and a program of yours that takes commands on a socket somewhere else, such as an ssh agent in `/tmp`.
+What stays open: the network with the ports on this computer, and a program of yours that takes commands on a socket somewhere else.
+
+**Docker and your SSH agent, on Linux and macOS.** A sandboxed command reaches neither. A container can open any file of yours, and an agent
+signs in as you. For tests that start containers turn on **Settings → General → Builds may use Docker** (`"docker": true` in
+`~/.practorum/sandbox.json`); then the sandbox no longer protects your files from such a build. A run with a hidden secret never gets
+Docker, and the SSH agent has no switch. The usual places of Docker, Podman, containerd, Colima, Lima, OrbStack, Rancher Desktop and
+Incus are closed, and the ones `DOCKER_HOST` and `SSH_AUTH_SOCK` name. Not covered: Docker on a network port, and a socket that only a Docker
+context names.
 
 **Codex** brings its own sandbox, which closes all this as long as its network is off, as it comes. With `network_access = true` in your own Codex
-settings, its commands reach your desktop session on Linux. Your setting stays as it is, and the run records a `warning`.
+settings, its commands reach your desktop session on Linux. Your setting stays as it is, and the run records a `warning`. Only the main part
+of `~/.codex/config.toml` counts: a profile or a repo's own `.codex/config.toml` cannot turn the network on for a build.
 
 **macOS permissions of the app.** macOS lets a program use the Accessibility and Screen Recording permission of the app
 that started it, even in the sandbox. So what Practorum starts gives them up first, and everything such a program starts

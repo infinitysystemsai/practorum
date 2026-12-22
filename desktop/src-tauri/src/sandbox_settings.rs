@@ -81,7 +81,8 @@ fn read_in(state: &Path) -> Value {
     let f = file.as_ref().and_then(Value::as_object);
     let get = |k: &str| f.and_then(|o| o.get(k)).cloned();
     json!({ "network": get("network").unwrap_or(json!("open")), "hosts": get("hosts").unwrap_or(json!([])),
-            "writable": get("writable").unwrap_or(json!([])), "hidden": get("hidden").unwrap_or(json!([])) })
+            "writable": get("writable").unwrap_or(json!([])), "hidden": get("hidden").unwrap_or(json!([])),
+            "docker": get("docker").unwrap_or(json!(false)) })
 }
 
 fn folders(list: &[String], writable: bool, home: &Path, state: &Path) -> Result<Vec<String>, String> {
@@ -98,7 +99,7 @@ fn folders(list: &[String], writable: bool, home: &Path, state: &Path) -> Result
     Ok(out)
 }
 
-fn save_in(state: &Path, home: &Path, network: &str, hosts: &[String], writable: &[String], hidden: &[String]) -> Result<Value, String> {
+fn save_in(state: &Path, home: &Path, network: &str, hosts: &[String], writable: &[String], hidden: &[String], docker: bool) -> Result<Value, String> {
     if network != "open" && network != "limited" {
         return Err(format!("network must be open or limited, not {network:?}"));
     }
@@ -116,7 +117,7 @@ fn save_in(state: &Path, home: &Path, network: &str, hosts: &[String], writable:
     std::fs::create_dir_all(state).map_err(|e| e.to_string())?;
     let p = state.join("sandbox.json");
     let tmp = p.with_extension("tmp");
-    let out = json!({ "network": network, "hosts": seen, "writable": writable, "hidden": hidden });
+    let out = json!({ "network": network, "hosts": seen, "writable": writable, "hidden": hidden, "docker": docker });
     std::fs::write(&tmp, serde_json::to_string_pretty(&out).unwrap()).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
     Ok(read_in(state))
@@ -128,9 +129,9 @@ pub fn sandbox_settings() -> Value {
 }
 
 #[tauri::command]
-pub fn save_sandbox_settings(network: String, hosts: Vec<String>, writable: Vec<String>, hidden: Vec<String>) -> Result<Value, String> {
+pub fn save_sandbox_settings(network: String, hosts: Vec<String>, writable: Vec<String>, hidden: Vec<String>, docker: bool) -> Result<Value, String> {
     let home = crate::wsl::home();
-    save_in(&crate::state_dir(), &home, &network, &hosts, &writable, &hidden)
+    save_in(&crate::state_dir(), &home, &network, &hosts, &writable, &hidden, docker)
 }
 
 #[cfg(test)]
@@ -148,24 +149,25 @@ mod tests {
     fn sandbox_network_is_open_until_set_and_saves_checked_hosts() {
         let state = tmp("sbx-open");
         assert_eq!(read_in(&state)["network"], json!("open"));
+        assert_eq!(read_in(&state)["docker"], json!(false));
         let saved = save_in(&state, &state, "limited", &["Registry.npmjs.org".into(), "https://gw.example.com:8443/v1".into(), "".into(),
-            "registry.npmjs.org:443".into()], &[], &[]).unwrap();
-        assert_eq!(saved, json!({ "network": "limited", "hosts": ["registry.npmjs.org:443", "gw.example.com:8443"], "writable": [], "hidden": [] }));
+            "registry.npmjs.org:443".into()], &[], &[], true).unwrap();
+        assert_eq!(saved, json!({ "network": "limited", "hosts": ["registry.npmjs.org:443", "gw.example.com:8443"], "writable": [], "hidden": [], "docker": true }));
     }
 
     #[test]
     fn localhost_star_opens_every_local_port_only_when_written_so() {
         let state = tmp("sbx-star");
-        let saved = save_in(&state, &state, "limited", &["127.0.0.1:*".into(), "LOCALHOST:*".into()], &[], &[]).unwrap();
+        let saved = save_in(&state, &state, "limited", &["127.0.0.1:*".into(), "LOCALHOST:*".into()], &[], &[], false).unwrap();
         assert_eq!(saved["hosts"], json!(["localhost:*"]));
     }
 
     #[test]
     fn sandbox_settings_refuse_a_bad_mode_or_host() {
         let state = tmp("sbx-bad");
-        assert!(save_in(&state, &state, "off", &[], &[], &[]).is_err());
+        assert!(save_in(&state, &state, "off", &[], &[], &[], false).is_err());
         for bad in ["a b", "*.example.com", "example.com:0", "example.com:70000", "-a.com", "a/../b", "exa_mple.com", "example.com:*", "*"] {
-            assert!(save_in(&state, &state, "limited", &[bad.into()], &[], &[]).is_err(), "{bad}");
+            assert!(save_in(&state, &state, "limited", &[bad.into()], &[], &[], false).is_err(), "{bad}");
         }
         assert!(!&state.join("sandbox.json").exists(), "nothing is saved when a value is refused");
     }
@@ -192,7 +194,7 @@ mod tests {
         let (home, state) = (root.join("home"), root.join("home/.practorum"));
         std::fs::create_dir_all(home.join("work/cache")).unwrap();
         let cache = home.join("work/cache").to_string_lossy().into_owned();
-        let saved = save_in(&state, &home, "open", &[], &[cache.clone()], &[home.join("private").to_string_lossy().into_owned()]).unwrap();
+        let saved = save_in(&state, &home, "open", &[], &[cache.clone()], &[home.join("private").to_string_lossy().into_owned()], false).unwrap();
         assert_eq!(saved["writable"], json!([cache]));
         assert_eq!(saved["hidden"], json!([home.join("private").to_string_lossy()]));
         let s = |p: &Path| p.to_string_lossy().into_owned();
@@ -204,10 +206,10 @@ mod tests {
                     s(&home.join("Library/LaunchAgents/x")), s(&state), "/a\nb".into(), format!("{}/work/../.claude", s(&home)),
                     s(&home.join(".gradle")), s(&home.join("bin")), s(&home.join("Applications")), s(&home.join("Library/Preferences")),
                     s(&home.join("work/file")), s(&home.join("work/missing")), "/Volumes/Data".into(), format!("{}/work/a\"b", s(&home))] {
-            assert!(save_in(&state, &home, "open", &[], &[bad.clone()], &[]).is_err(), "writable {bad}");
+            assert!(save_in(&state, &home, "open", &[], &[bad.clone()], &[], false).is_err(), "writable {bad}");
         }
         for bad in ["/".into(), s(&home), s(&root), "relative".into()] {
-            assert!(save_in(&state, &home, "open", &[], &[], &[bad.clone()]).is_err(), "hidden {bad}");
+            assert!(save_in(&state, &home, "open", &[], &[], &[bad.clone()], false).is_err(), "hidden {bad}");
         }
     }
 }

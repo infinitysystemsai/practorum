@@ -337,6 +337,8 @@ class RunRecordTest(RunCase):
         def append(root, record, real=evidence.append):
             signal.raise_signal(signal.SIGINT)
             return real(root, record)
+        # a shell starts what it runs in the background with Ctrl-C ignored
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
         with mock.patch.object(evidence, "append", append):
             self.assertNotEqual(self.practorum().run(BRIEF).status, "done")
         self.assertEqual([r["feature"] for r in ContextSpace(self.space).all_records() if r.get("event") == "merged"], ["f1"])

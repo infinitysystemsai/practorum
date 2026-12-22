@@ -959,7 +959,7 @@ def _codex_closes(jobs: Path) -> bool:
 def _codex_setting(table: str, key: str):
     """One of the user's own Codex settings; None when it is not there.
 
-    shortcut: reads the top-level setting only, not one set inside a profile or by a project; merge those if that shows up.
+    Only the top-level setting counts, not one set inside a profile or by a project's own file.
     """
     import tomllib
     p = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
@@ -1257,7 +1257,9 @@ class CliAgentEngine:
             own = ["-c", 'approval_policy="never"'] if closes else ["--sandbox", "workspace-write"]
             argv = [x for a in argv for x in (own if a == "--approve-for-me" else [a])]
             extra += ["-c", "sandbox_workspace_write.network_access=false"]
-        elif sink and not closes and sys.platform.startswith("linux") and _codex_setting("sandbox_workspace_write", "network_access") is True:
+        elif not closes and _codex_setting("sandbox_workspace_write", "network_access") is not True:
+            extra += ["-c", "sandbox_workspace_write.network_access=false"]   # nor does a profile or a project's file turn it on
+        elif sink and not closes and sys.platform.startswith("linux"):
             # only the user's own choice opens it, and no option of Codex keeps the network and closes the rest
             sink({"event": "warning", "text": "your Codex settings turn the network on in its own sandbox (network_access): on Linux Codex's "
                                               "commands can then also use your desktop session, with its keyring and other programs"})
