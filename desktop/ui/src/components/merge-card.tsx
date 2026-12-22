@@ -46,7 +46,8 @@ export function mergeForKey(): HTMLButtonElement | null {
 
 /** A change that waits for the user's yes before it is merged (src-tauri/src/merges.rs): why, what is in it, Merge or
  *  Send back. Answered, one line says so until the engine takes the answer; one it ignored brings the card back. */
-export function MergeCard({ space, m, paused, guard, onAnswered }: { space: string; m: MergeWait; paused?: boolean
+export function MergeCard({ space, m, paused, testing, guard, onAnswered }: { space: string; m: MergeWait; paused?: boolean
+  testing?: boolean   // a tester uses apps for this run now: an answer counts after it
   guard?: number   // how many were answered: when it grows, the buttons wait a moment, so the second click of a double
                    // click is not an answer to the next merge
   onAnswered: (said: string) => Promise<unknown> }) {   // what was answered, "" when it was refused
@@ -133,7 +134,7 @@ export function MergeCard({ space, m, paused, guard, onAnswered }: { space: stri
       <div ref={line} tabIndex={-1} className="merge-answered flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring" data-feature={m.feature}>
         {m.answered ? <CircleCheck className="size-3.5 shrink-0 text-brand" aria-hidden /> : <Undo2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
         <span className="min-w-0 flex-1 truncate">{did(!!m.answered)}</span>
-        <span className="shrink-0 text-muted-foreground">{paused ? t("It counts once the run goes on") : t("It counts once the builds in progress have ended")}</span>
+        <span className="shrink-0 text-muted-foreground">{paused ? t("It counts once the run goes on") : testing ? t("It counts once the user test has ended") : t("It counts once the builds in progress have ended")}</span>
       </div>
     )}
   </div>

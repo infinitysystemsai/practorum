@@ -119,7 +119,8 @@ function ProjectCard({ p, n, rules, save }: { p: DeskProject; n: number; rules: 
       )}
       <Row label="Testers may use apps on this Mac" htmlFor={id + "-testers"} hint={rules.system.linux ? "The tester of a run works in the listed apps. On Linux it cannot try an app that the run built in its window."
         : rules.system.windows && !p.windows_programs ? "The tester of a run works in the listed apps."
-        : "The tester of a run works in the listed apps and tries the app that the run built."}>
+        : rules.system.windows ? "The tester of a run works in the listed apps and tries the app that the run built."
+        : "The tester of a run works in the listed apps and tries the app that the run built. The QA pass of a pull request tries only the app that it started."}>
         <Switch id={id + "-testers"} checked={p.testers} onCheckedChange={(on) => { save({ testers: { project: p.repo, on } }) }} />
       </Row>
       {rules.system.windows && (p.testers || p.windows_programs) && (

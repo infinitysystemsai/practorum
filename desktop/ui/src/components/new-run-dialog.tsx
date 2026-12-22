@@ -19,6 +19,7 @@ import { didAct } from "@/lib/academy"
 import { useDiskCheck } from "@/components/disk-warning"
 import { invoke, type Project } from "@/lib/tauri"
 import { t } from "@/lib/i18n"
+import { useDeskRules } from "@/lib/desk"
 import { errorText } from "@/lib/errors"
 
 // each open starts from the run defaults in Settings
@@ -36,8 +37,9 @@ const limitDefaults = (s: Settings): Limits => Object.fromEntries(LIMITS.map(([k
   const v = limitOf(s[k]); return [k, v === undefined || (k === "budgetUsd" && v === 0) ? "" : String(v)]
 })) as Limits
 
-export function NewRunDialog({ open, onOpenChange, repo, settings, onStarted, initialBrief = "", projectName, onSaveDefaults, mergeDflt }: {
+export function NewRunDialog({ open, onOpenChange, onComputerSettings, repo, settings, onStarted, initialBrief = "", projectName, onSaveDefaults, mergeDflt }: {
   open: boolean; onOpenChange: (o: boolean) => void; repo: string; settings: Settings; onStarted: (space: string) => void
+  onComputerSettings: () => void   // Settings › Computer use, where the switch for testers is
   mergeDflt: string   // what a run here asks before a merge when nobody picks
   initialBrief?: string; projectName?: string; onSaveDefaults?: (d: NonNullable<Project["defaults"]>) => Promise<void>
 }) {
@@ -75,7 +77,7 @@ export function NewRunDialog({ open, onOpenChange, repo, settings, onStarted, in
     catch (e) { setErr(t("Could not read issue: {error}", { error: errorText(e) })) }
     setReading(false)
   }
-  const disk = useDiskCheck()
+  const disk = useDiskCheck(), testers = useDeskRules(open)?.projects.find((p) => p.repo === repo)?.testers   // undefined: not known, so not said
   async function start(diskAsked = false) {   // after the trust step: the disk was already checked
     if (busy.current) return
     setErr("")
@@ -203,6 +205,10 @@ export function NewRunDialog({ open, onOpenChange, repo, settings, onStarted, in
               <Switch id="run-user-tests" checked={!skipUserTests} onCheckedChange={(v) => setSkipUserTests(!v)} />
               <Label htmlFor="run-user-tests" className="font-normal">{t("User tests: a tester tries the plan's scenarios")}</Label>
             </div>
+            {testers !== undefined && <p id="run-testers-apps" className="col-span-3 flex items-center gap-2 text-sm">
+              {testers ? t("Testers may use apps: on") : t("Testers may use apps: off")}
+              <Button id="run-testers-setting" variant="link" size="xs" onClick={() => { onOpenChange(false); onComputerSettings() }}>{t("Change in Settings")}</Button>
+            </p>}
           </CollapsibleContent>
         </Collapsible>
         {err && <p id="run-err" className="text-sm text-destructive">{err}</p>}

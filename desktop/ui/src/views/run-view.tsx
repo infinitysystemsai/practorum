@@ -33,7 +33,9 @@ import { keysOf } from "@/lib/shortcuts"
 import { loadSettings } from "@/lib/settings"
 import { RunReview, type Reviewer } from "@/views/pr-panels"
 import { Late } from "@/components/ui/skeleton"
+import { DeskCard } from "@/components/desk-view"
 import { MergeCard } from "@/components/merge-card"
+import { useDesk } from "@/lib/desk"
 import { PrChip, prNumber } from "@/components/pr-chip"
 import { OpenPrDialog } from "@/components/pr-dialog"
 import { toastError, errorText } from "@/lib/errors"
@@ -245,7 +247,7 @@ function EvidenceDialog({ space, ev, onClose }: { space: string; ev: Evidence | 
 }
 
 /** Thumbnails of the screenshots a user test kept; a click opens one full size. */
-function Screenshots({ space, paths, onOpen }: { space: string; paths: string[]; onOpen: (ev: Evidence) => void }) {
+function Screenshots({ space, paths, names = {}, onOpen }: { space: string; paths: string[]; names?: Record<string, string>; onOpen: (ev: Evidence) => void }) {
   const [urls, setUrls] = useState<Record<string, string>>({})
   useEffect(() => {
     let live = true
@@ -256,11 +258,45 @@ function Screenshots({ space, paths, onOpen }: { space: string; paths: string[];
   return (
     <div className="shots flex flex-wrap gap-2 pt-1">
       {paths.filter((p) => urls[p]).map((p) => (
-        <button key={p} className="shot overflow-hidden rounded-md border hover:border-brand" aria-label={t("Open screenshot {name}", { name: base(p) })}
-          onClick={() => onOpen({ title: t("Screenshot {name}", { name: base(p) }), path: p, image: urls[p] })}>
+        <button key={p} className="shot overflow-hidden rounded-md border hover:border-brand" title={names[p]} aria-label={t("Open screenshot {name}", { name: names[p] || base(p) })}
+          onClick={() => onOpen({ title: names[p] || t("Screenshot {name}", { name: base(p) }), path: p, image: urls[p] })}>
           <img src={urls[p]} alt="" className="h-16 w-24 object-cover" />
         </button>
       ))}
+    </div>
+  )
+}
+
+type UserTestResult = { scenario: string; ok: boolean | null; evidence: string; why?: string }   // ok null: not tried; why: the app's reason
+type AppUsed = { app: string; own: boolean; acts: number; skipped: number }
+type AppPicture = { scenario: number; path: string; note: string }
+
+/** One stage's user test: each scenario passed, failed or was not tried; the apps the tester used; its pictures. */
+function UserTest({ space, ut, onOpen }: { space: string; ut: LogRecord; onOpen: (ev: Evidence) => void }) {
+  const pictures = useMemo(() => {
+    const all = (ut.pictures as AppPicture[]) || []
+    return { paths: all.map((p) => p.path), names: Object.fromEntries(all.map((p) => [p.path, t("Scenario {n}", { n: p.scenario }) + (p.note ? ": " + p.note : "")])) }
+  }, [ut.pictures])
+  const shots = (ut.screenshots as string[]) || [], apps = ut.apps as AppUsed[] | undefined   // apps: this project lets testers use apps
+  return (
+    <div className="user-tests flex flex-col gap-1 border-b px-4 py-2 text-xs">
+      {((ut.results as UserTestResult[]) || []).map((r, i) => {
+        const untried = !!ut.skipped || r.ok === null
+        return (
+          <div key={i} className="utest flex gap-2" data-ok={String(r.ok)}>
+            <span className={cn("w-14 shrink-0 font-medium", untried ? "text-muted-foreground" : r.ok ? "text-brand" : "text-destructive")}>
+              {untried ? t("Not tried") : r.ok ? t("Passed") : t("Failed")}</span>
+            <span className="min-w-0 flex-1"><span>{r.scenario}</span>{r.why && <span className="utest-why block">{r.why}</span>}<span className="block text-muted-foreground">{r.evidence}</span></span>
+          </div>
+        )
+      })}
+      {!!ut.no_apps && <p className="utest-no-apps text-muted-foreground">{t("The tester could use no apps: {why}", { why: String(ut.no_apps) })}</p>}
+      {!!apps?.length && <ul className="utest-apps text-muted-foreground" aria-label={t("Apps the tester used")}>{apps.map((a, i) => (
+        <li key={i}>{a.own ? t("{app}, built by this run", { app: a.app }) : a.app}{" · "}{tn(a.acts, "{n} act", "{n} acts")}{a.skipped ? " · " + t("{n} skipped", { n: a.skipped }) : ""}</li>))}</ul>}
+      {pictures.paths.length > 0 && <div className="utest-pictures"><p className="text-muted-foreground">{t("Pictures taken by Practorum")}</p>
+        <Screenshots space={space} paths={pictures.paths} names={pictures.names} onOpen={onOpen} /></div>}
+      {shots.length > 0 && <>{apps && <p className="utest-by-tester text-muted-foreground">{t("Pictures saved by the tester")}</p>}
+        <Screenshots space={space} paths={shots} onOpen={onOpen} /></>}
     </div>
   )
 }
@@ -436,6 +472,7 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
   const status = data.status || "unknown"
   const merges = data.merges || [], [mergesSaid, setMergesSaid] = useState(0)   // counted here: the engine may take an answer before a refresh shows it
   const working = status === "running" || status === "merge_waiting"   // the engine builds, or waits for a yes to merge
+  const inApps = useDesk().filter((r) => r.job && r.of?.kind === "run" && r.of.space === data.space)   // its tester uses apps now
   useStickyScroll(term, log.length, visible && tab === "log")
   // where the unread log starts (04-016): as far as it was read when the run opened; marked while the log shows with focus
   const [readFrom, setReadFrom] = useState<{ space: string; at: number | null } | null>(null)
@@ -616,7 +653,8 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
       ))}
       {questions.map((q) => <QuestionCard key={q.id} q={q} onAnswer={(t) => answer(q.id, t)} guard={answered.length}
         summary={since(q.id) ? tn(since(q.id), "{n} message from the agent since it asked", "{n} messages from the agent since it asked") : undefined} />)}
-      {merges.map((m) => <MergeCard key={m.feature} space={data.space} m={m} paused={status === "paused"} guard={mergesSaid} onAnswered={(said) => { if (said) setMergesSaid((n) => n + 1); return actions.refresh() }} />)}
+      {inApps.filter((r) => r.question).map((r) => <DeskCard key={r.question!.id} row={r} q={r.question!} visible={visible} />)}
+      {merges.map((m) => <MergeCard key={m.feature} space={data.space} m={m} paused={status === "paused"} testing={inApps.length > 0} guard={mergesSaid} onAnswered={(said) => { if (said) setMergesSaid((n) => n + 1); return actions.refresh() }} />)}
       {status === "awaiting" && (
         <div id="approve-bar" className="rounded-lg border border-warning/30 bg-warning/5 p-4">
           <div className="flex gap-3">
@@ -796,18 +834,7 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
                       {Object.entries((chk?.logs as Record<string, string>) || {}).map(([id, p]) => <OutputButton key={id} title={id} path={p} onOpen={setEvidence} />)}
                     </div>
                   )}
-                  {ut && (
-                    <div className="user-tests flex flex-col gap-1 border-b px-4 py-2 text-xs">
-                      {((ut.results as { scenario: string; ok: boolean; evidence: string }[]) || []).map((r, i) => (
-                        <div key={i} className="utest flex gap-2" data-ok={r.ok}>
-                          <span className={cn("w-14 shrink-0 font-medium", ut.skipped ? "text-muted-foreground" : r.ok ? "text-brand" : "text-destructive")}>
-                            {ut.skipped ? t("Not tried") : r.ok ? t("Passed") : t("Failed")}</span>
-                          <span className="min-w-0 flex-1"><span>{r.scenario}</span><span className="block text-muted-foreground">{r.evidence}</span></span>
-                        </div>
-                      ))}
-                      {Array.isArray(ut.screenshots) && ut.screenshots.length > 0 && <Screenshots space={data.space} paths={ut.screenshots as string[]} onOpen={setEvidence} />}
-                    </div>
-                  )}
+                  {ut && <UserTest space={data.space} ut={ut} onOpen={setEvidence} />}
                   {fs.map((f) => (
                     <div key={f.id} className="border-b last:border-0">
                     <div className="flex items-center">

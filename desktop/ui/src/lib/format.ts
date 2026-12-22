@@ -52,10 +52,12 @@ export function logMessage(r: LogRecord): string {
     case "milestone_check": return (r.ok ? t("Whole-repo check passed") : t("Whole-repo check failed")) + (r.milestone ? " · " + r.milestone : "")
       + (r.repair ? " · " + t("repair {id} added", { id: String(r.repair) }) : "") + (r.ok ? "" : `: ${r.detail || ""}`)
     case "user_test": {
-      const rs = (r.results as { ok: boolean }[]) || []
-      return (r.skipped ? t("User test not tried") : r.ok ? t("User test passed") : t("User test failed")) + (r.milestone ? " · " + r.milestone : "")
-        + " " + t("({n}/{total} scenarios)", { n: rs.filter((x) => x.ok).length, total: rs.length })
+      const rs = (r.results as { ok: boolean | null }[]) || [], untried = rs.filter((x) => x.ok === null).length   // null: not tried, with the app's reason
+      const n = { n: rs.filter((x) => x.ok).length, total: rs.length, untried }
+      return (r.skipped || (untried && untried === rs.length) ? t("User test not tried") : r.ok ? t("User test passed") : t("User test failed")) + (r.milestone ? " · " + r.milestone : "")
+        + " " + (untried ? t("({n}/{total} scenarios, {untried} not tried)", n) : t("({n}/{total} scenarios)", n))
     }
+    case "notice": return String(r.text || "")
     case "feature_skipped": return r.because ? t("Skipped {feature} (it waits on {because})", { feature, because: String(r.because) }) : t("Skipped {feature} by you", { feature })
     case "readiness": {
       const cs = (r.checks as { ok: boolean }[]) || [], n = { n: cs.filter((x) => x.ok).length, total: cs.length }

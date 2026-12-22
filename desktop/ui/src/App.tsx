@@ -966,6 +966,7 @@ export default function App() {
         </main>
       </div>
       <NewRunDialog open={newRunOpen} onOpenChange={(o) => { setNewRunOpen(o); if (!o) setFollowUp("") }} initialBrief={followUp} repo={repo} settings={runSettings} mergeDflt={mergeDefault(repo, projects)}
+        onComputerSettings={() => { setMode("settings"); setSettingsTab("computer") }}
         projectName={project?.name} onSaveDefaults={project ? saveDefaults : undefined} onStarted={(sp) => { setMode("runs"); selectRun(sp) }} />
       <CommandMenu open={paletteOpen} onOpenChange={setPaletteOpen} runs={runs} chats={chats} settingsTabs={SETTINGS_TABS} projects={projects} repo={repo} chat={chat} space={space} actions={{
         newRun, newChat, connectors: openConnectors, go: setMode, toggleSidebar, settings: (t) => { setMode("settings"); setSettingsTab(t) },
