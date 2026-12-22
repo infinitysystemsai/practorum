@@ -3,21 +3,20 @@ import { CircleAlert, CircleCheck, Plus, TriangleAlert, X } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Switch } from "@/components/ui/switch"
 import { NEVER, Permissions } from "@/components/computer-use"
 import { useDeskRules } from "@/lib/desk"
 import { rawError, toastError } from "@/lib/errors"
 import { t } from "@/lib/i18n"
 import { invoke, type DeskApp, type DeskChange, type DeskKind, type DeskLists, type DeskNobody, type DeskProject, type DeskRules } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
-import { Row, Section } from "@/views/settings-view"
+import { Section } from "@/views/settings-view"
 
 type Save = (c: DeskChange) => Promise<boolean>
 
 const LISTS: [DeskLists, string, string][] = [
-  ["own", "Each its own", "Each chat and each automation has its own list. Runs use the list of their project."],
-  ["project", "One for each project", "The chats, automations and runs of a project use its list. A chat in no project keeps its own."],
-  ["all", "One for everything", "Every chat, automation and run uses the same list."],
+  ["own", "Each its own", "Each chat and each automation has its own list."],
+  ["project", "One for each project", "The chats and automations of a project use its list. A chat in no project keeps its own."],
+  ["all", "One for everything", "Every chat and automation uses the same list."],
 ]
 const NOBODY: ["skip" | "wait" | "allow", string, string][] = [
   ["skip", "Skip it and tell me", "The agent goes on without it and says so. What it skipped is in the Inbox."],
@@ -103,7 +102,7 @@ export function Apps({ id, label, apps, project, save }: { id: string; label: st
   )
 }
 
-function ProjectCard({ p, n, rules, save }: { p: DeskProject; n: number; rules: DeskRules; save: Save }) {
+function ProjectCard({ p, n, save }: { p: DeskProject; n: number; save: Save }) {
   const id = "desk-project-" + n
   return (
     <section data-repo={p.repo} aria-labelledby={id} className="desk-project rounded-lg border bg-card">
@@ -117,19 +116,7 @@ function ProjectCard({ p, n, rules, save }: { p: DeskProject; n: number; rules: 
           <Button size="xs" variant="outline" className="desk-forget" onClick={() => { save({ forget: { project: p.repo } }) }}>{t("Remove its settings")}</Button>
         </div>
       )}
-      <Row label="Testers may use apps on this Mac" htmlFor={id + "-testers"} hint={rules.system.linux ? "The tester of a run works in the listed apps. On Linux it cannot try an app that the run built in its window."
-        : rules.system.windows && !p.windows_programs ? "The tester of a run works in the listed apps."
-        : "The tester of a run works in the listed apps and tries the app that the run built."}>
-        <Switch id={id + "-testers"} checked={p.testers} onCheckedChange={(on) => { save({ testers: { project: p.repo, on } }) }} />
-      </Row>
-      {rules.system.windows && (p.testers || p.windows_programs) && (
-        <Row label="Built Windows programs may run outside the sandbox" htmlFor={id + "-windows"} hint={<Warning>{t("Unchecked code from this project then runs with all your rights: it can leave programs running and change Practorum itself.")}</Warning>}>
-          <Switch id={id + "-windows"} checked={p.windows_programs} onCheckedChange={(on) => { save({ windows_programs: { project: p.repo, on } }) }} />
-        </Row>
-      )}
-      {rules.lists !== "all" && (rules.lists === "project" || p.testers || p.apps.length > 0) && (
-        <Apps id={id + "-apps"} label={rules.lists === "project" ? t("Apps for its chats, automations and runs") : t("Apps for its runs")} apps={p.apps} project={p.repo} save={save} />
-      )}
+      <Apps id={id + "-apps"} label={t("Apps for its chats and automations")} apps={p.apps} project={p.repo} save={save} />
     </section>
   )
 }
@@ -150,7 +137,6 @@ function Works({ rules }: { rules: DeskRules }) {
             : w.look ? t("On {system} agents can look at other apps, but they cannot press or type.", { system: rules.system.name })
             : t("Agents cannot use other apps now."),
           w?.act && !w.mouse && t("They cannot use your mouse."),
-          rules.system.linux && t("An app that a run built cannot be tried in its window."),
         ].filter(Boolean).join(" ")}</span>
       </p>
       {rules.system.windows || rules.system.linux ? !!w?.missing.length && <ul className="flex flex-col gap-1 pl-5.5">{w.missing.map((m) => <li key={m}>{toUser(m)}</li>)}</ul> : w && <Permissions open />}
@@ -162,11 +148,11 @@ function Works({ rules }: { rules: DeskRules }) {
  *  an agent more waits for a yes in a dialog of the system (desktop/src-tauri/src/desk/rules.rs). */
 export function ComputerSettings() {
   const read = useDeskRules(true), [saved, setSaved] = useState<{ after: typeof read; rules: DeskRules } | null>(null), busy = useRef(false), [asks, setAsks] = useState(false), at = useRef<string>(undefined)
-  // what had the focus may be gone with the change of a project: its first switch gets it, or the list of projects
+  // what had the focus may be gone with the change of a project: its field gets it, or the list of projects
   useEffect(() => {
     if (!at.current || document.activeElement !== document.body) return
     const card = [...document.querySelectorAll<HTMLElement>(".desk-project")].find((p) => p.dataset.repo === at.current)
-    ;(card?.querySelector<HTMLElement>("[role=switch]") ?? document.getElementById("desk-projects"))?.focus({ preventScroll: true })
+    ;(card?.querySelector<HTMLElement>("input") ?? document.getElementById("desk-projects"))?.focus({ preventScroll: true })
   }, [saved])
   const rules = saved && saved.after === read ? saved.rules : read   // the answer of a save counts until the next read
   if (rules === undefined) return null
@@ -200,15 +186,16 @@ export function ComputerSettings() {
           <p>{t("Never, whatever a list says: {list}.", { list: t(NEVER) })}</p>
         </div>
       </Section>
-      <Section title="When nobody is there" description="A run or an automation wants to do something that needs your yes, and you are away. A chat always asks you.">
+      <Section title="When nobody is there" description="An automation wants to do something that needs your yes, and you are away. A chat always asks you.">
         <NobodyChoice id="desk" value={rules.nobody} onChange={(nobody) => { if (nobody) save({ nobody }) }} />
       </Section>
-      <Section title="Projects" description="Off at the start: no run uses another app until you turn it on for its project.">
+      {/* a run uses no app yet, so the core's switches `testers` and `windows_programs` have no place here */}
+      {rules.lists === "project" && <Section title="Projects" description="The apps of each project.">
         <div id="desk-projects" role="group" aria-label={t("Projects")} tabIndex={-1} className="flex flex-col gap-4 outline-none">
-          {rules.projects.length ? rules.projects.map((p, n) => <ProjectCard key={p.repo} p={p} n={n} rules={rules} save={save} />)
+          {rules.projects.length ? rules.projects.map((p, n) => <ProjectCard key={p.repo} p={p} n={n} save={save} />)
             : <p id="desk-no-projects" className="rounded-lg border border-dashed px-6 py-6 text-center text-sm text-muted-foreground">{t("No projects yet. A project you add shows here.")}</p>}
         </div>
-      </Section>
+      </Section>}
     </div>
   )
 }

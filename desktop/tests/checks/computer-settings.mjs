@@ -1,4 +1,4 @@
-// Settings › Computer use: the app lists, what happens when nobody is there, the projects' switches, and what works here.
+// Settings › Computer use: the app lists, what happens when nobody is there, the projects' lists, and what works here.
 // The fake core keeps the rules in window.__rules; __yes is the user's answer to the dialog of the system.
 import fs from "node:fs";
 
@@ -38,21 +38,21 @@ export default ({ axeScan, axeResult, desk, openChat }) => {
     ${openChat} __desk.known = { on: true, apps: ["Mail"], open: [], more: 0 }; __tell(); __q("#chat-tools").click(); (await __until(() => __q('[data-tool="computer"]'))).click();`;
   return [
   { name: "computer use settings: everything is off at the start, and only what counts is shown", cfg: {}, body: `
-    ${open} const r = { lists: on("desk-lists"), nobody: on("desk-nobody"), switches: [...document.querySelectorAll(".desk-project [role=switch]")].map((s) => s.getAttribute("aria-checked")).join(),
-      apps: document.querySelectorAll(".desk-apps").length, ticks: !!__q("#desk-ticks"), sets: sets().length, works: __q("#desk-works").textContent.includes("On macOS agents can look at other apps and work in them."),
+    ${open} const r = { lists: on("desk-lists"), nobody: on("desk-nobody"), projects: document.querySelectorAll(".desk-project").length,
+      switches: __q("#desk-lists").closest(".max-w-3xl").querySelectorAll("[role=switch]").length, apps: document.querySelectorAll(".desk-apps").length, ticks: !!__q("#desk-ticks"), sets: sets().length, works: __q("#desk-works").textContent.includes("On macOS agents can look at other apps and work in them."),
       grants: !!(await __until(() => __q("#computer-perms"))), voice: /voice/i.test(__q("#desk-lists").closest(".max-w-3xl").textContent) };
-    return { ok: JSON.stringify(r) === JSON.stringify({ lists: "own", nobody: "skip", switches: "false,false", apps: 0, ticks: false, sets: 0, works: true, grants: true, voice: false }), detail: JSON.stringify(r) };` },
+    return { ok: JSON.stringify(r) === JSON.stringify({ lists: "own", nobody: "skip", projects: 0, switches: 0, apps: 0, ticks: false, sets: 0, works: true, grants: true, voice: false }), detail: JSON.stringify(r) };` },
 
   { name: "computer use settings: each choice, tick and switch is sent as one change, and the page shows what the core saved", cfg: {}, body: `
     ${open} const r = [];
     const step = async (go, change, shows) => { go(); r.push([change, await __until(() => last() === JSON.stringify(change)), !!(await __until(shows))]); };
     await step(() => pick("desk-lists", "project"), { lists: "project" }, () => on("desk-lists") === "project" && document.querySelectorAll(".desk-apps").length === 2);
     await step(() => add(proj("/demo"), " Notes "), { add: { project: "/demo", app: "Notes" } }, () => chips(proj("/demo")) === "Notes" && !proj("/demo").querySelector("form input").value);
-    await step(() => proj("/demo").querySelector("[role=switch]").click(), { testers: { project: "/demo", on: true } }, () => proj("/demo").querySelector("[role=switch]").getAttribute("aria-checked") === "true");
     await step(() => pick("desk-lists", "all"), { lists: "all" }, () => __q("#desk-all") && document.querySelectorAll(".desk-apps").length === 1);
     await step(() => add(__q("#desk-all"), "Safari"), { add: { app: "Safari" } }, () => chips(__q("#desk-all")) === "Safari");
     await step(() => __q("#desk-all .desk-app button").click(), { remove: { app: "Safari" } }, () => chips(__q("#desk-all")) === "" && document.activeElement === __q("#desk-all form input"));
-    await step(() => pick("desk-lists", "own"), { lists: "own" }, () => document.querySelectorAll(".desk-apps").length === 1 && chips(proj("/demo")) === "Notes");
+    await step(() => pick("desk-lists", "own"), { lists: "own" }, () => !__q(".desk-apps"));
+    await step(() => pick("desk-lists", "project"), { lists: "project" }, () => proj("/demo") && chips(proj("/demo")) === "Notes");
     await step(() => pick("desk-nobody", "wait"), { nobody: "wait" }, () => on("desk-nobody") === "wait");
     await step(() => pick("desk-nobody", "allow"), { nobody: { allow: [] } }, () => __q("#desk-ticks"));
     r.push(["warning", document.body.textContent.includes("Text inside an app can trick an agent into doing this."), [...document.querySelectorAll("#desk-ticks input")].map((x) => x.dataset.kind).join() === "send,delete,pay"]);
@@ -70,18 +70,15 @@ export default ({ axeScan, axeResult, desk, openChat }) => {
     r.said = await __until(() => [...document.querySelectorAll("[role=status]")].some((s) => s.textContent.includes("a dialog of the system asks you first")));
     r.told = await __until(() => [...document.querySelectorAll("[data-sonner-toast]")].some((x) => x.textContent.includes("Nothing changed.")));
     r.same = on("desk-lists") === "own" && on("desk-nobody") === "skip"; r.one = sets().length === 1; r.focus = document.activeElement === b;
-    const sw = proj("/demo").querySelector("[role=switch]"); sw.click(); await __until(() => sets().length === 2); await __sleep(300); r.sw = sw.getAttribute("aria-checked") === "false";
     window.__yes = true; pick("desk-lists", "all"); await __until(() => __q("#desk-all")); const i = add(__q("#desk-all"), "Terminal");
     r.never = await __until(() => document.body.textContent.includes("Terminal is on the deny list")); r.kept = i.value === "Terminal" && chips(__q("#desk-all")) === "";
     return { ok: Object.values(r).every(Boolean), detail: JSON.stringify(r) };` },
 
-  ...[["Windows", "Win32", WIN], ["Linux", "Linux x86_64", LINUX]].map(([name, platform, rules]) => ({ name: "computer use settings on " + name + ": what works there, the second switch on Windows only, and no word of a Mac", cfg: { platform, rules }, body: `
-    ${open} const all = __q("#desk-lists").closest(".max-w-3xl"), text = all.textContent, sw = all.textContent.includes("Built Windows programs may run outside the sandbox"), r = {};
-    r.mac = !/\\bMac\\b|macOS|[Kk]eychain|Script Editor|Automator|System Settings/.test(text); r.grants = !__q("#computer-perms"); r.computer = text.includes("Testers may use apps on this computer");
-    if (${name === "Windows"}) { r.sw = sw && text.includes("Unchecked code from this project then runs with all your rights: it can leave programs running and change Practorum itself."); r.works = text.includes("On Windows agents can look at other apps, but they cannot press or type."); r.off = proj("/demo").querySelectorAll("[role=switch]").length === 2; r.hint = !text.includes("tries the app");
-      r.other = document.querySelectorAll(".desk-project")[1].querySelectorAll("[role=switch]").length === 1;
-      proj("/demo").querySelectorAll("[role=switch]")[1].click(); r.sent = await __until(() => last() === '{"windows_programs":{"project":"/demo","on":true}}'); r.tries = await __until(() => proj("/demo").textContent.includes("tries the app that the run built")); }
-    else { r.sw = !sw; r.window = text.includes("An app that a run built cannot be tried in its window."); r.missing = text.includes("Install the package at-spi2-core and log in again."); }
+  ...[["Windows", "Win32", WIN], ["Linux", "Linux x86_64", LINUX]].map(([name, platform, rules]) => ({ name: "computer use settings on " + name + ": what works there, no switch for the apps of a run, and no word of a Mac", cfg: { platform, rules }, body: `
+    ${open} const all = __q("#desk-lists").closest(".max-w-3xl"), text = all.textContent, r = {};
+    r.mac = !/\\bMac\\b|macOS|[Kk]eychain|Script Editor|Automator|System Settings/.test(text); r.grants = !__q("#computer-perms"); r.sw = !all.querySelector("[role=switch]") && !/tester/i.test(text);
+    if (${name === "Windows"}) { r.works = text.includes("On Windows agents can look at other apps, but they cannot press or type."); }
+    else { r.missing = text.includes("Install the package at-spi2-core and log in again."); }
     return { ok: Object.values(r).every(Boolean), detail: JSON.stringify(r) };` })),
 
   ...[["broken", "The saved settings are damaged"], ["new", "A newer Practorum saved these settings"]].map(([problem, says]) => ({ name: "computer use settings: a file that does not count is said: " + problem, cfg: { rules: { ...START, problem } }, body: `
@@ -100,11 +97,10 @@ export default ({ axeScan, axeResult, desk, openChat }) => {
   { name: "computer use settings: a dialog of the system is promised only for this page", cfg: {}, body: `
     ${open} const text = __q("#desk-lists").closest("section").textContent; return { ok: text.includes("When you add one on this page, the system asks you first."), detail: text.slice(0, 160) };` },
 
-  { name: "computer use settings: the focus is never lost when a list, a switch or a project goes away", cfg: { platform: "Win32", rules: { ...WIN, lists: "own", projects: [
+  { name: "computer use settings: the focus is never lost when an app or a project goes away", cfg: { platform: "Win32", rules: { ...WIN, projects: [
       { name: "demo", repo: "/demo", apps: apps("Notes"), testers: false, windows_programs: true }, { name: "old", repo: "/old", apps: [], testers: true, windows_programs: false, gone: true }] } }, body: `
-    ${open} const r = {}, testers = () => document.activeElement === proj("/demo").querySelector("[role=switch]"), app = proj("/demo").querySelector(".desk-app button");
-    app.focus(); app.click(); await __until(() => !proj("/demo").querySelector(".desk-apps")); r.app = !!(await __until(testers));
-    const win = proj("/demo").querySelectorAll("[role=switch]")[1]; win.focus(); win.click(); await __until(() => proj("/demo").querySelectorAll("[role=switch]").length === 1); r.windows = !!(await __until(testers));
+    ${open} const r = {}, app = proj("/demo").querySelector(".desk-app button");
+    app.focus(); app.click(); await __until(() => !proj("/demo").querySelector(".desk-app")); r.app = !!(await __until(() => document.activeElement === proj("/demo").querySelector("form input")));
     const b = proj("/old").querySelector(".desk-forget"); r.gone = proj("/old").textContent.includes("This folder is gone"); b.focus(); b.click(); r.sent = !!(await __until(() => last() === '{"forget":{"project":"/old"}}'));
     await __until(() => !proj("/old")); r.forget = !!(await __until(() => document.activeElement === __q("#desk-projects")));
     return { ok: Object.values(r).every(Boolean), detail: JSON.stringify(r) };` },
@@ -112,7 +108,7 @@ export default ({ axeScan, axeResult, desk, openChat }) => {
   { name: "computer use settings: when the core does not answer, nothing is shown as a choice", cfg: { rulesFail: true }, body: `
     ${open} return { ok: !!__q("#desk-unread") && !__q("#desk-lists"), detail: __q("#desk-unread")?.textContent };` },
 
-  { name: "computer use settings: with no project it says so", cfg: { rules: { ...START, projects: [] } }, body: `
+  { name: "computer use settings: with no project it says so", cfg: { rules: { ...START, lists: "project", projects: [] } }, body: `
     ${open} return { ok: __q("#desk-no-projects").textContent.startsWith("No projects yet."), detail: "" };` },
 
   { name: "computer use settings: every text goes through t()", cfg: {}, node: () => {
@@ -149,7 +145,7 @@ export default ({ axeScan, axeResult, desk, openChat }) => {
     { name: `picture: the computer use window of a chat with a shared list (${theme})`, shot: `computer-chat-shared-${theme}`, cfg: { width: 1280, height: 1000, settings: { theme } }, body: `
       ${shared} await __until(() => __q("#computer-shared")); await __sleep(600); return { ok: true, detail: "" };` },
     ...[["start", START, {}], ["used", { ...FULL, projects: [FULL.projects[0], START.projects[1]], all: [...apps("Notes", "Safari"), FULL.all[2]] }, {}], ["project", { ...FULL, lists: "project" }, { to: ".desk-project" }], ["narrow", FULL, { width: 720, height: 1500 }],
-      ["windows", WIN, { platform: "Win32", to: ".desk-project" }], ["linux", LINUX, { platform: "Linux x86_64" }], ["gone", { ...FULL, lists: "own", projects: [{ ...FULL.projects[0], gone: true }] }, { to: "#desk-projects" }], ["problem", { ...START, problem: "broken", works: { ...START.works, missing: ["x"] } }, {}],
+      ["windows", WIN, { platform: "Win32", to: ".desk-project" }], ["linux", LINUX, { platform: "Linux x86_64" }], ["gone", { ...FULL, lists: "project", projects: [{ ...FULL.projects[0], gone: true }] }, { to: "#desk-projects" }], ["problem", { ...START, problem: "broken", works: { ...START.works, missing: ["x"] } }, {}],
     ].map(([shot, rules, { to, ...cfg }]) => ({ name: `picture: computer use settings, ${shot} (${theme})`, shot: `computer-${shot}-${theme}`, cfg: { width: 1280, height: 1250, rules, settings: { theme }, ...cfg }, body: `
       ${open} ${to ? `__q("${to}").scrollIntoView();` : ""} await __sleep(600); return { ok: true, detail: "" };` })),
   ]),
