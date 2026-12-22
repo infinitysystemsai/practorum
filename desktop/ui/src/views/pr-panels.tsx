@@ -244,10 +244,18 @@ export function AutoFixCard({ repo, number }: { repo: string; number: number }) 
  *  a confirm that names the branch and remote) one commit pushed to the PR. Nothing here runs on its own. */
 export function FixPushCard({ repo, number }: { repo: string; number: number }) {
   const [st, setSt] = useState<FixState | null>(null), [review, setReview] = useState(false), [ask, setAsk] = useState(false)
-  const [message, setMessage] = useState(`Address review feedback on #${number}`), [busy, setBusy] = useState(false), [stop, setStop] = useState("")
-  const load = useCallback(() => { invoke<FixState>("pr_fix_status", { repo, number }).then(setSt, () => setSt(null)) }, [repo, number])
+  const [message, setMessage] = useState(`Address review feedback on #${number}`), [busy, setBusy] = useState(false), [stop, setStop] = useState(""), [err, setErr] = useState("")
+  const load = useCallback(() => {
+    invoke<FixState>("pr_fix_status", { repo, number }).then((s) => { setSt(s); setErr("") }, (e) => { setSt(null); setErr(errorText(e)) })
+  }, [repo, number])
   useEffect(() => { load(); addEventListener("practorum:autofix-done", load); return () => removeEventListener("practorum:autofix-done", load) }, [load])
   const files = st?.files?.length || 0, ahead = st?.ahead || 0
+  if (err) return (
+    <section id="pr-fix-push" aria-label={t("Fix that cannot be pushed from here")} className={card}>
+      <h2 className="flex items-center gap-1.5 font-medium"><GitCommitHorizontal className="size-4" />{t("This fix cannot be pushed from here")}</h2>
+      <p className="text-xs break-words text-muted-foreground">{err}</p>
+    </section>
+  )
   if (!st?.exists || (!files && !ahead)) return null
   async function push(allowSecrets?: string) {
     setBusy(true)

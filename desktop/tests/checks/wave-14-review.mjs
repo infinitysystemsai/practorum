@@ -104,6 +104,10 @@ export default (h) => {
       const left = [...document.querySelectorAll(".pending-line")].map((x) => x.textContent), body = __q("#review-body").value;
       return { ok: before === 2 && !!said && left.length === 1 && left[0].includes("second note") && body === "see my notes", detail: JSON.stringify({ before, said: !!said, left, body }) };
     ` },
+    { name: "GitLab: a fix that cannot be pushed from here says why", cfg: { ...GL, fixError: "This merge request comes from a fork" }, body: `
+      ${h.openPr} const card = await __until(() => __q("#pr-fix-push"));
+      return { ok: !!card && card.textContent.includes("This merge request comes from a fork") && !__q("#fix-review"), detail: card && card.textContent };
+    ` },
     { name: "GitLab: a merge request you have not approved offers Approve, which approves at the head you see", cfg: { ...GL, pr: { ...MR, approval: { approved_by: [], approved: false, approvals_left: 1 } } }, body: `
       ${h.openPr} const b = await __until(() => __q("#review-approve")); b.click();
       const c = await __until(() => __calls.find((x) => x.cmd === "pr_review" && x.args.event === "approve"));

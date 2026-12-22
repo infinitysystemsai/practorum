@@ -186,7 +186,7 @@ window.__TAURI__ = { opener: { openUrl: async (u) => { window.__opened.push(u); 
     case "file_stamp": return "s1";
     case "render_pdf": { const total = cfg.pdfTotal || 2, from = args.from || 0;   // two pages a call, from where it is asked
       return { pages: Array.from({ length: Math.max(0, Math.min(2, total - from)) }, () => "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg"), from, total }; }
-    case "pr_fix_status": return cfg.fix || { exists: false };
+    case "pr_fix_status": if (cfg.fixError) throw cfg.fixError; return cfg.fix || { exists: false };
     case "pr_fix_push":   // like reviews.rs: the push needs everything the confirm showed
       if (!["branch", "remote", "url", "target"].every((k) => typeof args[k] === "string" && args[k])) throw "not what you confirmed: look again";
       return "Pushed to feature on origin";

@@ -1382,7 +1382,7 @@ fn refuse_agent_config(dir: &Path, wt: &Path) -> Result<(), String> {
 fn push_target(wt: &Path) -> Result<(String, String, String, String), String> {
     let branch = git(wt, &["symbolic-ref", "--short", "HEAD"]).map_err(|_| "the fix worktree is not on a branch".to_string())?.trim().to_string();
     let cfg = |k: &str| git(wt, &["config", "--get", &format!("branch.{branch}.{k}")]).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-    let remote = cfg("pushRemote").or_else(|| cfg("remote")).ok_or("the fix branch has no remote to push to")?;
+    let remote = cfg("pushRemote").or_else(|| cfg("remote")).ok_or("the fix branch has no remote to push to: a merge request from a fork gets none")?;
     let target = cfg("merge").ok_or("the fix branch has no branch on the remote")?;
     // a remote by name has a (push) URL in config; gh may also store the fork's URL itself
     let url = git(wt, &["remote", "get-url", "--push", &remote]).map(|u| u.trim().to_string()).unwrap_or_else(|_| remote.clone());
@@ -1390,13 +1390,13 @@ fn push_target(wt: &Path) -> Result<(String, String, String, String), String> {
 }
 
 /// The fix worktree of a PR for review before a push: {exists, branch, remote, url, target, files: [{status, path}],
-/// diff, truncated, ahead (commits the remote branch lacks, null when the remote cannot be read)}.
+/// diff, truncated, ahead (commits the remote branch lacks, null when the remote cannot be read)}. An error when there
+/// is a fix that cannot be pushed from here.
 fn fix_status(dir: &Path, number: u64) -> Result<Value, String> {
     let wt = dir.join(".practorum").join(format!("pr-{}", pr_arg(number)?));
     if !wt.join(".git").exists() {
         return Ok(json!({ "exists": false }));
     }
-    let (branch, remote, url, target) = push_target(&wt)?;
     // -z: names as they are (no quoting); a rename or copy is followed by its old name, skipped here
     let raw = git(&wt, &["status", "--porcelain", "-z", "--untracked-files=all"])?;
     let (mut files, mut parts) = (Vec::new(), raw.split('\0'));
@@ -1406,6 +1406,12 @@ fn fix_status(dir: &Path, number: u64) -> Result<Value, String> {
         }
         files.push(json!({ "status": e[..2].trim(), "path": &e[3..] }));
     }
+    let (branch, remote, url, target) = match push_target(&wt) {
+        Ok(t) => t,
+        // a checkout nobody changed since its head was fetched (made to ask about the PR): no fix, so nothing to say
+        Err(_) if files.is_empty() && !git(&wt, &["rev-list", "--count", "FETCH_HEAD..HEAD"]).is_ok_and(|n| n.trim() != "0") => return Ok(json!({ "exists": false })),
+        Err(e) => return Err(format!("{e}. Push the fix yourself from {}", wt.display())),
+    };
     let mut diff = git(&wt, &["diff", "HEAD", "--no-color", "--no-ext-diff"])?;
     for f in files.iter().filter(|f| f["status"] == "??") {   // new files: shown whole, like `git add -N` would
         let path = f["path"].as_str().unwrap_or("");
@@ -3324,6 +3330,20 @@ mod tests {
         run(&repo, &["worktree", "add", "-q", "-b", "feature", wt.to_str().unwrap(), "origin/feature"]);
         run(&wt, &["branch", "-q", "--set-upstream-to=origin/feature"]);
         (repo, wt, remote)
+    }
+
+    #[test]
+    fn a_fix_on_a_forks_merge_request_says_why_it_cannot_be_pushed() {
+        let (repo, wt, _) = fix_setup("fix-fork");
+        let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&wt).args(args).status().unwrap().success(), "{args:?}");
+        git(&["fetch", "-q", "origin", "feature"]);
+        git(&["branch", "-q", "--unset-upstream"]);   // as gl::fix_checkout leaves a fork's branch
+        assert_eq!(fix_status(&repo, 7).unwrap(), json!({ "exists": false }), "nothing was changed: nothing to say");
+        fs::write(wt.join("a.txt"), "two\n").unwrap();
+        let why = fix_status(&repo, 7).unwrap_err();
+        assert!(why.contains("fork") && why.contains(".practorum/pr-7"), "{why}");
+        git(&["commit", "-qam", "agent commit", "--no-verify"]);
+        assert_eq!(fix_status(&repo, 7).unwrap_err(), why, "a commit of the agent's counts too");
     }
 
     #[test]
