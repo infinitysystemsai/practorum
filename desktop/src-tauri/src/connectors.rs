@@ -472,21 +472,26 @@ fn config_for_engine(path: &Path, kc: &dyn Keychain, dir: &Path, off: &[String])
     servers_mut(&mut cfg).retain(|name, _| !off.contains(name));   // left out before any secret is read
     // a signed-in server whose renewal was refused: kept for its sign-in error panel, as a failed sign-in is; no network
     // or a locked Keychain is left for the next run to try again
-    let resolved = resolve_noting(&cfg, kc, &mut |name, e| {
+    let mut left_out: Vec<String> = vec![];
+    let mut resolved = resolve_noting(&cfg, kc, &mut |name, e| {
         eprintln!("connector {name} left out: {e}");
+        let why = oauth::readable(e.strip_prefix(&format!("{name}: ")).unwrap_or(e));
+        left_out.push(format!("The connector {name} was left out: {why}."));
         if oauth::renewal_refused(e) { let _ = oauth::keep_error(path, kc, name, "refresh", e); }
     });
     for name in resolved["mcpServers"].as_object().into_iter().flatten().map(|(n, _)| n)
         .filter(|n| cfg["mcpServers"][n.as_str()]["oauth_error"]["step"] == "refresh") {
         let _ = oauth::clear_refresh_error(path, kc, name);
     }
-    if resolved["mcpServers"].as_object().is_none_or(Map::is_empty) {
+    if !left_out.is_empty() {
+        resolved["left_out"] = json!(left_out);   // the engine tells the user, in the chat or the run (hide_keys in practorum/connectors.py)
+    } else if resolved["mcpServers"].as_object().is_none_or(Map::is_empty) {
         return None;
     }
     write_temp(dir, &resolved).map_err(|e| eprintln!("connectors not passed on: {e}")).ok()
 }
 
-/// The resolved config an engine gets (`--mcp-config`), or None when no server is enabled.
+/// The resolved config an engine gets (`--mcp-config`), with why a server was left out; None when no server is enabled.
 pub fn engine_config() -> Option<PathBuf> {
     engine_config_without(&[])
 }

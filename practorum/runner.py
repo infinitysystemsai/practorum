@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import gateway, gitutil, procs, runsecrets
+from . import connectors, gateway, gitutil, procs, runsecrets
 from . import readiness as ready
 from . import risk
 from . import sandbox as sandboxing
@@ -346,6 +346,8 @@ class Practorum:
             self.budget.on_steps = lambda n: space.update_meta(used_steps=n)
             space.on_record = lambda rec: self._count(rec, space, orch)
             runsecrets.tell(lambda rec: space.append_record(orch, rec), bool(self.sandbox and sandboxing.kind()))
+            for text in connectors.LEFT_OUT:
+                space.append_record(orch, {"event": "warning", "text": text})
             why = gitutil.blocker(self.repo)
             if why:
                 raise RunFailed(f"{why}, then start again")

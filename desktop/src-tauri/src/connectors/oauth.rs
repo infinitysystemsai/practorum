@@ -318,13 +318,16 @@ fn status_in(e: &str) -> Option<u16> {
     e.match_indices("HTTP ").find_map(|(i, _)| e.get(i + 5..i + 8)?.parse().ok())
 }
 
+/// An error as the user may read it: no secrets, no home folder, not too long.
+pub(super) fn readable(e: &str) -> String {
+    crate::diagnostics::redact(e, &std::env::var("HOME").unwrap_or_default()).chars().take(400).collect()
+}
+
 pub(super) fn keep_error(path: &Path, kc: &dyn Keychain, name: &str, step: &str, e: &str) -> Result<(), String> {
     let _one = super::file_lock();
     let mut cfg = load(path, kc)?;
     let Some(server) = cfg["mcpServers"].get_mut(name).and_then(Value::as_object_mut) else { return Ok(()) };
-    let home = std::env::var("HOME").unwrap_or_default();
-    let message: String = crate::diagnostics::redact(e, &home).chars().take(400).collect();
-    server.insert("oauth_error".into(), json!({ "step": step, "status": status_in(e), "message": message, "at": now() }));
+    server.insert("oauth_error".into(), json!({ "step": step, "status": status_in(e), "message": readable(e), "at": now() }));
     super::write(path, &cfg)
 }
 
@@ -379,9 +382,9 @@ fn sign_in(path: &Path, kc: &dyn Keychain, name: &str, open: &dyn Fn(&str) -> Re
     let [_, _, refresh_acct] = oauth_accounts(name);
     kc.delete(&refresh_acct)?; // a new sign-in must not keep an old refresh token
     store_tokens(kc, name, &reply, details)?;
-    let mut server = server;
-    server["oauth"] = json!(true);
-    save_server(path, kc, name, &server, Some(name))
+    current["oauth"] = json!(true);
+    current.as_object_mut().map(|s| s.remove("oauth_error"));
+    super::write(path, &cfg)
 }
 
 /// Forget the sign-in: delete its Keychain items and clear `oauth`.
@@ -586,6 +589,13 @@ mod tests {
         }
     }
 
+    /// What the engine's file says it goes without; that file holds no server here.
+    fn left_out(file: &Option<std::path::PathBuf>) -> Value {
+        let cfg = crate::read_json(file.as_ref().expect("a file that says why")).unwrap();
+        assert_eq!(cfg["mcpServers"], json!({}));
+        cfg["left_out"].clone()
+    }
+
     fn status_of(path: &Path, kc: &MemKeychain, name: &str) -> &'static str {
         status(kc, name, &load(path, kc).unwrap()["mcpServers"][name])
     }
@@ -638,7 +648,8 @@ mod tests {
         assert!(crate::connectors::resolve(&load(&path, &kc).unwrap(), &kc)["mcpServers"].get("fake").is_none());
         // when a run's engine gets its connectors, the failed renewal is kept for the sign-in error panel
         let dir = path.parent().unwrap().join("engine");
-        assert!(super::super::config_for_engine(&path, &kc, &dir, &[]).is_none());
+        let left_out = left_out(&super::super::config_for_engine(&path, &kc, &dir, &[]));
+        assert_eq!(left_out, json!([format!("The connector fake was left out: {EXPIRED}.")]));
         let kept = load(&path, &kc).unwrap()["mcpServers"]["fake"]["oauth_error"].clone();
         assert_eq!(kept["step"].as_str(), Some("refresh"), "{kept}");
         assert!(kept["message"].as_str().unwrap().contains("sign in again") && !kept["message"].as_str().unwrap().contains("revoked"), "{kept}");
@@ -720,7 +731,8 @@ mod tests {
         let dir = path.parent().unwrap().join("engine");
         let kept = || load(&path, &kc).unwrap()["mcpServers"]["offline"].get("oauth_error").cloned();
         // no network (the token endpoint cannot be reached): left out of this run, but nothing lasting to show
-        assert!(super::super::config_for_engine(&path, &kc, &dir, &[]).is_none());
+        let said = left_out(&super::super::config_for_engine(&path, &kc, &dir, &[]));
+        assert!(said[0].as_str().unwrap().starts_with("The connector offline was left out: could not renew the sign-in: "), "{said}");
         assert_eq!(kept(), None, "a renewal that could not be tried is not kept");
         assert_eq!(kc.get(&refresh_acct).unwrap().as_deref(), Some("ref"));
         // a renewal refused earlier, then a sign-in that works again: the error goes
@@ -758,29 +770,6 @@ mod tests {
     }
 
     #[test]
-    fn a_callback_with_the_wrong_state_is_refused() {
-        let f = fake();
-        // no resource_metadata in the challenge: found through the root well-known URI
-        let (path, kc) = setup("plain", &format!("{}/plain/mcp", f.base));
-        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let wrong: fn(&str) -> String = |c| {
-            let mut u = Url::parse(c).unwrap();
-            let pairs: Vec<(String, String)> = u.query_pairs().map(|(k, v)| (k.to_string(), if k == "state" { "forged".into() } else { v.into() })).collect();
-            u.query_pairs_mut().clear().extend_pairs(pairs);
-            u.to_string()
-        };
-        let seen2 = seen.clone();
-        let cancelled = move || seen2.lock().unwrap().len() == 1;
-        let e = connect(&path, &kc, "plain", &browser(vec![wrong], seen.clone()), &cancelled, Duration::from_secs(20)).unwrap_err();
-        assert_eq!(e, "sign-in cancelled");
-        let seen = seen.lock().unwrap().clone();
-        assert_eq!(seen[0].0, 400);
-        assert!(seen[0].1.contains("not the one Practorum is waiting for"));
-        assert!(oauth_accounts("plain").iter().all(|a| kc.get(a).unwrap().is_none()));
-        assert_eq!(status_of(&path, &kc, "plain"), "none");
-    }
-
-    #[test]
     fn an_edit_during_the_sign_in_stays_and_a_moved_or_removed_connector_gets_no_token() {
         let f = fake();
         let url = format!("{}/mcp", f.base);
@@ -808,6 +797,29 @@ mod tests {
         let (r, server, tokens) = sign_in_while("removed", &|path, kc| super::super::remove_server(path, kc, "removed").unwrap());
         assert!(r.unwrap_err().contains("removed"));
         assert_eq!((server, tokens), (None, 0));
+    }
+
+    #[test]
+    fn a_callback_with_the_wrong_state_is_refused() {
+        let f = fake();
+        // no resource_metadata in the challenge: found through the root well-known URI
+        let (path, kc) = setup("plain", &format!("{}/plain/mcp", f.base));
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let wrong: fn(&str) -> String = |c| {
+            let mut u = Url::parse(c).unwrap();
+            let pairs: Vec<(String, String)> = u.query_pairs().map(|(k, v)| (k.to_string(), if k == "state" { "forged".into() } else { v.into() })).collect();
+            u.query_pairs_mut().clear().extend_pairs(pairs);
+            u.to_string()
+        };
+        let seen2 = seen.clone();
+        let cancelled = move || seen2.lock().unwrap().len() == 1;
+        let e = connect(&path, &kc, "plain", &browser(vec![wrong], seen.clone()), &cancelled, Duration::from_secs(20)).unwrap_err();
+        assert_eq!(e, "sign-in cancelled");
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen[0].0, 400);
+        assert!(seen[0].1.contains("not the one Practorum is waiting for"));
+        assert!(oauth_accounts("plain").iter().all(|a| kc.get(a).unwrap().is_none()));
+        assert_eq!(status_of(&path, &kc, "plain"), "none");
     }
 
     #[test]

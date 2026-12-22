@@ -148,6 +148,22 @@ class ConnectorFileTest(unittest.TestCase):
         self.assertNotIn(CONNECTOR_KEY, Path(new).read_text())
         self.assertEqual(ask(cfg["lin"]["url"], "/mcp", cfg["lin"]["headers"])[:2], (200, "hello"))
 
+    def test_a_connector_the_app_left_out_is_told_in_the_chat_and_the_cli_never_sees_why(self):
+        why = "The connector gh was left out: could not renew the sign-in: no network."
+        for servers in ({"lin": self.lin()}, {}):
+            p = self.file(servers)
+            p.write_text(json.dumps({**json.loads(p.read_text()), "left_out": [why]}))
+            with mock.patch.object(connectors, "LEFT_OUT", []), mock.patch.object(connectors, "_made", {}):
+                eng, said = CliAgentEngine(CLAUDE_CODE, mcp_config=str(p)), []
+                eng._stream = lambda *a, **kw: ("ok", "sid")
+                eng.chat("hi", sink=said.append)
+            self.assertEqual([m["text"] for m in said if m.get("kind") == "connector"], [why])
+            self.assertFalse(p.exists())
+            if servers:
+                self.assertEqual(list(json.loads(Path(eng.mcp_config).read_text())), ["mcpServers"])
+            else:
+                self.assertIsNone(eng.mcp_config)
+
     def test_a_header_that_is_a_setting_stays_and_a_file_of_the_users_own_is_not_touched(self):
         (self.state / "connectors.json").write_text(json.dumps({"mcpServers": {"lin": {"headers": {"X-Mode": "read only"}}}}))
         p = self.file({"lin": self.lin(**{"X-Mode": "read only", "X-Api-Key": CONNECTOR_KEY}), "open": {"type": "http", "url": "https://open.test/mcp"}})
