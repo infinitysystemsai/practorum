@@ -820,12 +820,12 @@ impl App {
             return;
         }
         let task = self.job_is_task(id);
-        let Ok(mut f) = self.job_log_file(id, task) else { return };
-        if line["kind"] != "refused" || f.metadata().is_ok_and(|m| m.len() < LOG_MAX) {
-            let written = f.write_all(format!("{line}\n").as_bytes());
-            if written.is_err() && !task {   // a full disk: a log that lacks a line would say that nothing was seen
-                let _ = fs::remove_file(self.jobs_dir().join(format!("{id}.log.jsonl")));
-            }
+        let written = self.job_log_file(id, task).and_then(|mut f| {
+            let full = line["kind"] == "refused" && !f.metadata().is_ok_and(|m| m.len() < LOG_MAX);
+            if full { Ok(()) } else { f.write_all(format!("{line}\n").as_bytes()) }
+        });
+        if written.is_err() && !task {   // a full disk, say: a log that lacks a line would say that nothing was seen
+            let _ = fs::remove_file(self.jobs_dir().join(format!("{id}.log.jsonl")));
         }
     }
 

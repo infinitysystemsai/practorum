@@ -1352,6 +1352,29 @@ fn the_log_of_a_run_is_there_from_its_start_and_a_lost_one_does_not_come_back() 
 }
 
 #[test]
+#[cfg(unix)]
+fn a_log_of_a_run_that_cannot_be_opened_is_removed() {
+    for (kind, stays) in [("run", false), ("task", true)] {
+        let p = place();
+        let auto = Auto { apps: vec![("Notes".into(), "com.apple.Notes".into())], nobody: None, tied: Some(tied()) };
+        p.app.rules.with(|l| l.rules.automations = [("a".to_string(), auto)].into());
+        p.job(ID);
+        let mut v = record(ID);
+        (v["kind"], v["automation"]) = (json!(kind), json!("a"));
+        p.file(ID, &v);
+        p.round();
+        // the engine could read this one, and it would say that nothing was done
+        let (log, other) = (p.jobs.join(format!("{ID}.log.jsonl")), p.jobs.join("other"));
+        let _ = fs::remove_file(&log);
+        fs::write(&other, "").unwrap();
+        std::os::unix::fs::symlink(&other, &log).unwrap();
+        assert_eq!(p.done(ID, 1, "see", json!({"app": "Notes"}))["ok"], true);
+        p.done(ID, 2, "press", json!({"id": "1-1"}));
+        assert_eq!((log.symlink_metadata().is_ok(), fs::read_to_string(&other).unwrap()), (stays, String::new()), "{kind}");
+    }
+}
+
+#[test]
 fn a_flood_of_refusals_does_not_hide_a_skip_from_the_next_start() {
     let p = place();
     p.job(ID);
