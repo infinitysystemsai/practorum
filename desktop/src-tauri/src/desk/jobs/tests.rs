@@ -413,11 +413,35 @@ fn when_practorum_quits_a_question_that_waits_is_a_skip_at_once() {
     p.app.jobs_quit();
     let a = p.answer(ID, 2).expect("the call that waited gets an answer");
     assert!(a["ok"] == false && text(&a).starts_with("Skipped (s1): Press “Send” in “Notes”. Practorum was closed"), "{a}");
-    assert!(p.says(ID)["waiting_since"].is_null() && p.says(ID)["app"].is_null() && p.says(ID)["ok"] == true, "{}", p.says(ID));
+    assert!(p.says(ID)["waiting_since"].is_null() && p.says(ID)["app"].is_null(), "{}", p.says(ID));
     // the next start finds nothing more to skip
     let p = p.restart();
     p.round();
     assert_eq!(p.log(ID).iter().filter(|l| l.0 == "skipped").count(), 1, "{:?}", p.log(ID));
+}
+
+#[test]
+fn when_practorum_quits_every_open_job_gets_a_no_with_the_reason() {
+    let p = place();
+    p.waits();
+    p.file(ID, &can_wait(ID));
+    p.job(OTHER);
+    let refused = "00000000000c";
+    let mut v = record(refused);
+    v["kind"] = json!("chat");
+    p.file(refused, &v);
+    p.round();
+    let was = p.says(refused);
+    assert!(p.says(ID)["ok"] == true && p.says(ID)["wait"] == true && p.says(OTHER)["ok"] == true && was["ok"] == false);
+    p.app.jobs_quit();
+    for id in [ID, OTHER] {
+        assert_eq!((&p.says(id)["ok"], &p.says(id)["why"]), (&json!(false), &json!("Practorum was closed.")), "{id}");
+    }
+    assert_eq!(p.says(refused), was, "it has a reason of its own");
+    // open again, the app gives the tools again, and what the engine knows of Wait stays true
+    let p = p.restart();
+    p.round();
+    assert!(p.says(ID)["ok"] == true && p.says(ID)["why"] == "" && p.says(ID)["wait"] == true, "{}", p.says(ID));
 }
 
 impl Place {
@@ -571,7 +595,11 @@ fn the_engine_gets_an_answer_and_what_the_record_asks_for_counts_for_nothing() {
     p.file(OTHER, &v);
     p.round();
     // the record does not say that nothing is hidden, nor is its worktree one that this app knows
-    assert_eq!(p.says(ID), json!({ "ok": true, "why": "", "apps": ["Notes"], "wait": false, "start": false, "start_why": "The worktree of this job is not where Practorum made it." }));
+    let mut says = p.says(ID);
+    // so that a crash of this app is no fault of the agent
+    #[cfg(not(windows))]
+    assert_eq!(says.as_object_mut().unwrap().remove("by"), Some(json!([std::process::id(), super::started(std::process::id() as i32).unwrap()])));
+    assert_eq!(says, json!({ "ok": true, "why": "", "apps": ["Notes"], "wait": false, "start": false, "start_why": "The worktree of this job is not where Practorum made it." }));
     assert_eq!(p.says(OTHER)["ok"], false);
     assert_eq!(p.app.turns().iter().map(|t| t.0.clone()).collect::<Vec<_>>(), [Owner::Job(ID.into())]);
     let k = p.app.known(&Owner::Job(ID.into()));

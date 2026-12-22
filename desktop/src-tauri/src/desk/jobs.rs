@@ -383,13 +383,17 @@ impl App {
     }
 
     /// Then the open jobs end. A job that opens from `jobs_hold` on sees the Stop itself (`job_opens`). Gives how many there were.
-    /// This app quits: what waits for the user ends as it would at the next start, so no agent waits for hours meanwhile.
+    /// This app quits: what waits for the user ends as it would at the next start, so no agent waits for hours meanwhile. Each open job
+    /// gets a no: that its agent has no tools from here on is none of its doing. The next start answers again; "wait" is for it.
     pub(super) fn jobs_quit(&self) {
-        let ids: Vec<String> = lock(&self.jobs).keys().cloned().collect();
-        for id in ids {
+        let ids: Vec<(String, bool)> = lock(&self.jobs).iter().map(|(id, o)| (id.clone(), o.is.is_ok())).collect();
+        for (id, open) in ids {
             let waits = read_plain(&self.jobs_dir().join(format!("{id}.app.json")), FILE_MAX).is_some_and(|v| !v["waiting_since"].is_null());
             if let Some(asked) = waits.then(|| self.app_json(&id, wait_ends)).flatten() {
                 self.closed_while_asked(&id, &asked, true);
+            }
+            if open && self.has_record(&id) {
+                self.app_json(&id, |v| v.extend([("ok".into(), json!(false)), ("why".into(), json!("Practorum was closed."))]));
             }
         }
     }
@@ -668,6 +672,11 @@ impl App {
             match says {
                 Ok(apps) => v.extend([("ok".into(), json!(true)), ("why".into(), json!("")), ("apps".into(), json!(apps)), ("wait".into(), json!(waits))]),
                 Err(why) => v.extend([("ok".into(), json!(false)), ("why".into(), json!(why)), ("apps".into(), json!([]))]),
+            }
+            // the engine sees by it that this app ended without quitting (desk_job.py `over`); as with "app" in `job_waiting`, not on Windows
+            #[cfg(not(windows))]
+            if let (Ok(_), Some(at)) = (says, started(std::process::id() as i32)) {
+                v.insert("by".into(), json!([std::process::id(), at]));
             }
             if let (Ok(_), Some(start)) = (says, &start) {
                 v.extend([("start".into(), json!(start.is_ok())), ("start_why".into(), json!(start.as_ref().err()))]);

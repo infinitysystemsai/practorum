@@ -4,7 +4,8 @@ The engine opens a job, waits for the app's answer and closes the job when its a
 `<state>/desk-jobs`, which sandbox.wrap closes to every sandboxed command; only the job's own agent gets its folder back:
 
     <id>.json          the engine: what this job is
-    <id>.app.json      the app: {"ok", "why", "apps", "wait", "start", "start_why"}; while a question waits for the user also
+    <id>.app.json      the app: {"ok", "why", "apps", "wait", "start", "start_why", "by": its process}, and "ok" false once it quits
+                       (`Job.over`); while a question waits for the user also
                        "waiting_since" and "asked", what it is about (`Clock`)
     <id>.log.jsonl     the app, for an app task: {"at", "kind": "act" | "refused", "text"} for each act and each refusal. For a
                        run and a QA pass the lines `used` reads, which hold no text of an app; it is there from the app's yes on
@@ -34,6 +35,8 @@ APP_WAIT = 10.0   # seconds the app has to answer: it looks every 0.1 s
 WAIT_SECONDS = 45000.0   # 12.5 h: the tool limit of a job that may wait for the user's yes (desk_mcp.py --wait)
 NO_SANDBOX = "Using apps on this computer needs the sandbox."
 NOT_OPEN = "Practorum was not open."
+CLOSED = "Practorum was closed."
+NO_REASON = "The app gave no reason."
 NOT_WANTED = "Only chats may use apps on this computer."
 PICTURES, PICTURE_MAX = 10, 2_000_000   # how many one job keeps, and the bytes of one: the app takes no more either
 
@@ -64,6 +67,10 @@ def proc_started(pid: int) -> int | None:
         return None
 
 
+def _is_process(v) -> bool:
+    return isinstance(v, list) and len(v) == 2 and all(type(n) is int for n in v)
+
+
 class Clock:
     """The running time a job's agent has left: it stands still while the app says a question of the job waits for the user
     (`waiting_since` in `<id>.app.json`). Counted here, on the same clock as the time run, so a sleep of the computer counts
@@ -88,8 +95,7 @@ class Clock:
             return False
         # the app that asked: should it end without quitting, nobody answers. Not said on Windows, whose app WSL does not see
         app = said.get("app")
-        return app is None or (isinstance(app, list) and len(app) == 2 and all(type(n) is int for n in app)
-                               and proc_started(app[0]) == app[1])
+        return app is None or (_is_process(app) and proc_started(app[0]) == app[1])
 
     def _look(self) -> None:
         now = self._now()
@@ -138,11 +144,26 @@ class Job:
         self._record = {**record, "id": self.id}
         self._log: list[dict | None] | None = None
         self._shots: dict[int, bytes] | None = None
+        self._over: str | None = None
 
     @property
     def app_json(self) -> Path:
         """Where the app writes this job's answer and, for a Clock, its `waiting_since`/`waited`."""
         return root() / f"{self.id}.app.json"
+
+    def over(self) -> str:
+        """Why the app gives the job's tools to nobody: from the start, or since (a Stop, a switch turned off, the app quit or
+        crashed). "": it gives them. After the end: what it was then."""
+        if not self.ok:
+            return self.why or NO_REASON
+        if self._over is not None:
+            return self._over
+        said = self._said() or {}
+        if said.get("ok") is False:
+            return str(said.get("why") or NO_REASON)
+        # shortcut: a crash is not seen on Windows, whose app WSL does not see; add "by" there once it can be
+        by = said.get("by")
+        return CLOSED if _is_process(by) and proc_started(by[0]) != by[1] else ""
 
     def reach(self) -> Path:
         """The one folder its agent may write in. Asked before each call: an earlier one may have put a link there, which would
@@ -226,7 +247,7 @@ class Job:
 
     def _close(self) -> None:
         """Nothing of it stays. The app sees that the record is gone."""
-        self._log, self._shots = self._lines(), self.pictures()
+        self._log, self._shots, self._over = self._lines(), self.pictures(), self.over()
         for p in [root() / f"{self.id}.json", *root().glob(f"{self.id}*")]:
             if p.is_dir() and not p.is_symlink():   # its agent may have put a link in the folder's place
                 shutil.rmtree(p, ignore_errors=True)
