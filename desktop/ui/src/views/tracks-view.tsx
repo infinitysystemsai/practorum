@@ -200,7 +200,7 @@ function NewTrack({ open, onOpenChange, projects, repo, engine, onCreated }: {
   const plan = TEMPLATES.find((x) => x.id === tpl)?.automation
   useEffect(() => {
     if (!open) return
-    const tp = TEMPLATES[0]; setTpl(tp.id); setName(t(tp.name)); setGoal(tp.goal && t(tp.goal)); setErr(""); setEng(engine || "claude-code"); setAuto(true)
+    const tp = TEMPLATES[0]; setTpl(tp.id); setName(t(tp.name)); setGoal(tp.goal && t(tp.goal)); setErr(""); setEng(!engine || engine === "grok" ? "claude-code" : engine); setAuto(true)
     invoke<{ engine?: string }>("track_defaults").then((d) => { if (d?.engine) setEng(d.engine) }, () => {})
     setWhere(projects.some((p) => p.repo === repo) ? repo : projects[0]?.repo || "")
   }, [open, projects, repo, engine])
@@ -255,7 +255,7 @@ function NewTrack({ open, onOpenChange, projects, repo, engine, onCreated }: {
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="ws-engine">{t("Lead agent")}</Label>
-            <EngineSelect id="ws-engine" value={eng} onChange={setEng} />
+            <EngineSelect id="ws-engine" lead value={eng} onChange={setEng} />
           </div>
         </div>
         {plan && (
@@ -646,7 +646,8 @@ function PendingRequests({ list, settings, projects, onDone }: { list: Request[]
           <p className="mt-2 text-xs text-muted-foreground">{r.tool === "start_run"
             ? (r.approvePlan ? t("Its plan will still wait for your approval before anything is built.") : t("Plan approval is off for this track: it builds without asking."))
             : r.review ? t("A fresh reviewer that reads only; its verdict goes into the goal.")
-            : ((projects.find((p) => p.repo === r.repo)?.defaults as Partial<Settings> | undefined)?.engine || settings.engine) === "codex" ? t("The chat may edit files and run commands in its sandbox; it asks before anything more.") : t("The chat may edit files; it asks before most commands.")}</p>
+            : ({ codex: t("The chat may edit files and run commands in its sandbox; it asks before anything more."), grok: t("The chat may edit files, but runs no commands.") } as Record<string, string>)[
+              (projects.find((p) => p.repo === r.repo)?.defaults as Partial<Settings> | undefined)?.engine || settings.engine || ""] || t("The chat may edit files; it asks before most commands.")}</p>
           <div className="mt-2 flex gap-2">
             <Button size="xs" className="ws-approve-request" disabled={!!busy} onClick={() => act(r, true)}><Check />{t("Approve")}</Button>
             <Button size="xs" variant="outline" className="ws-decline-request" disabled={!!busy} onClick={() => act(r, false)}><X />{t("Decline")}</Button>
@@ -728,7 +729,7 @@ function SettingsTab({ data, projects, onChange, onDeleted }: { data: WsData; pr
           onBlur={() => save({ autofix_daily: fixes.trim() === "" ? null : Number(fixes) })} />
         <p className="text-xs text-muted-foreground">{t("For the pull requests its runs open. A pull request's own auto-fix settings still come first.")}</p>
       </div>
-      <p className="text-xs text-muted-foreground">{t("Runs and chats it started that still work count toward “at once”: a run that runs, pauses or waits for approval, a chat whose turn runs. Its chats may at most edit files: Claude Code asks before most commands, Codex works in its sandbox and asks before anything more. The lead agent reads and starts work through its tools; anything else it wants to do asks you first.")}</p>
+      <p className="text-xs text-muted-foreground">{t("Runs and chats it started that still work count toward “at once”: a run that runs, pauses or waits for approval, a chat whose turn runs. Its chats may at most edit files: Claude Code asks before most commands, Codex works in its sandbox and asks before anything more, Grok Build runs no commands. The lead agent reads and starts work through its tools; anything else it wants to do asks you first.")}</p>
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="ws-budget">{t("Budget in USD (0 = none)")}</Label>
         <Input id="ws-budget" type="number" min={0} step={1} value={budget} className="max-w-40" onChange={(e) => setBudget(e.target.value)}

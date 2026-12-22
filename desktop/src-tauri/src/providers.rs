@@ -14,7 +14,7 @@
 // - The key lives in the Keychain: service "practorum.providers", account "<id>/api_key" (keychain.rs), unless
 //   "key_source" says "env:NAME" (read by the engine from its environment), "helper:<command>" (run by the engine at
 //   each call, no shell; its output is the key) or "none". An anthropic source takes "auth" ("bearer" or "x-api-key") and "slots" (which of the
-//   CLI's opus / sonnet / haiku aliases its model fills; all when absent).
+//   CLI's fable / opus / sonnet / haiku aliases its model fills; all when absent).
 // - The app names a provider's model "@<id>/<model>"; that is what an engine gets as its model.
 // - `engine_env` is the providers with their keys, for an engine: lib.rs `practorum_module` hands it over on an
 //   inherited pipe, never in the environment (practorum/providers.py reads it at start), so only the agent CLI of the
@@ -156,8 +156,8 @@ pub fn clean(p: &Value) -> Result<Map<String, Value>, String> {
         }
         if let Some(slots) = p.get("slots").filter(|v| !v.is_null()) {
             let list: Vec<&str> = slots.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            if list.is_empty() || list.len() != slots.as_array().map_or(0, Vec::len) || list.iter().any(|x| !["opus", "sonnet", "haiku"].contains(x)) {
-                return Err("behaves like: pick opus, sonnet or haiku".into());
+            if list.is_empty() || list.len() != slots.as_array().map_or(0, Vec::len) || list.iter().any(|x| !["fable", "opus", "sonnet", "haiku"].contains(x)) {
+                return Err("behaves like: pick fable, opus, sonnet or haiku".into());
             }
             out.insert("slots".into(), json!(list));
         }
@@ -362,6 +362,11 @@ fn redact(text: &str, key: Option<&str>) -> String {
     }
 }
 
+/// Whether a reply is an error whatever its HTTP status says: Z.ai answers 200 with "success": false to a wrong key.
+fn refused(body: &str) -> bool {
+    serde_json::from_str::<Value>(body).is_ok_and(|v| v["success"] == json!(false))
+}
+
 /// One tiny request, the kind the agent CLI makes: list the models, or (Anthropic-compatible) a 1-token answer.
 /// {ok, detail, error}; the key never appears in either text.
 pub fn test(p: &Value, key: Option<&str>, timeout: Duration) -> Value {
@@ -384,7 +389,8 @@ pub fn test(p: &Value, key: Option<&str>, timeout: Duration) -> Value {
     let reply = match kind {
         "ollama" => curl("GET", &format!("{base}/api/tags"), &headers, None, deadline),
         "anthropic" => {
-            let model = p.get("models").and_then(|m| m.get(0)).and_then(Value::as_str).unwrap_or("");
+            // "[1m]" tells the claude CLI the context size; the CLI takes it off before it asks, so the test does too
+            let model = p.get("models").and_then(|m| m.get(0)).and_then(Value::as_str).unwrap_or("").trim_end_matches("[1m]");
             headers.extend([("anthropic-version", "2023-06-01"), ("Content-Type", "application/json")]);
             let body = json!({ "model": model, "max_tokens": 1, "messages": [{ "role": "user", "content": "Say ok" }] });
             curl("POST", &format!("{base}/v1/messages"), &headers, Some(&body.to_string()), deadline)
@@ -398,7 +404,7 @@ pub fn test(p: &Value, key: Option<&str>, timeout: Duration) -> Value {
     let mut models: Vec<String> = Vec::new();
     let (ok, detail, error) = match reply {
         Err(e) => (false, String::new(), e),
-        Ok((status, _, body)) if !(200..300).contains(&status) => {
+        Ok((status, _, body)) if !(200..300).contains(&status) || refused(&body) => {
             let body: String = body.trim().chars().take(200).collect();
             (false, String::new(), format!("HTTP {status}{}", if body.is_empty() { String::new() } else { format!(": {body}") }))
         }
@@ -706,11 +712,13 @@ mod tests {
         assert!(h.join().unwrap().starts_with("GET /v1/models "));
 
         let (url, h) = echo_server(401);
-        let r = test(&json!({ "kind": "anthropic", "base_url": url, "models": ["m-1"] }), Some("sk-live-123456"), Duration::from_secs(5));
+        let r = test(&json!({ "kind": "anthropic", "base_url": url, "models": ["m-1[1m]"] }), Some("sk-live-123456"), Duration::from_secs(5));
         let req = h.join().unwrap();
         assert!(req.starts_with("POST /v1/messages ") && req.contains(r#""max_tokens":1"#) && req.contains(r#""model":"m-1""#), "{req}");
         let err = r["error"].as_str().unwrap();
         assert!(r["ok"] == json!(false) && err.starts_with("HTTP 401") && err.contains("Bearer ••••") && !err.contains("sk-live"), "{err}");
+
+        assert!(refused(r#"{"code":401,"msg":"token expired or incorrect","success":false}"#) && !refused(r#"{"data":[]}"#) && !refused("[]"));
 
         // "auth": "x-api-key": the key goes as X-Api-Key, never as a Bearer token
         let (url, h) = echo_server(200);

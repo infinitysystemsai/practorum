@@ -29,7 +29,7 @@ export function TrackDefaults() {
     <div id="ws-defaults" className="flex max-w-lg flex-col gap-5">
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="wsd-engine">{t("Lead agent")}</Label>
-        <EngineSelect id="wsd-engine" value={d.engine || "claude-code"} onChange={(engine) => save({ engine })} />
+        <EngineSelect id="wsd-engine" lead value={d.engine || "claude-code"} onChange={(engine) => save({ engine })} />
       </div>
       <div className="grid grid-cols-3 gap-4">
         {num("wsd-budget", "Budget in USD (0 = none)", "budget_usd", 0, 0, 100000)}

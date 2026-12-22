@@ -1473,6 +1473,7 @@ fn fix_push(dir: &Path, state: &Path, number: u64, message: &str, branch: &str, 
 /// Files the agent CLIs load as settings or instructions: hooks and MCP servers in them run commands.
 /// `icase`: this Mac's file system does not tell `.Claude` from `.claude`. The bare folder names: one that is a link.
 const AGENT_CONFIG: &[&str] = &[":(glob,icase)**/.claude/**", ":(glob,icase)**/.mcp.json", ":(glob,icase)**/.codex/**",
+                                ":(glob,icase)**/.grok/**", ":(glob,icase)**/.cursor/**", ":(glob,icase)**/.grok", ":(glob,icase)**/.cursor",
                                 ":(glob,icase)**/.agents/**", ":(glob,icase)**/CLAUDE*.md", ":(glob,icase)**/AGENTS*.md",
                                 ":(glob,icase)**/.claude", ":(glob,icase)**/.codex", ":(glob,icase)**/.agents"];
 

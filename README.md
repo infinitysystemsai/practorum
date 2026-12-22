@@ -89,8 +89,8 @@ Brief  →  Plan  →  Build  →  Check  →  Merge
 You also need:
 
 - `git`
-- an agent you are signed in to: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`) or
-  [Codex](https://github.com/openai/codex) (`codex`). Practorum never asks for that sign-in or keeps it.
+- an agent you are signed in to: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`),
+  [Codex](https://github.com/openai/codex) (`codex`), or [Grok Build](https://docs.grok.com/build/overview) (`grok`). Practorum never asks for that sign-in or keeps it.
 - `gh`, only if you want it to open pull requests
 
 ## Quick start

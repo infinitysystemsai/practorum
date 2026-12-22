@@ -39,7 +39,7 @@
 - **Diffs** (Settings → Diffs): unified or split, wrap long lines, + / − signs or color only, and hide
   whitespace-only changes (a removed and an added line that differ only in spaces show as unchanged; a file with
   nothing else is left out). Every diff view reads them.
-- **Diagnostics** (Settings → Diagnostics, or Help): versions of the app, macOS, Python, `claude`, `codex`, `gh` and
+- **Diagnostics** (Settings → Diagnostics, or Help): versions of the app, macOS, Python, `claude`, `codex`, `grok`, `gh` and
   `git`, the app's folders, the runtime check, and the last error lines of the logs (automations, the 10 newest chats'
   and runs' `engine.log`). Copy report puts it on the clipboard; Save bug report writes
   `~/Downloads/practorum-report-<time>.zip` with the report and the last 256 KB of each log. Both pass through a
@@ -61,9 +61,35 @@
   automation saved), or by **Mark done**. Progress per lesson and track, with a reset per track, is kept in
   localStorage (`practorum.academy`); the Help menu shows a ring of it. Lessons are `desktop/ui/src/lessons/<track>/*.md`
   (front matter `task:` and `event:`); tracks and quizzes are `desktop/ui/src/lessons/tracks.json`. English only.
-  **Set up this Mac** lists what is missing. It also sits on top of the Inbox until you hide it, and the sidebar names the next step: GitHub signed in (`gh auth status`), `claude` and `codex` installed and signed in (`claude auth status
-  --json`, `codex login status`; only yes or no reaches the window), a first project, notifications allowed; each with
+  **Set up this Mac** lists what is missing. It also sits on top of the Inbox until you hide it, and the sidebar names the next step: GitHub signed in (`gh auth status`), `claude`, `codex` and `grok` installed and signed in, one of them is enough (`claude auth status
+  --json`, `codex login status`, and for `grok` its sign-in file or a key; only yes or no reaches the window), a first project, notifications allowed; each with
   a fix (install page, copy the sign-in command, Add project, Allow).
+
+## Grok Build
+
+Grok Build (`grok`, once the Cursor CLI) is an engine for runs and chats beside Claude Code and Codex. Install it, then sign in with `grok login`,
+with a Grok or a Cursor plan. It must be 2.0.25 or newer. A key in `CURSOR_API_KEY` or `XAI_API_KEY` works too.
+
+It always works in Practorum's own sandbox ([Safety](safety.md#sandbox)), also in a chat, and does not start where there is none. So it writes only in
+its folder and temp folders, and a chat cannot commit in a worktree. It cannot ask you anything during a command, so its levels are:
+
+| Level in a chat | What it does |
+|---|---|
+| Sandbox, no review | Runs any command, in the sandbox |
+| Sandbox + review | Runs commands in the sandbox; Grok refuses the ones it judges unsafe |
+| Edit files | Edits files, but runs no commands |
+| Read only | Reads files |
+
+Your rules that ask or block become a refusal. Connectors work at the two upper levels only.
+
+What it does not do yet:
+
+- Lead a track, use your apps (computer use), or use the tools of the Browser panel.
+- Review a pull request of someone else, or work in a folder that is not trusted.
+- Use a model source from the next section. With `grok` you use the models of your Grok plan.
+- Load your own Grok settings, plugins and connectors (`~/.grok`). It loads the skills of the project.
+- Import chats that you started in Grok itself.
+- Say what it cost: a plan has no price per call, so a dollar limit does not stop it. Time and round limits do.
 
 ## Model sources
 
@@ -78,6 +104,9 @@ They are saved in `~/.practorum/providers.json` (mode 0600), which never holds a
 | `openai` (OpenAI-compatible URL), `openrouter` | codex | `-c model_provider="practorum"`, `-c model_providers.practorum.base_url=…`, `wire_api="responses"`, `env_key="PRACTORUM_PROVIDER_KEY"`; the placeholder in that variable |
 | `ollama` (on this Mac) | codex | `--oss --local-provider ollama`, `CODEX_OSS_BASE_URL=<base_url>/v1` |
 | `anthropic` (Anthropic-compatible URL) | claude-code | `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` (a Bearer token), the model aliases set to the chosen model |
+
+Buttons in the form fill in the address, and mostly a model id, of Z.ai (GLM), DeepSeek, Kimi, MiniMax, xAI (Grok), LM Studio
+and Vercel AI Gateway. A model id may end in `[1m]`: it tells Claude Code that the model takes a million tokens, and is not sent.
 
 - With a key, the CLI never gets the source's own URL or the key: its base URL is an address on this computer, and it holds
   a placeholder. The engine puts the key into each request ([Safety](safety.md#sandbox), "Keys the agent does not hold").

@@ -8,8 +8,8 @@ use serde_json::{json, Value};
 const MAX: u64 = 2_000_000;
 
 fn set(state: &Path, engine: &str, tokens: u64) -> Result<Value, String> {
-    if !matches!(engine, "claude-code" | "codex") {
-        return Err("chats compact on claude-code or codex".into());
+    if !matches!(engine, "claude-code" | "codex" | "grok") {
+        return Err("chats compact on claude-code, codex or grok".into());
     }
     if tokens > MAX || (1..10_000).contains(&tokens) {
         return Err(format!("give 0 (never) or a size from 10000 to {MAX} tokens"));

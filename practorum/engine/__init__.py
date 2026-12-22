@@ -50,7 +50,7 @@ def get_engine(name: str, model: str | None = None, mcp_config: str | None = Non
     """Build an engine by name.
 
     'fake' is the deterministic test engine (ignores `model`/`mcp_config`/`effort`).
-    'claude-code' and 'codex' drive the matching signed-in agent CLI headlessly
+    'claude-code', 'codex' and 'grok' drive the matching signed-in agent CLI headlessly
     (no API key); `model`, `effort`, `timeout` and `mcp_config` pass through to them.
     """
     if name == "fake":
@@ -58,7 +58,8 @@ def get_engine(name: str, model: str | None = None, mcp_config: str | None = Non
         return FakeEngine(**kwargs)
     from .cli_agent import CliAgentEngine, BACKENDS
     if name in BACKENDS:
-        return CliAgentEngine(BACKENDS[name], model=(model or None),
+        from .grok import GrokEngine
+        return (GrokEngine if name == "grok" else CliAgentEngine)(BACKENDS[name], model=(model or None),
                               mcp_config=(mcp_config or None), effort=effort or "", **kwargs)
     raise ValueError(f"unknown engine: {name!r} (available: fake, "
                      + ", ".join(BACKENDS) + ")")

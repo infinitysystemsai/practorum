@@ -101,7 +101,7 @@ export function migrateChatDefault(s: Settings): Settings {
   if (s.chatDefaultSet) return s
   if (!Object.keys(s).length) return { chatDefaultSet: true }
   const chat = { ...s.chat }
-  for (const engine of ["claude-code", "codex"]) chat[engine] = { autonomy: "high", ...chat[engine] }
+  for (const engine of ["claude-code", "codex", "grok"]) chat[engine] = { autonomy: "high", ...chat[engine] }
   return { ...s, chat, chatDefaultSet: true }
 }
 export type NotifyKind = "plan" | "merge" | "question" | "paused" | "done" | "failed" | "chat" | "automation"

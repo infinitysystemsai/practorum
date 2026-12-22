@@ -11,8 +11,11 @@ const CLAUDE: Level[] = [["high", "Full access", "Runs any command without askin
 // At Low, Codex asks in the chat before anything its sandbox stops (practorum/engine/codex_app.py). A saved High runs as Medium there (installs from before have it without choosing it), so no sandbox is its own level
 const CODEX: Level[] = [["full", "Full access", "Runs any command, with no sandbox and no questions"], ["medium", "Sandbox + review", "Works in its sandbox; Codex reviews what needs more"],
   ["low", "Sandbox + ask", "Works in its sandbox; asks you before anything more"], ["off", "Read only", "Runs commands, but can change nothing"]]
+// Grok Build works in Practorum's own sandbox at every level, and cannot ask during a turn (practorum/engine/grok.py)
+const GROK: Level[] = [["high", "Sandbox, no review", "Runs any command, in the sandbox"], ["medium", "Sandbox + review", "Works in the sandbox; Grok reviews its commands"],
+  ["low", "Edit files", "Edits files, but runs no commands"], ["off", "Read only", "Changes nothing"]]
 /** What an agent may do in a chat, for this engine. */
-export const accessLevels = (engine: string) => (engine === "codex" ? CODEX : CLAUDE)
+export const accessLevels = (engine: string) => (engine === "codex" ? CODEX : engine === "grok" ? GROK : CLAUDE)
 /** The level a saved value means for this engine. */
 export const accessLevel = (v: string, engine: string) => (engine === "codex" && v === "high" ? "medium" : v)
 const find = (v: string, engine: string) => accessLevels(engine).find(([x]) => x === accessLevel(v, engine))

@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils"
 // key_source / auth / slots of a model source (src-tauri/src/providers.rs clean, practorum/providers.py cli_config)
 export type KeySource = "keychain" | "env" | "helper" | "none"
 export type KeyFields = { src: KeySource; srcArg: string; auth: "bearer" | "x-api-key"; slots: string[] }
-export const SLOTS = ["opus", "sonnet", "haiku"]
+export const SLOTS = ["fable", "opus", "sonnet", "haiku"]
 export const keyFields = (p?: { key_source?: string; auth?: string; slots?: string[] }): KeyFields => {
   const [k, ...rest] = (p?.key_source || "keychain").split(":")
   return { src: (["keychain", "env", "helper", "none"].includes(k) ? k : "keychain") as KeySource, srcArg: rest.join(":"),
@@ -62,7 +62,7 @@ export function ProviderKey({ f, anthropic, onChange }: { f: KeyFields; anthropi
               </label>
             ))}
           </div>
-          <p className="text-xs text-muted-foreground">{t("The Claude Code model names (opus, sonnet, haiku) that run this source's model.")}</p>
+          <p className="text-xs text-muted-foreground">{t("The Claude Code model names (fable, opus, sonnet, haiku) that run this source's model.")}</p>
         </div>
       </>}
     </div>

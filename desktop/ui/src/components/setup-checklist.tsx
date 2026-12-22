@@ -7,10 +7,11 @@ import { Button } from "@/components/ui/button"
 import { t, tn } from "@/lib/i18n"
 import { invoke, openUrl } from "@/lib/tauri"
 import { PRESETS, ROLES, pickConnectorLater, setupPicks } from "@/lib/connectors"
-import { INSTALL_URL } from "@/lib/engines"
+import { INSTALL_URL, SIGN_IN } from "@/lib/engines"
 
 type Cli = { installed: boolean; signedIn: boolean; version?: string; min?: string; old?: boolean }   // old: below the version the engine needs
-type Status = { gh: Cli; claude: Cli; codex: Cli; glab?: Cli & { needed?: boolean } }
+const AGENTS = ["claude", "codex", "grok"]
+type Status = { gh: Cli; claude: Cli; codex: Cli; grok: Cli; glab?: Cli & { needed?: boolean } }
 type Item = { id: string; label: string; done: boolean; hint: string; fix?: [string, () => void]; optional?: boolean }
 const notifier = () => (window as unknown as { __TAURI__?: { notification?: { isPermissionGranted: () => Promise<boolean>; requestPermission: () => Promise<string> } } }).__TAURI__?.notification
 
@@ -45,7 +46,7 @@ export function SetupChecklist({ projects, onAddProject, onDismiss, onConnect, p
     addEventListener("practorum:did", on); return () => removeEventListener("practorum:did", on)
   }, [load])
   if (!st) return null
-  const cli = (id: "claude" | "codex", name: string, install: string, login: string): Item => ({
+  const cli = (id: "claude" | "codex" | "grok", name: string, install: string, login: string): Item => ({
     id, label: t("Set up {name}", { name }), done: st[id].installed && st[id].signedIn && !st[id].old,
     hint: !st[id].installed ? t("Not installed") : st[id].old ? t("Update needed: {version} is older than {min}", { version: st[id].version || "?", min: st[id].min || "" })
       : st[id].signedIn ? t("Signed in") : t("Not signed in"),
@@ -58,8 +59,9 @@ export function SetupChecklist({ projects, onAddProject, onDismiss, onConnect, p
       hint: !st.glab.installed ? t("glab is not installed") : st.glab.signedIn ? t("Signed in") : t("Not signed in"),
       fix: !st.glab.installed ? [t("Install"), () => openUrl("https://gitlab.com/gitlab-org/cli")] as [string, () => void]
         : !st.glab.signedIn ? [t("Copy sign-in command"), () => copyCommand("glab auth login")] as [string, () => void] : undefined }] : []),
-    cli("claude", "Claude Code", INSTALL_URL["claude-code"], "claude auth login"),
-    cli("codex", "Codex", INSTALL_URL.codex, "codex login"),
+    cli("claude", "Claude Code", INSTALL_URL["claude-code"], SIGN_IN["claude-code"]),
+    cli("codex", "Codex", INSTALL_URL.codex, SIGN_IN.codex),
+    ...(st.grok ? [cli("grok", "Grok Build", INSTALL_URL.grok, SIGN_IN.grok)] : []),
     { id: "project", label: t("Add a project"), done: projects > 0, hint: projects ? t("{n} projects", { n: projects }) : t("A folder on this Mac for agents to work in"),
       fix: projects ? undefined : [t("Add project"), onAddProject] },
     { id: "notify", label: t("Allow notifications"), done: !!notes, hint: notes ? t("Allowed") : t("Tells you when a plan or a question waits"),
@@ -67,11 +69,11 @@ export function SetupChecklist({ projects, onAddProject, onDismiss, onConnect, p
     { id: "connectors", label: t("Add a connector"), done: conns > 0, hint: conns ? t("{n} connected", { n: conns }) : t("Lets agents read your issues, errors or designs"),
       fix: conns ? undefined : [t("Pick one"), () => setPicking((p) => !p)] },
   ]
-  // one agent CLI is enough: with one ready, the other is optional and not counted
-  const agent = items.some((i) => (i.id === "claude" || i.id === "codex") && i.done)
-  for (const i of items) if (agent && !i.done && (i.id === "claude" || i.id === "codex")) { i.optional = true; i.hint = t("Optional: one agent CLI is enough") + " · " + i.hint }
-  if (!agent) for (const i of items) if (i.id === "codex") i.hint = t("Or use this one: one agent CLI is enough") + " · " + i.hint
-  const counted = items.filter((i) => !i.optional && i.id !== "codex").map((i) => i.id === "claude" ? { ...i, done: agent } : i)   // the two CLIs count as one
+  // one agent CLI is enough: with one ready, the others are optional and not counted
+  const agent = items.some((i) => AGENTS.includes(i.id) && i.done)
+  for (const i of items) if (agent && !i.done && AGENTS.includes(i.id)) { i.optional = true; i.hint = t("Optional: one agent CLI is enough") + " · " + i.hint }
+  if (!agent) for (const i of items) if (AGENTS.includes(i.id) && i.id !== "claude") i.hint = t("Or use this one: one agent CLI is enough") + " · " + i.hint
+  const counted = items.filter((i) => !i.optional && (i.id === "claude" || !AGENTS.includes(i.id))).map((i) => i.id === "claude" ? { ...i, done: agent } : i)   // the agent CLIs count as one
   const picks = setupPicks(role).map((id) => PRESETS.find((p) => p.id === id)!).filter(Boolean)
   const left = counted.filter((i) => !i.done).length
   if (!left && place !== "dialog") return null

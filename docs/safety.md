@@ -222,6 +222,11 @@ networking: then a program in it could use the cookies of a page in the panel. A
 settings, its commands reach your desktop session on Linux. Your setting stays as it is, and the run records a `warning`. Only the main part
 of `~/.codex/config.toml` counts: a profile or a repo's own `.codex/config.toml` cannot turn the network on for a build.
 
+**Grok Build** runs in the sandbox above in runs and in chats, and the switch in Settings does not turn it off. It gets a small home of its own in
+Practorum's state folder. Of your `~/.grok` it can change only the sign-in file, which `grok` renews, so a command it runs can read that sign-in too.
+Every other sandboxed command cannot read `~/.grok`. Grok also cannot read the plugins and settings of your other agents
+(`~/.claude/plugins`, `~/.claude/settings.json`, `~/.cursor`), which it would start by itself.
+
 **macOS permissions of the app.** macOS lets a program use the Accessibility and Screen Recording permission of the app
 that started it, even in the sandbox. So what Practorum starts gives them up first, and everything such a program starts
 goes without them too: they cannot click or type in other apps, or read their windows, because Practorum may. Their own

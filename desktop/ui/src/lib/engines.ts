@@ -5,10 +5,13 @@ import MODEL_LIST from "@/lib/models.json"
 export const ENGINES = [
   { id: "claude-code", name: "Claude Code", note: "subscription" },
   { id: "codex", name: "Codex", note: "subscription" },
+  { id: "grok", name: "Grok Build", note: "subscription" },
   { id: "fake", name: "Fake", note: "demo, no keys" },
 ]
 /** Where each agent CLI's install steps are. */
-export const INSTALL_URL: Record<string, string> = { "claude-code": "https://docs.anthropic.com/en/docs/claude-code/setup", codex: "https://github.com/openai/codex" }
+export const INSTALL_URL: Record<string, string> = { "claude-code": "https://docs.anthropic.com/en/docs/claude-code/setup", codex: "https://github.com/openai/codex", grok: "https://docs.grok.com/build/overview" }
+/** The command that signs each agent CLI in. */
+export const SIGN_IN: Record<string, string> = { "claude-code": "claude auth login", codex: "codex login", grok: "grok login" }
 type Model = { id: string; label: string; deprecated?: string }
 const LIST = MODEL_LIST as unknown as Record<string, Model[]>
 // known models per engine ("" = the engine's own default), from models.json; retired ones are left out

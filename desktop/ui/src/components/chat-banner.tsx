@@ -1,7 +1,7 @@
 import { CircleAlert, Clock, LogIn } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { copyCommand } from "@/components/setup-checklist"
-import { engineName } from "@/lib/engines"
+import { engineName, SIGN_IN } from "@/lib/engines"
 import { clock } from "@/lib/format"
 import { t } from "@/lib/i18n"
 import type { ChatMessage } from "@/lib/tauri"
@@ -41,7 +41,7 @@ export function ChatBanner({ b, onResend, onAtReset }: { b: Banner; onResend: ()
       {future && b.kind === "limit" && <Button className="banner-at-reset" size="sm" variant="outline" onClick={() => onAtReset(b.reset!)}>{t("Send again at reset")}</Button>}
       {b.kind === "auth" && <>
         <Button className="banner-signin" size="sm" variant="outline"
-          onClick={() => copyCommand(b.engine === "codex" ? "codex login" : "claude auth login")}>{t("Copy sign-in command")}</Button>
+          onClick={() => copyCommand(SIGN_IN[b.engine || ""] || SIGN_IN["claude-code"])}>{t("Copy sign-in command")}</Button>
         <Button className="banner-resend" size="sm" variant="outline" onClick={onResend}>{t("Resend")}</Button>
       </>}
     </div>

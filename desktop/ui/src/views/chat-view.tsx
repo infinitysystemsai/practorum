@@ -520,7 +520,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
   // your own commands and the engine's skills, for the / menu and typed commands
   useEffect(() => {
     if (!visible || !active || !data) return
-    const cli = engine === "codex" ? "codex" : "claude"
+    const cli = engine === "claude-code" ? "claude" : engine   // Grok Build does not get the other CLIs' own skills
     Promise.all([invoke<{ skills: Skill[] } | null>("list_skills", { repo: cwd || null }).catch(() => null),
                  invoke<ChatCommand[] | null>("list_commands").catch(() => null)])
       .then(([sk, own]) => setCmds({ skills: [...new Set((sk?.skills || []).filter((x) => x.cli === cli && x.enabled !== false).map((x) => x.name))], own: own || [] }))
@@ -909,7 +909,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
           description={data?.meta?.worktree ? t("It goes to the Trash, and its worktree is removed unless it has uncommitted changes. What it cost stays in Stats.")
             : t("It goes to the Trash with its side chat. What it cost stays in Stats.")}
           confirm={t("Delete")} onCancel={() => setDeleting(false)} onConfirm={del} />
-        <ComputerDialog open={computerOpen} onOpenChange={setComputerOpen} chat={id} computer={data?.meta?.computer} untrusted={!!data?.meta?.untrusted} onChanged={startPoll} />
+        <ComputerDialog open={computerOpen} onOpenChange={setComputerOpen} chat={id} computer={data?.meta?.computer} untrusted={!!data?.meta?.untrusted} engine={engine} onChanged={startPoll} />
         <LoopBar id={I("chat-loop-bar")} loop={data?.meta?.loop} onStop={stopLoop} onPause={pauseLoop} />
         {data?.olderEngine && data.running && <p id={I("chat-older-engine")} role="status" className="mt-2 text-xs text-warning">
           {t("This turn runs on an older engine than the app's. The next turn uses the new one.")}</p>}

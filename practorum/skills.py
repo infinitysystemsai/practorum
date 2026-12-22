@@ -107,6 +107,9 @@ def available(engine: str, repo: str | Path | None = None) -> list[dict]:
     elif engine == "codex":
         home = _home("PRACTORUM_CODEX_HOME", "CODEX_HOME", default=".codex")
         found += _scan(home / "skills", {}) + _scan(home / "skills" / ".system", {})
+    elif engine == "grok":   # the user's other agents' folders are closed to it: the repository's own skills
+        for d in (".grok", ".claude") if repo else ():
+            found += _scan(Path(repo) / d / "skills", {})
     else:
         return []
     seen, out = set(), []

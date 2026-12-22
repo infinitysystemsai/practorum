@@ -567,6 +567,11 @@ def _agent_homes() -> list[str]:
             _real(os.environ.get("CODEX_HOME") or Path.home() / ".codex")]
 
 
+def _grok_home() -> str:
+    """The grok CLI's folder, with its sign-in in a file."""
+    return _real(os.environ.get("GROK_HOME") or Path.home() / ".grok")
+
+
 def _hidden(home: Path) -> list[str]:
     """Key folders a sandboxed command may not read (the rules editor's "Keep secret files from the agent"): the
     agent's Read rules do not cover a shell `cat`, this does. A build never needs them: its commits run outside."""
@@ -853,12 +858,14 @@ PREVIEW_PORTS = range(47800, 47864)
 
 
 def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = False, launch: bool = False,
-         source: bool = False, mark: str = "") -> list[str]:
+         source: bool = False, mark: str = "", grok: str = "") -> list[str]:
     """`argv` run so that it may write only under `writable` (folders or files) and the defaults above. With the
     network limited, it reaches outside only `hosts` (the model host: host:port each) and the user's hosts.
     `signin`: `argv` is the agent CLI, which reads and saves its sign-in in the Keychain (with `security`); anything
     else may neither read the Keychain files nor run `security` (a copy of it would still find no file to read).
     In a run with a hidden secret (gateway.hide) its tools get the placeholders and go through this process's proxy.
+    `grok`: `argv` is the grok CLI, which reads its sign-in in this file and saves a refresh there. It would also load the
+    plugins (their hooks and MCP servers run commands) and settings of the user's other agents: those are closed to it.
     `launch`: `argv` is the QA browser from an app bundle (see profile). `source`: `argv` is the agent CLI on a model
     source: without `signin` it still reads its settings and skills in its own folder.
     `mark`: `argv` is a program that a run built (desk_start.py). macOS passes the sandbox on to all that it starts, and nobody can
@@ -876,6 +883,8 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     if not k:
         return list(argv)
     folders, prefixes = _defaults(Path.home(), signin)
+    if grok:   # a save renames a new file over it: see _defaults. Linux binds the file itself
+        folders, prefixes = (folders + [_real(grok)], prefixes) if k != "sandbox-exec" else (folders, [*prefixes, _real(grok)])
     own = [_real(p) for p in writable]
     owner = own[0] if own else run_temp()
     cache, users = cache_dir(owner), _user_dirs(owner)
@@ -898,6 +907,8 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     hide += [] if signin or not os.path.isdir(keychains) else [keychains]
     claude_home, codex_home = _agent_homes()
     hide += [] if signin else [codex_home]
+    hide += ([_real(p) for p in (Path(claude_home) / "plugins", Path(claude_home) / "settings.json", Path.home() / ".cursor")] if grok
+             else [] if signin else [_grok_home()])
     opening = gateway.opening
     if opening and not limited:
         argv = ["/usr/bin/env", *gateway.variables(proxy_port([], True)), *gateway.GIVE, *argv]

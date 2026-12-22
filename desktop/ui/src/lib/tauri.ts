@@ -146,8 +146,8 @@ export async function notify(kind: NotifyKind | "test", title: string, body?: st
 }
 
 // ---------- shapes the commands return ----------
-export type Runtime = { python: string | null; ok: boolean; message: string; claude: boolean; codex: boolean; git: boolean; gh: boolean
-  min?: { claude: string; codex: string }
+export type Runtime = { python: string | null; ok: boolean; message: string; claude: boolean; codex: boolean; grok?: boolean; git: boolean; gh: boolean
+  min?: { claude: string; codex: string; grok: string }
   sandbox?: string | null   // Linux, and WSL on Windows: "" when bwrap sandboxes the agents, else what to do; null elsewhere
   title?: string; url?: string; note?: string }   // Windows: the start screen's heading and guide, and where projects belong   // the oldest agent CLI versions the engine works with
 export type RunSummary = { space: string; status: string; features: number; done?: number; modified: number

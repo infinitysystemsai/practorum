@@ -415,9 +415,9 @@ def computer_allowed(meta: dict, spec: bool = False, autonomy: str = "high") -> 
 def _point_computer(store: ChatStore, cid: str, engine, spec: bool, autonomy: str, shared: bool = False) -> str:
     """Give the turn the computer-use server when it may have it; returns what the prompt adds about it. `shared`: the list that
     counts is not the chat's own, and only the app knows it."""
-    if not hasattr(engine, "computer"):
-        return ""
     meta = store.meta(cid)
+    if not hasattr(engine, "computer") or meta.get("engine") == "grok":   # Grok Build gets no such tools yet
+        return ""
     if not computer_allowed(meta, spec, autonomy):
         engine.computer = None
         return ""
@@ -435,7 +435,7 @@ def _point_browser(store: ChatStore, cid: str, engine, spec: bool, autonomy: str
     """The Browser panel tools (practorum/browser_mcp.py) while the chat's panel is open (the app keeps `browser.on` in the
     chat folder), never in an untrusted folder; a read-only turn gets the reading tools only, and so does a turn below High
     on an engine that cannot ask the user mid-turn (Codex pre-approves its MCP tools)."""
-    if not hasattr(engine, "browser"):
+    if not hasattr(engine, "browser") or store.meta(cid).get("engine") == "grok":   # Grok Build gets no such tools yet
         return ""
     d = store._dir(cid)
     if store.meta(cid).get("untrusted") or not (d / "browser.on").is_file():
@@ -530,6 +530,9 @@ def _ask_fork(store: ChatStore, cid: str, engine, prompt: str, what: str) -> str
                               resume_id=meta["session_id"], autonomy="off", untrusted=bool(meta.get("untrusted")), fork=True)
     if meta.get("engine") == "claude-code" and fork != meta["session_id"]:
         _drop_fork(fork)
+    elif meta.get("engine") == "grok" and fork != meta["session_id"]:
+        from .engine.grok import drop_chat
+        drop_chat(fork)
     if not reply.strip():
         raise RuntimeError(f"the agent returned nothing to {what}")
     return reply.strip()

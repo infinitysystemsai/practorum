@@ -45,7 +45,7 @@ const NO_RESULTS = { perMerged: { count: 0, costUsd: null }, estimated: false, u
 export default (h) => [
   { name: "the runtime gate lists the oldest claude and codex versions the engine works with", cfg: { runtimeBadChecks: 1 }, body: `
     const mins = (__q("#runtime-mins") || {}).textContent || "";
-    return { ok: !!__q("#runtime-block") && mins.includes("claude 2.1.86") && mins.includes("codex 0.46.0") && __count("setup_status") === 0, detail: mins };` },
+    return { ok: !!__q("#runtime-block") && mins.includes("claude 2.1.86") && mins.includes("codex 0.46.0") && mins.includes("grok 2.0.25") && __count("setup_status") === 0, detail: mins };` },
   { name: "a track run on an almost full disk starts nothing and tells the lead agent why; on a low disk it starts with the banner", cfg: {
       disk: { free: 0.5e9, total: 500e9, level: "critical" }, wsRequests: [
         { ws: "w1", id: "r-000000000071", tool: "start_run", text: "Add it", title: "Add it", repo: "/demo", name: "W", approvePlan: true },

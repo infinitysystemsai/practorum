@@ -229,7 +229,7 @@ fn probe_script() -> String {
     // a tool found on the Windows drive (an npm shim in Windows' own PATH) is Windows' one, which does not run here
     format!(r#"echo "kernel=$(uname -r)"; echo "distro=$WSL_DISTRO_NAME"
 {LOGIN}echo "python=$(python3 --version 2>&1)"
-for t in claude codex git gh bwrap; do case $(command -v "$t") in ''|/mnt/*) ;; *) echo "has=$t";; esac; done
+for t in claude codex grok git gh bwrap; do case $(command -v "$t") in ''|/mnt/*) ;; *) echo "has=$t";; esac; done
 bwrap --ro-bind / / -- true >/dev/null 2>&1 && echo "bwrap=ok"
 exit 0"#)
 }
@@ -242,7 +242,7 @@ const GUIDE: &str = "https://learn.microsoft.com/windows/wsl/install";
 /// output) -> the same fields as elsewhere, plus a title and a guide for the start screen.
 pub(crate) fn runtime(out: Option<(bool, String)>) -> Value {
     let block = |title: &str, message: String| json!({ "python": null, "ok": false, "title": title, "url": GUIDE,
-        "message": format!("{message} {SLOW}"), "claude": false, "codex": false, "git": false, "gh": false, "sandbox": null, "note": SLOW });
+        "message": format!("{message} {SLOW}"), "claude": false, "codex": false, "grok": false, "git": false, "gh": false, "sandbox": null, "note": SLOW });
     const NO_WSL: &str = "Practorum runs its engine and the agents inside WSL 2, which is not installed. In PowerShell as \
                           administrator run `wsl --install`, restart Windows, create the Linux user it asks for, then click Retry.";
     let Some((ran, text)) = out else { return block("Practorum needs WSL 2", NO_WSL.into()) };
@@ -276,7 +276,7 @@ pub(crate) fn runtime(out: Option<(bool, String)>) -> Value {
             None => format!("python3 is not installed in {distro}. {FIX}"),
         };
         return json!({ "python": python, "ok": false, "title": "Practorum needs Python 3.11 or newer in WSL", "url": GUIDE,
-            "message": format!("{message} {SLOW}"), "claude": has("claude"), "codex": has("codex"), "git": has("git"), "gh": has("gh"),
+            "message": format!("{message} {SLOW}"), "claude": has("claude"), "codex": has("codex"), "grok": has("grok"), "git": has("git"), "gh": has("gh"),
             "sandbox": null, "note": SLOW });
     }
     if !has("bwrap") {
@@ -287,7 +287,7 @@ pub(crate) fn runtime(out: Option<(bool, String)>) -> Value {
         format!("bwrap could not make its namespace in {distro}, so agents are not kept to their worktree. Run `wsl --update` in \
                  PowerShell, then reopen Practorum.")
     };
-    json!({ "python": python, "ok": true, "message": "", "claude": has("claude"), "codex": has("codex"), "git": has("git"),
+    json!({ "python": python, "ok": true, "message": "", "claude": has("claude"), "codex": has("codex"), "grok": has("grok"), "git": has("git"),
             "gh": has("gh"), "sandbox": sandbox, "note": SLOW })
 }
 

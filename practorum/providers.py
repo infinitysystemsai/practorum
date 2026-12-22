@@ -20,7 +20,7 @@ environment is no place for a key: its agent's commands can read the environment
   CLOUD_ML_REGION and ANTHROPIC_VERTEX_PROJECT_ID. Their sign-in is the cloud's own (AWS or gcloud), never a key here.
 - claude, anthropic: ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN (sent as a Bearer token), or ANTHROPIC_API_KEY with
   "auth": "x-api-key" (sent as X-Api-Key); never empty, so the CLI's own sign-in is not sent there, and the other one
-  of the user's own is dropped (None = remove from the env). The CLI's model aliases named in "slots" (all three
+  of the user's own is dropped (None = remove from the env). The CLI's model aliases named in "slots" (all four
   unless set) point at the chosen model.
 - "key_source": "keychain" (the key the app gives, the default), "env:NAME" (read from this process's environment at
   the call, else the login shell's value the app gives as "key"; not set is an error), "helper:<command>" (no shell; its one line of output is the key) or "none". A helper
@@ -78,7 +78,7 @@ if CLAUDE_TOKEN and len(CLAUDE_TOKEN) >= 4:
 
 
 _OWN_HOST = "api.anthropic.com"   # the claude CLI's own service, with a key of the user's
-_SLOTS = ("opus", "sonnet", "haiku")
+_SLOTS = ("fable", "opus", "sonnet", "haiku")
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 
 
@@ -173,7 +173,7 @@ def cli_config(backend: str, model: str | None) -> tuple[str | None, list[str], 
     if backend == "claude-code" and kind == "anthropic":
         slots = p.get("slots") or list(_SLOTS)
         if not isinstance(slots, list) or not slots or any(x not in _SLOTS for x in slots):
-            raise ValueError(f"model source {pid!r}: slots must name opus, sonnet or haiku")
+            raise ValueError(f"model source {pid!r}: slots must name fable, opus, sonnet or haiku")
         header, var, other = (("X-Api-Key", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN") if p.get("auth") == "x-api-key"
                               else ("Authorization", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"))
         # always a key of its own: without one the CLI would send its own sign-in to this endpoint

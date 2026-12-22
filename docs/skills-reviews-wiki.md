@@ -8,6 +8,8 @@
   of installed plugins (listed in `~/.claude/plugins/installed_plugins.json`, each in its `installPath/skills/`).
 - `codex`: `~/.codex/skills/` (and its own `skills/.system/`) and plugins in `~/.codex/plugins/cache/`.
 
+Grok Build loads the project's skills (`.grok/skills/`, `.claude/skills/`) and Practorum's own; this list does not show them.
+
 View shows a SKILL.md; Show in Finder reveals it. A user or project skill is turned off with
 `"skillOverrides": {"<name>": "off"}` in `~/.claude/settings.json` (the switch writes it and keeps the other settings);
 a `claude` plugin with `claude plugin enable|disable`. Codex skills and plugins are shown read-only.

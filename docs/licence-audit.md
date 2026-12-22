@@ -18,7 +18,7 @@ cd desktop/src-tauri && cargo tree -e normal,build --target aarch64-apple-darwin
 | Build tool (npm, `desktop`) | 2 | Apache-2.0 OR MIT (`@tauri-apps/cli`, not shipped) |
 | App shell (Cargo, `desktop/src-tauri`, macOS / Linux / Windows) | 302 / 377 / 314 | MIT, Apache-2.0 (incl. LLVM exception), Unicode-3.0, Zlib, ISC, BSD-3-Clause, plus the rows below |
 
-The `claude` and `codex` CLIs are separate programs the user installs; Practorum runs them and does not ship them.
+The `claude`, `codex` and `grok` CLIs are separate programs the user installs; Practorum runs them and does not ship them.
 So are the GStreamer programs that take a picture on Wayland (`gst-launch-1.0`, from the system's packages): the app links no
 PipeWire or GStreamer library.
 
