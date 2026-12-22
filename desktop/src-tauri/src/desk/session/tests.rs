@@ -1461,6 +1461,7 @@ fn on_wayland_an_act_that_brings_the_app_forward_is_told() {
     r.d.on("act", |d| d.set_front(Some(notes())));
     let t = r.done("a", "press", press("1-1")).text;
     assert!(t.contains("“Notes” came to the front, and the app of the user could not be put back"), "{t}");
+    assert!(r.w.notes.lock().unwrap().iter().any(|n| n.1 == "“Notes” came to the front, and Practorum could not put your app back"), "the user hears it too: {:?}", r.w.notes.lock().unwrap());
 }
 
 // ---------- what the user sees is what the yes counts for ----------

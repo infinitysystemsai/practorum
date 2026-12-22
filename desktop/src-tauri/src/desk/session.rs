@@ -1754,6 +1754,8 @@ impl Desk {
         let windows = !back && self.sys == System::Windows;
         if windows {
             self.note_once(job, "put back", &format!("{who} came to the front, and {} did not let Practorum put your app back", self.sys.name()));
+        } else if !back {
+            self.note_once(job, "put back", &format!("{who} came to the front, and Practorum could not put your app back"));
         }
         let done = match (back, windows) {
             (true, _) => "the app of the user was put back".into(),
