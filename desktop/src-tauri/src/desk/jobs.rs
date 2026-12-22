@@ -118,7 +118,6 @@ static APP_JSON: Mutex<()> = Mutex::new(());
 /// A question that waited is over: the clocks of the engine run again. What it was about, when one was open.
 fn wait_ends(v: &mut Map<String, Value>) -> Option<Value> {
     v.remove("waiting_since")?;
-    v.remove("app");
     v.remove("asked")
 }
 
@@ -673,10 +672,11 @@ impl App {
                 Ok(apps) => v.extend([("ok".into(), json!(true)), ("why".into(), json!("")), ("apps".into(), json!(apps)), ("wait".into(), json!(waits))]),
                 Err(why) => v.extend([("ok".into(), json!(false)), ("why".into(), json!(why)), ("apps".into(), json!([]))]),
             }
-            // the engine sees by it that this app ended without quitting (desk_job.py `over`); as with "app" in `job_waiting`, not on Windows
+            // the engine sees by it that this app ended without quitting: then the agent did not give up, and nobody answers a question
+            // (tester_apps.py `refused`, desk_job.py `Clock`). The engine of Windows runs in WSL, where this process is not seen
             #[cfg(not(windows))]
             if let (Ok(_), Some(at)) = (says, started(std::process::id() as i32)) {
-                v.insert("by".into(), json!([std::process::id(), at]));
+                v.insert("app".into(), json!([std::process::id(), at]));
             }
             if let (Ok(_), Some(start)) = (says, &start) {
                 v.extend([("start".into(), json!(start.is_ok())), ("start_why".into(), json!(start.as_ref().err()))]);
@@ -793,12 +793,6 @@ impl App {
         self.app_json(id, |v| match about {
             Some(a) => {
                 v.insert("waiting_since".into(), json!(seconds()));
-                // the engine counts the wait only while this app lives, should it end without quitting. The engine of Windows runs
-                // in WSL, where this process is not seen
-                #[cfg(not(windows))]
-                if let Some(at) = started(std::process::id() as i32) {
-                    v.insert("app".into(), json!([std::process::id(), at]));
-                }
                 v.insert("asked".into(), json!({ "app": a.app, "what": a.what, "act": a.act, "own": a.own, "private": a.private, "rids": rids }));
             }
             None => _ = wait_ends(v),

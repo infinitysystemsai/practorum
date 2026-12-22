@@ -413,11 +413,24 @@ fn when_practorum_quits_a_question_that_waits_is_a_skip_at_once() {
     p.app.jobs_quit();
     let a = p.answer(ID, 2).expect("the call that waited gets an answer");
     assert!(a["ok"] == false && text(&a).starts_with("Skipped (s1): Press “Send” in “Notes”. Practorum was closed"), "{a}");
-    assert!(p.says(ID)["waiting_since"].is_null() && p.says(ID)["app"].is_null(), "{}", p.says(ID));
+    assert!(p.says(ID)["waiting_since"].is_null() && p.says(ID)["asked"].is_null(), "{}", p.says(ID));
     // the next start finds nothing more to skip
     let p = p.restart();
     p.round();
     assert_eq!(p.log(ID).iter().filter(|l| l.0 == "skipped").count(), 1, "{:?}", p.log(ID));
+}
+
+#[test]
+#[cfg(not(windows))]
+fn the_engine_can_see_all_the_time_that_this_app_lives() {
+    let p = place();
+    let app = json!([std::process::id(), super::started(std::process::id() as i32).unwrap()]);
+    let mut open = p.asking();
+    assert_eq!(p.says(ID)["app"], app, "while a question waits");
+    let qid = p.desk.status().iter().find_map(|s| s["question"]["id"].as_str().map(String::from)).unwrap();
+    p.desk.answer(&qid, "dont").unwrap();
+    p.again(&mut open);
+    assert!(p.says(ID)["waiting_since"].is_null() && p.says(ID)["app"] == app, "and after it: {}", p.says(ID));
 }
 
 #[test]
@@ -598,7 +611,7 @@ fn the_engine_gets_an_answer_and_what_the_record_asks_for_counts_for_nothing() {
     let mut says = p.says(ID);
     // so that a crash of this app is no fault of the agent
     #[cfg(not(windows))]
-    assert_eq!(says.as_object_mut().unwrap().remove("by"), Some(json!([std::process::id(), super::started(std::process::id() as i32).unwrap()])));
+    assert_eq!(says.as_object_mut().unwrap().remove("app"), Some(json!([std::process::id(), super::started(std::process::id() as i32).unwrap()])));
     assert_eq!(says, json!({ "ok": true, "why": "", "apps": ["Notes"], "wait": false, "start": false, "start_why": "The worktree of this job is not where Practorum made it." }));
     assert_eq!(p.says(OTHER)["ok"], false);
     assert_eq!(p.app.turns().iter().map(|t| t.0.clone()).collect::<Vec<_>>(), [Owner::Job(ID.into())]);

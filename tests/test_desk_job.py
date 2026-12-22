@@ -219,25 +219,6 @@ class OpenTest(JobCase):
             (self.jobs / f"{job.id}.log.jsonl").mkdir()
             self.assertIs(desk_job.used(job, self.tmp / "ev")["private"], True)
 
-    def test_the_app_going_away_is_told_from_the_agent_giving_up(self, _):
-        me = [os.getpid(), desk_job.proc_started(os.getpid())]
-        self.app({"ok": True, "by": me})
-        for now, why in [({"ok": True, "by": me}, ""), ({"ok": True}, ""), ({"ok": True, "by": "x"}, ""),
-                         ({"ok": False, "why": "Practorum was closed."}, "Practorum was closed."), ({"ok": False}, "The app gave no reason."),
-                         ({"ok": True, "by": [me[0], me[1] + 1]}, "Practorum was closed."), ({"ok": True, "by": [2 ** 31 - 1, 1]}, "Practorum was closed.")]:
-            with self.subTest(now=now):
-                with desk_job.opened("run", **RUN) as job:
-                    self.assertEqual(job.over(), "")
-                    job.app_json.write_text(json.dumps(now))
-                    self.assertEqual(job.over(), why)
-                self.assertEqual(job.over(), why, "after the end too")
-
-    def test_a_job_that_was_refused_is_over_from_the_start(self, _):
-        self.app({"ok": False, "why": "no"})
-        with desk_job.opened("run", **RUN) as job:
-            self.assertEqual(job.over(), "no")
-        self.assertEqual(job.over(), "no")
-
     def test_a_job_that_got_no_app_saw_nothing(self, _):
         self.app({"ok": False, "why": "no"})
         with desk_job.opened("run", **RUN) as job:
