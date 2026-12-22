@@ -717,14 +717,20 @@ def mark_names(mark: str) -> tuple[str, str]:
     return f"com.practorum.job.{mark}", f"com.practorum.nojob.{mark}"
 
 
+# Services that keep something to start later, outside the sandbox: a login or background item through Service Management (smd),
+# the older login-item calls (loginitemregisterd) or Background Task Management, which keeps them all, a system extension
+# (sysextd), and a scheduled notification, whose later click starts its app (usernotifications). A launchd plist in the user's
+# Library and launchctl are refused by file-write and job-creation, the legacy login-item list (sharedfilelistd) by the
+# com.apple.coreservices. deny
+_LATER = ('(deny mach-lookup (global-name "com.apple.xpc.smd"))\n(deny mach-lookup (global-name "com.apple.xpc.loginitemregisterd"))\n'
+          '(deny mach-lookup (global-name-prefix "com.apple.backgroundtaskmanagement"))\n(deny mach-lookup (global-name "com.apple.sysextd"))\n'
+          '(deny mach-lookup (global-name-prefix "com.apple.usernotifications"))\n')
+
+
 def _marked(mark: str, home: str = "", own: list[str] = ()) -> str:
     """The rules of a marked sandbox: a program a run built, that the tester only clicks around in. Whoever started it ends all
     that has the mark, so the program may not end that one first, nor have the system start something for it: no signals to others,
-    no helper services, nor leave behind a login or background item, which would outlive the job: not through Service Management
-    (smd), the older login-item calls (loginitemregisterd), Background Task Management, which keeps them all, nor a system
-    extension (sysextd), nor a scheduled notification, whose later click starts the app outside the job (usernotifications);
-    writing a launchd plist to the user's Library and launchctl are already refused by file-write and job-creation, and the legacy
-    login-item list (sharedfilelistd) by the common com.apple.coreservices. deny. Nor may it write any app's preferences through
+    no helper services, nor leave behind a login or background item (denied to every command: _LATER). Nor may it write any app's preferences through
     cfprefsd (a Terminal profile with a start command), which writes to the real ~/Library/Preferences even with CFFIXED_USER_HOME.
     `home`: the real user home. The base profile reads everywhere by default, so it also denies reads and writes of the user's
     `~/Library` (another app's data and caches, Mail, Messages, Safari; a planted file in a cache another program runs later): a
@@ -739,9 +745,7 @@ def _marked(mark: str, home: str = "", own: list[str] = ()) -> str:
         nots = "".join(f" (require-not (subpath {_quote(k)}))" for k in keep)
         library = f"(deny file-read* file-write* (require-all (subpath {_quote(lib)}){nots}))\n"
     return ('(deny signal)\n(allow signal (target same-sandbox))\n(deny mach-lookup (xpc-service-name-regex #"."))\n'
-            '(deny mach-lookup (global-name "com.apple.xpc.smd"))\n(deny mach-lookup (global-name "com.apple.xpc.loginitemregisterd"))\n'
-            '(deny mach-lookup (global-name-prefix "com.apple.backgroundtaskmanagement"))\n(deny mach-lookup (global-name "com.apple.sysextd"))\n'
-            '(deny mach-lookup (global-name-prefix "com.apple.usernotifications"))\n(deny user-preference-write)\n'
+            '(deny user-preference-write)\n'
             f"(deny mach-lookup (global-name {_quote(mark_names(mark)[0])}))\n" + library)
 
 
@@ -761,7 +765,7 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
             doors: list[str] = (), mark: str = "", home: str = "") -> str:
     """A sandbox-exec profile: everything allowed, file writes only under `folders` and `prefixes`,
     never to `protect`; no reads under `hide`; no starting apps through LaunchServices, no bundled XPC service, no jobs of
-    launchd, no Apple events (all run outside) and no writes to any app's preferences (read later, outside). `limited`: outbound connections only to localhost:`ports` and the unix sockets under `own`: no other local
+    launchd, no login or background items, no Apple events (all run outside) and no writes to any app's preferences (read later, outside). `limited`: outbound connections only to localhost:`ports` and the unix sockets under `own`: no other local
     program (a docker socket, ssh-agent, a local proxy) and no name lookup, which could carry data out.
     `git_under`: folders in which no `.git` and no `.practorum` (a run's settings and overrides, read outside) may be
     written, at any depth; `own`, the command's own roots, stay writable inside a `.practorum` (a build's worktree).
@@ -822,7 +826,7 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
             # (a Terminal start command) would run later, outside. No build tool needs it: a program still reads back what it set
             + '(deny user-preference-write)\n'
             # launchd would run a job it is given outside the sandbox (macOS 27 refuses a sandboxed process already)
-            + '(deny job-creation)\n'
+            + '(deny job-creation)\n' + _LATER
             + '(deny appleevent-send)\n' + (_marked(mark, home, own) if mark else ""))
 
 

@@ -132,7 +132,7 @@ class ProfileTest(unittest.TestCase):
                 p = sandbox.wrap(["x"], ["/w"], **how)[2]
                 self.assertNotIn("com.practorum.", p)
                 self.assertNotIn("launchservicesd", p)
-                self.assertNotIn("xpc.smd", p)
+                self.assertIn(sandbox._LATER, p)   # no login or background item, for no command
                 self.assertNotIn("signal", p)
                 self.assertNotIn(f'(subpath "{home}/Library") (require-not', p)   # the ~/Library deny is the marked profile's only
         for none in ("bwrap", ""):
@@ -415,19 +415,20 @@ class RealSandboxTest(unittest.TestCase):
     def sh(self, script: str) -> subprocess.CompletedProcess:
         return subprocess.run(sandbox.wrap(["sh", "-c", script], [self.tree]), capture_output=True, text=True)
 
-    def test_a_marked_program_cannot_reach_a_service_that_keeps_a_login_or_background_item(self):
+    def test_no_command_reaches_a_service_that_keeps_a_login_or_background_item(self):
         # and a scheduled notification, which a later click turns into a start of the app outside the job
         names = ["com.apple.xpc.smd", "com.apple.xpc.loginitemregisterd", "com.apple.backgroundtaskmanagement",
                  "com.apple.backgroundtaskmanagement.registrar", "com.apple.backgroundtaskmanagement.sfl",
                  "com.apple.backgroundtaskmanagement.responses", "com.apple.backgroundtaskmanagementagent", "com.apple.sysextd",
                  "com.apple.coreservices.sharedfilelistd.xpc", "com.apple.usernotifications.listener",
                  "com.apple.usernotifications.coreservice", "com.apple.usernotificationsvendor.listener"]
-        prof = sandbox.profile([str(self.tree)], launch=True, mark="t-1")
         def found(name: str, *jail: str) -> str:   # bootstrap_look_up only finds the service: nothing is started or sent
             return subprocess.run([*jail, sys.executable, "-c", LOOK_UP, name], capture_output=True, text=True).stdout.strip()
         self.assertEqual([found(n) for n in names], ["0"] * len(names), "without the sandbox each is there: so the test asks something")
-        self.assertNotIn("0", [found(n, sandbox.SANDBOX_EXEC, "-p", prof) for n in names])
-        self.assertEqual(found("com.apple.windowserver.active", sandbox.SANDBOX_EXEC, "-p", prof), "0")   # what a window needs still is
+        for how in ({}, {"launch": True}, {"launch": True, "mark": "t-1"}):   # a build, a browser, an app that a run built
+            prof = sandbox.profile([str(self.tree)], **how)
+            self.assertNotIn("0", [found(n, sandbox.SANDBOX_EXEC, "-p", prof) for n in names], how)
+            self.assertEqual(found("com.apple.windowserver.active", sandbox.SANDBOX_EXEC, "-p", prof), "0")   # what a window needs still is
 
     def test_the_marked_library_deny_keeps_out_a_hidden_or_private_folder_under_its_exceptions(self):
         home = Path(os.path.realpath(self.outside)) / "home"

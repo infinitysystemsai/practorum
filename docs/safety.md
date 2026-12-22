@@ -146,7 +146,7 @@ could remove or rename the copy xcodebuild stages in `TemporaryItems/NSIRD_xcode
 
 The sandbox also keeps
 the worktree's `.git` pointer read-only (the runner checks it again before it commits), and it blocks
-starting apps, sending Apple events and giving launchd a job, which would run outside it. On macOS it also refuses to start a helper service (an
+starting apps, sending Apple events, giving launchd a job, and adding a login or background item, which would run outside it. On macOS it also refuses to start a helper service (an
 XPC service, which a program's own app can carry): it would run outside too. So an app that shows web pages with the macOS
 web view draws nothing while it is tested inside the sandbox. On macOS it also refuses changes to any app's settings
 (its preferences, as `defaults write` makes them), which that app would act on later, outside: a program in it still reads
