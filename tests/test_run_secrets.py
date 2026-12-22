@@ -106,7 +106,7 @@ class RunSecrets(unittest.TestCase):
     def test_qa_gives_secrets_only_to_a_pr_from_this_repo_and_masks_its_output(self):
         from practorum import qa
         seen = []
-        def check(engine, title, body, diff, cwd):
+        def check(engine, title, body, diff, cwd, **_):
             seen.append(os.environ.get("QA_TOKEN"))
             return {"summary": f"printed {os.environ.get('QA_TOKEN')}"}
         orig = runsecrets.env_for
