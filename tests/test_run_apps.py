@@ -560,7 +560,8 @@ class EndToEndTest(AppCase):
         for private in (True, False):
             with self.subTest(private=private):
                 self.did = {"apps": [], "skips": {}, "pictures": [], "private": private}
-                rep = self.run_it(["see a.txt"], lambda p: (time.sleep(0.3), results({"pass": True}))[1])
+                with mock.patch.object(services, "_sh", lambda cmd, wt, sandbox, _sh=services._sh: _sh(cmd, wt, False)):   # AppCase says "a Mac" on every system
+                    rep = self.run_it(["see a.txt"], lambda p: (time.sleep(0.3), results({"pass": True}))[1])
                 self.assertEqual(rep.status, "done", rep.reason)
                 logs = [Path(r["log"]) for r in records(rep.space) if r.get("event") == "service" and r["log"] not in before]
                 before += map(str, logs)
