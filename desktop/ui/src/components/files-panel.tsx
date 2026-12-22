@@ -350,7 +350,7 @@ export function FilesPanel({ cwd, goto, busy = false, file: only, line, active =
   }
   // the tree is one Tab stop: the row with the focus, else the open file, else the first (roving tabindex)
   const listRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const rows = [...(listRef.current?.querySelectorAll<HTMLElement>(".file-row") || [])]
     const cur = rows.find((r) => r === document.activeElement) || rows.find((r) => r.dataset.path === sel) || rows[0]
     rows.forEach((r) => { r.tabIndex = r === cur ? 0 : -1 })
