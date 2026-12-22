@@ -1946,10 +1946,11 @@ class CliAgentEngine:
     def chat(self, message: str, cwd=None, sink=None, resume_id: str | None = None,
              spec: bool = False, autonomy: str = "high", effort: str = "",
              attachments: list[str] = (), fork: bool = False, resume_at: str = "",
-             raw: bool = False, untrusted: bool = False, agent: str = "") -> tuple[str, str]:
+             raw: bool = False, untrusted: bool = False, agent: str = "", ephemeral: bool = False) -> tuple[str, str]:
         """One streamed conversational turn. Returns (reply, session_id) for resume.
 
-        `raw` sends the message as it is (a CLI command such as /compact must stay first).
+        `raw` sends the message as it is (a CLI command such as /compact must stay first). `ephemeral` (codex only):
+        nobody goes on with this session, so no file of it is kept.
         """
         self._resumed = bool(resume_id)
         prompt = message
@@ -2003,7 +2004,7 @@ class CliAgentEngine:
         if argv[:2] == ["codex", "exec"] and os.environ.get("PRACTORUM_CODEX_EXEC") != "1":
             # through its app server, which streams the reply; PRACTORUM_CODEX_EXEC=1 goes back to exec
             asks = self.ask and self.ask.get("rules") and chat_level(autonomy, spec, untrusted) == "low"
-            argv = [sys.executable, "-I", "-B", str(_CODEX_APP), *(["--ask", self._codex_ask()] if asks else []), *argv[2:]]
+            argv = [sys.executable, "-I", "-B", str(_CODEX_APP), *(["--ask", self._codex_ask()] if asks else []), *(["--ephemeral"] if ephemeral else []), *argv[2:]]
         stdin_data = None
         steer = self.steer if self.backend.steer_argv and not raw else None
         if steer:   # the prompt as a JSON line on stdin, which stays open for messages sent during the turn

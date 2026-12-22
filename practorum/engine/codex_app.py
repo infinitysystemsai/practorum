@@ -6,7 +6,8 @@ settings exec gives the same flags (sandbox, approval policy, reviewer; checked 
 
 `--ask <json>` as the first argument (a chat at "Sandbox + ask") names the chat's folder, log and rules: what Codex may
 not do in its sandbox, and a connector's tool, is then a permission card in the chat (practorum/ask_mcp.py). Without it
-an approval request is declined, as exec does; with no sandbox a connector's tool runs without a question. Arguments
+an approval request is declined, as exec does; with no sandbox a connector's tool runs without a question.
+`--ephemeral` next: Codex keeps no session file of the turn (a CLI too old to know the field ignores it). Arguments
 it does not know, and an app server that does not start, run `codex exec` itself with the same arguments and prompt.
 """
 from __future__ import annotations
@@ -36,8 +37,8 @@ class NoServer(Exception):
 
 
 def parse(args: list[str]) -> dict | None:
-    """exec's arguments as {sandbox, approve, model, server_argv, images, resume, fork}; None: one it does not know."""
-    spec = {"sandbox": "", "approve": False, "model": "", "server_argv": [], "images": [], "resume": "", "fork": ""}
+    """exec's arguments as {sandbox, approve, model, server_argv, images, resume, fork, ephemeral}; None: one it does not know."""
+    spec = {"sandbox": "", "approve": False, "model": "", "server_argv": [], "images": [], "resume": "", "fork": "", "ephemeral": False}
     i = 0
     while i < len(args):
         a = args[i]
@@ -74,6 +75,8 @@ def thread_params(spec: dict, cwd: str) -> dict:
          "approvalPolicy": "on-request", "approvalsReviewer": "auto_review" if spec["approve"] else "user"}
     if spec["model"]:
         p["model"] = spec["model"]
+    if spec["ephemeral"]:
+        p["ephemeral"] = True
     return p
 
 
@@ -407,9 +410,12 @@ def main(args: list[str]) -> int:
     ask = None
     if args[:1] == ["--ask"]:
         ask, args = json.loads(args[1]), args[2:]
+    ephemeral = args[:1] == ["--ephemeral"]   # not for exec: the turn's cost is then read from its session file
+    args = args[ephemeral:]
     spec = parse(args)
     if spec is None:
         return _exec(args, prompt)
+    spec["ephemeral"] = ephemeral
     try:
         return run(spec, prompt, os.getcwd(), ask=ask)
     except NoServer:

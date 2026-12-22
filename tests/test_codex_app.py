@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from practorum import chat
 from practorum.engine import cli_agent, codex_app
 from practorum.engine.cli_agent import CODEX, CliAgentEngine, _codex_events
 
@@ -256,6 +257,17 @@ class CodexAppTest(unittest.TestCase):
         self.assertEqual((p["threadId"], p["sandbox"], p["approvalsReviewer"]), ("s1", "workspace-write", "user"))
         self.assertEqual(lines[0], {"type": "thread.started", "thread_id": "t-new"}, "the fork's own session")
 
+    def test_a_fork_nobody_goes_on_with_keeps_no_session_and_exec_never_sees_the_flag(self):
+        fork = ["--sandbox", "read-only", "fork", "s1", "--json", "-"]
+        _, _, got = self.turn(["--ephemeral", *fork])
+        self.assertIs(next(g for g in got if g.get("method") == "thread/fork")["params"].get("ephemeral"), True)
+        self.log.unlink()
+        _, _, got = self.turn(fork)
+        self.assertNotIn("ephemeral", next(g for g in got if g.get("method") == "thread/fork")["params"], "a chat's own fork is kept")
+        self.log.unlink()
+        _, _, got = self.turn(["--ephemeral", *fork], FAKE_MODE="noserver")
+        self.assertEqual(next(g for g in got if g.get("argv", [""])[0] == "exec")["argv"][1:], fork)
+
     def test_a_failed_turn_says_why(self):
         code, lines, _ = self.turn(["--sandbox", "read-only", "-"], FAKE_STATUS="failed")
         self.assertEqual(code, 1)
@@ -327,6 +339,22 @@ class CodexStreamEventsTest(unittest.TestCase):
             seen.clear()
             eng.chat("hi", autonomy="low")
             self.assertEqual(seen[0][:2], ["codex", "exec"])
+
+    def test_a_recap_a_summary_and_a_skill_draft_fork_without_a_session_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = chat.ChatStore(d)
+            cid = store.new("codex", cwd=d)
+            store.set_meta(cid, session_id="s1")
+            eng, seen = CliAgentEngine(CODEX), []
+            eng._stream = lambda argv, cwd, stdin, sink, **kw: (seen.append(argv) or ("ok", "s2"))
+            for ask in (chat.recap, chat.summarize, chat.draft_skill):
+                ask(store, cid, eng)
+            self.assertEqual([a[4] for a in seen], ["--ephemeral"] * 3)
+            with mock.patch.dict(os.environ, {"PRACTORUM_CODEX_EXEC": "1"}):
+                chat.recap(store, cid, eng)
+            self.assertNotIn("--ephemeral", seen[-1], "exec's cost is read from its session file")
+            eng.chat("go on", resume_id="s1", fork=True)
+            self.assertNotIn("--ephemeral", seen[-1], "a chat's own fork is kept")
 
     def test_a_turn_writes_nothing_beside_the_engine(self):
         """A __pycache__ in the signed app breaks its seal, and with -I Python does not go by PYTHONDONTWRITEBYTECODE."""

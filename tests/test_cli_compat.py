@@ -25,7 +25,7 @@ CLAUDE_INLINE = {"--mcp-config", "--allowedTools", "--disallowedTools", "--tools
                  "--max-budget-usd", "--settings", "--disable-slash-commands"}   # the last: an app task (CliAgentEngine.app_task)
 CODEX_INLINE = {"--disable", "--oss", "--local-provider"}
 # fd's, which cli_agent._searches reads in a shell command; codex_app.py's own; `codex --version`, which every one has
-OTHER_PROGRAMS = {"--exec", "--ask", "--version"}
+OTHER_PROGRAMS = {"--exec", "--ask", "--ephemeral", "--version"}
 BOGUS = "--practorum-no-such-flag"
 IMG = "/tmp/shot.png"
 

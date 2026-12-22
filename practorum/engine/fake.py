@@ -116,7 +116,7 @@ class FakeEngine:
     def chat(self, message: str, cwd=None, sink=None, resume_id: str | None = None,
              spec: bool = False, autonomy: str = "high", effort: str = "",
              attachments: list[str] = (), fork: bool = False, resume_at: str = "",
-             raw: bool = False, untrusted: bool = False, agent: str = "") -> tuple[str, str]:
+             raw: bool = False, untrusted: bool = False, agent: str = "", ephemeral: bool = False) -> tuple[str, str]:
         """One deterministic conversational turn (for tests/demo). Returns (reply, session_id)."""
         sid = resume_id or f"fake-{abs(hash(message)) % 100000:05d}"
         if fork or resume_at:   # like the agent CLIs: a fork continues in a new session

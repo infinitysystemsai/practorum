@@ -530,7 +530,8 @@ def _ask_fork(store: ChatStore, cid: str, engine, prompt: str, what: str) -> str
         raise ValueError(f"there is nothing to {what} yet: send a message first")
     reply, fork = engine.chat(prompt, cwd=meta.get("cwd") or None,
                               sink=lambda rec: store.append(cid, rec) if rec.get("event") == "usage" else None,
-                              resume_id=meta["session_id"], autonomy="off", untrusted=bool(meta.get("untrusted")), fork=True)
+                              resume_id=meta["session_id"], autonomy="off", untrusted=bool(meta.get("untrusted")), fork=True,
+                              ephemeral=True)
     if meta.get("engine") == "claude-code" and fork != meta["session_id"]:
         _drop_fork(fork)
     if not reply.strip():
