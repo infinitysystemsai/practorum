@@ -235,26 +235,31 @@ fn folder_of(app: &AppId) -> Result<PathBuf, Fail> {
         let id = ax::string(&*NSBundle::bundleWithURL(u)?.bundleIdentifier()?);
         id.eq_ignore_ascii_case(&app.id).then(|| u.path().map(|p| PathBuf::from(ax::string(&p)))).flatten()
     };
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let roots = shared_and_own(Path::new(&std::env::var_os("HOME").unwrap_or_default()));
+    let known = |p: &Path| crate::permissions::known(&p.to_string_lossy()).is_ok();
     if app.pid > 0 {
-        return openable(&app.name, &home, ax::running(app.pid).and_then(|a| a.bundleURL()).and_then(|u| path(&u)).into_iter());
+        return openable(&app.name, &roots, known, ax::running(app.pid).and_then(|a| a.bundleURL()).and_then(|u| path(&u)).into_iter());
     }
     let all = NSWorkspace::sharedWorkspace().URLsForApplicationsWithBundleIdentifier(&NSString::from_str(&app.id));
-    openable(&app.name, &home, all.iter().filter_map(|u| path(&u)))
+    openable(&app.name, &roots, known, all.iter().filter_map(|u| path(&u)))
 }
 
-/// Where programs are installed. No sandboxed command can write there (practorum/sandbox.py `profile`, `_KEEP`); the last one but
-/// the user's own is Safari's.
-const INSTALLED: [&str; 4] = ["/Applications", "/System/Applications", "/System/Library/CoreServices", "/System/Volumes/Preboot/Cryptexes/App/System/Applications"];
+/// Where macOS keeps its own programs, which nobody can change; the last one is Safari's.
+const SYSTEM: [&str; 3] = ["/System/Applications", "/System/Library/CoreServices", "/System/Volumes/Preboot/Cryptexes/App/System/Applications"];
+
+/// Where programs are installed, for all and for this user. No sandboxed command can write there (practorum/sandbox.py `profile`,
+/// `_KEEP`) but one of a project that lies in it.
+fn shared_and_own(home: &Path) -> Vec<PathBuf> {
+    [Some("/Applications".into()), home.canonicalize().ok().map(|h| h.join("Applications"))].into_iter().flatten().collect()
+}
 
 /// The first of these copies whose real path is in an applications folder. macOS knows apps in temp folders and worktrees too, and
-/// what a run built would run outside its sandbox.
-fn openable(name: &str, home: &Path, all: impl Iterator<Item = PathBuf>) -> Result<PathBuf, Fail> {
-    let own = home.canonicalize().ok().map(|h| h.join("Applications"));
-    // a project may lie in the user's own folder, and its chats and runs write there. What cannot be looked at may be one
+/// what a run built would run outside its sandbox. `known`: a project or the folder of a chat, or in one.
+fn openable(name: &str, roots: &[PathBuf], known: impl Fn(&Path) -> bool, all: impl Iterator<Item = PathBuf>) -> Result<PathBuf, Fail> {
+    // a project may lie in such a folder, and its chats and runs write there. What cannot be looked at may be one
     let project = |d: &Path| !d.join(".git").symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-    let is = |p: &PathBuf| !super::built::of_a_run(p) && (INSTALLED.iter().any(|d| p.starts_with(d))
-        || own.as_ref().is_some_and(|own| p.starts_with(own) && !p.ancestors().take_while(|d| d.starts_with(own)).any(project)));
+    let is = |p: &PathBuf| !super::built::of_a_run(p) && (SYSTEM.iter().any(|d| p.starts_with(d))
+        || roots.iter().any(|r| p.starts_with(r) && !p.ancestors().take_while(|d| d.starts_with(r)).any(project) && !known(p)));
     all.filter(|p| p.is_absolute()).filter_map(|p| p.canonicalize().ok()).find(is)
         .ok_or_else(|| Fail::Other(format!("{name} was not opened: only an app in an Applications folder is. Ask the user to open it")))
 }

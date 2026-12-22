@@ -162,22 +162,33 @@ fn only_a_copy_in_an_applications_folder_is_opened() {
     std::os::unix::fs::symlink(app(tmp.join("Shop.app")), &link).unwrap();
     let bad = [tmp.join("Shop.app"), app(top.join("Shop.app")), app(home.join("repo/.practorum/run-1/worktrees/t1/Shop.app")), app(home.join("Applications/repo/.practorum/x/Shop.app")),
                app(home.join("Applications2/Shop.app")), app(home.join("Downloads/Shop.app")), link, home.join("Applications/../Downloads/Shop.app"), home.join("Applications/Gone.app"), PathBuf::from("Shop.app")];
-    let at = |all: &[&PathBuf]| openable("Shop", &home, all.iter().map(|p| p.to_path_buf()));
+    // the second one stands for /Applications: an admin may write there, so a project may lie in it too
+    let (roots, shared) = ([shared_and_own(&home)[1].clone(), top.join("shared")], app(top.join("shared/Sub/Shop.app")));
+    let at = |all: &[&PathBuf]| openable("Shop", &roots, |_| false, all.iter().map(|p| p.to_path_buf()));
+    assert_eq!(at(&[&shared]), Ok(shared.clone()));
     for p in &bad {
         assert!(matches!(at(&[p]), Err(Fail::Other(why)) if why.contains("Shop") && why.contains("Ask the user to open it")), "{p:?}");
         assert_eq!(at(&[p, &theirs]), Ok(theirs.clone()), "{p:?}");
     }
     assert!(at(&bad.iter().collect::<Vec<_>>()).is_err() && at(&[]).is_err());
-    // a project may lie in the user's own folder, and its chats and runs write there; `.git` is a file in a worktree
-    let project = app(home.join("Applications/shop/build/Shop.app"));
-    assert_eq!(at(&[&project]), Ok(project.clone()));
-    for (git, is_dir) in [("shop/.git", true), ("shop/.git", false), ("shop/build/.git", true), ("shop/build/Shop.app/.git", true), (".git", true)] {
-        let git = home.join("Applications").join(git);
-        if is_dir { _ = app(git.clone()) } else { std::fs::write(&git, "gitdir: /x").unwrap() }
-        assert!(at(&[&project]).is_err(), "{git:?}");
-        assert_eq!(at(&[&project, &theirs]).is_ok(), !git.ends_with("Applications/.git"), "{git:?}");
-        if is_dir { std::fs::remove_dir(&git).unwrap() } else { std::fs::remove_file(&git).unwrap() }
+    // a project may lie in such a folder, and its chats and runs write there; `.git` is a file in a worktree
+    for (root, beside) in [(&roots[0], &theirs), (&roots[1], &shared)] {
+        let project = app(root.join("shop/build/Shop.app"));
+        assert_eq!(at(&[&project]), Ok(project.clone()));
+        for (git, is_dir) in [("shop/.git", true), ("shop/.git", false), ("shop/build/.git", true), ("shop/build/Shop.app/.git", true), (".git", true)] {
+            let of_all = git == ".git";
+            let git = root.join(git);
+            if is_dir { _ = app(git.clone()) } else { std::fs::write(&git, "gitdir: /x").unwrap() }
+            assert!(at(&[&project]).is_err(), "{git:?}");
+            assert_eq!(at(&[&project, beside]).is_ok(), !of_all, "{git:?}");
+            if is_dir { std::fs::remove_dir(&git).unwrap() } else { std::fs::remove_file(&git).unwrap() }
+        }
+        // also one without git that the app knows as a project or the folder of a chat
+        let known = |p: &Path| p.starts_with(root.join("shop"));
+        assert!(openable("Shop", &roots, known, [project.clone()].into_iter()).is_err());
+        assert_eq!(openable("Shop", &roots, known, [project, beside.clone()].into_iter()), Ok(beside.clone()));
     }
+    assert_eq!(shared_and_own(&home), [PathBuf::from("/Applications"), home.join("Applications")]);
     // a home folder under version control is no project of the apps in it
     app(home.join(".git"));
     assert!(at(&[&theirs]).is_ok());
@@ -185,12 +196,12 @@ fn only_a_copy_in_an_applications_folder_is_opened() {
     let away = app(top.join("away"));
     app(top.join("else/Shop.app"));
     std::os::unix::fs::symlink(top.join("else"), away.join("Applications")).unwrap();
-    assert!(openable("Shop", &away, [away.join("Applications/Shop.app")].into_iter()).is_err());
+    assert!(openable("Shop", &shared_and_own(&away), |_| false, [away.join("Applications/Shop.app")].into_iter()).is_err());
     // what macOS has: Safari is a link to a place of its own
-    let safari = openable("Safari", &home, ["/private/tmp/Safari.app", "/Applications/Safari.app"].into_iter().map(PathBuf::from)).unwrap();
+    let safari = openable("Safari", &shared_and_own(&home), |_| false, ["/private/tmp/Safari.app", "/Applications/Safari.app"].into_iter().map(PathBuf::from)).unwrap();
     assert!(safari.ends_with("System/Applications/Safari.app") && safari.starts_with("/System/Volumes/Preboot/Cryptexes/App"), "{safari:?}");
     let calculator = PathBuf::from("/System/Applications/Calculator.app");
-    assert_eq!(openable("Calculator", &home, [calculator.clone()].into_iter()), Ok(calculator));
+    assert_eq!(openable("Calculator", &shared_and_own(&home), |_| true, [calculator.clone()].into_iter()), Ok(calculator));
 }
 
 /// The folders that count are closed to a sandboxed command, whatever the user's settings open.
