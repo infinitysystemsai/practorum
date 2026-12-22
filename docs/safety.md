@@ -339,8 +339,9 @@ less than the Mac: the dialog lists what it cannot do there, and on Linux it mar
   confirmed, but nothing is allowed until you turn it on again; a deleted chat is forgotten. A chat that had it on in an older version, or
   an app that is only in the chat's file, must be confirmed once: the bar under the chat header says so, and
   until you confirm or remove such a name in the dialog, you can change nothing else there but switch computer use off.
-- **Automations (Settings → Computer use).** An automation that works in apps uses the ones on its list. It needs the sandbox,
-  a trusted folder and no text from outside. Runs and QA passes use no apps yet. The list you confirmed is the yes for the first use of
+- **Runs and automations, off by default (Settings → Computer use).** The tester of a run may use apps when you turn on
+  **Testers may use apps** for its project, and an automation that works in apps uses the ones on its list. Both need the sandbox,
+  a trusted folder and no text from outside; a QA pass never gets them. The list you confirmed is the yes for the first use of
   each app, so these do not ask again. For an act that needs a yes, **When nobody is there** decides: **Skip it and tell me** (the
   default; what was skipped is in the Inbox), **Wait for me** (the question waits in the Inbox for up to 12 hours; Codex cannot
   wait, so there it is skipped), or **Do what I tick** (acts of the kinds you tick, Send, Delete or Pay, go ahead **without
@@ -477,6 +478,16 @@ wake, the locked screen, two screens with another scale each, a covered browser 
 Qt, Java and WPF apps, apps that use WebView2, an input method, an app as administrator in front while the agent types,
 the Stop keys on a keyboard where AltGr types, the tray item's Stop, and security software that reacts to the keyboard
 listener.
+
+**Built Windows programs** (off by default; per project: **Built Windows programs may run outside the sandbox** in Settings,
+Computer use). The tester of a run may then start a program file (`.exe`) the run built, from a copy of its folder, in a
+job object that ends all it started when the test ends. When Practorum runs as administrator, the program gets the rights
+of a normal user (Medium integrity, the administrator groups deny-only), and it gets only the variables a program needs,
+never a token or a proxy with a password. It still runs as you, outside the sandbox: it reads and writes your files and
+settings, and what it has Windows start for it is not in the job and lives on: a task of the Task Scheduler, a service, a
+program started by WMI or by COM, a Run key or a Startup folder entry, a page handed to a browser that already runs. It can
+also open Practorum itself, which runs as the same user, and change it. The never list goes by the file name of the program
+there: a copy of a system program under another name is not seen.
 
 **Linux with X11** (tested on Ubuntu 22.04 and 24.04, under Xvfb with the openbox window manager)
 
