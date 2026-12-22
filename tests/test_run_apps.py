@@ -109,6 +109,13 @@ class AppCase(Base):
         return [c for c in self.calls if c["tester"]]
 
 
+def settings_of(argv):
+    """The one `--settings` the agent program gets."""
+    at = [i for i, a in enumerate(argv) if a == "--settings"]
+    assert len(at) < 2, argv
+    return json.loads(argv[at[0] + 1]) if at else {}
+
+
 def results(*rows):
     return {"results": [{"n": n, "evidence": f"e{n}", **r} for n, r in enumerate(rows, 1)]}
 
@@ -202,6 +209,28 @@ class WhoTest(AppCase):
         self.app()
         rep = self.run_it(["see a.txt"], lambda p: results({"pass": True}), config={"automation": {"name": "x", "outside": True}})
         self.assertIn("text from outside", self.user_tests(rep)[0]["no_apps"])
+
+
+class HooksTest(AppCase):
+    """A hook of the user's plugins or of the checkout would see, and could keep, all that an app showed."""
+    MINE = {"PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "keep"}]}]}
+
+    def test_a_tester_with_apps_runs_no_hook(self):
+        self.app()
+        with mock.patch.object(cli_agent.perms, "hooks", return_value=self.MINE):
+            self.run_it(["see a.txt"], lambda p: results({"pass": True}))
+        got = settings_of(self.testers()[0]["argv"])
+        self.assertIs(got["disableAllHooks"], True)
+        self.assertIn("deny", got["permissions"], "the rest of the settings stays")
+        self.assertFalse([c for c in self.calls if not c["tester"] and "disableAllHooks" in str(c["argv"])])
+
+    def test_without_the_tools_the_hooks_run(self):
+        self.app()
+        for says, on in ((YES, False), ({"ok": False, "why": "no", "apps": []}, True)):
+            self.says = says
+            self.switch(testers=on)
+            self.run_it(["see a.txt"], lambda p: results({"pass": True}))
+            self.assertNotIn("disableAllHooks", str(self.testers()[-1]["argv"]))
 
 
 class PromptTest(AppCase):
@@ -657,6 +686,7 @@ class QaAppsTest(AppCase):
                     "pictures": [{"scenario": 1, "path": str(pic), "note": ""}]}
         (argv, prompt, job), out = self.qa()
         self.assertTrue(any(MAC in a for a in argv))
+        self.assertIs(settings_of(argv)["disableAllHooks"], True)
         self.assertIn("start_built_app", prompt)
         self.assertEqual((self.records_[0]["kind"], self.records_[0]["token"], self.records_[0]["can_wait"]), ("qa", "t", False))
         self.assertEqual(out["steps"][0]["shot"], 0)
@@ -689,7 +719,7 @@ class QaAppsTest(AppCase):
                 self.switch(testers=on, windows_programs=on)
                 (argv, prompt, job), out = self.qa(**kw)
                 self.assertEqual((prompt, job), (plain, None))
-                self.assertFalse(any(MAC in a for a in argv))
+                self.assertFalse(any(MAC in a or "disableAllHooks" in a for a in argv))
         self.assertEqual(self.records_, [])
 
     def test_only_a_pull_request_that_is_surely_no_fork_may(self):
