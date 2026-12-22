@@ -319,6 +319,45 @@ fn a_start_that_fails_ends_at_once_or_shows_nothing_says_so() {
 }
 
 #[test]
+fn a_refused_start_takes_no_listed_app_away() {
+    let r = rig_built();
+    r.change_job(&j(), |k| k.apps = listed().apps);
+    let start = || {
+        let (says, answer) = channel();
+        r.w.starts.lock().unwrap().push(Starting { log: "/out/1.log".into(), answer });
+        (r.asks(&j(), "start_built_app", json!({"program": "build/Notes.app", "folder": "", "args": []})), says)
+    };
+    let see = || r.tells(&j(), "see", json!({"app": "Notes"}));
+    let guarded = || see().text.contains("has no window now");
+    let (mut a, says_a) = start();
+    r.desk.step(&mut a);
+    assert!(guarded(), "it may be the one that starts");
+    let (mut b, says_b) = start();
+    r.desk.step(&mut b);
+    says_a.send(Err("It is not in the worktree of this run.".into())).unwrap();
+    assert!(!r.reply(&mut a).ok);
+    assert!(guarded(), "the other one still starts");
+    says_b.send(Err("It is not in the worktree of this run.".into())).unwrap();
+    assert!(!r.reply(&mut b).ok);
+    assert!(see().ok, "nothing of that name was started");
+    // nobody knows whether that one started
+    let (mut a, says) = start();
+    r.desk.step(&mut a);
+    drop(says);
+    assert!(!r.reply(&mut a).ok && guarded());
+    // started once, it is the job's name for good, also after a later start was refused
+    let r = rig_built();
+    r.change_job(&j(), |k| k.apps = listed().apps);
+    for said in [Ok((300, 300)), Err("The disk is full.".to_string())] {
+        let (mut a, says) = r.starts();
+        r.desk.step(&mut a);
+        says.send(said).unwrap();
+        r.reply(&mut a);
+        assert!(r.tells(&j(), "see", json!({"app": "Shop"})).text.contains("has no window now"));
+    }
+}
+
+#[test]
 fn a_start_that_comes_to_the_front_goes_back() {
     let r = rig_built();
     let (mut a, says) = r.starts();

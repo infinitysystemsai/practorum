@@ -750,6 +750,8 @@ struct State {
     skips: HashMap<Owner, Skips>,
     /// The names and ids by which a job knew what it started: they never mean an app of the user, also when the program is gone.
     built: HashMap<Owner, HashSet<String>>,
+    /// The names of what is being started: the same holds for them until it is known that nothing started.
+    starting: Vec<(Owner, String)>,
 }
 
 /// What must outlive the session of a job: its skips, how many and each act once with its number.
@@ -851,6 +853,7 @@ impl Desk {
             st.halted.retain(|c, (n, _)| turns.iter().any(|t| (&t.0, t.1) == (c, *n)));
             st.skips.retain(|o, _| turns.iter().any(|t| t.0 == *o));
             st.built.retain(|o, _| turns.iter().any(|t| t.0 == *o));
+            st.starting.retain(|s| turns.iter().any(|t| t.0 == s.0));
             st.line.retain(|l| turns.iter().any(|t| t.0 == l.0));
             if st.sessions.is_empty() {
                 return;
@@ -1000,7 +1003,8 @@ impl Desk {
         if let Some(a) = self.built(owner).into_iter().find(|a| [a.name.to_lowercase(), with_pid(a).to_lowercase(), a.id.to_lowercase()].contains(&low)) {
             return Ok(a);
         }
-        if self.lock().built.get(owner).is_some_and(|b| b.contains(&low)) {
+        let started = |st: &State| st.built.get(owner).is_some_and(|b| b.contains(&low)) || st.starting.iter().any(|s| s.0 == *owner && s.1 == low);
+        if started(&self.lock()) {
             return Err(no(format!("{} was started for this job, and it has no window now: it may still be starting, or it ended. Look again in a few seconds; when it ended, start it again with start_built_app.", quoted(name))));
         }
         let id = known.apps.iter().find(|(n, id)| !id.is_empty() && n.to_lowercase() == low).map_or(name, |a| a.1.as_str());
@@ -1526,6 +1530,7 @@ impl Desk {
     /// Starts it, and waits for its window. The start takes seconds, so another thread does it and nobody else waits meanwhile.
     fn start_built(&self, job: &mut Job, ask: &Ask) -> Result<Step, Reply> {
         let owner = job.owner.clone();
+        let name = built::stem(ask).map(|n| n.to_lowercase());
         let Some(start) = &mut job.start else {
             let none = AppId { name: String::new(), id: String::new(), pid: 0, started: 0 };
             let (known, now) = self.now(job, &none, false);
@@ -1534,16 +1539,14 @@ impl Desk {
             }
             let (before, front, began) = (self.built(&owner), self.driver.front(), self.world.now());
             let starting = self.world.start_built(&owner, ask).map_err(|why| no(format!("Nothing was started. {why}")))?;
-            if let Some(name) = built::stem(ask) {
-                self.lock().built.entry(owner).or_default().insert(name.to_lowercase());
-            }
+            self.lock().starting.extend(name.map(|n| (owner, n)));
             job.start = Some(Start { starting, before, front, began, ran: None });
             return Ok(Step::Wait);
         };
         let now = self.world.now();
         let (pid, until) = match start.ran {
             Some(ran) => ran,
-            None => match start.starting.answer.try_recv() {
+            None => match self.start_said(&owner, name, start.starting.answer.try_recv()) {
                 Err(TryRecvError::Empty) => return Ok(Step::Wait),
                 Err(TryRecvError::Disconnected) => return Err(no("Something went wrong in Practorum. It is not known if the program was started: look with setup.")),
                 Ok(Err(why)) => return Err(no(format!("Nothing was started. {why}"))),
@@ -1565,6 +1568,20 @@ impl Desk {
             return Ok(Step::Wait);
         }
         Ok(Step::Answer(yes(format!("It runs, but has no window yet. {printed} Ask setup in a while: it names each built app that has a window."))))
+    }
+
+    /// The name stays the job's when the program was started, and when nobody knows.
+    fn start_said<T>(&self, owner: &Owner, name: Option<String>, said: Result<Result<T, String>, TryRecvError>) -> Result<Result<T, String>, TryRecvError> {
+        if let (Ok(r), Some(name)) = (&said, name) {
+            let mut st = self.lock();
+            if let Some(i) = st.starting.iter().position(|s| s.0 == *owner && s.1 == name) {
+                st.starting.swap_remove(i);
+            }
+            if r.is_ok() {
+                st.built.entry(owner.clone()).or_default().insert(name);
+            }
+        }
+        said
     }
 
     /// Only of an app that the run built and that holds nothing of the user: the newest look, not a new one, so the agent has seen
