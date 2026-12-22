@@ -22,6 +22,9 @@ export default (h) => [
     await __until(() => !__q("#update-dialog")); __on["menu"]({ payload: "check-updates" }); await __until(() => __q("#update-dialog-install"));
     const gone = await __until(() => !__q("#update-work"));
     return { ok: text.includes("2 runs") && text.includes("1 chat turn") && text.includes("Installing stops them") && gone, detail: JSON.stringify({ text, gone }) };` },
+  { name: "the update dialog says that installing stops an automation that works in the user's apps", cfg: { updater: true, update: "1.2.0", work: { runs: 0, chats: 0, tasks: 2 } }, body: `
+    ${menu("check-updates")} const line = await __until(() => __q("#update-tasks"));
+    return { ok: line.textContent.includes("2 automations are working in your apps") && !__q("#update-work"), detail: __q("#update-dialog").textContent };` },
   { name: "check-updates says up to date when check_update finds nothing", cfg: { updater: true }, body: `
     ${menu("check-updates")}
     const ok = await __until(() => (__q("#update-dialog") || {}).textContent?.includes("up to date"));

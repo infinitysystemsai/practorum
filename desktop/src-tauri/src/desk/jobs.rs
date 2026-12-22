@@ -652,6 +652,11 @@ impl App {
         lock(&self.jobs).iter().filter(|(_, o)| o.is.is_ok()).map(|(id, o)| (Owner::Job(id.clone()), o.n)).collect()
     }
 
+    /// App tasks that work now. A run's jobs are part of the run, which goes on without the app.
+    pub(super) fn tasks_open(&self) -> usize {
+        lock(&self.jobs).values().filter(|o| o.is.as_ref().is_ok_and(|l| l.file.kind == "task")).count()
+    }
+
     pub(super) fn job_runs(&self, id: &str) -> Result<(u64, f64), String> {
         let jobs = lock(&self.jobs);
         let o = jobs.get(id).ok_or(OVER)?;

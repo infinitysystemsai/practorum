@@ -65,9 +65,9 @@ export function UpdateButton() {
 }
 
 export function UpdateDialog() {
-  const u = useUpdate(), [work, setWork] = useState({ runs: 0, chats: 0 })
+  const u = useUpdate(), [work, setWork] = useState<{ runs: number; chats: number; tasks?: number }>({ runs: 0, chats: 0 })
   useEffect(() => {   // installing stops the engines: say what works now
-    if (u.open && u.version) invoke<{ runs: number; chats: number } | null>("running_work").then((w) => setWork(w || { runs: 0, chats: 0 }), () => {})
+    if (u.open && u.version) invoke<{ runs: number; chats: number; tasks?: number } | null>("running_work").then((w) => setWork(w || { runs: 0, chats: 0 }), () => {})
   }, [u.open, u.version])
   const busy = [work.runs ? tn(work.runs, "{n} run", "{n} runs") : "", work.chats ? tn(work.chats, "{n} chat turn", "{n} chat turns") : ""].filter(Boolean)
   const text = u.busy === "checking" ? t("Checking…") : u.error ? u.error
@@ -79,6 +79,7 @@ export function UpdateDialog() {
         {!!u.version && !u.error && !!busy.length && <p id="update-work" className="text-sm text-warning">
           {busy.length > 1 ? t("{runs} and {turns} still working.", { runs: busy[0], turns: busy[1] }) : t("{what} still working.", { what: busy[0] })}
           {" "}{t("Installing stops them. You can resume a stopped run after the restart.")}</p>}
+        {!!u.version && !u.error && !!work.tasks && <p id="update-tasks" className="text-sm text-warning">{tn(work.tasks, "{n} automation is working in your apps. Installing stops it.", "{n} automations are working in your apps. Installing stops them.")}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={() => put({ open: false })}>{t("Close")}</Button>
           {u.version && <Button id="update-dialog-install" disabled={!!u.busy} onClick={() => checkUpdate(true)}>

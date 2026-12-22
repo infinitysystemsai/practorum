@@ -4,7 +4,7 @@
 // Quit guard: ⌘Q (the app menu's Quit is ours, see menu.rs, since the built-in one ends the process
 // without asking) and closing the last window ask first while a run or a chat turn works, or while a loop or goal
 // waits for its next turn (it stops with the app unless loops run while the app is closed, see background.rs).
-// The UI gets `quit-requested` with `{runs, chats, loops}` and answers with `quit_app`. Engines are separate
+// The UI gets `quit-requested` with `{runs, chats, loops, tasks}` and answers with `quit_app`. Engines are separate
 // processes in their own process group; the app never signals them on exit, so runs and chat turns
 // go on without the app and the next start shows where they are.
 
@@ -199,27 +199,28 @@ pub(crate) fn loops_waiting(chats: &Path) -> usize {
     super::loops::list_in(chats).iter().filter(|l| l["paused"].as_bool() != Some(true)).count()
 }
 
-/// What quitting would stop: runs and chat turns at work, and the loops that would not fire again until the app opens.
-fn quit_work() -> (usize, usize, usize) {
+/// What the user should know before the app quits: runs and chat turns at work, the loops that would not fire again until the app
+/// opens, and the tasks in the user's apps, which end with it.
+fn quit_work() -> (usize, usize, usize, usize) {
     let (runs, chats) = work_in_flight(&state_dir(), &chats_root());
-    (runs, chats, if super::background::background_loops() { 0 } else { loops_waiting(&chats_root()) })
+    (runs, chats, if super::background::background_loops() { 0 } else { loops_waiting(&chats_root()) }, super::desk::tasks_open())
 }
 
-/// The runs and chat turns at work now: what installing an update stops.
+/// The runs, chat turns and tasks in apps at work now: what installing an update stops.
 #[tauri::command(async)]
 pub fn running_work() -> Value {
     let (runs, chats) = work_in_flight(&state_dir(), &chats_root());
-    json!({ "runs": runs, "chats": chats })
+    json!({ "runs": runs, "chats": chats, "tasks": super::desk::tasks_open() })
 }
 
 /// What the quit guard asks the UI, or None to quit at once.
-fn quit_prompt(work: (usize, usize, usize), confirmed: bool) -> Option<Value> {
-    (!confirmed && work != (0, 0, 0)).then(|| json!({ "runs": work.0, "chats": work.1, "loops": work.2 }))
+fn quit_prompt(work: (usize, usize, usize, usize), confirmed: bool) -> Option<Value> {
+    (!confirmed && work != (0, 0, 0, 0)).then(|| json!({ "runs": work.0, "chats": work.1, "loops": work.2, "tasks": work.3 }))
 }
 
 /// What an exit request (`app.exit`, see `on_run`) asks the UI, or None to let it go. An update's restart passes,
 /// and so does the close of the last window (code None): it was asked already and there is no window left to ask in.
-fn exit_prompt(code: Option<i32>, work: (usize, usize, usize), confirmed: bool) -> Option<Value> {
+fn exit_prompt(code: Option<i32>, work: (usize, usize, usize, usize), confirmed: bool) -> Option<Value> {
     code.filter(|&c| c != tauri::RESTART_EXIT_CODE).and_then(|_| quit_prompt(work, confirmed))
 }
 
@@ -610,13 +611,13 @@ mod tests {
 
     #[test]
     fn an_exit_request_with_work_in_flight_is_held() {
-        assert_eq!(exit_prompt(Some(0), (1, 0, 0), false), Some(json!({"runs": 1, "chats": 0, "loops": 0})));
-        assert_eq!(exit_prompt(Some(0), (0, 2, 0), false), Some(json!({"runs": 0, "chats": 2, "loops": 0})));
-        assert_eq!(exit_prompt(Some(0), (0, 0, 1), false), Some(json!({"runs": 0, "chats": 0, "loops": 1})), "a loop waiting for its turn asks too");
-        assert_eq!(exit_prompt(Some(0), (0, 0, 0), false), None, "nothing works: it quits");
-        assert_eq!(exit_prompt(Some(0), (1, 0, 0), true), None, "the user said quit");
-        assert_eq!(exit_prompt(Some(tauri::RESTART_EXIT_CODE), (1, 0, 0), false), None, "an update restarts the app");
-        assert_eq!(exit_prompt(None, (1, 0, 0), false), None, "the last window is gone: nothing to ask in");
+        assert_eq!(exit_prompt(Some(0), (1, 0, 0, 0), false), Some(json!({"runs": 1, "chats": 0, "loops": 0, "tasks": 0})));
+        assert_eq!(exit_prompt(Some(0), (0, 2, 0, 0), false), Some(json!({"runs": 0, "chats": 2, "loops": 0, "tasks": 0})));
+        assert_eq!(exit_prompt(Some(0), (0, 0, 1, 0), false), Some(json!({"runs": 0, "chats": 0, "loops": 1, "tasks": 0})), "a loop waiting for its turn asks too");
+        assert_eq!(exit_prompt(Some(0), (0, 0, 0, 0), false), None, "nothing works: it quits");
+        assert_eq!(exit_prompt(Some(0), (1, 0, 0, 0), true), None, "the user said quit");
+        assert_eq!(exit_prompt(Some(tauri::RESTART_EXIT_CODE), (1, 0, 0, 0), false), None, "an update restarts the app");
+        assert_eq!(exit_prompt(None, (1, 0, 0, 0), false), None, "the last window is gone: nothing to ask in");
         // Dock Quit asks (and quits only when nothing works); logout, restart or shutdown never waits on the app
         let mut asked = false;
         assert_eq!(terminate_reply(true, || asked = true), TERMINATE_NOW);
@@ -627,9 +628,10 @@ mod tests {
 
     #[test]
     fn quitting_asks_only_while_work_runs_and_not_once_confirmed() {
-        assert_eq!(quit_prompt((0, 0, 0), false), None);
-        assert_eq!(quit_prompt((2, 1, 3), false), Some(json!({"runs": 2, "chats": 1, "loops": 3})));
-        assert_eq!(quit_prompt((0, 1, 1), true), None);
+        assert_eq!(quit_prompt((0, 0, 0, 0), false), None);
+        assert_eq!(quit_prompt((2, 1, 3, 0), false), Some(json!({"runs": 2, "chats": 1, "loops": 3, "tasks": 0})));
+        assert_eq!(quit_prompt((0, 0, 0, 1), false), Some(json!({"runs": 0, "chats": 0, "loops": 0, "tasks": 1})), "a task in the user's apps alone asks too");
+        assert_eq!(quit_prompt((0, 1, 1, 0), true), None);
 
         // a live engine for a run and for a chat turn; a finished run and an idle chat do not count
         let (state, chats, repo) = (tmp("state"), tmp("chats"), tmp("repo"));

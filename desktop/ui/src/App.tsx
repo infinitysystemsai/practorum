@@ -567,8 +567,8 @@ export default function App() {
     if (target && !opened.current) { opened.current = true; openItem(target) }
   }, [openItem])
   // quitting (⌘Q or closing the last window) while work runs, or while a loop waits for its next turn, asks first
-  const [quitAsk, setQuitAsk] = useState<{ runs: number; chats: number; loops?: number } | null>(null), quitYes = useRef<HTMLButtonElement>(null)
-  useEffect(() => onEvent<{ runs: number; chats: number; loops?: number }>("quit-requested", setQuitAsk), [])
+  const [quitAsk, setQuitAsk] = useState<{ runs: number; chats: number; loops?: number; tasks?: number } | null>(null), quitYes = useRef<HTMLButtonElement>(null)
+  useEffect(() => onEvent<{ runs: number; chats: number; loops?: number; tasks?: number }>("quit-requested", setQuitAsk), [])
   // "Fix with agent" on a pull request: a chat in the PR's worktree, the picked comments as its first message
   const startFixChat = useCallback(async (cwd: string, message: string) => {
     const engine = "claude-code"   // the one CLI that can be told to ignore the PR's own agent settings
@@ -989,6 +989,7 @@ export default function App() {
                 return <>{runs && turns ? t("{runs} and {turns} still working.", { runs, turns }) : t("{what} still working.", { what: runs || turns })}
                   {" "}{t("They keep going after Practorum quits: each engine is a process of its own, which the app does not stop. Open Practorum again to follow them.")}{" "}</>
               })()}
+              {!!quitAsk?.tasks && <span id="quit-tasks">{tn(quitAsk.tasks, "{n} automation is working in your apps: it stops when Practorum quits.", "{n} automations are working in your apps: they stop when Practorum quits.")}{" "}</span>}
               {!!quitAsk?.loops && <span id="quit-loops">{tn(quitAsk.loops, "{n} loop or goal waits for its next turn: it is not sent until Practorum is open again (unless loops keep running when the app is closed, Settings › Chats).",
                 "{n} loops or goals wait for their next turn: they are not sent until Practorum is open again (unless loops keep running when the app is closed, Settings › Chats).")}{" "}</span>}
               {t("Terminal panels close with the app, and questions an agent asks wait until you are back (or time out).")}

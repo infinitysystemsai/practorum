@@ -552,6 +552,11 @@ pub fn quit() {
 }
 
 /// What an agent can do in other apps on this computer. None: nothing.
+/// Tasks in the user's apps that work now: they need this app open, so quitting ends them.
+pub(crate) fn tasks_open() -> usize {
+    APP.tasks_open()
+}
+
 pub(crate) fn about() -> Option<About> {
     DESK.as_ref().map(|d| d.about())
 }

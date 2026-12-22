@@ -1221,8 +1221,10 @@ fn what_nobody_allows_is_read_from_the_rules_each_time() {
     let mut v = record(OTHER);
     (v["kind"], v["automation"]) = (json!("task"), json!("a"));
     p.file(OTHER, &v);
+    assert_eq!(p.app.tasks_open(), 0, "a run's job is no task");
     p.round();
     assert_eq!(p.says(OTHER)["ok"], true, "{}", p.says(OTHER));
+    assert_eq!((p.app.tasks_open(), p.app.jobs_open().len()), (1, 2));
     assert!(text(&skips(&p, OTHER, 1)).starts_with("Skipped"));
 }
 

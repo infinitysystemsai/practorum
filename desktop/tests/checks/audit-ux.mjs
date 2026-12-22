@@ -41,6 +41,12 @@ export default (h) => [
     const said = text.includes("2 loops or goals wait for their next turn") && !text.includes("still working");
     return { ok: shown && said, detail: text };` },
 
+  { name: "quitting while an automation works in the user's apps asks, and says that it stops", cfg: {}, body: `
+    await __until(() => __on["quit-requested"]);
+    __on["quit-requested"]({ payload: { runs: 0, chats: 0, loops: 0, tasks: 1 } }); const shown = await __until(() => __q("#quit-tasks"));
+    const text = __q("#quit-dialog").textContent;
+    return { ok: shown && text.includes("1 automation is working in your apps: it stops when Practorum quits.") && !text.includes("keep going"), detail: text };` },
+
   { name: "UX-04: Return presses the safe action (Quit, Archive) but Cancel in a destructive confirm", cfg: { runStatus: "running", autos: h.AUTOS }, body: `
     const focus = () => document.activeElement?.id || document.activeElement?.textContent;
     await __until(() => __on["quit-requested"]);

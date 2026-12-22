@@ -484,6 +484,9 @@ pub fn update_cli(app: tauri::AppHandle, cli: String) -> Result<String, String> 
     if runs + chats > 0 {
         return Err(format!("{runs} runs and {chats} chat turns are working: update when they are done"));
     }
+    if crate::desk::tasks_open() > 0 {
+        return Err("an automation works in your apps: update when it is done".into());
+    }
     // where its program really is, behind any links
     let real = inside("sh", &["-c", "p=$(command -v \"$1\") && { readlink -f \"$p\" || echo \"$p\"; }", "sh", &cli]).stdin(Stdio::null()).no_grants().output().ok()
         .filter(|o| o.status.success()).map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())).ok_or(format!("{cli} is not installed"))?;
