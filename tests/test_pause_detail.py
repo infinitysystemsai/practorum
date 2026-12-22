@@ -105,9 +105,9 @@ class PauseTest(unittest.TestCase):
 
     def test_paused_time_does_not_count_against_the_time_budget(self):
         def resume():
-            time.sleep(4)
+            time.sleep(10.5)   # longer than the whole budget, which leaves a busy machine time to do the run
             (self.space / "run.pause").unlink()
-        rep, _ = self._run_with(resume, budget=Budget(max_seconds=3.5))
+        rep, _ = self._run_with(resume, budget=Budget(max_seconds=10))
         self.assertEqual(rep.status, "done", rep.reason)
 
     def test_stop_while_paused_ends_the_run_and_resume_does_not_pause_again(self):
