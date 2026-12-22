@@ -222,7 +222,13 @@ fn each_thing_that_must_be_so_refuses_with_its_own_words() {
     let w = World_::default();
     w.state.set("merge_waiting");
     *w.about.borrow_mut() = Some(About { look: true, act: false, mouse: false, missing: vec!["x".into()] });
-    assert!(judge(&file(|_| {}), &w).is_ok());
+    assert!(judge(&file(|_| {}), &World_ { sys: System::X11, ..w }).is_ok());
+    // on macOS the look itself would say it, and the user test would fail for a permission the user did not give
+    let w = World_::default();
+    *w.about.borrow_mut() = Some(About { look: true, act: true, mouse: true, missing: vec!["Allow it.".into()] });
+    assert_eq!((judge(&file(|_| {}), &w), judge(&qa, &w)), (Err("Allow it.".into()), Err("Allow it.".into())));
+    let task = JobFile { automation: Some("a".into()), ..file(|v| v["kind"] = json!("task")) };
+    assert!(judge(&task, &w).is_ok(), "an app task starts, as before");
     // without a word in the rules nobody may do anything: this is what the app starts with
     assert!(check(&file(|_| {}), &Rules::default(), &World_::default()).unwrap_err().contains("in this project"));
 }
@@ -731,11 +737,10 @@ fn an_open_job_is_judged_again_each_second() {
         p.job(ID);
         p.round();
         assert_eq!(p.done(ID, 1, "see", json!({"app": "Notes"}))["ok"], true);
-        // the engine adds the agent's process, and a lock of the screen is the gate's matter
+        // the engine adds the agent's process
         let mut v = record(ID);
         v["tester"] = json!([5, 6]);
         p.file(ID, &v);
-        p.w.locked.set(true);
         p.round();
         assert_eq!(p.app.turns().len(), 1);
         f(&p);
@@ -1436,7 +1441,47 @@ fn an_app_task_begins_only_as_the_user_saved_it_in_the_app() {
     // it acts or it is nothing: where acting does not work, it does not begin; a run's tester may still look
     *w.about.borrow_mut() = Some(About { look: true, act: false, mouse: false, missing: vec!["Allow it.".into(), "Then restart.".into()] });
     assert_eq!(check(&file("task"), &rules(Some(tied())), &w), Err("Allow it. Then restart.".into()));
-    assert!(check(&file("run"), &rules(Some(tied())), &w).is_ok());
+    assert!(check(&file("run"), &rules(Some(tied())), &World_ { sys: System::X11, ..w }).is_ok());
+}
+
+/// Each act is refused then, which the engine would take for a test that failed.
+#[test]
+fn a_locked_screen_ends_the_job_of_a_run_and_a_qa_pass_but_no_app_task() {
+    for (kind, ends) in [("run", true), ("qa", true), ("task", false)] {
+        let p = place();
+        let auto = Auto { apps: vec![("Notes".into(), "com.apple.Notes".into())], nobody: None, tied: Some(tied()) };
+        p.app.rules.with(|l| l.rules.automations = [("a".to_string(), auto)].into());
+        p.job(ID);
+        let mut v = record(ID);
+        (v["kind"], v["automation"]) = (json!(kind), json!("a"));
+        p.file(ID, &v);
+        p.round();
+        assert_eq!(p.says(ID)["ok"], true, "{kind}: {}", p.says(ID));
+        p.w.locked.set(true);
+        p.round();
+        assert_eq!(p.app.turns().is_empty(), ends, "{kind}");
+        assert_eq!((p.says(ID)["ok"] == false, p.says(ID)["why"] == "The screen was locked."), (ends, ends), "{kind}: {}", p.says(ID));
+        p.w.locked.set(false);
+        p.round();
+        assert_eq!(p.app.turns().is_empty(), ends, "{kind}: the engine was told");
+    }
+    // "Wait for me": the user went away, and nothing is refused while the question waits. It is still there when they come back
+    let p = place();
+    let mut open = p.asking();
+    (p.w.locked.set(true), p.d.set_locked(true));
+    p.round();
+    work(&p.desk, &p.app, &mut open);
+    assert!(open.len() == 1 && p.says(ID)["ok"] == true && p.says(ID)["waiting_since"].is_f64(), "{}", p.says(ID));
+    (p.w.locked.set(false), p.d.set_locked(false));
+    p.round();
+    let qid = p.desk.status().iter().find_map(|s| s["question"]["id"].as_str().map(String::from)).unwrap();
+    p.desk.answer(&qid, "dont").unwrap();
+    p.again(&mut open);
+    assert!(text(&p.answer(ID, 2).unwrap()).contains("The user said no"));
+    // once it is answered, a lock ends the job
+    p.w.locked.set(true);
+    p.round();
+    assert_eq!(p.says(ID)["why"], "The screen was locked.");
 }
 
 #[test]

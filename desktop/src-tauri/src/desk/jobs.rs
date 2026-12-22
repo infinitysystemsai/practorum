@@ -159,21 +159,25 @@ pub trait Facts {
     }
 }
 
+const LOCKED: &str = "The screen was locked.";
+
 /// Whether a job may begin: its project, or why not, in words for the user.
 pub fn check(j: &JobFile, rules: &Rules, w: &dyn Facts) -> Result<PathBuf, String> {
     let repo = still(j, rules, w)?;
     match w.about() {
         None => return Err("Practorum cannot use other apps on this computer.".into()),
         Some(a) if !a.look || (j.kind == "task" && !a.act) => return Err(a.why()),   // an app task that cannot act is nothing
+        // macOS says it at the first look only (mac/mod.rs `about`): a user test would fail for a permission the user did not give
+        Some(a) if j.kind != "task" && w.sys() == System::Mac && !a.missing.is_empty() => return Err(a.why()),
         Some(_) => {}
     }
     if w.locked() {
-        return Err("The screen was locked.".into());
+        return Err(LOCKED.into());
     }
     Ok(repo)
 }
 
-/// What must stay so while the job is open. (The screen may lock meanwhile: then the gate refuses each act.)
+/// What must stay so while the job is open. (The screen may lock meanwhile: see `jobs_round`.)
 fn still(j: &JobFile, rules: &Rules, w: &dyn Facts) -> Result<PathBuf, String> {
     let no = |t: &str| Err(t.to_string());
     if !matches!(j.kind.as_str(), "run" | "qa" | "task") {
@@ -387,8 +391,7 @@ impl App {
     pub(super) fn jobs_quit(&self) {
         let ids: Vec<(String, bool)> = lock(&self.jobs).iter().map(|(id, o)| (id.clone(), o.is.is_ok())).collect();
         for (id, open) in ids {
-            let waits = read_plain(&self.jobs_dir().join(format!("{id}.app.json")), FILE_MAX).is_some_and(|v| !v["waiting_since"].is_null());
-            if let Some(asked) = waits.then(|| self.app_json(&id, wait_ends)).flatten() {
+            if let Some(asked) = self.job_asks(&id).then(|| self.app_json(&id, wait_ends)).flatten() {
                 self.closed_while_asked(&id, &asked, true);
             }
             if open && self.has_record(&id) {
@@ -557,7 +560,11 @@ impl App {
                 // the engine may add the agent's process, and nothing else
                 let same = |now: &JobFile| JobFile { tester: None, ..now.clone() } == JobFile { tester: None, ..file.clone() };
                 let judged = match self.job_file(&id).filter(same) {
-                    Some(now) => self.jobs_may().and_then(|()| still(&now, &rules, w)).map(|_| now),
+                    // the gate refuses each act then, and the engine would take that for a test that failed. Not while a question
+                    // waits: the user is away, and nothing is refused
+                    Some(now) => self.jobs_may().and_then(|()| still(&now, &rules, w)).and_then(|_| {
+                        if now.kind != "task" && w.locked() && !self.job_asks(&id) { Err(LOCKED.into()) } else { Ok(now) }
+                    }),
                     None => Err(UNREADABLE.into()),
                 };
                 match judged {
@@ -693,6 +700,10 @@ impl App {
         let out = f(&mut v);
         let _ = Folder::open(&dir).map(|d| d.write(&format!("{id}.app.json"), Value::Object(v).to_string().as_bytes()));
         out
+    }
+
+    fn job_asks(&self, id: &str) -> bool {
+        read_plain(&self.jobs_dir().join(format!("{id}.app.json")), FILE_MAX).is_some_and(|v| !v["waiting_since"].is_null())
     }
 
     /// The jobs whose agent may work now, with their numbers.
