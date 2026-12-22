@@ -948,6 +948,14 @@ fn live_the_tools_of_a_pass_start_look_press_and_keep_a_picture() {
     let closed = driver::AppId { pid: 0, started: 0, ..runs.clone() };
     let refused = |a: &driver::AppId| matches!(mac::folder_of(a), Err(driver::Fail::Other(why)) if why.contains("in an Applications folder"));
     assert!(refused(&runs) && refused(&closed), "{runs:?}");
+    let (d, were) = (mac::MacDriver::new(), ax::pids());
+    for a in [&runs, &closed] {
+        let t = d.target(a, &driver::Act::Open).unwrap();
+        assert_eq!(d.act(a, &driver::Act::Open, &t, false), Ok(driver::Outcome::AlreadyOpen), "{a:?}");
+    }
+    sleep(Duration::from_secs(1));
+    let new = |p: &i32| !were.contains(p) && mac::app_of(*p).is_some_and(|a| a.id == runs.id);
+    assert!(!ax::pids().iter().any(new), "no other one was started");
     assert!(!ids.is_empty() && app.job_stop(id));
     until(10.0, "Stop ends it", || !ids.iter().any(|p| runs_now(*p)));
 }

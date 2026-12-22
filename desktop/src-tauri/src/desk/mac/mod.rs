@@ -259,6 +259,11 @@ fn openable(name: &str, home: &Path, all: impl Iterator<Item = PathBuf>) -> Resu
         .ok_or_else(|| Fail::Other(format!("{name} was not opened: only an app in an Applications folder is. Ask the user to open it")))
 }
 
+/// What to open. None: the app runs from a folder that is not opened, but it shows a window, so an agent can look at it.
+fn to_open(folder: Result<PathBuf, Fail>, shows: bool) -> Result<Option<PathBuf>, Fail> {
+    if shows { Ok(folder.ok()) } else { folder.map(Some) }
+}
+
 fn installed(name: &str) -> Option<AppId> {
     let (w, n) = (NSWorkspace::sharedWorkspace(), NSString::from_str(name));
     #[allow(deprecated)]   // no other call finds an app by the name the user knows
@@ -1064,16 +1069,16 @@ impl MacDriver {
         let left = |max: Duration| PROGRAM.saturating_sub(t.elapsed()).min(max);
         let off = || ended.load(Relaxed);
         let count = |pid: i32| ax::windows().iter().filter(|w| w.pid == pid && w.layer == 0).count();
+        let shows = |pid: i32| ax::windows().iter().any(|w| w.pid == pid && w.layer == 0 && w.alpha > 0.0 && w.frame[2] > 1.0 && w.frame[3] > 1.0);
         if !alone(app, ax::started(app.pid), &copies(&app.id))? {
-            let seen = |w: &ax::CgWin| w.pid == app.pid && w.layer == 0 && w.alpha > 0.0 && w.frame[2] > 1.0 && w.frame[3] > 1.0;
-            return if ax::windows().iter().any(seen) { Ok(Outcome::AlreadyOpen) } else { Err(Fail::Other(SEVERAL.into())) };
+            return if shows(app.pid) { Ok(Outcome::AlreadyOpen) } else { Err(Fail::Other(SEVERAL.into())) };
         }
         let one = Some(app.clone()).filter(|a| a.pid > 0).or_else(|| copies(&app.id).into_iter().next()).unwrap_or(app.clone());
         let was = Some(one.pid).filter(|pid| *pid > 0).map(|pid| (pid, count(pid)));
         if off() {
             return Err(stopped());
         }
-        let folder = folder_of(&one)?;
+        let Some(folder) = to_open(folder_of(&one), one.pid > 0 && shows(one.pid))? else { return Ok(Outcome::AlreadyOpen) };
         run("/usr/bin/open", &["-g", "-a", &folder.to_string_lossy()], left(PROGRAM), ended).map_err(|e| Fail::Other(e).began(None))?;
         let done = match was {
             None => wait(left(PROGRAM), || off() || !copies(&app.id).is_empty()),

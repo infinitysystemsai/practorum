@@ -202,6 +202,16 @@ fn the_sandbox_keeps_the_applications_folders() {
 }
 
 #[test]
+fn an_app_that_runs_from_elsewhere_and_shows_a_window_is_open_already() {
+    let (folder, no) = (PathBuf::from("/Applications/Shop.app"), Fail::Other("Shop was not opened".into()));
+    for shows in [true, false] {
+        assert_eq!(to_open(Ok(folder.clone()), shows), Ok(Some(folder.clone())), "it may open one more window");
+    }
+    assert_eq!(to_open(Err(no.clone()), true), Ok(None));
+    assert_eq!(to_open(Err(no.clone()), false), Err(no));
+}
+
+#[test]
 fn the_folder_of_an_app_that_opens_is_a_real_one() {
     let finder = AppId { name: "Finder".into(), id: "com.apple.finder".into(), pid: 0, started: 0 };
     assert_eq!(folder_of(&finder), Ok("/System/Library/CoreServices/Finder.app".into()));
