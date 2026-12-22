@@ -35,7 +35,7 @@ from .contract import Contract, Feature, Check, safe_id
 from .engine import UsageLimit
 from .engine.cli_agent import handoff_text
 from .evidence import record_merge, replanned
-from .space import ContextSpace, merge_answer
+from .space import ContextSpace, merge_answer, write_atomic
 from .tree import SessionTree
 from .wsl import MARK
 from .worker import run_worker, work_names, work_prefix, setup_worktree
@@ -98,7 +98,8 @@ def _notes(contract: Contract | None, space=None) -> list[dict]:
 
 def _write_pid(root: Path) -> None:
     # run.pid is the Windows app's own there (its wsl.exe, wsl.py): the Linux pid goes beside it
-    (root / ("run.pid.wsl" if os.environ.get(MARK) else "run.pid")).write_text(str(os.getpid()))
+    # whole at once: the app wrote its number there already, and shows a run whose file is empty as failed
+    write_atomic(root / ("run.pid.wsl" if os.environ.get(MARK) else "run.pid"), str(os.getpid()))
 
 
 def _subfolder(repo: Path, workdir: str) -> bool:

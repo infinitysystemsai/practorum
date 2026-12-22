@@ -18,7 +18,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from practorum import cli, github, gitutil, validator
+from practorum import cli, github, gitutil, runner, validator
 from practorum.budget import Budget
 from practorum.chat import ChatStore, chat_turn
 from practorum.contract import Check, Contract, Feature
@@ -546,6 +546,14 @@ class TerminalRecordTest(RepoCase):
                 seen.append((Path(root) / "run.pid").read_text()), create(root, meta))[1]):
             self.run_brief("f1 :: a :: writefile a.txt = a\n")
         self.assertEqual(seen, [str(os.getpid())])
+
+    def test_the_pid_file_is_never_empty_while_the_engine_writes_it(self):
+        self.space.mkdir(parents=True, exist_ok=True)
+        (self.space / "run.pid").write_text("4242")   # the app's own write, at the start
+        with open(self.space / "run.pid") as reader:
+            runner._write_pid(self.space)
+            self.assertEqual(reader.read(), "4242", "a reader sees the old number or the new one")
+        self.assertEqual((self.space / "run.pid").read_text(), str(os.getpid()))
 
     def test_planning_error(self):
         rep = self.run_brief("this is not a plan line\n")
