@@ -59,8 +59,9 @@ _ALNUM = string.ascii_letters + string.digits
 # the starts that say what kind of key it is. Only known ones: the start of another key may be a part of its secret
 _START = re.compile(r"[spr]k_(?:test|live)_|whsec_|gh[a-z]_|github_pat_|glpat-|sk-(?:[a-z]{3,7}\d{0,2}-){0,2}|xox[a-z]-|lin_(?:api|oauth)_|"
                     r"npm_|pypi-|hf_|shp[a-z]{2}_|SG\.|AIza|phc_|re_|eyJ[\w-]+\.")
-# more that is no secret, as a service shows it or has it in every key: all of a JWT but its signature, an id, a fixed middle
-_OPEN = re.compile(r"^(?:eyJ[\w-]+\.){2}|^SG\.[\w-]+\.|T3BlbkFJ")
+# more that is no secret, as a service shows it or has it in every key: all of a JWT but its signature, an id, a fixed middle, and
+# the account's id (`acct_…`), which Stripe has in its long keys and in many answers
+_OPEN = re.compile(r"^(?:eyJ[\w-]+\.){2}|^SG\.[\w-]+\.|T3BlbkFJ|^[spr]k_(?:test|live)_5[A-Za-z0-9]{16}(?=[A-Za-z0-9]{60})")
 RANDOM_MIN = 20    # random characters a placeholder needs, so that nobody guesses it
 PUT_BACK_MIN = 8   # a shorter key, or word of one, is not put back in answers: it would change ordinary words
 # a part of a key in an answer counts from this many secret characters on: the last 4, which many services show, and as many more
@@ -68,6 +69,7 @@ PUT_BACK_MIN = 8   # a shorter key, or word of one, is not put back in answers: 
 SHOWN, GUESS_BITS = 4, 35
 MANY = 128         # connections each server here holds at once; the next one waits. One takes two files of this process
 HEAD_MAX = 64 * 1024
+HEAD_TIME = 30.0   # seconds for all of a request's head: a program that sends it byte by byte holds a connection no longer
 BUFFER = 1 << 20
 IDLE = 1800.0      # seconds an exchange may be silent: a model may think for long before it answers
 
@@ -237,7 +239,7 @@ def _basic(value: bytes) -> bytes | None:
 
 
 # what may stand around a placeholder: `P`, `Bearer P`, `Token token="P"`
-_ALONE = rb"(?:[A-Za-z][A-Za-z0-9_-]{0,19} +)?(?:[A-Za-z][A-Za-z0-9_-]{0,19}=)?(\"?)%s\1"
+_ALONE = rb"(?:[A-Za-z][A-Za-z0-9_-]{0,19} )?(?:[A-Za-z][A-Za-z0-9_-]{0,19}=)?(\"?)%s\1"
 
 
 def _put_in(value: bytes, mine: bytes, real: bytes) -> bytes | None:
@@ -249,7 +251,7 @@ def _put_in(value: bytes, mine: bytes, real: bytes) -> bytes | None:
     if plain is None:
         if re.fullmatch(_ALONE % re.escape(mine), value):
             return value.replace(mine, real)
-    elif plain.count(mine) == 1 and (plain.startswith(mine + b":") or plain.endswith(b":" + mine)):
+    elif plain.count(mine) == 1 and (plain.startswith(mine + b":") or re.fullmatch(rb"[^:]{0,256}:" + re.escape(mine), plain)):
         return b"Basic " + base64.b64encode(plain.replace(mine, real))
     raise Refused(400, "this request has more than the placeholder where the key goes. Send it alone, after one word such as "
                        "Bearer, or as the user or the password of Basic")
@@ -273,10 +275,11 @@ def request_head(head: bytes, to: Origin, hosts: set[str], keys: list[tuple[str,
         for header, key in keys:
             if header.encode() != low:
                 continue
-            real = key.now().encode()
-            new = _put_in(value, key.placeholder.encode(), real)
-            if new is None:
+            mine = key.placeholder.encode()
+            if _put_in(value, mine, mine) is None:   # before `now`, which may run the user's key helper
                 continue
+            real = key.now().encode()
+            new = _put_in(value, mine, real)
             if re.search(rb"[\x00-\x1f\x7f]", real):
                 raise Refused(502, "the key cannot be sent in a header")
             if new.startswith(b"Basic ") and real not in new:   # in an answer it goes back to what the tool sent
@@ -351,6 +354,11 @@ def put_back(keys: list[tuple[str, Key]], pairs: list) -> list[Swap]:
     swaps = [s for _, k in keys for v in k.values if len(v) >= PUT_BACK_MIN for s in _forms(v.encode(), k.placeholder.encode())]
     # a `Basic` value also holds what the tool itself put beside the key: a part of the key in it is found as the key's own
     swaps += [s for x, y in pairs for s in _forms(x, y, True)]
+    # the password in a `Basic` key, as a service may show it decoded
+    for plain in (_basic(b"Basic " + v.encode()) or b"" for _, k in keys for v in k.values):
+        word = plain.partition(b":")[2]
+        if len(word) >= PUT_BACK_MIN and re.fullmatch(rb"[ -~]+", plain):
+            swaps += _forms(word, b"*" * len(word))
     return list({s[0]: s for s in reversed(swaps)}.values())
 
 
@@ -589,9 +597,9 @@ def connect(to: Origin) -> socket.socket:
 
 def _read_head(c: socket.socket) -> tuple[bytes, bytes] | None:
     """(a request's head, what came after it); None when the tool hung up first."""
-    c.settimeout(30)
-    got = b""
+    got, end = b"", time.monotonic() + HEAD_TIME
     while b"\r\n\r\n" not in got:
+        c.settimeout(max(end - time.monotonic(), 0.01))
         if len(got) > HEAD_MAX:
             raise Refused(431, "this request's head is too large")
         part = c.recv(16384)

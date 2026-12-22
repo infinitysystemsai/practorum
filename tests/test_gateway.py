@@ -1,5 +1,6 @@
 """Keys the agent never holds (practorum/gateway.py): a pretend service on this computer, made-up keys."""
 import base64
+import contextlib
 import http.client
 import http.server
 import json
@@ -480,6 +481,56 @@ class EventStreamTest(unittest.TestCase):
         a = Answer([], ("https://mcp.example.com", "http://127.0.0.1:9"))
         a.feed(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
         self.assertEqual(a.feed(b"data: one\n\n"), b"data: one\n\n")
+
+
+class ReviewTest(Case):
+    def test_the_account_id_in_a_long_stripe_key_is_no_part_of_the_secret(self):
+        account = "1AbCdEfGhIjKlMnO"
+        key = Key("sk_test_5" + account + "Zy9Xw8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe" * 3)
+        head = b"HTTP/1.1 200 OK\r\n\r\n"
+        said = b'{"id":"acct_%s"}' % account.encode()
+        a = Answer(gateway.put_back([("x", key)], []))
+        self.assertTrue((a.feed(head + said) + a.end()).endswith(said))
+        a = Answer(gateway.put_back([("x", key)], []))
+        with self.assertRaises(gateway.Part):
+            a.feed(head + key.values[0][30:50].encode() + b" ")
+
+    def test_the_password_of_a_basic_key_is_hidden_when_the_service_decodes_it(self):
+        word = "correct-horse-9"
+        key = Key(base64.b64encode(b"alice:" + word.encode()).decode())
+        a = Answer(gateway.put_back([("x", key)], []))
+        got = a.feed(b"HTTP/1.1 200 OK\r\n\r\nno login for alice:" + word.encode() + b"!") + a.end()
+        self.assertTrue(got.endswith(b"alice:" + b"*" * len(word) + b"!"), got)
+
+    def test_the_key_helper_runs_only_for_a_request_with_its_placeholder(self):
+        ran = []
+        key = Key(KEY, lambda: ran.append(1) or KEY, 0.0)
+        for value, times in (("x", 0), (f"Bearer {key.placeholder}", 1)):
+            gateway.request_head(f"GET / HTTP/1.1\r\nHost: h\r\nAuthorization: {value}".encode(), ("https", "h", 443), {"h"},
+                                 [("authorization", key)])
+            self.assertEqual(len(ran), times, value)
+
+    def test_a_tool_cannot_push_the_key_along_the_header(self):
+        p, b64 = b"P" * 32, lambda v: b"Basic " + base64.b64encode(v)
+        self.assertTrue(gateway._put_in(b64(b"user:" + p), p, b"real"))
+        for value in (b"Bearer  " + p, b64(b"user:more:" + p), b64(b"u" * 257 + b":" + p)):
+            with self.assertRaises(Refused):
+                gateway._put_in(value, p, b"real")
+
+    def test_a_head_that_comes_byte_by_byte_ends(self):
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        stop = threading.Event()
+
+        def drip():
+            while not stop.wait(0.02):
+                with contextlib.suppress(OSError):
+                    a.send(b"x")
+        threading.Thread(target=drip, daemon=True).start()
+        self.addCleanup(stop.set)
+        with mock.patch.object(gateway, "HEAD_TIME", 0.3), self.assertRaises(TimeoutError):
+            gateway._read_head(b)
 
 
 class GuessTest(Case):
