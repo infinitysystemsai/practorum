@@ -20,6 +20,8 @@ from .wsl import app_system, to_wsl
 OUTSIDE = "This run holds text from outside, so its tester may not use apps on this computer."
 NO_REASON = "Practorum gave no reason."
 UNPROVEN = "The tester did not try it, and the app knows of no reason: "
+CLOSED = "Practorum was closed."
+PAUSED = "The run was paused."   # the app's words for it (desk/jobs.rs `check`)
 PRIVATE = "The tester used an app that may show your own data, so what it saw is not kept."
 NOTE_MAX = 200
 
@@ -72,14 +74,23 @@ class Apps:
         return self._did
 
     def refused(self) -> str:
-        """Why the app gives the tools to nobody: from the start, or since (a Stop, a switch turned off). "": it gives them."""
+        """Why the app gives the tools to nobody: from the start, or since (a Stop, a pause, a quit). "": it gives them."""
         if not self.job.ok:
             return self.job.why or NO_REASON
         try:
             said = json.loads(self.job.app_json.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return ""
-        return str(said.get("why") or NO_REASON) if isinstance(said, dict) and said.get("ok") is False else ""
+        if not isinstance(said, dict):
+            return ""
+        app = said.get("app")   # [pid, start] of the app that spoke, when it wrote it: gone without a word, it was killed
+        if isinstance(app, list) and len(app) == 2 and all(type(n) is int for n in app) and desk_job.proc_started(app[0]) != app[1]:
+            return CLOSED
+        return str(said.get("why") or NO_REASON) if said.get("ok") is False else ""
+
+    def taken(self) -> str:
+        """Why the app took the tools away while the tester worked ("": it did not)."""
+        return self.refused() if self.job.ok else ""
 
     def prompt(self) -> str:
         """Goes after the tester's prompt."""
@@ -97,8 +108,11 @@ class Apps:
         return self.refused() or self.no_window
 
     def settle(self, results: list[dict]) -> list[dict]:
-        """A scenario the tester did not try (`ok` None) stays so with a reason of the app (`why`); without one it failed."""
-        return [_settled(r, self._why) for r in results]
+        """A scenario the tester did not try (`ok` None) stays so with a reason of the app (`why`); without one it failed. When the app
+        took the tools away meanwhile, none has failed: the tester may have stood without them."""
+        if why := self.taken():
+            results = [{**r, "ok": None, "why": why} if r["ok"] is False else r for r in results]
+        return [r if "why" in r else _settled(r, self._why) for r in results]
 
     def record(self, evidence: Path | None) -> dict:
         """What the run's record keeps: the apps with how many acts, why there were none, and the app's pictures of the built app,

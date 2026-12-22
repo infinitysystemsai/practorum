@@ -871,25 +871,31 @@ class Practorum:
         # an approved or resumed run has it in its engine; what the run folder says can only take the tools away
         auto = (space.meta() or {}).get("automation")
         outside = getattr(tester, "outside", False) or isinstance(auto, dict) and auto.get("outside") is not False
-        used, limit = {}, None
+        used, limit, paused, pause = {}, None, False, space.root / "run.pause"
         while True:
             # a job for each try: none is open while the run waits for a usage limit
             with tester_apps.opened("run", tester, repo=self.repo, space=space.root, worktree=gitutil.real(root), outside=outside,
                                     sandbox=self.sandbox, run=self.budget, ports=env) as apps:
                 try:
-                    results, limit = run_user_tests(tester, scenarios, wt, self.sandbox, sink=sink, env=env, apps=apps), None
+                    limit, paused = None, bool(apps) and apps.refused() == tester_apps.PAUSED and pause.exists()   # before the test began
+                    results = [] if paused else run_user_tests(tester, scenarios, wt, self.sandbox, sink=sink, env=env, apps=apps)
                 except UsageLimit as e:
                     limit = e
                 except BudgetExceeded:
                     raise
                 except Exception as e:   # a tester that cannot answer leaves the scenarios unproven
-                    results, limit = [{"scenario": s, "ok": False, "evidence": _line(f"tester error: {e}")} for s in scenarios], None
+                    results = tester_apps.settle([{"scenario": s, "ok": False, "evidence": _line(f"tester error: {e}")} for s in scenarios], apps)
                 if apps:
-                    did = apps.record(None if limit or tester_apps.private(used.get("apps", [])) else evidence)
+                    # the user paused the run, and the app took the tools away: tried again after Resume, unless all passed
+                    paused = paused or not limit and apps.taken() == tester_apps.PAUSED and not all(r["ok"] for r in results or [])
+                    did = apps.record(None if limit or paused or tester_apps.private(used.get("apps", [])) else evidence)
                     used = {**did, "apps": tester_apps.together(used.get("apps", []), did["apps"])}
-            if not limit:
+            if limit:
+                self._wait_out(space, orch, limit)
+            elif paused:
+                self._hold(space, orch, {"reason": "paused by you"}, None)
+            else:
                 break
-            self._wait_out(space, orch, limit)
         if results is None:   # no tester for this engine: nothing was tried
             space.append_record(orch, {"event": "user_test", "milestone": milestone, "ok": True, "skipped": True,
                                        "results": [{"scenario": s, "ok": True, "evidence": "not tried: the engine has no tester"}

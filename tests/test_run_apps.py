@@ -289,6 +289,31 @@ class NotTriedTest(AppCase):
             got = apps.settle([{"scenario": "a", "ok": None, "evidence": "e"}])
         self.assertEqual((got[0]["ok"], got[0]["why"]), (None, "You stopped it."))
 
+    def taken(self, says, rows=({"pass": False}, {"pass": True}, {})):
+        """The app changes its word while the tester works."""
+        with tester_apps.opened("run", FakeEngine(), repo=self.repo, worktree=self.repo, outside=False, sandbox=True) as apps:
+            if says:
+                apps.job.app_json.write_text(json.dumps(says))
+            return [(r["ok"], r.get("why")) for r in apps.settle(user_test_results(json.dumps(results(*rows)), ["a", "b", "c"], untried=True))]
+
+    def test_tools_taken_away_in_the_middle_make_no_failure(self):
+        self.app()
+        why = "Practorum was closed."
+        self.assertEqual(self.taken({"ok": False, "why": why, "apps": []}), [(None, why), (True, None), (None, why)])
+        self.assertEqual(self.taken(None), [(False, None), (True, None), (False, None)], "the tools were there: a failure is one")
+
+    def test_tools_that_were_never_there_excuse_no_failure(self):
+        self.says = {"ok": False, "why": "The screen was locked.", "apps": []}
+        self.app()
+        self.assertEqual(self.taken(None), [(False, None), (True, None), (False, None)])
+
+    def test_an_app_that_is_gone_without_a_word_took_the_tools_away(self):
+        self.app()
+        me = os.getpid(), desk_job.proc_started(os.getpid())
+        for app, gone in (([me[0], me[1] + 1], True), (list(me), False), (None, False), ("x", False), ([1], False)):
+            got = self.taken({"ok": True, "app": app})
+            self.assertEqual(got[0], (None, tester_apps.CLOSED) if gone else (False, None), app)
+
     def test_no_window_of_the_built_app_here(self):
         self.app()
         for system, why in (("linux", "On Linux"), ("windows", "Windows programs")):
@@ -323,6 +348,69 @@ class LimitsTest(AppCase):
         self.assertEqual(len({r["id"] for r in self.records_}), 2)
         self.assertEqual(self.user_tests(rep)[0]["apps"], [{"app": "Notes", "own": False, "acts": 5, "skipped": 1, "private": True}, {"app": "Mine", "own": True, "acts": 1, "skipped": 0, "private": True}],
                          "an app of which nothing is said is private")
+
+    def pausing(self, during, row):
+        """A run that is paused at some time of its first test and goes on 0.3 s later; the app takes the tools away as it does."""
+        self.app()
+        n = []
+
+        def pause():
+            space = Path(self.records_[-1]["space"]) if self.records_ else self.space
+            (space / "run.pause").write_text("1")
+            t = threading.Timer(0.3, lambda: (space / "run.pause").unlink(missing_ok=True))
+            t.start()
+            self.addCleanup(t.join)
+
+        def answer(prompt):
+            n.append(1)
+            if len(n) == 1:
+                during(pause)
+                self.testers()[-1]["job"].app_json.write_text(json.dumps({"ok": False, "why": tester_apps.PAUSED, "apps": []}))
+                return results(row)
+            return results({"pass": True})
+        rep = self.run_it(["see a.txt"], answer)
+        return rep, len(n), [r["event"] for r in records(rep.space) if r.get("event") in ("run_paused", "run_resumed")]
+
+    def test_a_paused_run_repeats_the_test_after_resume(self):
+        rep, tests, held = self.pausing(lambda pause: pause(), {"pass": False})
+        self.assertEqual((rep.status, tests, held), ("done", 2, ["run_paused", "run_resumed"]), rep.reason)
+        self.assertEqual([[r["ok"] for r in u["results"]] for u in self.user_tests(rep)], [[True]])
+        self.assertNotIn("fix-all", [f.id for f in self.features(rep.space)])
+        self.assertEqual((len({r["id"] for r in self.records_}), self.left()), (2, []))
+
+    def test_a_test_that_passed_before_the_pause_is_not_repeated(self):
+        rep, tests, _ = self.pausing(lambda pause: pause(), {"pass": True})
+        self.assertEqual((rep.status, tests), ("done", 1), rep.reason)
+
+    def test_a_pause_that_is_over_already_repeats_the_test_too(self):
+        rep, tests, _ = self.pausing(lambda pause: None, {"pass": False})
+        self.assertEqual((rep.status, tests), ("done", 2), rep.reason)
+
+    def test_a_run_that_is_paused_already_starts_no_test(self):
+        """Pause pressed while the last build landed: the app refuses the job, and the test waits for Resume."""
+        self.says = {"ok": False, "why": tester_apps.PAUSED, "apps": []}
+        self.app()
+        calls = []
+        real = tester_apps.opened
+
+        def opened(*a, **k):
+            calls.append(1)
+            pause = Path(k["space"]) / "run.pause"
+            if len(calls) == 1:
+                pause.write_text("1")
+            else:
+                self.says = YES
+            t = threading.Timer(0.5, lambda: pause.unlink(missing_ok=True))
+            t.start()
+            self.addCleanup(t.join)
+            return real(*a, **k)
+        with mock.patch.object(tester_apps, "opened", opened):
+            rep = self.run_it(["see a.txt"], lambda p: results({"pass": True}))
+        self.assertEqual((rep.status, len(calls), len(self.testers())), ("done", 2, 1), rep.reason)
+
+    def test_the_app_says_a_pause_in_these_words(self):
+        rs = Path(__file__).resolve().parents[1] / "desktop/src-tauri/src/desk/jobs.rs"
+        self.assertIn(f'"paused" => return no("{tester_apps.PAUSED}")', rs.read_text(encoding="utf-8"))
 
     def test_two_stages_have_two_jobs(self):
         self.app()
@@ -443,6 +531,16 @@ class EndToEndTest(AppCase):
         rep = self.run_it(["see a.txt"], lambda p: results({"pass": None, "evidence": "could not"}))
         self.assertEqual(rep.status, "failed")
         self.assertIn("still fails after its repair", rep.reason)
+
+    def test_a_tester_that_breaks_off_when_the_app_closed_has_failed_nothing(self):
+        self.app()
+
+        def answer(prompt):
+            self.testers()[-1]["job"].app_json.write_text(json.dumps({"ok": False, "why": "Practorum was closed.", "apps": []}))
+            raise RuntimeError("exit 1")
+        rep = self.run_it(["see a.txt"], answer)
+        self.assertEqual((rep.status, self.user_tests(rep)[0]["results"][0]["why"]), ("done", "Practorum was closed."), rep.reason)
+        self.assertNotIn("fix-all", [f.id for f in self.features(rep.space)])
 
     def test_a_tester_that_breaks_off_leaves_what_it_did_in_apps(self):
         self.app()
