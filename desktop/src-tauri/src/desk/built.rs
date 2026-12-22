@@ -65,6 +65,11 @@ pub trait Files {
 /// Programs that run the file named first in their arguments, without the endings and versions a name may have.
 const RUN_A_FILE: &[&str] = &["python", "pythonw", "pypy", "node", "nodejs", "bun", "ruby", "perl", "lua", "luajit", "wish", "dotnet", "mono", "java", "electron"];
 
+/// Whether a file lies where only runs build or their copies start. `p`: the real path; of Windows too, whatever reads it.
+pub fn of_a_run(p: &Path) -> bool {
+    p.to_string_lossy().split(['/', '\\']).any(|part| [".practorum", "desk-built", "desk-built-home"].iter().any(|d| part.eq_ignore_ascii_case(d)))
+}
+
 pub fn plain(program: &Path) -> String {
     let name = program.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
     name.strip_suffix(".exe").unwrap_or(&name).trim_end_matches(|c: char| c.is_ascii_digit() || ".-".contains(c)).into()

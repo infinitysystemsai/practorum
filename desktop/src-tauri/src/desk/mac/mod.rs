@@ -227,6 +227,26 @@ fn copies(id: &str) -> Vec<AppId> {
     running(|a| a.bundleIdentifier().is_some_and(|b| ax::string(&b).eq_ignore_ascii_case(id)))
 }
 
+/// The folder of the app that is to open. By its id the system would pick the copy with the highest version, and a run can build
+/// one with any id.
+fn folder_of(app: &AppId) -> Result<PathBuf, Fail> {
+    // a program without a folder of its own has the address of its file
+    let path = |u: &NSURL| {
+        let id = ax::string(&*NSBundle::bundleWithURL(u)?.bundleIdentifier()?);
+        id.eq_ignore_ascii_case(&app.id).then(|| PathBuf::from(ax::string(&*u.path()?)).canonicalize().ok()).flatten()
+    };
+    if app.pid > 0 {
+        return openable(&app.name, ax::running(app.pid).and_then(|a| a.bundleURL()).and_then(|u| path(&u)).into_iter());
+    }
+    let all = NSWorkspace::sharedWorkspace().URLsForApplicationsWithBundleIdentifier(&NSString::from_str(&app.id));
+    openable(&app.name, all.iter().filter_map(|u| path(&u)))
+}
+
+/// The first of these folders, real paths, that is no copy a run built: such a one would run outside the sandbox.
+fn openable(name: &str, mut all: impl Iterator<Item = PathBuf>) -> Result<PathBuf, Fail> {
+    all.find(|p| !super::built::of_a_run(p)).ok_or_else(|| Fail::Other(format!("{name} was not opened: this computer knows no copy of it that was not built by a run. Ask the user to open it.")))
+}
+
 fn installed(name: &str) -> Option<AppId> {
     let (w, n) = (NSWorkspace::sharedWorkspace(), NSString::from_str(name));
     #[allow(deprecated)]   // no other call finds an app by the name the user knows
@@ -1040,7 +1060,8 @@ impl MacDriver {
         if off() {
             return Err(stopped());
         }
-        run("/usr/bin/open", &["-g", "-b", &app.id], left(PROGRAM), ended).map_err(|e| Fail::Other(e).began(None))?;
+        let folder = folder_of(app)?;
+        run("/usr/bin/open", &["-g", "-a", &folder.to_string_lossy()], left(PROGRAM), ended).map_err(|e| Fail::Other(e).began(None))?;
         let done = match was {
             None => wait(left(PROGRAM), || off() || !copies(&app.id).is_empty()),
             Some((pid, n)) => wait(left(SETTLE), || off() || count(pid) != n),
@@ -1075,7 +1096,7 @@ fn bring(app: &AppId, ended: &AtomicBool) -> Result<(), Fail> {
     if !alone(app, ax::started(app.pid), &copies(&app.id))? {
         return Err(Fail::Other(format!("{} did not come to the front: {SEVERAL}", app.name)));
     }
-    run("/usr/bin/open", &["-b", &app.id], PROGRAM, ended).map_err(Fail::Other)?;
+    run("/usr/bin/open", &["-a", &folder_of(app)?.to_string_lossy()], PROGRAM, ended).map_err(Fail::Other)?;
     if in_time(2)? { Ok(()) } else { Err(Fail::Other(format!("{} did not come to the front", app.name))) }
 }
 

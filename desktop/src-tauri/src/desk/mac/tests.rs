@@ -144,6 +144,30 @@ fn stop_ends_a_program_that_runs() {
 }
 
 #[test]
+fn no_copy_that_a_run_built_is_opened() {
+    let at = |all: &[&str]| openable("Shop", all.iter().map(PathBuf::from));
+    let theirs = Ok(PathBuf::from("/Applications/Shop.app"));
+    // the system names the one with the highest version first
+    for built in ["/Users/a/.practorum/desk-built/00000000000a/00000000000a-1/Shop.app", "/p/repo/.practorum/run-1/worktrees/t1/build/Shop.app", "/s/desk-built/x/Shop.app",
+                  "/Users/a/.PRACTORUM/x/Shop.app", "/s/desk-built-home/x/Shop.app"] {
+        assert_eq!(at(&[built, "/Applications/Shop.app"]), theirs, "{built}");
+        assert!(matches!(at(&[built]), Err(Fail::Other(why)) if why.contains("Shop") && why.contains("run")), "{built}");
+    }
+    assert!(at(&[]).is_err(), "nobody knows which one would open");
+    assert_eq!(at(&["/Applications/Shop.app", "/Applications/Shop 2.app"]), theirs);
+}
+
+#[test]
+fn the_folder_of_an_app_that_opens_is_a_real_one() {
+    let finder = AppId { name: "Finder".into(), id: "com.apple.finder".into(), pid: 0, started: 0 };
+    assert_eq!(folder_of(&finder), Ok("/System/Library/CoreServices/Finder.app".into()));
+    // no such app; a process with no app folder; one that is gone
+    for (id, pid) in [("test.desk.nothing", 0), ("", 0), ("com.apple.finder", std::process::id() as i32), ("com.apple.finder", i32::MAX)] {
+        assert!(folder_of(&AppId { id: id.into(), pid, ..finder.clone() }).is_err(), "{id} {pid}");
+    }
+}
+
+#[test]
 fn an_app_is_opened_by_its_id_only_when_that_can_reach_no_other_copy() {
     let a = |pid: i32| AppId { name: "Notes".into(), id: "x.notes".into(), pid, started: pid as u64 };
     let on = |app: i32, now: Option<u64>, runs: &[i32]| alone(&a(app), now, &runs.iter().map(|p| a(*p)).collect::<Vec<_>>());
