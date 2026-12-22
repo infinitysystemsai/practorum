@@ -51,7 +51,7 @@ export const SHORTCUTS: [string, Shortcut[]][] = [
     { id: "shortcuts", keys: ["⌘", "/"], label: "Show these shortcuts", match: "meta+/" },
     ...(COMPUTER ? [{ id: "stop-everywhere", keys: ["⌃", "⌥", "."], label: "Stop every agent in your apps, from any app", match: "ctrl+alt+.", everywhere: true } as Shortcut] : []),
   ]],
-  ["In keyboard navigation (after ⌘;)", [
+  ["In keyboard navigation", [
     { id: "nav-areas", keys: ["R", "S", "M", "P"], label: "Jump to the rail, the list, the main view or the panel" },
     { id: "nav-move", keys: ["J", "K"], label: "Next or previous item in the area" },
     { id: "nav-area", keys: ["H", "L"], label: "Area before or after" },
@@ -143,6 +143,15 @@ export const keySigns = (test: string) => {
 }
 /** The keys an entry shows: its new key once rebound, else the table's. */
 export const signsOf = (s: Shortcut, keys = loadSettings().shortcutKeys) => (rebindable(s) && keys?.[s.id] ? keySigns(keys[s.id]) : s.everywhere ? keySigns(s.match!) : s.keys).map(here)
+const SAID: Record<string, string> = { "⌘": "Command", "⌃": "Control", "⌥": "Option", "⇧": "Shift", "↑": "Up", "↓": "Down", "←": "Left", "→": "Right", "↵": "Enter", "⌫": "Backspace" }
+/** An entry's keys as one text ("⌘K"), or as words for a screen reader ("Command K"); "" while it is turned off. */
+export function keysOf(id: string, said = false) {
+  const s = ALL.find((x) => x.id === id)
+  if (!s || !shortcutOn(id)) return ""
+  return said ? signsOf(s).map((k) => SAID[k] || k).join(" ") : signsOf(s).join(MAC ? "" : "+")
+}
+/** A tooltip's text with the entry's keys after it: "Back (⌘[)". */
+export const withKeys = (text: string, id: string) => { const k = keysOf(id); return k ? `${text} (${k})` : text }
 
 /** The test a key press would be ("meta+shift+k"); null for a modifier on its own. Shift goes only with letters and
  *  named keys, as in keyIs: "+" is a shifted key already. */
@@ -182,6 +191,14 @@ export function clashOf(s: Shortcut, test: string, keys = loadSettings().shortcu
   const other = ALL.find((x) => x.id !== s.id && x.match && (!scope(x) || !scope(s) || scope(x) === scope(s))
     && keyOf(x, keys).split("|").some((k) => named(x, k).toLowerCase() === low))
   return other ? other.label : ""
+}
+
+/** With macOS "Keyboard navigation" off (the default), WebKit's Tab goes only to text fields and to what has a tabindex:
+ *  as Tab is pressed, before it moves, the other controls on the page get one. */
+export function installTabStops() {
+  addEventListener("keydown", (e) => {
+    if (e.key === "Tab") document.querySelectorAll<HTMLElement>(":is(button, a[href], input):not([tabindex], :disabled)").forEach((el) => { el.tabIndex = 0 })
+  }, true)
 }
 
 const REBOUND = Symbol("rebound")

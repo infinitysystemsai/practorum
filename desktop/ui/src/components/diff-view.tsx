@@ -10,6 +10,7 @@ import { loadSettings } from "@/lib/settings"
 import { cn } from "@/lib/utils"
 import { findMoves, type Moves } from "@/lib/diff-moves"
 import { toastError } from "@/lib/errors"
+import { scrollerOf } from "@/lib/row-window"
 import { useKept } from "@/lib/chat-store"
 
 /** One worker for every diff view: moved code is found off the main thread (inline where workers cannot start). */
@@ -108,6 +109,8 @@ function recount(h: Hunk): Hunk {
 }
 
 const STEP = 20   // lines one Expand adds
+const WHOLE = 2000   // up to so many lines a diff is drawn at once; a longer one in blocks, as they come near the view
+const BLOCK = 25     // lines; short, so a match of the page's find in a block not drawn yet still lands on screen
 
 /** What "Viewed" remembers: the file and its content, so a file that changes again shows up again. */
 function viewedKey(f: DiffFile) {
@@ -131,6 +134,14 @@ function splitRows(lines: Line[]): { left?: number; right?: number }[] {
   }
   return rows
 }
+
+/** A hunk's rows in blocks; unified, a row is one line (`left`). */
+function blocks(lines: Line[], split: boolean) {
+  const rows = split ? splitRows(lines) : lines.map((_, left): { left?: number; right?: number } => ({ left }))
+  return Array.from({ length: Math.ceil(rows.length / BLOCK) }, (_, i) => rows.slice(i * BLOCK, (i + 1) * BLOCK))
+}
+/** The text of a block's lines, one under the other; a side with no line is an empty one. */
+const bare = (lines: Line[], at: (number | undefined)[]) => at.map((li) => (li === undefined ? "" : lines[li].text) + "\n").join("")
 
 /** A line's own name, by its numbers: it stays the same when context is expanded around it. */
 const lineKey = (f: DiffFile, l: Line) => `${f.path}:${l.kind}:${l.old ?? ""}:${l.new ?? ""}`
@@ -268,6 +279,12 @@ export function DiffView({ diff, truncated, empty, onSend, sendLabel, intro = "P
   const hit = (f: DiffFile, hi: number, li: number) => !needle ? "" : at >= 0 && matches[at].path === f.path && matches[at].hi === hi && matches[at].li === li ? "cur"
     : f.hunks[hi].lines[li].text.toLowerCase().includes(needle) ? "hit" : ""
   const seen = files.filter((f) => viewed.has(f.key)).length
+  const long = files.reduce((a, f) => a + f.hunks.reduce((b, h) => b + h.lines.length, 0), 0) > WHOLE
+  /** Whether a line is drawn wherever the view is: the match find is on, the line a ref asked for (the file's first one too:
+   *  the ref may name a line the diff does not hold). */
+  const needed = (f: DiffFile, hi: number, li: number) => !long
+    || (at >= 0 && matches[at].path === f.path && matches[at].hi === hi && matches[at].li === li)
+    || (want?.path === f.path && ((!hi && !li) || (!!want.line && f.hunks[hi].lines[li][want.side || "new"] === want.line)))
   const canPick = !!onCommitLines   // the changes sheet on uncommitted changes: picked lines can be committed or sent
   const pick = (f: DiffFile, l: Line, range: boolean) => {
     const k = lineKey(f, l), s = new Set(picked), all = f.hunks.flatMap((h) => h.lines).filter((x) => x.kind !== " ").map((x) => lineKey(f, x))
@@ -395,7 +412,7 @@ export function DiffView({ diff, truncated, empty, onSend, sendLabel, intro = "P
               </label>
             </div>
             {open && (f.binary ? <p className="px-3 py-2 text-xs text-muted-foreground">{t("Binary file")}</p>
-              : <FileBody f={f} split={split} hl={hl} note={note} picked={(l) => picked.has(lineKey(f, l))} onPick={canPick && (f.status !== "renamed" || !!f.from) ? (l, range) => pick(f, l, range) : undefined} commentButton={commentButton} hit={hit} gapRow={gapRow} wrap={!!prefs.diffWrap} signs={prefs.diffMarkers !== "color"}
+              : <FileBody f={f} split={split} hl={hl} note={note} needed={needed} picked={(l) => picked.has(lineKey(f, l))} onPick={canPick && (f.status !== "renamed" || !!f.from) ? (l, range) => pick(f, l, range) : undefined} commentButton={commentButton} hit={hit} gapRow={gapRow} wrap={!!prefs.diffWrap} signs={prefs.diffMarkers !== "color"}
                   moved={(l) => l.kind === " " ? undefined : moves[`${f.path}:${l.kind}:${(l.kind === "-" ? l.old : l.new) ?? 0}`]}
                   onMoved={(m, l) => setJumpTo({ path: m.path, line: m.line, side: l.kind === "+" ? "old" : undefined, n: Date.now() })} />)}
           </section>
@@ -450,20 +467,34 @@ const MARK = { "+": "text-brand", "-": "text-destructive", " ": "" }
 /** One file's hunks, unified or side by side, with syntax colors once they have loaded. */
 const HIT = { "": "", hit: "diff-match bg-warning/20", cur: "diff-match-current bg-warning/40 ring-1 ring-inset ring-warning" }
 
-function FileBody({ f, split, hl, note, commentButton, hit, gapRow, wrap, signs, moved, onMoved, picked, onPick }: {
+/** A block of a long diff's lines: `text` (the bare lines, as high and as wide, for find on the page and copy) until it
+ *  comes near the view or is `needed`; then drawn for good, so a comment being written or a selection keeps its rows. */
+function Block({ needed, text, children }: { needed: boolean; text: () => React.ReactNode; children: () => React.ReactNode }) {
+  const [drawn, setDrawn] = useState(needed), el = useRef<HTMLDivElement>(null)
+  if (needed && !drawn) setDrawn(true)
+  useEffect(() => {
+    if (drawn || !el.current) return
+    const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) setDrawn(true) }, { root: scrollerOf(el.current), rootMargin: "1000px 0px" })
+    io.observe(el.current); return () => io.disconnect()
+  }, [drawn])
+  return drawn ? children() : <div ref={el} className="diff-block">{text()}</div>
+}
+
+function FileBody({ f, split, hl, note, needed, commentButton, hit, gapRow, wrap, signs, moved, onMoved, picked, onPick }: {
+  needed: (f: DiffFile, hi: number, li: number) => boolean
   picked: (l: Line) => boolean; onPick?: (l: Line, range: boolean) => void
   gapRow: (f: DiffFile, g: number) => React.ReactNode
   moved: (l: Line) => Moves[string] | undefined; onMoved: (m: Moves[string], l: Line) => void
   f: DiffFile; split: boolean; hl: Highlight | null; wrap: boolean; signs: boolean; hit: (f: DiffFile, hi: number, li: number) => "" | "hit" | "cur"
   note: (f: DiffFile, hi: number, li: number) => React.ReactNode; commentButton: (f: DiffFile, hi: number, li: number) => React.ReactNode
 }) {
-  const html = useMemo(() => {
-    const color = hl?.highlighter(f.path)
-    return color ? f.hunks.map((h) => h.lines.map((l) => color(l.text))) : null
-  }, [f, hl])
+  const html = useMemo(() => {   // a line gets its colors when it is first drawn
+    const color = hl?.highlighter(f.path), done = new Map<string, string>()
+    return color ? (text: string) => { const was = done.get(text) ?? color(text); done.set(text, was); return was } : null
+  }, [f.path, hl])
   // hljs escapes the text it is given, so its HTML holds only its own spans
   const code = (hi: number, li: number, cls: string) => html
-    ? <span className={cls} dangerouslySetInnerHTML={{ __html: html[hi][li] }} />
+    ? <span className={cls} dangerouslySetInnerHTML={{ __html: html(f.hunks[hi].lines[li].text) }} />
     : <span className={cls}>{f.hunks[hi].lines[li].text}</span>
   const num = "w-10 shrink-0 pr-2 text-right text-muted-foreground select-none"
   const pickBox = (l: Line) => onPick && l.kind !== " "
@@ -474,52 +505,60 @@ function FileBody({ f, split, hl, note, commentButton, hit, gapRow, wrap, signs,
   const movedLink = (l: Line) => { const m = moved(l)
     return m?.first ? <button className="diff-moved-link ml-2 shrink-0 font-sans text-micro text-info hover:underline" onClick={() => onMoved(m, l)}>
       {l.kind === "-" ? t("Moved to {place}", { place: `${m.path}:${m.line}` }) : t("Moved from {place}", { place: `${m.path}:${m.line}` })}</button> : null }
+  // where a line's text starts and ends, for the lines not drawn yet
+  const pad = cn("pr-8", split ? (signs ? "pl-14" : "pl-10") : onPick ? (signs ? "pl-28" : "pl-24") : signs ? "pl-24" : "pl-20")
   // the change sign, or (color only) a word for screen readers
   const mark = (k: Line["kind"]) => signs ? <span className={cn("diff-mark w-4 shrink-0 select-none", MARK[k])}>{k}</span>
     : k !== " " ? <span className="sr-only">{k === "+" ? t("added") : t("removed")}</span> : null
   return (
-    <div className={cn("font-mono text-meta leading-5", !split && !wrap && "overflow-x-auto", wrap && "diff-wrap")}>
+    <div className={cn("font-mono text-meta leading-5", !split && !wrap && "overflow-x-auto overflow-y-hidden", wrap && "diff-wrap")}>
       {/* as wide as the longest line, so a row's tint runs under all of its text when the diff scrolls sideways */}
       <div className={!split && !wrap ? "w-max min-w-full" : undefined}>
       {f.hunks.map((h, hi) => (
         <div key={hi}>
           {gapRow(f, hi)}
           <div className="bg-info/5 px-3 text-info">{h.header}</div>
-          {!split ? h.lines.map((l, li) => (
-            <div key={li}>
-              <div data-new={l.new} data-old={l.old} className={cn("diff-row group relative flex [&.diff-focus]:ring-1 [&.diff-focus]:ring-inset [&.diff-focus]:ring-brand",
-                moved(l) ? "diff-moved bg-info/10" : TINT[l.kind], HIT[hit(f, hi, li)], picked(l) && "diff-picked ring-1 ring-inset ring-brand/60")}>
-                {pickBox(l)}
-                <span className={cn("diff-num", num)}>{l.old ?? ""}</span>
-                <span className={cn("diff-num", num)}>{l.new ?? ""}</span>
-                {mark(l.kind)}
-                {code(hi, li, cn("diff-code flex-1 pr-8", wrap ? "min-w-0 break-all whitespace-pre-wrap" : "whitespace-pre"))}
-                {movedLink(l)}
-                {commentButton(f, hi, li)}
+          {blocks(h.lines, split).map((rows, bi) => (
+            <Block key={bi} needed={rows.some((r) => [r.left, r.right].some((li) => li !== undefined && needed(f, hi, li)))}
+              text={() => split ? <div className="grid grid-cols-2">{(["left", "right"] as const).map((side) => <div key={side} className={cn(pad, "min-w-0 break-all whitespace-pre-wrap")}>{bare(h.lines, rows.map((r) => r[side]))}</div>)}</div>
+                : <div className={cn(pad, wrap ? "break-all whitespace-pre-wrap" : "whitespace-pre")}>{bare(h.lines, rows.map((r) => r.left))}</div>}>
+              {() => !split ? rows.map(({ left: li = 0 }) => { const l = h.lines[li]; return (
+              <div key={li}>
+                <div data-new={l.new} data-old={l.old} className={cn("diff-row group relative flex [&.diff-focus]:ring-1 [&.diff-focus]:ring-inset [&.diff-focus]:ring-brand",
+                  moved(l) ? "diff-moved bg-info/10" : TINT[l.kind], HIT[hit(f, hi, li)], picked(l) && "diff-picked ring-1 ring-inset ring-brand/60")}>
+                  {pickBox(l)}
+                  <span className={cn("diff-num", num)}>{l.old ?? ""}</span>
+                  <span className={cn("diff-num", num)}>{l.new ?? ""}</span>
+                  {mark(l.kind)}
+                  {code(hi, li, cn("diff-code flex-1 pr-8", wrap ? "min-w-0 break-all whitespace-pre-wrap" : "whitespace-pre"))}
+                  {movedLink(l)}
+                  {commentButton(f, hi, li)}
+                </div>
+                {note(f, hi, li)}
               </div>
-              {note(f, hi, li)}
-            </div>
-          )) : splitRows(h.lines).map((r, ri) => (
-            <div key={ri}>
-              <div className="grid grid-cols-2">
-                {([r.left, r.right] as const).map((li, side) => {
-                  const l = li === undefined ? null : h.lines[li]
-                  return (
-                    <div key={side} className={cn("group relative flex min-w-0", l ? (moved(l) ? "diff-moved bg-info/10" : TINT[l.kind]) : "bg-muted/40", side === 1 && "border-l", l && HIT[hit(f, hi, li!)])}>
-                      <span className={num}>{l ? (side === 0 ? l.old : l.new) ?? "" : ""}</span>
-                      {l && <>
-                        {mark(l.kind)}
-                        {code(hi, li!, "min-w-0 flex-1 overflow-hidden pr-8 break-all whitespace-pre-wrap")}
-                        {movedLink(l)}
-                        {(side === 1 || l.kind !== " ") && commentButton(f, hi, li!)}
-                      </>}
-                    </div>
-                  )
-                })}
+              ) }) : rows.map((r) => (
+              <div key={`${r.left}:${r.right}`}>
+                <div className="grid grid-cols-2">
+                  {([r.left, r.right] as const).map((li, side) => {
+                    const l = li === undefined ? null : h.lines[li]
+                    return (
+                      <div key={side} className={cn("group relative flex min-w-0", l ? (moved(l) ? "diff-moved bg-info/10" : TINT[l.kind]) : "bg-muted/40", side === 1 && "border-l", l && HIT[hit(f, hi, li!)])}>
+                        <span className={num}>{l ? (side === 0 ? l.old : l.new) ?? "" : ""}</span>
+                        {l && <>
+                          {mark(l.kind)}
+                          {code(hi, li!, "min-w-0 flex-1 overflow-hidden pr-8 break-all whitespace-pre-wrap")}
+                          {movedLink(l)}
+                          {(side === 1 || l.kind !== " ") && commentButton(f, hi, li!)}
+                        </>}
+                      </div>
+                    )
+                  })}
+                </div>
+                {r.left !== undefined && note(f, hi, r.left)}
+                {r.right !== undefined && r.right !== r.left && note(f, hi, r.right)}
               </div>
-              {r.left !== undefined && note(f, hi, r.left)}
-              {r.right !== undefined && r.right !== r.left && note(f, hi, r.right)}
-            </div>
+              ))}
+            </Block>
           ))}
         </div>
       ))}

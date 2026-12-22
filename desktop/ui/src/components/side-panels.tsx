@@ -11,6 +11,7 @@ import type { AgentRecord } from "@/components/transcript"
 import { devUrlIn } from "@/lib/dev-url"
 import { invoke, openUrl } from "@/lib/tauri"
 import { t, tn } from "@/lib/i18n"
+import { withKeys } from "@/lib/shortcuts"
 import { toastError } from "@/lib/errors"
 import { cn } from "@/lib/utils"
 import type { Reviewer } from "@/views/pr-panels"
@@ -31,12 +32,12 @@ type View = "runs" | "chat"
 const KEY = "practorum.panels"
 const DEFAULT: PanelState = { open: null, dock: "right", size: 40, tabs: [] }
 // what a panel needs: a folder (the open run's or chat's, else the project's), the open run or chat itself, or nothing
-const PANELS: { id: PanelId; label: string; icon: typeof Globe; keys: string; needs?: "folder" | "owner" }[] = [
-  { id: "terminal", label: "Terminal", icon: SquareTerminal, keys: "⌘J", needs: "folder" },
-  { id: "files", label: "Files", icon: FolderTree, keys: "⌘⇧E", needs: "folder" },
-  { id: "browser", label: "Browser", icon: Globe, keys: "⌘⇧B" },
-  { id: "artifacts", label: "Artifacts", icon: FileStack, keys: "", needs: "owner" },
-  { id: "subagents", label: "Subagents", icon: Bot, keys: "", needs: "owner" },
+const PANELS: { id: PanelId; label: string; icon: typeof Globe; needs?: "folder" | "owner" }[] = [
+  { id: "terminal", label: "Terminal", icon: SquareTerminal, needs: "folder" },
+  { id: "files", label: "Files", icon: FolderTree, needs: "folder" },
+  { id: "browser", label: "Browser", icon: Globe },
+  { id: "artifacts", label: "Artifacts", icon: FileStack, needs: "owner" },
+  { id: "subagents", label: "Subagents", icon: Bot, needs: "owner" },
 ]
 /** Whether panel `id` can show, with `cwd` the folder the panels work in and `owner` an open run or chat. */
 export function panelReady(id: string, cwd: string, owner: boolean) {
@@ -135,7 +136,7 @@ export function PanelButtons({ panels, cwd, owner }: { panels: Panels; cwd: stri
       {PANELS.map((p) => {
         const off = !panelReady(p.id, cwd, owner), why = off ? panelWhy(p.id, owner) : ""
         const count = p.id === "browser" ? ports : 0
-        const label = (p.keys ? `${t(p.label)} (${t(p.keys)})` : t(p.label)) + (count ? ", " + tn(count, "{n} dev server running", "{n} dev servers running") : "")
+        const label = withKeys(t(p.label), p.id) + (count ? ", " + tn(count, "{n} dev server running", "{n} dev servers running") : "")
         return (
         // aria-disabled, not disabled: a disabled button gets no hover or focus, so its tooltip would never show
         <Button key={p.id} id={"panel-" + p.id} size="icon-sm" variant="ghost" aria-disabled={off || undefined} data-why={why || undefined}
@@ -313,6 +314,7 @@ export function PanelArea({ panels, cwd, feedKey = "", pr, children }: { panels:
                   onKeyDown={(e) => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); set({ open: tabs[(i + d + tabs.length) % tabs.length].id }) } }}>
                   <Icon className="size-3.5 shrink-0" /><span className="truncate">{label}</span>
                   {x.agent && <span className="pane-dot size-1.5 shrink-0 rounded-full bg-brand" aria-label={t("New")} />}
+                  {dirty.has(x.id) && <span role="img" className="pane-unsaved shrink-0 text-micro" aria-label={t("Unsaved edit")}>●</span>}
                 </button>
                 <Button size="icon-xs" variant="ghost" aria-label={t("Close {name}", { name: label })} className="pane-tab-close size-5" onClick={() => closeTabs((y) => y.id !== x.id)}><X /></Button>
                 {menuFor === x.id && <DropdownMenu open onOpenChange={(o) => { if (!o) setMenuFor(null) }}>

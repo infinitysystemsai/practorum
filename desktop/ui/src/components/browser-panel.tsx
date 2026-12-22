@@ -7,6 +7,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { Input } from "@/components/ui/input"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { t, tn } from "@/lib/i18n"
+import { withKeys } from "@/lib/shortcuts"
 import { loadSettings } from "@/lib/settings"
 import { invoke, openUrl } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
@@ -559,7 +560,7 @@ export function BrowserPanel({ suggested, goto, agentGo, visible = true, chat }:
           title={helper ? t("Design mode: pick several elements and note each (Esc in the page stops)") : t("Picking needs the preview proxy")} disabled={!helper}
           className="aria-pressed:bg-muted aria-pressed:text-brand" onClick={design}><SquareDashedMousePointer /></Button>
         {MAC && <Button id="browser-shot" type="button" size="icon-sm" variant="ghost" aria-label={t("Screenshot for the chat")} title={t("Screenshot for the chat")} disabled={!tab.src} onClick={shoot}><Camera /></Button>}
-        {tab.zoom !== 1 && <Button id="browser-zoom" type="button" size="xs" variant="ghost" className="tabular-nums" title={t("Actual size (⌘0)")} onClick={() => zoomBy(0)}>{Math.round(tab.zoom * 100)}%</Button>}
+        {tab.zoom !== 1 && <Button id="browser-zoom" type="button" size="xs" variant="ghost" className="tabular-nums" title={withKeys(t("Actual size"), "zoom-reset")} onClick={() => zoomBy(0)}>{Math.round(tab.zoom * 100)}%</Button>}
         <Button id="browser-ports" type="button" size="sm" variant="ghost" aria-label={t("Ports on this Mac: {n}", { n: ports.length })} title={t("Ports on this Mac")}
           aria-expanded={portsOpen} data-fresh={!portsOpen && fresh} className="relative h-7 gap-1 px-1.5 text-xs aria-expanded:bg-muted" onClick={togglePorts}>
           <RadioTower />{ports.length}

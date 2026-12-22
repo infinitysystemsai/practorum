@@ -29,7 +29,7 @@ import { TileGrid, type Split } from "@/components/tile-grid"
 import { applyAppearance } from "@/lib/appearance"
 import { base, inDir, isLive, repoOf, runName } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { asTableKey } from "@/lib/shortcuts"
+import { asTableKey, keysOf, withKeys } from "@/lib/shortcuts"
 import { inboxKinds, isDark, loadSettings, mergeChoice, mergeDefault, migrateChatDefault, normalizeTheme, readCache, saveSettings, writeCache, type NotifyKind, type Settings, type Theme } from "@/lib/settings"
 import { invoke, notify, onEvent, watch, type Automation, type AutomationEvent, type ChatSummary, type InboxItem, type LogRecord, type Project, type RunData, type RunSummary,
   type Target } from "@/lib/tauri"
@@ -843,12 +843,18 @@ export default function App() {
   // back, forward and the sidebar button, right of the traffic lights: in the sidebar's top row, or in the header while it is folded
   const hs = hist.current, titleControls = (
     <div className="flex items-center gap-0.5">
-      <Button id="nav-back" size="icon-sm" variant="ghost" aria-label={t("Back")} title={t("Back") + t(" (⌘[)")} disabled={hs.at <= 0} onClick={() => travel(-1)}><ChevronLeft /></Button>
-      <Button id="nav-forward" size="icon-sm" variant="ghost" aria-label={t("Forward")} title={t("Forward") + t(" (⌘])")} disabled={hs.at >= hs.list.length - 1} onClick={() => travel(1)}><ChevronRight /></Button>
+      <Button id="nav-back" size="icon-sm" variant="ghost" aria-label={t("Back")} title={withKeys(t("Back"), "back")} disabled={hs.at <= 0} onClick={() => travel(-1)}><ChevronLeft /></Button>
+      <Button id="nav-forward" size="icon-sm" variant="ghost" aria-label={t("Forward")} title={withKeys(t("Forward"), "forward")} disabled={hs.at >= hs.list.length - 1} onClick={() => travel(1)}><ChevronRight /></Button>
       <Button id="sidebar-fold" size="icon-sm" variant="ghost" onClick={toggleSidebar} aria-expanded={!settings.sidebarHidden}
-        aria-label={settings.sidebarHidden ? t("Show Sidebar") : t("Hide Sidebar")} title={(settings.sidebarHidden ? t("Show Sidebar") : t("Hide Sidebar")) + t(" (⌘\\)")}><PanelLeft /></Button>
+        aria-label={settings.sidebarHidden ? t("Show Sidebar") : t("Hide Sidebar")} title={withKeys(settings.sidebarHidden ? t("Show Sidebar") : t("Hide Sidebar"), "sidebar")}><PanelLeft /></Button>
     </div>
   )
+  // full screen has no traffic lights: their place in the title bar goes (the window says "resize" once it is in or out)
+  const [full, setFull] = useState(false)
+  useEffect(() => {
+    const ask = () => { invoke<boolean>("plugin:window|is_fullscreen").then((f) => setFull(!!f), () => {}) }
+    ask(); return onEvent("tauri://resize", ask)
+  }, [])
   const themeLabel = dark ? t("Light mode") : t("Dark mode")
   useEffect(() => { invoke("set_window_title", { title: winTitle }).catch(() => {}) }, [winTitle])
 
@@ -856,7 +862,7 @@ export default function App() {
     <TooltipProvider>
       <div id="app-root" className="flex h-screen overflow-hidden bg-background text-foreground">
         <Sidebar mode={mode} setMode={setMode} openConnectors={openConnectors} unread={unread}
-          order={settings.railOrder} onReorder={(railOrder) => update({ railOrder })} width={settings.sidebarWidth} onWidth={(sidebarWidth) => update({ sidebarWidth })} hidden={settings.railHidden} onHide={(railHidden) => update({ railHidden })} collapsed={!!settings.sidebarHidden} controls={!settings.sidebarHidden && titleControls}
+          order={settings.railOrder} onReorder={(railOrder) => update({ railOrder })} width={settings.sidebarWidth} onWidth={(sidebarWidth) => update({ sidebarWidth })} hidden={settings.railHidden} onHide={(railHidden) => update({ railHidden })} collapsed={!!settings.sidebarHidden} full={full} controls={!settings.sidebarHidden && titleControls}
           switcher={switcher} onNew={(k) => (k === "chat" ? newChat() : newRun())} onSearch={openPalette} recent={recent}
           docked={!settings.setupDismissed && mode !== "inbox" && <SetupChecklist place="rail" onOpen={() => setMode("inbox")} role={settings.role} onRole={(role) => update({ role })} projects={projects.length} onAddProject={() => { setMode("runs"); browse() }} onDismiss={() => update({ setupDismissed: true })} onConnect={openConnectors} />}
           list={(mode === "runs" || mode === "chat") && (
@@ -869,7 +875,7 @@ export default function App() {
           )} />
         <main className="flex min-w-0 flex-1 flex-col">
           <ConnectorBanner />
-          <header data-tauri-drag-region className={cn("flex h-12 shrink-0 items-center gap-1.5 border-b px-4 text-sm", settings.sidebarHidden && "pl-[76px]")}>
+          <header data-tauri-drag-region className={cn("flex h-12 shrink-0 items-center gap-1.5 border-b px-4 text-sm", settings.sidebarHidden && !full && "pl-[76px]")}>
             {settings.sidebarHidden && <div className="mr-2">{titleControls}</div>}
             {crumbs.map((c, i) => (
               <span key={i} className="flex min-w-0 items-center gap-1.5">
@@ -883,7 +889,7 @@ export default function App() {
               <TooltipContent>{themeLabel}</TooltipContent>
             </Tooltip>
             <button onClick={openPalette} className="flex h-7 w-56 shrink-0 items-center gap-2 rounded-md border bg-muted/40 px-2 text-xs text-muted-foreground hover:bg-muted">
-              <Search className="size-3.5" />{t("Search…")}<Kbd className="ml-auto">⌘K</Kbd>
+              <Search className="size-3.5" />{t("Search…")}{keysOf("palette") && <Kbd className="ml-auto">{keysOf("palette")}</Kbd>}
             </button>
             {panelOn && <PanelButtons panels={panels} cwd={panelCwd} owner={!!panelFeed} />}
           </header>

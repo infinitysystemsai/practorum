@@ -19,7 +19,7 @@ import { locale, t } from "@/lib/i18n"
 import { age, base, isLive, runName, shownPath } from "@/lib/format"
 import { snoozeTimes, useOrganize } from "@/lib/organize"
 import type { ListLook } from "@/lib/settings"
-import { shortcutOn } from "@/lib/shortcuts"
+import { keysOf, shortcutOn } from "@/lib/shortcuts"
 import { toast } from "sonner"
 import { invoke, pickFolder, type ChatHit, type ChatSummary, type InboxItem, type Project, type RunSummary, type Target } from "@/lib/tauri"
 import { RowPr } from "@/components/pr-chip"
@@ -84,7 +84,7 @@ export type Recent = { key: string; label: string; status?: string; open: () => 
 
 /** One labeled sidebar: New, then every place in the user's order. Runs, Chats and Tracks show their recent items
  *  under their row, and the open one of Runs and Chats its whole list. Folded (⌘\ or ⌘B) it is a narrow rail of icons. */
-export function Sidebar({ mode, setMode, openConnectors, unread, order, onReorder, hidden = [], onHide, collapsed, switcher, onNew, onSearch, recent, list, docked, controls, width = SIDEBAR_WIDTH.initial, onWidth }: {
+export function Sidebar({ mode, setMode, openConnectors, unread, order, onReorder, hidden = [], onHide, collapsed, switcher, onNew, onSearch, recent, list, docked, full, controls, width = SIDEBAR_WIDTH.initial, onWidth }: {
   mode: Mode; setMode: (m: Mode) => void; openConnectors: () => void; unread: number
   width?: number; onWidth?: (w: number) => void   // the open sidebar's width in px, dragged at its edge
   order?: string[]; onReorder: (order: string[]) => void; collapsed: boolean
@@ -92,6 +92,7 @@ export function Sidebar({ mode, setMode, openConnectors, unread, order, onReorde
   switcher: React.ReactNode; onNew: (kind: "run" | "chat") => void; onSearch: () => void
   recent: Partial<Record<string, Recent[]>>   // per section id
   list: React.ReactNode   // the open section's whole list (runs or chats)
+  full?: boolean   // the window is in full screen: no traffic lights
   controls?: React.ReactNode   // back, forward and the sidebar button, after the traffic lights
   docked?: React.ReactNode   // shown above the footer while the sidebar is wide (the next setup step)
 }) {
@@ -132,7 +133,7 @@ export function Sidebar({ mode, setMode, openConnectors, unread, order, onReorde
       className={cn("relative shrink-0 overflow-hidden bg-sidebar", !dragging && "transition-[width,visibility] duration-200 ease-out", collapsed ? "invisible" : "border-r")}>
       {(!collapsed || !gone) && <div className="flex h-full flex-col" style={{ width }}>
       {/* the window's title bar: the traffic lights sit at its left (tauri.conf.json), then back, forward and the sidebar button; the rest drags the window */}
-      <div data-tauri-drag-region className="flex h-12 shrink-0 items-center pr-3 pl-[76px]">{controls}</div>
+      <div data-tauri-drag-region className={cn("flex h-12 shrink-0 items-center px-3", !full && "pl-[76px]")}>{controls}</div>
       {wide ? (
         <div className="flex shrink-0 flex-col gap-2 px-3 pb-2">
           {switcher}
@@ -142,14 +143,14 @@ export function Sidebar({ mode, setMode, openConnectors, unread, order, onReorde
             <DropdownMenu>
               <DropdownMenuTrigger render={<Button id="new-menu" size="icon" className="w-7 rounded-l-none border-l border-l-primary-foreground/20" aria-label={t("New…")}><ChevronDown className="size-3.5 transition-transform duration-200 group-aria-expanded/button:rotate-180" /></Button>} />
               <DropdownMenuContent anchor={newGroup} align="start">
-                <DropdownMenuItem data-new="run" onClick={() => onNew("run")}><Workflow />{t("New run")}{!chat && <DropdownMenuShortcut>⌘N</DropdownMenuShortcut>}</DropdownMenuItem>
-                <DropdownMenuItem data-new="chat" onClick={() => onNew("chat")}><MessagesSquare />{t("New chat")}{chat && <DropdownMenuShortcut>⌘N</DropdownMenuShortcut>}</DropdownMenuItem>
+                <DropdownMenuItem data-new="run" onClick={() => onNew("run")}><Workflow />{t("New run")}{!chat && <DropdownMenuShortcut>{keysOf("new")}</DropdownMenuShortcut>}</DropdownMenuItem>
+                <DropdownMenuItem data-new="chat" onClick={() => onNew("chat")}><MessagesSquare />{t("New chat")}{chat && <DropdownMenuShortcut>{keysOf("new")}</DropdownMenuShortcut>}</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
             </div>
             <Tooltip>
               <TooltipTrigger render={<Button size="icon" variant="outline" onClick={onSearch} aria-label={t("Search")}><Search /></Button>} />
-              <TooltipContent>{t("Search")} <Kbd>⌘K</Kbd></TooltipContent>
+              <TooltipContent>{t("Search")} {keysOf("palette") && <Kbd>{keysOf("palette")}</Kbd>}</TooltipContent>
             </Tooltip>
           </div>
         </div>
@@ -229,7 +230,7 @@ export function Sidebar({ mode, setMode, openConnectors, unread, order, onReorde
         {/* Runs or Chats hidden from the sidebar: its open page still lists, after the places */}
         {wide && (mode === "runs" || mode === "chat") && more.includes(mode) && <div className="mt-1">{list}</div>}
       </div>
-      <span id="rail-hint" className="sr-only">{t("Drag a section, or press Option Shift Up or Down on it, to change the order.")}</span>
+      <span id="rail-hint" className="sr-only">{keysOf("rail-up") && keysOf("rail-down") ? t("Drag a section, or press {up} or {down} on it, to change the order.", { up: keysOf("rail-up", true), down: keysOf("rail-down", true) }) : t("Drag a section to change the order.")}</span>
       <span className="sr-only" role="status">{said}</span>
       {wide && docked}
       {wide && <div role="separator" aria-orientation="vertical" aria-label={t("Sidebar width")} aria-valuemin={SIDEBAR_WIDTH.min} aria-valuemax={SIDEBAR_WIDTH.max} aria-valuenow={width} tabIndex={0}
@@ -805,7 +806,7 @@ export function ListPanel({ mode, repo, onPickRepo, runs, chats, currentRun, cur
         description={t("It is still working: archiving hides it from the list but does not stop it. Stop it first if it should not go on.")} />
       {picking && <div className="sticky bottom-0 bg-sidebar"><BulkBar id="list-bulk" working={rows.filter((r) => isLive(r.status)).map((r) => r.key)} keys={picked.filter((k) => rows.some((r) => r.key === k))} org={org} set={set} onDone={() => onChanged?.()} onClear={stopPicking}
         archivedChats={chats.filter((c) => c.archived).map((c) => c.id)} /></div>}
-      <span id="section-hint" className="sr-only">{t("Press Option Shift Up or Down to move the section.")}</span>
+      <span id="section-hint" className="sr-only">{keysOf("rail-up") && keysOf("rail-down") && t("Press {up} or {down} to move the section.", { up: keysOf("rail-up", true), down: keysOf("rail-down", true) })}</span>
       <NameDialog title={naming?.kind === "section" ? t("New section") : naming?.kind === "section-rename" ? t("Rename section") : naming?.kind === "rename" ? t("Rename chat") : t("Save view")} open={!!naming}
         look={naming?.kind === "view"} initial={naming?.name} onClose={() => setNaming(null)} onSave={named} />
     </div>

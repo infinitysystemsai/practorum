@@ -29,6 +29,7 @@ import { cn } from "@/lib/utils"
 import { quoteLines, useSelectionQuote } from "@/lib/selection-quote"
 import { relTo } from "@/components/artifacts-panel"
 import { t, tn } from "@/lib/i18n"
+import { keysOf } from "@/lib/shortcuts"
 import { loadSettings } from "@/lib/settings"
 import { RunReview, type Reviewer } from "@/views/pr-panels"
 import { Late } from "@/components/ui/skeleton"
@@ -414,7 +415,7 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
   // as a chat's Stop: with the setting on (the default), the first Esc or click only asks; builds in progress are lost
   const [stopArmed, setStopArmed] = useState(false)
   async function stop() {
-    if (!stopArmed && loadSettings().confirmStop !== false) { setStopArmed(true); toast(t("Press Esc again or click Stop to stop the run")); return }
+    if (!stopArmed && loadSettings().confirmStop !== false) { setStopArmed(true); toast(keysOf("stop") ? t("Press {keys} again or click Stop to stop the run", { keys: keysOf("stop") }) : t("Click Stop again to stop the run")); return }
     setStopArmed(false); setStopping(true); await actions.stop(); setStopping(false)
   }
   useEffect(() => { if (!stopArmed) return; const t = setTimeout(() => setStopArmed(false), 3000); return () => clearTimeout(t) }, [stopArmed])

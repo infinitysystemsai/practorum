@@ -22,8 +22,9 @@ const MAX_FILES = 10   // as the chat box: the core refuses more
 export function SideChat({ id, engine, model, autonomy, home, open, onOpenChange, ask, draft, onToMain, onContinued, node, onAnswered }: {
   id: string; engine: string; model: string; home: string; open: boolean; onOpenChange: (o: boolean) => void
   autonomy: string   // the chat's level: the side question acts at it (the core makes it read only while the chat works)
-  ask?: string     // a question to send when the panel opens (/btw <question>)
-  draft?: string   // text to put in the box when the panel opens (a quoted selection); never sent by itself
+  // each /btw or quote is an object of its own: the same words asked again are a new question
+  ask?: { text: string }     // a question to send when the panel opens (/btw <question>)
+  draft?: { text: string }   // text to put in the box when the panel opens (a quoted selection); never sent by itself
   onToMain?: (text: string) => void      // an answer, quoted, into the main chat's box
   onContinued?: (id: string) => void     // the side chat went on as a chat of its own
   node?: HTMLElement | null              // a pane tab to draw in instead of a sheet
@@ -64,12 +65,12 @@ export function SideChat({ id, engine, model, autonomy, home, open, onOpenChange
     if (all.length > MAX_FILES) toast.error(t("At most {n} files per message", { n: MAX_FILES }))
     setFiles(all.slice(0, MAX_FILES))
   }
-  const asked = useRef("")
-  useEffect(() => { if (open && ask && asked.current !== ask) { asked.current = ask; send(ask) } })   // once per /btw question
-  const drafted = useRef("")
+  const asked = useRef<typeof ask>(undefined)
+  useEffect(() => { if (open && ask?.text && asked.current !== ask) { asked.current = ask; send(ask.text) } })   // once per /btw question
+  const drafted = useRef<typeof draft>(undefined)
   useEffect(() => {   // once per draft: into the box, the focus there
     if (!open || !draft || drafted.current === draft) return
-    drafted.current = draft; setQ(draft)
+    drafted.current = draft; setQ(draft.text)
     requestAnimationFrame(() => document.getElementById("side-input")?.focus())
   })
   async function stop(clear: boolean) {

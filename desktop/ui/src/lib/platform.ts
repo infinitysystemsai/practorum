@@ -10,7 +10,7 @@ export const COMPUTER = MAC || WINDOWS || LINUX
 const WORDS: [RegExp, string][] = [
   [/⌘-(?=[a-z])/g, "Ctrl-"], [/⌘(?=[^\s,])/g, "Ctrl+"], [/⌘/g, "Ctrl"],
   [/⌃(?=[^\s,])/g, "Alt+"], [/⌃/g, "Alt"],   // ⌃ + a digit opens a row: Ctrl has the pages there (shortcuts.ts)
-  [/\bOption (?=Shift)/g, "Alt "], [/⌥(?=[^\s,])/g, "Alt+"], [/⌥/g, "Alt"], [/⇧(?=[^\s,])/g, "Shift+"], [/⇧/g, "Shift"],
+  [/⌥(?=[^\s,])/g, "Alt+"], [/⌥/g, "Alt"], [/⇧(?=[^\s,])/g, "Shift+"], [/⇧/g, "Shift"],
   [/\b([Tt]his|[Yy]our|[Tt]he) Mac\b/g, "$1 computer"], [/\bin Finder\b/g, "in the file manager"],
   [/\b(the )?(macOS )?Keychain\b/g, "$1system keychain"],
   // only the Mac has a bin that the core uses (worktrees.rs to_trash): elsewhere what is deleted is gone
@@ -18,4 +18,4 @@ const WORDS: [RegExp, string][] = [
   [/\bwith macOS\b/g, "with the system"], [/^macOS\b/g, "System"], [/\bmacOS\b/g, "system"],
 ]
 export const here = (s: string) =>
-  MAC || !/[⌘⌃⌥⇧]|Option Shift|Mac\b|macOS|Finder|Keychain|Trash/.test(s) ? s : WORDS.reduce((out, [from, to]) => out.replace(from, to), s)
+  MAC || !/[⌘⌃⌥⇧]|Mac\b|macOS|Finder|Keychain|Trash/.test(s) ? s : WORDS.reduce((out, [from, to]) => out.replace(from, to), s)
