@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ImportSessions } from "@/components/import-sessions"
 import { ConnectorBanner } from "@/components/connector-banner"
-import { ChevronLeft, ChevronRight, Columns2, FolderOpen, LayoutGrid, MessagesSquare, PanelLeft, Plus, Search, Square, Workflow } from "lucide-react"
+import { ChevronLeft, ChevronRight, Columns2, FolderOpen, LayoutGrid, MessagesSquare, Moon, PanelLeft, Plus, Search, Square, Sun, Workflow } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -10,7 +10,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { Kbd } from "@/components/ui/kbd"
 import { TrustHost } from "@/components/trust-dialog"
 import { Toaster } from "@/components/ui/sonner"
-import { TooltipProvider } from "@/components/ui/tooltip"
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { CommandMenu } from "@/components/command-menu"
 import { useStopKey } from "@/components/computer-use"
 import { NavMode } from "@/components/nav-mode"
@@ -849,12 +849,13 @@ export default function App() {
         aria-label={settings.sidebarHidden ? t("Show Sidebar") : t("Hide Sidebar")} title={(settings.sidebarHidden ? t("Show Sidebar") : t("Hide Sidebar")) + t(" (⌘\\)")}><PanelLeft /></Button>
     </div>
   )
+  const themeLabel = dark ? t("Light mode") : t("Dark mode")
   useEffect(() => { invoke("set_window_title", { title: winTitle }).catch(() => {}) }, [winTitle])
 
   return (
     <TooltipProvider>
       <div id="app-root" className="flex h-screen overflow-hidden bg-background text-foreground">
-        <Sidebar mode={mode} setMode={setMode} openConnectors={openConnectors} dark={dark} toggleDark={() => update({ theme: dark ? "light" : "dark" })} unread={unread}
+        <Sidebar mode={mode} setMode={setMode} openConnectors={openConnectors} unread={unread}
           order={settings.railOrder} onReorder={(railOrder) => update({ railOrder })} width={settings.sidebarWidth} onWidth={(sidebarWidth) => update({ sidebarWidth })} hidden={settings.railHidden} onHide={(railHidden) => update({ railHidden })} collapsed={!!settings.sidebarHidden} controls={!settings.sidebarHidden && titleControls}
           switcher={switcher} onNew={(k) => (k === "chat" ? newChat() : newRun())} onSearch={openPalette} recent={recent}
           docked={!settings.setupDismissed && mode !== "inbox" && <SetupChecklist place="rail" onOpen={() => setMode("inbox")} role={settings.role} onRole={(role) => update({ role })} projects={projects.length} onAddProject={() => { setMode("runs"); browse() }} onDismiss={() => update({ setupDismissed: true })} onConnect={openConnectors} />}
@@ -876,7 +877,12 @@ export default function App() {
                 <span className={i === crumbs.length - 1 ? "truncate" : "truncate text-muted-foreground"}>{c}</span>
               </span>
             ))}
-            <button onClick={openPalette} className="ml-auto flex h-7 w-56 shrink-0 items-center gap-2 rounded-md border bg-muted/40 px-2 text-xs text-muted-foreground hover:bg-muted">
+            <Tooltip>
+              <TooltipTrigger render={<Button id="theme-toggle" size="icon-sm" variant="ghost" className="ml-auto text-muted-foreground" aria-label={themeLabel}
+                onClick={() => update({ theme: dark ? "light" : "dark" })}>{dark ? <Sun /> : <Moon />}</Button>} />
+              <TooltipContent>{themeLabel}</TooltipContent>
+            </Tooltip>
+            <button onClick={openPalette} className="flex h-7 w-56 shrink-0 items-center gap-2 rounded-md border bg-muted/40 px-2 text-xs text-muted-foreground hover:bg-muted">
               <Search className="size-3.5" />{t("Search…")}<Kbd className="ml-auto">⌘K</Kbd>
             </button>
             {panelOn && <PanelButtons panels={panels} cwd={panelCwd} owner={!!panelFeed} />}

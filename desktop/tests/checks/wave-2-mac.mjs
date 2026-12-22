@@ -29,15 +29,23 @@ export default (h) => [
   { name: "without an updater check-updates does nothing", cfg: { update: "1.2.0" }, body: `
     ${menu("check-updates")} await __until(() => __count("updater_configured") > 0); await __sleep(300);
     return { ok: !__q("#update-dialog") && __count("check_update") === 0, detail: "dialog=" + !!__q("#update-dialog") + " checks=" + __count("check_update") };` },
-  { name: "when check_update answers 1.2.0 the rail shows an update badge and clicking it installs", cfg: { updater: true, update: "1.2.0" }, body: `
-    const badge = await __until(() => __q("#update-badge")); const label = badge && badge.getAttribute("aria-label");
-    badge.click(); const install = await __until(() => __q("#update-dialog-install")); install.click();
+  { name: "when check_update answers 1.2.0 the footer's update button turns on and clicking it installs", cfg: { updater: true, update: "1.2.0" }, body: `
+    const button = await __until(() => __q("#update-button:not([aria-disabled])")); const label = button && button.getAttribute("aria-label");
+    button.click(); const install = await __until(() => __q("#update-dialog-install")); install.click();
     await __until(() => __calls.some((x) => x.cmd === "check_update" && x.args.install));
     const calls = __calls.filter((x) => x.cmd === "check_update").map((x) => x.args.install);
     return { ok: !!label?.includes("1.2.0") && JSON.stringify(calls) === "[false,true]", detail: "label=" + label + " calls=" + JSON.stringify(calls) };` },
-  { name: "without an updater there is no background check and no badge", cfg: { update: "1.2.0" }, body: `
+  { name: "with no newer version the footer's update button is off and a click opens nothing", cfg: { updater: true }, body: `
+    const button = await __until(() => __q("#update-button")); await __until(() => __count("check_update") > 0); await __sleep(200); button.click(); await __sleep(200);
+    return { ok: button.getAttribute("aria-disabled") === "true" && !__q("#update-dialog"), detail: button.outerHTML.slice(0, 200) };` },
+  { name: "the header's theme button sits left of the search and switches the theme", cfg: {}, body: `
+    const b = await __until(() => __q("#theme-toggle")); const was = document.documentElement.classList.contains("dark"), label = b.getAttribute("aria-label");
+    const left = b.getBoundingClientRect().right <= b.nextElementSibling.getBoundingClientRect().left && b.nextElementSibling.textContent.includes("Search");
+    b.click(); const switched = await __until(() => document.documentElement.classList.contains("dark") !== was);
+    return { ok: left && !!switched && __q("#theme-toggle").getAttribute("aria-label") !== label, detail: "left=" + left + " switched=" + switched };` },
+  { name: "without an updater there is no background check and no update button", cfg: { update: "1.2.0" }, body: `
     await __until(() => __count("updater_configured") > 0); await __sleep(300);
-    return { ok: !__q("#update-badge") && __count("check_update") === 0, detail: "badge=" + !!__q("#update-badge") + " checks=" + __count("check_update") };` },
+    return { ok: !__q("#update-button") && __count("check_update") === 0, detail: "button=" + !!__q("#update-button") + " checks=" + __count("check_update") };` },
   { name: "with the automatic update switch on check_update runs once at load, and the switch turns it off", cfg: { updater: true }, body: `
     await __until(() => __count("check_update") > 0); await __sleep(300); const once = __count("check_update");
     __q('.mtab[data-mode="settings"]').click(); const sw = await __until(() => __q("#set-auto-update"));

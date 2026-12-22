@@ -1,8 +1,10 @@
-// Updates: the check at launch and once a day, the badge on the Settings entry when a newer version waits, and the
+// Updates: the check at launch and once a day, the sidebar footer's button that lights up when a newer version waits, and the
 // dialog "Check for Updates…" opens. Nothing here runs or shows while the build has no updater (updater_configured).
 import { useEffect, useState, useSyncExternalStore } from "react"
+import { ArrowUp } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { t, tn } from "@/lib/i18n"
 import { invoke } from "@/lib/tauri"
 import { errorText } from "@/lib/errors"
@@ -45,12 +47,21 @@ export function useUpdateChecks(auto: boolean) {
   }, [auto])
 }
 
-/** A dot on the Settings entry while a newer version waits; a click opens Install and restart. */
-export function UpdateBadge() {
+/** The sidebar footer's update button: off until a newer version waits, then in the brand color; a click opens Install and restart. */
+export function UpdateButton() {
   const u = useUpdate()
-  if (!u.on || !u.version) return null
-  return <button id="update-badge" type="button" onClick={() => put({ open: true })} aria-label={t("Version {v} is available", { v: u.version })}
-    className="absolute -top-0.5 -right-0.5 size-3 rounded-full bg-brand ring-2 ring-sidebar" />
+  if (!u.on) return null
+  const label = u.version ? t("Update to version {v}", { v: u.version }) : t("No update available")
+  return (
+    <Tooltip>
+      {/* aria-disabled, not disabled: a disabled button gets no hover or focus, so its tooltip would never show */}
+      <TooltipTrigger render={<Button id="update-button" size="icon-lg" variant={u.version ? "default" : "ghost"} aria-label={label} aria-disabled={!u.version || undefined}
+        onClick={() => { if (u.version) put({ open: true }) }}
+        className={u.version ? "bg-brand text-background hover:bg-brand/85" : "text-muted-foreground aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"}>
+        <ArrowUp className="size-[18px]" /></Button>} />
+      <TooltipContent side="right">{label}</TooltipContent>
+    </Tooltip>
+  )
 }
 
 export function UpdateDialog() {

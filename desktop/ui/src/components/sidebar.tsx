@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { AlarmClock, AlarmClockOff, AppWindow, Archive, ArchiveRestore, ArrowDown, ArrowUp, BookOpen, Bookmark, Bug, ChartColumn, Check, ChevronDown, ChevronsUpDown, Clock, Eye, EyeOff, Flag, Columns2, Ellipsis, FolderGit2, FolderPlus, GitFork, GitPullRequest, Inbox, Link2, ListChecks, ListTree, Mail, MessagesSquare, Moon, Pencil, Pin, PinOff, Plug, Plus, Rocket, RotateCcw, Rows3, Search, Settings, SlidersHorizontal, Star, Sun, Timer, Trash2, Undo2, Waypoints, Workflow, X, Zap } from "lucide-react"
+import { AlarmClock, AlarmClockOff, AppWindow, Archive, ArchiveRestore, ArrowDown, ArrowUp, BookOpen, Bookmark, Bug, ChartColumn, Check, ChevronDown, ChevronsUpDown, Clock, Eye, EyeOff, Flag, Columns2, Ellipsis, FolderGit2, FolderPlus, GitFork, GitPullRequest, Inbox, Link2, ListChecks, ListTree, Mail, MessagesSquare, Pencil, Pin, PinOff, Plug, Plus, Rocket, RotateCcw, Rows3, Search, Settings, SlidersHorizontal, Star, Timer, Trash2, Undo2, Waypoints, Workflow, X, Zap } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem,
@@ -10,7 +10,7 @@ import { Progress } from "@/components/ui/progress"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { SkeletonRows } from "@/components/ui/skeleton"
 import { StatusDot, statusText } from "@/components/status"
-import { UpdateBadge } from "@/components/update-badge"
+import { UpdateButton } from "@/components/update-badge"
 import { HelpMenu } from "@/components/help-menu"
 import { BulkBar, offerUndo } from "@/components/bulk-bar"
 import { DeleteRunDialog } from "@/components/delete-run"
@@ -84,8 +84,8 @@ export type Recent = { key: string; label: string; status?: string; open: () => 
 
 /** One labeled sidebar: New, then every place in the user's order. Runs, Chats and Tracks show their recent items
  *  under their row, and the open one of Runs and Chats its whole list. Folded (⌘\ or ⌘B) it is a narrow rail of icons. */
-export function Sidebar({ mode, setMode, openConnectors, dark, toggleDark, unread, order, onReorder, hidden = [], onHide, collapsed, switcher, onNew, onSearch, recent, list, docked, controls, width = SIDEBAR_WIDTH.initial, onWidth }: {
-  mode: Mode; setMode: (m: Mode) => void; openConnectors: () => void; dark: boolean; toggleDark: () => void; unread: number
+export function Sidebar({ mode, setMode, openConnectors, unread, order, onReorder, hidden = [], onHide, collapsed, switcher, onNew, onSearch, recent, list, docked, controls, width = SIDEBAR_WIDTH.initial, onWidth }: {
+  mode: Mode; setMode: (m: Mode) => void; openConnectors: () => void; unread: number
   width?: number; onWidth?: (w: number) => void   // the open sidebar's width in px, dragged at its edge
   order?: string[]; onReorder: (order: string[]) => void; collapsed: boolean
   hidden?: string[]; onHide: (hidden: string[]) => void   // places kept under More (the palette still reaches them)
@@ -239,12 +239,11 @@ export function Sidebar({ mode, setMode, openConnectors, dark, toggleDark, unrea
         <span className={cn("absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-brand opacity-0 transition-opacity group-hover/resize:opacity-60 group-focus-visible/resize:opacity-100", dragging && "opacity-100")} />
       </div>}
       <div className={cn("flex shrink-0 gap-1 border-t py-2", wide ? "items-center px-2" : "flex-col items-center")}>
-        <div className={cn("relative", wide && "min-w-0 flex-1")}>
+        <div className={cn(wide && "min-w-0 flex-1")}>
           <RailButton icon={Settings} label="Settings" mode="settings" wide={wide} active={mode === "settings"} onClick={() => setMode("settings")} />
-          <UpdateBadge />
         </div>
         <HelpMenu />
-        <RailButton icon={dark ? Sun : Moon} label={dark ? "Light mode" : "Dark mode"} onClick={toggleDark} />
+        <UpdateButton />
       </div>
       </div>}
     </nav>
