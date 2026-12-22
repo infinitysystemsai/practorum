@@ -158,6 +158,70 @@ class OpenTest(JobCase):
         self.assertFalse(job.folder.is_symlink() or (self.jobs / f"{job.id}.json").exists())
         self.assertTrue((self.tmp / "mine" / "f").exists())
 
+    def test_what_a_run_did_with_apps_is_read_from_the_apps_log(self, _):
+        """The lines as desk/jobs.rs writes them for a run and a QA pass (its test has the same ones)."""
+        self.app({"ok": True, "start": True})
+        lines = [
+            {"at": 1, "kind": "look", "app": "Shop", "own": True}, {"at": 2, "kind": "act", "app": "Shop", "own": True, "act": "press", "result": "done"},
+            {"at": 3, "kind": "act", "app": "Notes", "own": False, "act": "type", "result": "no_visible_change"},
+            {"at": 4, "kind": "act", "app": "Shop", "own": True, "act": "press", "result": "refused"}, {"at": 5, "kind": "refused"},
+            {"at": 6, "kind": "skipped", "n": 1, "app": "Notes", "own": False, "act": "press", "why": "“Send” may send something"},
+            {"at": 7, "kind": "picture", "n": 1, "scenario": 2, "note": "the cart", "app": "Shop"},
+            {"at": 8, "kind": "picture", "n": 2, "scenario": 3, "note": "gone", "app": "Shop"},
+            {"kind": "act"}, {"kind": "skipped", "n": "x", "app": [], "act": {}}, {"kind": "picture", "n": "../../x", "scenario": 1}]
+        into = self.tmp / "run" / "evidence"
+        with desk_job.opened("run", **RUN) as job:
+            (self.jobs / f"{job.id}.log.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+            shots = self.jobs / f"{job.id}.pictures"
+            shots.mkdir()
+            (shots / "1.jpg").write_bytes(b"\xff\xd8one")
+            shot = into / f"desk-{job.id}-1.jpg"
+            want = {"apps": [{"app": "Shop", "own": True, "acts": 1, "skipped": 0}, {"app": "Notes", "own": False, "acts": 1, "skipped": 1}],
+                    "skips": {1: {"app": "Notes", "act": "press", "why": "“Send” may send something"}},
+                    "pictures": [{"scenario": 2, "path": str(shot), "note": "the cart"}]}
+            self.assertEqual(desk_job.used(job, into), want)
+            mine = self.tmp / "mine"
+            mine.write_text("x")
+            shot.unlink()
+            shot.symlink_to(mine)
+        self.assertEqual(desk_job.used(job, into), want, "known after the end too")
+        self.assertEqual((shot.is_symlink(), shot.read_bytes(), mine.read_text()), (False, b"\xff\xd8one", "x"), "nothing is written through a link")
+        self.assertEqual(stat.S_IMODE(shot.stat().st_mode), 0o600)
+        self.assertEqual(list(self.jobs.iterdir()), [], "nothing stays")
+        away = self.tmp / "away"
+        away.symlink_to(self.tmp)
+        self.assertEqual(desk_job.used(job, away)["pictures"], [], "a folder that is a link gets nothing")
+
+    def test_a_picture_that_is_no_small_plain_file_is_left_out(self, _):
+        self.app({"ok": True})
+        with desk_job.opened("run", **RUN) as job, mock.patch.object(desk_job, "PICTURE_MAX", 10):
+            shots = self.jobs / f"{job.id}.pictures"
+            shots.mkdir()
+            (shots / "1.jpg").symlink_to(self.tmp / "x")
+            (shots / "2.jpg").write_bytes(b"x" * 11)
+            (shots / "3.jpg").mkdir()
+            (self.tmp / "x").write_text("x")
+            (self.jobs / f"{job.id}.log.jsonl").write_text("".join(
+                json.dumps({"kind": "picture", "n": n, "scenario": 1, "note": "", "app": "Shop"}) + "\n" for n in (1, 2, 3)))
+            self.assertEqual(desk_job.used(job, self.tmp / "ev")["pictures"], [])
+
+    def test_a_job_without_the_tools_used_nothing(self, _):
+        with desk_job.opened("run", **RUN, why_not="Too old.") as job:
+            pass
+        self.assertEqual(desk_job.used(job, self.tmp / "ev"), {"apps": [], "skips": {}, "pictures": []})
+        self.assertFalse((self.tmp / "ev").exists())
+
+    def test_the_app_says_whether_it_starts_what_was_built(self, _):
+        says = {}
+        self.app(says)
+        for now, want in (({"ok": True, "start": True}, (True, "")), ({"ok": True, "start": False, "start_why": "Off."}, (False, "Off.")),
+                          ({"ok": True}, (False, "")), ({"ok": True, "start": "yes"}, (False, "")), ({"ok": False, "start": True}, (False, ""))):
+            says.clear()
+            says.update(now)
+            with desk_job.opened("run", **RUN, ports={"PRACTORUM_PORT_WEB": "4100"}) as job:
+                self.assertEqual((job.start, job.start_why), want, now)
+            self.assertEqual(self.records[-1]["ports"], {"PRACTORUM_PORT_WEB": "4100"})
+
     def test_a_folder_that_cannot_be_made_is_a_no(self, _):
         self.jobs.write_text("a file")
         with desk_job.opened("run", **RUN) as job:

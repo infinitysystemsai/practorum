@@ -4,10 +4,12 @@ The engine opens a job, waits for the app's answer and closes the job when its a
 `<state>/desk-jobs`, which sandbox.wrap closes to every sandboxed command; only the job's own agent gets its folder back:
 
     <id>.json          the engine: what this job is
-    <id>.app.json      the app: {"ok", "why", "apps", "wait"}; while a question waits for the user also "waiting_since"
-                       and "asked", what it is about (`Clock`)
-    <id>.log.jsonl     the app: {"at", "kind": "act" | "refused", "text"} for each act and each refusal
-    <id>/desk/         requests and responses, all that the agent may reach (`Job.reach`)
+    <id>.app.json      the app: {"ok", "why", "apps", "wait", "start", "start_why"}; while a question waits for the user also
+                       "waiting_since" and "asked", what it is about (`Clock`)
+    <id>.log.jsonl     the app, for an app task: {"at", "kind": "act" | "refused", "text"} for each act and each refusal. For a
+                       run and a QA pass the lines `used` reads, which hold no text of an app
+    <id>.pictures/     the app: <n>.jpg, the pictures a run's tester kept of the apps the run built (`used`)
+    <id>/desk/         requests and responses, and in out/ what a started program printed: all that the agent may reach (`Job.reach`)
 
 The app decides (desktop/src-tauri/src/desk/jobs.rs). Nothing in here gives a right: which apps count, and whether any do, the
 app knows from the user's own settings, and whose job it is from its own notes of what it started. No sandbox, no job.
@@ -17,6 +19,7 @@ import json
 import os
 import secrets
 import shutil
+import stat
 import sys
 import time
 from contextlib import contextmanager, suppress
@@ -31,6 +34,7 @@ WAIT_SECONDS = 45000.0   # 12.5 h: the tool limit of a job that may wait for the
 NO_SANDBOX = "Using apps on this computer needs the sandbox."
 NOT_OPEN = "Practorum was not open."
 NOT_WANTED = "Only chats may use apps on this computer."
+PICTURES, PICTURE_MAX = 10, 2_000_000   # how many one job keeps, and the bytes of one: the app takes no more either
 
 
 def root() -> Path:
@@ -127,9 +131,12 @@ class Job:
         self.id = secrets.token_hex(6)
         self.ok, self.why = False, ""   # why not, in words for the user
         self.apps: list[str] = []       # names for the prompt
+        self.start = False              # its agent gets start_built_app and keep_picture (desk_mcp.py --built)
+        self.start_why = ""             # why not, in words for the user
         self.folder = root() / self.id  # for --dir and `writable`
         self._record = {**record, "id": self.id}
         self._log: list[dict] | None = None
+        self._shots: dict[int, bytes] | None = None
 
     @property
     def app_json(self) -> Path:
@@ -168,6 +175,19 @@ class Job:
             out += [rec] if isinstance(rec, dict) else []
         return out
 
+    def pictures(self) -> dict[int, bytes]:
+        """The pictures the app kept for this job, by number. After the end: what there was then."""
+        if self._shots is not None:
+            return self._shots
+        out = {}
+        for n in range(1, PICTURES + 1):
+            with suppress(OSError):
+                fd = os.open(root() / f"{self.id}.pictures" / f"{n}.jpg", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with open(fd, "rb") as f:
+                    if stat.S_ISREG(os.fstat(fd).st_mode) and len(data := f.read(PICTURE_MAX + 1)) <= PICTURE_MAX:
+                        out[n] = data
+        return out
+
     def _write(self) -> None:
         """In one step: the app never reads half of it."""
         tmp = root() / f"{self.id}.json.tmp"
@@ -190,6 +210,7 @@ class Job:
         self.apps = [a for a in said.get("apps") or [] if isinstance(a, str)] if self.ok else []
         if self.ok and said.get("wait"):   # a Wait job: its tool call may stay open for the user, up to 12.5 h
             self.wait = WAIT_SECONDS
+        self.start, self.start_why = self.ok and said.get("start") is True, str(said.get("start_why") or "")
 
     def _said(self) -> dict | None:
         try:
@@ -200,7 +221,7 @@ class Job:
 
     def _close(self) -> None:
         """Nothing of it stays. The app sees that the record is gone."""
-        self._log = self.log()
+        self._log, self._shots = self.log(), self.pictures()
         for p in [root() / f"{self.id}.json", *root().glob(f"{self.id}*")]:
             if p.is_dir() and not p.is_symlink():   # its agent may have put a link in the folder's place
                 shutil.rmtree(p, ignore_errors=True)
@@ -209,19 +230,65 @@ class Job:
                     p.unlink()
 
 
+def used(job: Job, into: Path) -> dict:
+    """What a run or a QA pass did with apps, from the app's own log, also after the job's end:
+    {"apps": [{"app", "own", "acts", "skipped"}], "skips": {number: {"app", "act", "why"}}, "pictures": [{"scenario", "path", "note"}]}.
+    `own`: the app was built in this run. `number`: the one the agent was told with the skip. The pictures are written into the folder
+    `into`, which is made when there are any."""
+    apps: dict[tuple[str, bool], dict] = {}
+    skips, pictures, shots = {}, [], job.pictures()
+
+    def of(line: dict) -> dict:
+        key = (str(line["app"]), line.get("own") is True)
+        return apps.setdefault(key, {"app": key[0], "own": key[1], "acts": 0, "skipped": 0})
+    for line in job.log():
+        kind, n = line.get("kind"), line.get("n")
+        if not isinstance(line.get("app"), str):
+            continue
+        if kind == "look":
+            of(line)
+        elif kind == "act":
+            of(line)["acts"] += line.get("result") != "refused"
+        elif kind == "skipped" and type(n) is int:
+            of(line)["skipped"] += 1
+            skips[n] = {k: str(line.get(k) or "") for k in ("app", "act", "why")}
+        elif kind == "picture" and type(n) is int and type(line.get("scenario")) is int and n in shots:
+            if path := _put(into, f"desk-{job.id}-{n}.jpg", shots[n]):
+                pictures.append({"scenario": line["scenario"], "path": path, "note": str(line.get("note") or "")})
+    return {"apps": list(apps.values()), "skips": skips, "pictures": pictures}
+
+
+def _put(folder: Path, name: str, data: bytes) -> str:
+    """Write a new file into `folder`, never through a link; its path, or "" when that cannot be done."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        at = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            with suppress(FileNotFoundError):   # of an earlier call, or put there
+                os.unlink(name, dir_fd=at)
+            with open(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=at), "wb") as f:
+                f.write(data)
+        finally:
+            os.close(at)
+    except OSError:
+        return ""
+    return str(folder / name)
+
+
 @contextmanager
 def opened(kind: str, *, space, repo, worktree="", automation: str | None = None, outside: bool = False, sandbox: bool,
-           brief_sha: str = "", token: str = "", why_not: str = "", can_wait: bool = False) -> Iterator[Job]:
+           brief_sha: str = "", token: str = "", why_not: str = "", can_wait: bool = False, ports: dict[str, str] | None = None) -> Iterator[Job]:
     """A job while inside; `ok` says whether its agent gets the tools. `kind`: "run", "qa" or "task". `outside`: it carries text
     from outside (a webhook, a fork), which never gets them. `sandbox`: whether its agent runs in the sandbox. The app believes
     neither: a yes needs its own notes too. `token`: what the app gave this QA pass on its stdin. `why_not`: a no of the engine
     (CliAgentEngine.no_job). `can_wait`: its agent program keeps a tool call open while the user is asked
-    (CliAgentEngine.job_waits); else the app treats the user's "Wait for me" as "Skip"."""
+    (CliAgentEngine.job_waits); else the app treats the user's "Wait for me" as "Skip". `ports`: the services' (services.running), for
+    the programs the app starts for it."""
     if kind not in KINDS:
         raise ValueError(f"no such kind of job: {kind}")
     job = Job({"kind": kind, "space": str(space or ""), "repo": str(repo), "worktree": str(worktree or ""), "automation": automation,
                "outside": bool(outside), "sandbox": bool(sandbox), "brief_sha": brief_sha, "token": token,
-               "engine_pid": os.getpid(), "engine_started": proc_started(os.getpid()), "tester": None, "can_wait": bool(can_wait)})
+               "engine_pid": os.getpid(), "engine_started": proc_started(os.getpid()), "tester": None, "can_wait": bool(can_wait), **({"ports": ports} if ports else {})})
     if why_not or not (sandbox and sandboxing.kind()) or not wanted():
         job.why = why_not or (NOT_WANTED if sandbox and sandboxing.kind() else NO_SANDBOX)
         yield job
