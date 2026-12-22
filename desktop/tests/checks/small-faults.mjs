@@ -63,4 +63,10 @@ export default (h) => [
     const tree = [...document.querySelectorAll("#files-list .file-row")].map((r) => r.tabIndex).join(), at = [row, plain, box, off, out].map((e) => e.getAttribute("tabindex"));
     const missed = [...document.querySelectorAll("button:not([tabindex], :disabled)")].length;
     return { ok: before === null && early === null && at.join() === "0,0,0,,-1" && tree === "0,-1" && !missed, detail: JSON.stringify({ before, early, at, tree, missed }) };` },
+  { name: "in full screen the empty place of the window buttons goes away, and comes back after", cfg: {}, body: `
+    { const orig = __TAURI__.core.invoke; __TAURI__.core.invoke = async (c, a) => c === "plugin:window|is_fullscreen" ? !!window.__full : orig(c, a); }
+    ${h.toChat} const left = () => Math.round(__q("#nav-back").getBoundingClientRect().left), full = (on) => { window.__full = on; __on["tauri://resize"]?.({ payload: {} }); };
+    const got = [left()]; full(true); await __until(() => left() < 40); got.push(left()); full(false); await __until(() => left() === got[0]); got.push(left());
+    __q("#sidebar-fold").click(); await __until(() => __q("#sidebar").dataset.collapsed && left() === 76); got.push(left()); full(true); await __until(() => left() < 40); got.push(left());
+    return { ok: got[0] === 76 && got[1] < 40 && got[2] === 76 && got[3] === 76 && got[4] < 40, detail: got.join() };` },
 ];

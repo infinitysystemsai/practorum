@@ -849,6 +849,12 @@ export default function App() {
         aria-label={settings.sidebarHidden ? t("Show Sidebar") : t("Hide Sidebar")} title={withKeys(settings.sidebarHidden ? t("Show Sidebar") : t("Hide Sidebar"), "sidebar")}><PanelLeft /></Button>
     </div>
   )
+  // full screen has no traffic lights: their place in the title bar goes (the window says "resize" once it is in or out)
+  const [full, setFull] = useState(false)
+  useEffect(() => {
+    const ask = () => { invoke<boolean>("plugin:window|is_fullscreen").then((f) => setFull(!!f), () => {}) }
+    ask(); return onEvent("tauri://resize", ask)
+  }, [])
   const themeLabel = dark ? t("Light mode") : t("Dark mode")
   useEffect(() => { invoke("set_window_title", { title: winTitle }).catch(() => {}) }, [winTitle])
 
@@ -856,7 +862,7 @@ export default function App() {
     <TooltipProvider>
       <div id="app-root" className="flex h-screen overflow-hidden bg-background text-foreground">
         <Sidebar mode={mode} setMode={setMode} openConnectors={openConnectors} unread={unread}
-          order={settings.railOrder} onReorder={(railOrder) => update({ railOrder })} width={settings.sidebarWidth} onWidth={(sidebarWidth) => update({ sidebarWidth })} hidden={settings.railHidden} onHide={(railHidden) => update({ railHidden })} collapsed={!!settings.sidebarHidden} controls={!settings.sidebarHidden && titleControls}
+          order={settings.railOrder} onReorder={(railOrder) => update({ railOrder })} width={settings.sidebarWidth} onWidth={(sidebarWidth) => update({ sidebarWidth })} hidden={settings.railHidden} onHide={(railHidden) => update({ railHidden })} collapsed={!!settings.sidebarHidden} full={full} controls={!settings.sidebarHidden && titleControls}
           switcher={switcher} onNew={(k) => (k === "chat" ? newChat() : newRun())} onSearch={openPalette} recent={recent}
           docked={!settings.setupDismissed && mode !== "inbox" && <SetupChecklist place="rail" onOpen={() => setMode("inbox")} role={settings.role} onRole={(role) => update({ role })} projects={projects.length} onAddProject={() => { setMode("runs"); browse() }} onDismiss={() => update({ setupDismissed: true })} onConnect={openConnectors} />}
           list={(mode === "runs" || mode === "chat") && (
@@ -869,7 +875,7 @@ export default function App() {
           )} />
         <main className="flex min-w-0 flex-1 flex-col">
           <ConnectorBanner />
-          <header data-tauri-drag-region className={cn("flex h-12 shrink-0 items-center gap-1.5 border-b px-4 text-sm", settings.sidebarHidden && "pl-[76px]")}>
+          <header data-tauri-drag-region className={cn("flex h-12 shrink-0 items-center gap-1.5 border-b px-4 text-sm", settings.sidebarHidden && !full && "pl-[76px]")}>
             {settings.sidebarHidden && <div className="mr-2">{titleControls}</div>}
             {crumbs.map((c, i) => (
               <span key={i} className="flex min-w-0 items-center gap-1.5">

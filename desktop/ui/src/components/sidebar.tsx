@@ -84,7 +84,7 @@ export type Recent = { key: string; label: string; status?: string; open: () => 
 
 /** One labeled sidebar: New, then every place in the user's order. Runs, Chats and Tracks show their recent items
  *  under their row, and the open one of Runs and Chats its whole list. Folded (⌘\ or ⌘B) it is a narrow rail of icons. */
-export function Sidebar({ mode, setMode, openConnectors, unread, order, onReorder, hidden = [], onHide, collapsed, switcher, onNew, onSearch, recent, list, docked, controls, width = SIDEBAR_WIDTH.initial, onWidth }: {
+export function Sidebar({ mode, setMode, openConnectors, unread, order, onReorder, hidden = [], onHide, collapsed, switcher, onNew, onSearch, recent, list, docked, full, controls, width = SIDEBAR_WIDTH.initial, onWidth }: {
   mode: Mode; setMode: (m: Mode) => void; openConnectors: () => void; unread: number
   width?: number; onWidth?: (w: number) => void   // the open sidebar's width in px, dragged at its edge
   order?: string[]; onReorder: (order: string[]) => void; collapsed: boolean
@@ -92,6 +92,7 @@ export function Sidebar({ mode, setMode, openConnectors, unread, order, onReorde
   switcher: React.ReactNode; onNew: (kind: "run" | "chat") => void; onSearch: () => void
   recent: Partial<Record<string, Recent[]>>   // per section id
   list: React.ReactNode   // the open section's whole list (runs or chats)
+  full?: boolean   // the window is in full screen: no traffic lights
   controls?: React.ReactNode   // back, forward and the sidebar button, after the traffic lights
   docked?: React.ReactNode   // shown above the footer while the sidebar is wide (the next setup step)
 }) {
@@ -132,7 +133,7 @@ export function Sidebar({ mode, setMode, openConnectors, unread, order, onReorde
       className={cn("relative shrink-0 overflow-hidden bg-sidebar", !dragging && "transition-[width,visibility] duration-200 ease-out", collapsed ? "invisible" : "border-r")}>
       {(!collapsed || !gone) && <div className="flex h-full flex-col" style={{ width }}>
       {/* the window's title bar: the traffic lights sit at its left (tauri.conf.json), then back, forward and the sidebar button; the rest drags the window */}
-      <div data-tauri-drag-region className="flex h-12 shrink-0 items-center pr-3 pl-[76px]">{controls}</div>
+      <div data-tauri-drag-region className={cn("flex h-12 shrink-0 items-center px-3", !full && "pl-[76px]")}>{controls}</div>
       {wide ? (
         <div className="flex shrink-0 flex-col gap-2 px-3 pb-2">
           {switcher}
