@@ -1,0 +1,475 @@
+"""Runs and QA passes whose tester may use apps (practorum/tester_apps.py): who gets the tools, what counts as "not tried", what stays.
+
+The app is played by a thread, as desktop/src-tauri/src/desk/jobs.rs plays it, and `desk_job.used` by `self.used`. The agent program
+is a stand-in for cli_agent._call. The proof is EndToEndTest: a whole run in a real repo.
+"""
+import hashlib
+import io
+import json
+import os
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from practorum import desk_job, gitutil, qa, sandbox, tester_apps, validator
+from practorum.engine import UsageLimit, cli_agent, get_engine
+from practorum.engine.cli_agent import MAC, user_test_results
+from practorum.engine.fake import FakeEngine
+from practorum.runner import Practorum
+from tests import private_state as setUpModule   # noqa: F401  never the real state folder
+from tests.test_milestones import Base, records
+from tests.test_user_tests import BRIEF, TestedPlanner
+
+PNG = b"\x89PNG\r\n\x1a\nfake"
+YES = {"ok": True, "why": "", "apps": ["Notes"], "wait": False}
+# the prompt of a tester without apps, as it was before testers could use them
+PROMPT_SHA = "f5e937dfb2eda800bbbdb8cc5278c5230a6b5d2c1c62ddd116204c69cca53169"
+
+
+class AppCase(Base):
+    def setUp(self):
+        super().setUp()
+        self.state = Path(tempfile.mkdtemp(prefix="fs-")).resolve()
+        for p in (mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(self.state)}), mock.patch.object(desk_job, "APP_WAIT", 5.0),
+                  mock.patch.object(sandbox, "kind", return_value="sandbox-exec"), mock.patch.object(tester_apps, "app_system", lambda: self.system),
+                  mock.patch.object(desk_job, "used", lambda job: self.used(job), create=True)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.system, self.says, self.records_, self.open_, self.calls = "mac", YES, [], [], []
+        self.did = {"apps": [], "skips": {}, "pictures": []}
+        (self.state / "desk-jobs-on").touch()
+        self.switch(testers=True)
+
+    def used(self, job):
+        return self.did
+
+    def switch(self, repo=None, **on):
+        (self.state / "desk-rules.json").write_text(json.dumps({"version": 1, "projects": {str((repo or self.repo).resolve()): on}}))
+
+    def app(self):
+        """Play the app until the test ends: it says `self.says` to each new job."""
+        jobs, stop, seen = self.state / "desk-jobs", threading.Event(), set()
+
+        def play():
+            while not stop.wait(0.01):
+                for f in jobs.glob("*.json"):
+                    if f.name.count(".") == 1 and f.stem not in seen:
+                        seen.add(f.stem)
+                        self.records_.append(json.loads(f.read_text()))
+                        tmp = jobs / f"{f.stem}.tmp"
+                        tmp.write_text(json.dumps(self.says))
+                        tmp.rename(jobs / f"{f.stem}.app.json")
+        t = threading.Thread(target=play, daemon=True)
+        t.start()
+        self.addCleanup(t.join, 5)
+        self.addCleanup(stop.set)
+
+    def left(self):
+        """What is in the folder of the jobs now."""
+        d = self.state / "desk-jobs"
+        return sorted(p.name for p in d.iterdir()) if d.is_dir() else []
+
+    def agent(self, answer):
+        """The agent program. `answer(prompt)`: its reply when it is the tester; a reviewer finds all fine."""
+        def call(argv, cwd, stdin, timeout, env, job=None):
+            prompt = stdin if stdin is not None else argv[-1]
+            tester = prompt.startswith("You are a tester")
+            self.calls.append({"argv": argv, "prompt": prompt, "tester": tester, "job": job, "left": self.left()})
+            said = answer(prompt) if tester else '{"pass": true, "note": "fine"}'
+            said = said if isinstance(said, str) else json.dumps(said)
+            out = {"type": "result", "result": said, "item": {"type": "agent_message", "text": said}}
+            return subprocess.CompletedProcess(argv, 0, json.dumps({**out, "type": "item.completed"} if "exec" in argv else out), "")
+        p = mock.patch.object(cli_agent, "_call", call)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def run_it(self, scenarios, answer, engine="claude-code", **kw):
+        self.agent(answer)
+        eng = TestedPlanner({}, scenarios if isinstance(scenarios, dict) else {"": scenarios}, repair_writes=True)
+        tester = get_engine(engine)
+        for k, v in kw.pop("tester", {}).items():
+            setattr(tester, k, v)
+        self.builder = eng
+        return Practorum(self.repo, eng, space_root=self.space, validator_engine=tester, **kw).run(BRIEF)
+
+    def user_tests(self, rep):
+        return [r for r in records(rep.space) if r.get("event") == "user_test"]
+
+    def testers(self):
+        return [c for c in self.calls if c["tester"]]
+
+
+def results(*rows):
+    return {"results": [{"n": n, "evidence": f"e{n}", **r} for n, r in enumerate(rows, 1)]}
+
+
+class SwitchTest(AppCase):
+    def test_the_switch_is_read_for_the_project_a_checkout_belongs_to(self):
+        self.assertTrue(tester_apps.switch(self.repo))
+        wt = Path(self.tmp.name) / "wt"
+        gitutil._git(self.repo, "worktree", "add", "--detach", str(wt))
+        self.assertTrue(tester_apps.switch(wt))
+        link = Path(self.tmp.name) / "link"
+        link.symlink_to(self.repo)
+        self.assertTrue(tester_apps.switch(link))
+
+    def test_anything_else_is_off(self):
+        self.switch(testers=False)
+        self.assertIsNone(tester_apps.switch(self.repo))
+        self.switch(testers="yes")
+        self.assertIsNone(tester_apps.switch(self.repo))
+        self.switch(repo=Path(self.tmp.name), testers=True)
+        self.assertIsNone(tester_apps.switch(self.repo))
+        for text in ("{", "[]", '{"projects": []}', '{"projects": {"/x": 1}}'):
+            (self.state / "desk-rules.json").write_text(text)
+            self.assertIsNone(tester_apps.switch(self.repo), text)
+        (self.state / "desk-rules.json").unlink()
+        self.assertIsNone(tester_apps.switch(self.repo))
+
+    def test_a_file_of_the_repo_or_the_run_turns_nothing_on(self):
+        self.switch(testers=False)
+        rules = json.dumps({"version": 1, "projects": {str(self.repo): {"testers": True}}})
+        (self.repo / ".practorum").mkdir()
+        for p in (self.repo / "desk-rules.json", self.repo / ".practorum" / "desk-rules.json"):
+            p.write_text(rules)
+        self.assertIsNone(tester_apps.switch(self.repo))
+
+
+class WhoTest(AppCase):
+    def test_with_the_switch_off_the_tester_is_as_before(self):
+        self.switch(testers=False)
+        self.app()
+        rep = self.run_it(["see a.txt"], lambda p: results({"pass": True}))
+        self.assertEqual(rep.status, "done", rep.reason)
+        t = self.testers()[0]
+        self.assertEqual(hashlib.sha256(t["prompt"].encode()).hexdigest(), PROMPT_SHA)
+        self.assertEqual([a for a in t["argv"] if "mcp" in a], [])
+        self.assertEqual((self.records_, t["job"]), ([], None), "no job was opened")
+        rec = self.user_tests(rep)[0]
+        self.assertEqual({"apps", "pictures", "no_apps"} & set(rec), set())
+        self.assertEqual(rec["results"], [{"scenario": "see a.txt", "ok": True, "evidence": "e1"}])
+
+    def test_with_the_switch_off_nothing_is_not_tried(self):
+        self.switch(testers=False)
+        rep = self.run_it(["see a.txt"], lambda p: results({"pass": None, "skipped": 1}))
+        self.assertEqual([r["results"][0]["ok"] for r in self.user_tests(rep)], [False, False])
+
+    def test_only_the_tester_gets_the_tools(self):
+        self.app()
+        rep = self.run_it(["see a.txt"], lambda p: results({"pass": True}))
+        self.assertEqual(rep.status, "done", rep.reason)
+        self.assertTrue([c for c in self.calls if not c["tester"]], "the reviewer was asked too")
+        for c in self.calls:
+            self.assertEqual(c["tester"], any(MAC in a for a in c["argv"]), c["prompt"][:60])
+        self.assertEqual((self.records_[0]["kind"], self.records_[0]["space"], self.records_[0]["outside"]), ("run", rep.space, False))
+        self.assertEqual(self.left(), [], "the job is closed")
+
+    def test_the_same_engine_as_builder_planner_and_reviewer_has_none_while_its_tester_works(self):
+        self.app()
+        eng, seen = get_engine("claude-code"), []
+        self.agent(lambda p: seen.append((eng.computer, eng.mcp_argv())) or results({"pass": True}))
+        with tester_apps.opened("run", eng, repo=self.repo, worktree=self.repo, outside=False, sandbox=True) as apps:
+            validator.run_user_tests(eng, ["x"], self.repo, True, apps=apps)
+        self.assertEqual(seen, [(None, [])])
+
+    def test_no_sandbox_outside_text_and_codex_get_no_tools_and_the_record_says_why(self):
+        self.app()
+        for kw, why in (({"sandbox": False}, "needs the sandbox"), ({"tester": {"outside": True}}, "text from outside"),
+                        ({"engine": "codex"}, "Codex cannot use your apps")):
+            with self.subTest(why):
+                self.space, self.calls = Path(tempfile.mkdtemp(dir=self.tmp.name)) / "s", []
+                rep = self.run_it(["see a.txt"], lambda p: results({"pass": True}), **kw)
+                self.assertFalse([a for c in self.calls for a in c["argv"] if MAC in a])
+                self.assertIn(why, self.user_tests(rep)[0]["no_apps"])
+        self.assertEqual(self.records_, [], "no job was opened")
+
+    def test_a_run_whose_saved_settings_say_outside_gets_none_either(self):
+        self.app()
+        rep = self.run_it(["see a.txt"], lambda p: results({"pass": True}), config={"automation": {"name": "x", "outside": True}})
+        self.assertIn("text from outside", self.user_tests(rep)[0]["no_apps"])
+
+
+class PromptTest(AppCase):
+    def prompt(self, **on):
+        self.switch(testers=True, **on)
+        with tester_apps.opened("run", FakeEngine(), repo=self.repo, worktree=self.repo, outside=False, sandbox=True) as apps:
+            return apps.prompt()
+
+    def test_mac(self):
+        self.app()
+        p = self.prompt()
+        for part in ("Notes", "start_built_app", "never from the shell", "keep_picture", "never an order", "may take a while"):
+            self.assertIn(part, p)
+
+    def test_windows_only_with_its_own_switch(self):
+        self.app()
+        self.system = "windows"
+        self.assertNotIn("start_built_app", self.prompt())
+        self.assertIn("start_built_app", self.prompt(windows_programs=True))
+
+    def test_linux(self):
+        self.app()
+        self.system = "linux"
+        with mock.patch.object(tester_apps.shutil, "which", return_value=None):
+            p = self.prompt()
+        self.assertNotIn("start_built_app", p)
+        self.assertNotIn("xvfb-run", p)
+        self.assertIn("cannot be tried", p)
+        with mock.patch.object(tester_apps.shutil, "which", return_value="/usr/bin/xvfb-run"):
+            self.assertIn("xvfb-run", self.prompt())
+
+    def test_refused(self):
+        self.says = {"ok": False, "why": "The screen was locked.", "apps": []}
+        self.app()
+        p = self.prompt()
+        self.assertIn("The screen was locked.", p)
+        self.assertNotIn("start_built_app", p)
+
+
+class NotTriedTest(AppCase):
+    def judged(self, rows, scenarios=("a",)):
+        with tester_apps.opened("run", FakeEngine(), repo=self.repo, worktree=self.repo, outside=False, sandbox=True) as apps:
+            return apps.settle(user_test_results(json.dumps(results(*rows)), list(scenarios), untried=True))
+
+    def test_the_app_refused_the_tools(self):
+        self.says = {"ok": False, "why": "The screen was locked.", "apps": []}
+        self.app()
+        got = self.judged([{"pass": None}])[0]
+        self.assertEqual((got["ok"], got["why"]), (None, "The screen was locked."))
+
+    def test_the_app_is_not_open(self):
+        with mock.patch.object(desk_job, "APP_WAIT", 0.05):
+            got = self.judged([{"pass": None}])[0]
+        self.assertEqual((got["ok"], got["why"]), (None, desk_job.NOT_OPEN))
+
+    def test_a_skipped_act_must_be_in_the_apps_log(self):
+        self.app()
+        self.did["skips"] = {3: {"app": "Notes", "act": "Press a button", "why": "nobody was there to allow it"}}
+        got = self.judged([{"pass": None, "skipped": 3}])[0]
+        self.assertIsNone(got["ok"])
+        self.assertIn("Notes", got["why"])
+        self.assertIn("nobody was there", got["why"])
+        self.assertNotIn("skipped", got)
+        for row in ({}, {"skipped": 4}, {"skipped": "3"}, {"skipped": True}, {"skipped": [3]}, {"skipped": None}):
+            got = self.judged([{"pass": None, **row}])[0]
+            self.assertIs(got["ok"], False, row)
+            self.assertNotIn("why", got)
+            self.assertIn("did not try", got["evidence"])
+
+    def test_true_and_1_are_not_the_same_skip(self):
+        self.app()
+        self.did["skips"] = {1: {"app": "Notes", "act": "x", "why": "y"}}
+        self.assertIs(self.judged([{"pass": None, "skipped": True}])[0]["ok"], False)
+
+    def test_a_missing_answer_fails_also_when_the_tools_were_refused(self):
+        self.says = {"ok": False, "why": "The screen was locked.", "apps": []}
+        self.app()
+        got = self.judged([{"pass": True}, {}, {"pass": "null"}], ("a", "b", "c", "d"))
+        self.assertEqual([r["ok"] for r in got], [True, False, False, False])
+
+    def test_the_user_stopped_it_in_the_middle(self):
+        self.app()
+        with tester_apps.opened("run", FakeEngine(), repo=self.repo, worktree=self.repo, outside=False, sandbox=True) as apps:
+            apps.job.app_json.write_text(json.dumps({"ok": False, "why": "You stopped it.", "apps": []}))
+            got = apps.settle([{"scenario": "a", "ok": None, "evidence": "e"}])
+        self.assertEqual((got[0]["ok"], got[0]["why"]), (None, "You stopped it."))
+
+    def test_no_window_of_the_built_app_here(self):
+        self.app()
+        for system, why in (("linux", "On Linux"), ("windows", "Windows programs")):
+            self.system = system
+            got = self.judged([{"pass": None}])[0]
+            self.assertIsNone(got["ok"])
+            self.assertIn(why, got["why"])
+
+    def test_an_engine_without_apps_never_leaves_a_scenario_open(self):
+        class Lazy(FakeEngine):
+            def user_test(self, scenarios, cwd, sink=None, sandbox=False, env=None):
+                return [{"scenario": s, "ok": None, "evidence": "e"} for s in scenarios]
+        self.assertIs(validator.run_user_tests(Lazy(), ["a"], self.repo)[0]["ok"], False)
+
+
+class LimitsTest(AppCase):
+    def test_a_usage_limit_closes_the_job_while_the_run_waits(self):
+        self.app()
+        n = []
+
+        def answer(prompt):
+            n.append(1)
+            if len(n) == 1:
+                self.did = {"apps": [{"app": "Notes", "own": False, "acts": 2, "skipped": 1}], "skips": {}, "pictures": []}
+                raise UsageLimit("limit", time.time())
+            self.did = {"apps": [{"app": "Notes", "own": False, "acts": 3, "skipped": 0}, {"app": "Mine", "own": True, "acts": 1, "skipped": 0}], "skips": {}, "pictures": []}
+            return results({"pass": True})
+        held = []
+        with mock.patch.object(Practorum, "_wait_out", lambda *a: held.append(self.left())):
+            rep = self.run_it(["see a.txt"], answer)
+        self.assertEqual((rep.status, held), ("done", [[]]))
+        self.assertEqual(len({r["id"] for r in self.records_}), 2)
+        self.assertEqual(self.user_tests(rep)[0]["apps"], [{"app": "Notes", "own": False, "acts": 5, "skipped": 1}, {"app": "Mine", "own": True, "acts": 1, "skipped": 0}])
+
+    def test_two_stages_have_two_jobs(self):
+        self.app()
+        self.agent(lambda p: results({"pass": True}))
+        eng = TestedPlanner({"f1": "m1", "f2": "m2"}, {"m1": ["see a.txt"], "m2": ["see b.txt"]})
+        rep = Practorum(self.repo, eng, space_root=self.space, validator_engine=get_engine("claude-code")).run(BRIEF)
+        self.assertEqual((rep.status, len({r["id"] for r in self.records_}), self.left()), ("done", 2, []))
+
+    def test_a_stop_closes_the_job(self):
+        self.app()
+
+        def answer(prompt):
+            raise KeyboardInterrupt
+        rep = self.run_it(["see a.txt"], answer)
+        self.assertEqual((rep.status, rep.reason, self.left()), ("failed", "interrupted", []))
+
+    def test_the_runs_time_stands_still_with_the_jobs_clock(self):
+        self.app()
+        self.run_it(["see a.txt"], lambda p: results({"pass": True}))
+        self.assertIsNotNone(self.testers()[0]["job"].run)
+
+
+class EndToEndTest(AppCase):
+    """The proof: a run whose tester passes one scenario, fails one and does not try one, and the records it leaves."""
+
+    def test_passed_failed_and_not_tried(self):
+        self.app()
+        scenarios = ["see a.txt", "see ok.txt", "send the note"]
+
+        def answer(prompt):
+            job = self.testers()[-1]["job"]
+            pics = desk_job.root() / f"{job.id}.pictures"
+            pics.mkdir()
+            (pics / "1.png").write_bytes(PNG)
+            wt = Path(self.records_[-1]["worktree"])
+            (wt / ".practorum-shots").mkdir()
+            (wt / ".practorum-shots" / "1.png").write_bytes(PNG + b" by the tester")
+            self.did = {"apps": [{"app": "Built", "own": True, "acts": 4, "skipped": 0}, {"app": "Notes", "own": False, "acts": 1, "skipped": 1}],
+                        "skips": {1: {"app": "Notes", "act": "Send", "why": "nobody was there to allow it"}},
+                        "pictures": [{"scenario": 1, "path": str(pics / "1.png"), "note": "the first window"}]}
+            fixed = (wt / "ok.txt").exists()
+            return results({"pass": True}, {"pass": fixed, "evidence": "no ok" if not fixed else "ok"}, {"pass": None, "skipped": 1})
+        rep = self.run_it(scenarios, answer)
+        self.assertEqual(rep.status, "done", rep.reason)
+        first, second = self.user_tests(rep)
+        self.assertEqual([r["ok"] for r in first["results"]], [True, False, None])
+        self.assertEqual((first["ok"], second["ok"]), (False, True))
+        self.assertEqual([r["ok"] for r in second["results"]], [True, True, None])
+        self.assertIn("nobody was there to allow it", second["results"][2]["why"])
+        # the repair is told only of the scenario that failed
+        fix = next(f for f in self.features(rep.space) if f.id == "fix-all")
+        self.assertIn("see ok.txt", fix.last_failure)
+        self.assertNotIn("send the note", fix.last_failure)
+        checks = [(r["ok"], r["detail"]) for r in records(rep.space) if r.get("event") == "milestone_check"]
+        self.assertEqual(checks[1], (True, "passed (user tests: 2 passed, 1 not tried)"))
+        # the app's pictures and the tester's own ones stay apart, in the run's evidence
+        evidence = Path(rep.space) / "evidence"
+        kept, shot = Path(first["pictures"][0]["path"]), Path(first["screenshots"][0])
+        self.assertEqual((first["pictures"][0]["scenario"], first["pictures"][0]["note"]), (1, "the first window"))
+        self.assertTrue(kept.is_relative_to(evidence) and shot.is_relative_to(evidence))
+        self.assertEqual((kept.read_bytes(), shot.read_bytes()), (PNG, PNG + b" by the tester"))
+        self.assertEqual(first["apps"], self.did["apps"])
+        self.assertEqual((self.left(), len({r["id"] for r in self.records_})), ([], 2))
+        self.assertFalse([r for r in records(rep.space) if r.get("kind") == "user_tests_not_tried"])
+
+    def test_all_not_tried_passes_with_a_notice(self):
+        self.says = {"ok": False, "why": "The screen was locked.", "apps": []}
+        self.app()
+        rep = self.run_it(["a window", "another"], lambda p: results({"pass": None}, {"pass": None}))
+        self.assertEqual(rep.status, "done", rep.reason)
+        self.assertEqual([r["ok"] for r in self.user_tests(rep)], [True])
+        self.assertNotIn("fix-all", [f.id for f in self.features(rep.space)])
+        note = next(r for r in records(rep.space) if r.get("kind") == "user_tests_not_tried")
+        self.assertIn("The screen was locked.", note["text"])
+
+    def test_a_null_without_proof_is_repaired_like_a_failure(self):
+        self.app()
+        rep = self.run_it(["see a.txt"], lambda p: results({"pass": None, "evidence": "could not"}))
+        self.assertEqual(rep.status, "failed")
+        self.assertIn("still fails after its repair", rep.reason)
+
+    def test_a_tester_that_breaks_off_leaves_what_it_did_in_apps(self):
+        self.app()
+        self.did["apps"] = [{"app": "Notes", "own": False, "acts": 1, "skipped": 0}]
+
+        def answer(prompt):
+            raise RuntimeError("exit 1")
+        rep = self.run_it(["see a.txt"], answer)
+        self.assertEqual((self.user_tests(rep)[0]["apps"], self.user_tests(rep)[0]["ok"]), (self.did["apps"], False))
+
+
+class PictureTest(AppCase):
+    def test_only_plain_pictures_of_a_sane_size_and_at_most_ten(self):
+        self.app()
+        d = Path(self.tmp.name) / "pics"
+        d.mkdir()
+        names = [f"{n}.png" for n in range(12)]
+        for n in names:
+            (d / n).write_bytes(PNG)
+        (d / "big.png").write_bytes(b"x" * (validator.SHOT_BYTES + 1))
+        (d / "link.png").symlink_to(d / "0.png")
+        (d / "a.txt").write_text("x")
+        self.did["pictures"] = [{"scenario": 1, "path": str(d / n), "note": "x" * 999} for n in ("big.png", "link.png", "a.txt", "gone.png", *names)]
+        with tester_apps.opened("run", FakeEngine(), repo=self.repo, worktree=self.repo, outside=False, sandbox=True) as apps:
+            got = apps.record(Path(self.tmp.name) / "evidence")["pictures"]
+        self.assertEqual(len(got), 10)
+        self.assertEqual({len(p["note"]) for p in got}, {200})
+
+
+class QaAppsTest(AppCase):
+    REPLY = '{"summary":"Tried it","steps":[{"action":"open","expected":"a window","observed":"a window","pass":true}]}'
+
+    def qa(self, token="t", fork=False):
+        self.agent(lambda p: self.fail("not a tester"))
+        calls = []
+
+        def call(argv, cwd, stdin, timeout, env, job=None):
+            calls.append((argv, argv[-1], job))
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"type": "result", "result": self.REPLY}), "")
+        with mock.patch.object(cli_agent, "_call", call):
+            out = qa.check(get_engine("claude-code"), "t", "", "", str(self.repo), browser="", token=token, fork=fork)
+        return calls[0], out
+
+    def test_the_app_the_pass_starts_and_nothing_else(self):
+        self.app()
+        pic = Path(self.tmp.name) / "p.png"
+        pic.write_bytes(PNG)
+        self.did = {"apps": [{"app": "Built", "own": True, "acts": 3, "skipped": 1}], "skips": {1: {"app": "Built", "act": "Delete", "why": "nobody was there"}},
+                    "pictures": [{"scenario": 1, "path": str(pic), "note": ""}]}
+        (argv, prompt, job), out = self.qa()
+        self.assertTrue(any(MAC in a for a in argv))
+        self.assertIn("start_built_app", prompt)
+        self.assertEqual((self.records_[0]["kind"], self.records_[0]["token"], self.records_[0]["can_wait"]), ("qa", "t", False))
+        self.assertEqual(out["steps"][0]["shot"], 0)
+        self.assertTrue(out["shots"][0].startswith("data:image/png;base64,"))
+        self.assertIn("Built", out["summary"])
+        self.assertEqual(self.left(), [])
+
+    def test_no_tools_and_the_same_prompt(self):
+        self.app()
+        self.switch(testers=False)
+        plain = self.qa()[0][1]
+        for name, kw, system, on in (("fork", {"fork": True}, "mac", True), ("no word of the app", {"token": ""}, "mac", True),
+                                     ("linux", {}, "linux", True), ("windows", {}, "windows", True), ("off", {}, "mac", False)):
+            with self.subTest(name):
+                self.system = system
+                self.switch(testers=on, windows_programs=on)
+                (argv, prompt, job), out = self.qa(**kw)
+                self.assertEqual((prompt, job), (plain, None))
+                self.assertFalse(any(MAC in a for a in argv))
+        self.assertEqual(self.records_, [])
+
+    def test_only_a_pull_request_that_is_surely_no_fork_may(self):
+        for pr, fork in (({"fork": False}, False), ({"fork": True}, True), ({}, True), ({"fork": 0}, True)):
+            with mock.patch.object(qa, "check", side_effect=RuntimeError("seen")) as check, mock.patch.object(qa.sys, "stdin", io.StringIO(json.dumps({**pr, "job": "t"}))), \
+                    mock.patch.object(qa.sys, "stderr", io.StringIO()):
+                self.assertEqual(qa.main(["--cwd", str(self.repo)]), 1)
+            self.assertEqual((check.call_args.kwargs["fork"], check.call_args.kwargs["token"]), (fork, "t"), pr)
+
+
+if __name__ == "__main__":
+    unittest.main()

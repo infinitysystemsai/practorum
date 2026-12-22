@@ -166,9 +166,10 @@ def plan_user_tests(raw, milestones: set[str], last: str) -> dict[str, list[str]
     return {m: ts for m, ts in out.items() if ts}
 
 
-def user_test_results(text: str, scenarios: list[str], key: str = "pass") -> list[dict]:
+def user_test_results(text: str, scenarios: list[str], key: str = "pass", untried: bool = False) -> list[dict]:
     """One {scenario, ok, evidence} per scenario from the tester's reply (`key` true is a pass, `evidence` or
-    `note` says why); anything missing or unclear fails."""
+    `note` says why); anything missing or unclear fails. `untried`: its null gives `ok` None and the `skipped` act it names,
+    for practorum/tester_apps.py to judge."""
     try:
         rows = extract_json(text, key="results").get("results")
     except ValueError:
@@ -185,7 +186,9 @@ def user_test_results(text: str, scenarios: list[str], key: str = "pass") -> lis
     for n, s in enumerate(scenarios, 1):
         r = got.get(n, {})
         evidence = " ".join(str(r.get("evidence") or r.get("note") or "").split())[:300] or "no result was reported for it"
-        out.append({"scenario": s, "ok": r.get(key) is True, "evidence": evidence})
+        null = untried and key in r and r[key] is None
+        out.append({"scenario": s, "ok": None if null else r.get(key) is True, "evidence": evidence,
+                    **({"skipped": r.get("skipped")} if null else {})})
     return out
 
 
@@ -1933,15 +1936,17 @@ class CliAgentEngine:
         return me._run(prompt, cwd, write=True, writable=[cwd], timeout=timeout, job=job, only_tools=True)
 
     def user_test(self, scenarios: list[str], cwd: str | Path, sink=None, sandbox: bool = False,
-                  env: dict | None = None) -> list[dict]:
+                  env: dict | None = None, apps=None) -> list[dict]:
         """Try each scenario as a user would; it may run commands, so it writes only in `cwd` when sandboxed.
-        `env` holds the running services' ports. Screenshots go in `cwd`/SHOTS; the runner keeps them."""
+        `env` holds the running services' ports. Screenshots go in `cwd`/SHOTS; the runner keeps them. `apps`
+        (tester_apps.Apps): the project's testers may use apps; `ok` is None for a scenario it says it did not try."""
         listing = "\n".join(f"{n}. {s}" for n, s in enumerate(scenarios, 1))
         extra = ("These services are running for you (their ports): "
                  + ", ".join(f"{k}={v}" for k, v in env.items()) + ".\n") if env else ""
-        out = self._run(_USER_TEST_PROMPT.format(scenarios=listing, extra=extra, shots=SHOTS), cwd, write=True,
-                        sink=sink, writable=[gitutil.real(cwd)] if sandbox else None, timeout=self.build_timeout, env=env)
-        return user_test_results(out, scenarios)
+        out = self._run(_USER_TEST_PROMPT.format(scenarios=listing, extra=extra, shots=SHOTS) + (apps.prompt() if apps else ""), cwd, write=True,
+                        sink=sink, writable=[gitutil.real(cwd)] if sandbox else None, timeout=self.build_timeout, env=env,
+                        job=apps.job if apps else None)
+        return user_test_results(out, scenarios, untried=bool(apps))
 
     def chat(self, message: str, cwd=None, sink=None, resume_id: str | None = None,
              spec: bool = False, autonomy: str = "high", effort: str = "",

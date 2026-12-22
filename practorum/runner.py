@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import connectors, gateway, gitutil, procs, runsecrets
 from . import readiness as ready
-from . import risk
+from . import risk, tester_apps
 from . import sandbox as sandboxing
 from . import services
 from .budget import Budget, BudgetExceeded
@@ -810,7 +810,7 @@ class Practorum:
         self.budget.check()
         name = safe_id(f"check-{milestone or 'all'}")
         branch, wt = work_names(space, name, 0)   # attempt 0: never a feature's build
-        bad, logs = [], {}
+        bad, logs, tried = [], {}, ""
         try:
             gitutil.discard_work(self.repo, wt, branch)
             gitutil.worktree_add(self.repo, wt, branch, gitutil.head(self.repo))
@@ -827,14 +827,15 @@ class Practorum:
                     space.append_record(orch, {"event": "notice", "kind": "user_tests_skipped", "milestone": milestone,
                                                "text": f"User tests of {milestone or 'the plan'} skipped: the run was started with them off"})
                 elif scenarios and not bad:
-                    bad += self._user_tests(space, orch, milestone, scenarios, self._at(wt), env, evidence)
+                    failed, tried = self._user_tests(space, orch, milestone, scenarios, wt, env, evidence)
+                    bad += failed
         except BudgetExceeded:
             raise
         except (OSError, ValueError, RuntimeError) as e:   # worktree setup failed: the check cannot pass
             bad.append(f"setup: {e}")
         finally:
             gitutil.discard_work(self.repo, wt, branch)
-        detail = _line("; ".join(bad)) if bad else "passed"
+        detail = _line("; ".join(bad)) if bad else "passed" + tried
         rec = {"event": "milestone_check", "milestone": milestone, "ok": not bad, "detail": detail,
                **({"logs": logs} if logs else {})}
         if not bad:
@@ -858,36 +859,52 @@ class Practorum:
         space.append_record(orch, {**rec, "repair": fid})
         return None
 
-    def _user_tests(self, space, orch, milestone: str, scenarios: list[str], wt: Path,
-                    env: dict | None = None, evidence: Path | None = None) -> list[str]:
-        """Let the reviewer (else the builder) try the scenarios in the check worktree; return the failures.
+    def _user_tests(self, space, orch, milestone: str, scenarios: list[str], root: Path,
+                    env: dict | None = None, evidence: Path | None = None) -> tuple[list[str], str]:
+        """Let the reviewer (else the builder) try the scenarios in the check worktree `root`; return the failures, and how many
+        were not tried, for the check's detail ("": none).
 
         `env` holds the services' ports; screenshots the tester saved are kept in `evidence`."""
-        tester = self.validator_engine or self.engine
+        tester, wt = self.validator_engine or self.engine, self._at(root)
         self.budget.spend()   # one agent session, like a build
         sink = lambda ev: space.append_record(orch, {**ev, "milestone": milestone})
+        # an approved or resumed run has it in its engine; what the run folder says can only take the tools away
+        auto = (space.meta() or {}).get("automation")
+        outside = getattr(tester, "outside", False) or isinstance(auto, dict) and auto.get("outside") is not False
+        used, limit = {}, None
         while True:
-            try:
-                results = run_user_tests(tester, scenarios, wt, self.sandbox, sink=sink, env=env)
+            # a job for each try: none is open while the run waits for a usage limit
+            with tester_apps.opened("run", tester, repo=self.repo, space=space.root, worktree=gitutil.real(root), outside=outside,
+                                    sandbox=self.sandbox, run=self.budget) as apps:
+                try:
+                    results, limit = run_user_tests(tester, scenarios, wt, self.sandbox, sink=sink, env=env, apps=apps), None
+                except UsageLimit as e:
+                    limit = e
+                except BudgetExceeded:
+                    raise
+                except Exception as e:   # a tester that cannot answer leaves the scenarios unproven
+                    results, limit = [{"scenario": s, "ok": False, "evidence": _line(f"tester error: {e}")} for s in scenarios], None
+                if apps:
+                    did = apps.record(None if limit else evidence)
+                    used = {**did, "apps": tester_apps.together(used.get("apps", []), did["apps"])}
+            if not limit:
                 break
-            except UsageLimit as e:
-                self._wait_out(space, orch, e)
-            except BudgetExceeded:
-                raise
-            except Exception as e:   # a tester that cannot answer leaves the scenarios unproven
-                results = [{"scenario": s, "ok": False, "evidence": _line(f"tester error: {e}")} for s in scenarios]
-                break
+            self._wait_out(space, orch, limit)
         if results is None:   # no tester for this engine: nothing was tried
             space.append_record(orch, {"event": "user_test", "milestone": milestone, "ok": True, "skipped": True,
                                        "results": [{"scenario": s, "ok": True, "evidence": "not tried: the engine has no tester"}
                                                    for s in scenarios]})
-            return []
-        ok = all(r["ok"] for r in results)
+            return [], ""
+        failed = [(n, r) for n, r in enumerate(results, 1) if r["ok"] is False]
+        untried = [r for r in results if r["ok"] is None]
         shots = keep_screenshots(wt, evidence) if evidence else []
-        space.append_record(orch, {"event": "user_test", "milestone": milestone, "ok": ok,
-                                   "by": tester.name, "results": results, **({"screenshots": shots} if shots else {})})
-        return [_line(f"user test {n} failed: {r['scenario']} ({r['evidence']})")
-                for n, r in enumerate(results, 1) if not r["ok"]]
+        space.append_record(orch, {"event": "user_test", "milestone": milestone, "ok": not failed,
+                                   "by": tester.name, "results": results, **({"screenshots": shots} if shots else {}), **used})
+        if untried and len(untried) == len(results):
+            space.append_record(orch, {"event": "notice", "kind": "user_tests_not_tried", "milestone": milestone,
+                                       "text": f"No user test of {milestone or 'the plan'} was tried: {untried[0]['why']}"})
+        tried = f" (user tests: {len(results) - len(failed) - len(untried)} passed, {len(untried)} not tried)" if untried else ""
+        return [_line(f"user test {n} failed: {r['scenario']} ({r['evidence']})") for n, r in failed], tried
 
     def _replan(self, space, orch, contract, f: Feature) -> tuple[list[Feature] | None, str]:
         """Ask the planner once to rewrite a feature that failed, or split it into 1-3 smaller ones.

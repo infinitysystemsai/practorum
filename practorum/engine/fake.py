@@ -183,13 +183,17 @@ class FakeEngine:
         return [{"issue": t, "ok": "unresolved" not in t, "note": f"{self.name}: " + ("still open" if "unresolved" in t else "handled")}
                 for t in issues]
 
-    def user_test(self, scenarios: list[str], cwd: Path, sink=None, sandbox: bool = False, env: dict | None = None) -> list[dict]:
+    def user_test(self, scenarios: list[str], cwd: Path, sink=None, sandbox: bool = False, env: dict | None = None, apps=None) -> list[dict]:
         """Tester role: `see <path>` passes when that file is in the checkout, `env <VAR>` when a service gave
-        that variable, `shot <name>` saves a screenshot and passes; any other passes."""
+        that variable, `shot <name>` saves a screenshot and passes, `window <n>` is not tried and names the skipped act n;
+        any other passes."""
         from .cli_agent import SHOTS
         out = []
         for s in scenarios:
             verb, _, arg = s.partition(" ")
+            if verb == "window":
+                out.append({"scenario": s, "ok": None, "evidence": f"{self.name}: it needs a window", "skipped": int(arg) if arg.isdigit() else None})
+                continue
             ok = True
             if verb == "see":
                 ok = (Path(cwd) / arg.strip()).exists()
