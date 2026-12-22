@@ -415,6 +415,14 @@ fn a_picture_is_kept_of_the_built_app_only_and_of_the_newest_look() {
         assert!(keep(&r).ok, "{own:?}");
         assert_eq!(*r.w.pictures.lock().unwrap(), [("Shop".to_string(), 2, "the basket".to_string(), vec![1, 2, 3])]);
     }
+    // on Windows it runs with the user's own folders
+    for own in [Own::Yes, Own::IdNotKnown] {
+        let r = rig_built_on(System::Windows);
+        r.runs(&j(), &shop(300), own);
+        assert!(r.tells(&j(), "see", json!({"app": "Shop"})).ok);
+        assert_eq!(keep(&r), no("“Shop” runs with the user's own folders here, so its window may show their data and its picture is not kept. Say in words what you saw."));
+        assert!(r.w.pictures.lock().unwrap().is_empty());
+    }
     r.w.pictures.lock().unwrap().clear();
     // the user has an app with its id: the window may show what is theirs
     r.runs(&j(), &shop(300), Own::SameIdInstalled);

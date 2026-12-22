@@ -1595,6 +1595,7 @@ impl Desk {
         let (app, own, jpeg, pictured, none) = look.ok_or_else(|| no("There is no picture yet. Look at the app with see first."))?;
         let name = quoted(&app);
         match own {
+            Own::Yes | Own::IdNotKnown if own.private(self.sys) => return Err(no(format!("{name} runs with the user's own folders here, so its window may show their data and its picture is not kept. Say in words what you saw."))),
             Own::Yes | Own::IdNotKnown => {}
             Own::No => return Err(no(format!("{name} is not an app that this run built, so its picture is not kept. Say in words what you saw."))),
             Own::SameIdInstalled => return Err(no(format!("The user has an app with the id of {name}, so its window may show their data and its picture is not kept. Say in words what you saw."))),

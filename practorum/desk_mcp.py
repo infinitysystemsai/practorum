@@ -119,7 +119,7 @@ def tools(system: str, built: bool = False) -> list[dict]:
          {"reason": _str("why it does not work without, in one short sentence for the user", 300)}),
         ("setup", "What is missing before you can work in other apps: the switch, the app list" + (", the macOS permissions." if mac else "."), [], {}),
         ("release", "Give the apps back. Call it as soon as you are done with them.", [], {}),
-        *(_built(mac) if built else ()))]
+        *(_built(mac)[:2 if mac else 1] if built else ()))]   # on Windows the app keeps no picture: it may show data of the user
 
 
 TOOLS = tools("mac")   # the calls themselves are the same on each system

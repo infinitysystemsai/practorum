@@ -139,7 +139,7 @@ class RequestTest(DeskCase):
         both = {"start_built_app", "keep_picture"}
         names = lambda **k: {t["name"] for t in desk_mcp.handle(desk_mcp.Desk(self.dir, **k), {"id": 1, "method": "tools/list"})["result"]["tools"]}
         self.assertEqual(names(job=True, built=True) - names(job=True), both)
-        self.assertEqual(names(job=True, built=True, system="windows") - names(job=True), both)
+        self.assertEqual(names(job=True, built=True, system="windows") - names(job=True), {"start_built_app"}, "no picture is kept there")
         for no in ({}, {"job": True}, {"job": True, "built": True, "system": "linux"}, {"built": True}):
             self.assertFalse(names(**no) & both, no)
             desk = desk_mcp.Desk(self.dir, **no)
