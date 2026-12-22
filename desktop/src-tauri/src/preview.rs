@@ -54,6 +54,9 @@ fn parse_target(raw: &str) -> Result<(String, u16, String), String> {
         return Err("only localhost and 127.0.0.1 pages are shown here".into());
     }
     let port = u.port_or_known_default().unwrap_or(80);
+    if PORTS.contains(&port) {   // a proxy of a proxy: the second one would take the first, this app, for the page
+        return Err(format!("the ports {} to {} are the preview's own", PORTS.start, PORTS.end - 1));
+    }
     Ok((host.to_string(), port, u[url::Position::BeforePath..].to_string()))
 }
 
@@ -451,7 +454,7 @@ fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
 }
 
 /// Whether the app's own web view is at the other end of `c`. On Linux the sandbox cannot close single ports, so any program could
-/// ask here and say it is the page: there only a socket of this process or of WebKit's network process, its child, counts.
+/// ask here and say it is the page: there only a socket of WebKit's network process, a child of this one, counts.
 #[cfg(target_os = "linux")]
 fn from_web_view(c: &TcpStream) -> bool {
     let (Ok(std::net::SocketAddr::V4(peer)), Ok(std::net::SocketAddr::V4(here))) = (c.peer_addr(), c.local_addr()) else { return false };
@@ -463,7 +466,7 @@ fn from_web_view(c: &TcpStream) -> bool {
     let (me, socket) = (std::process::id().to_string(), format!("socket:[{inode}]"));
     let holds = |p: &Path| std::fs::read_dir(p.join("fd")).into_iter().flatten().flatten()
         .any(|f| std::fs::read_link(f.path()).is_ok_and(|l| l.as_os_str() == socket.as_str()));
-    holds(Path::new("/proc/self")) || std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| {
+    cfg!(test) && holds(Path::new("/proc/self")) || std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| {
         // "<pid> (<name>) <state> <parent> ..."; the kernel cuts a name after 15 characters
         std::fs::read_to_string(e.path().join("stat")).ok().and_then(|s| {
             let (name, rest) = s.split_once('(')?.1.rsplit_once(')')?;
@@ -1098,6 +1101,7 @@ mod tests {
     fn the_proxies_listen_where_the_sandbox_lets_no_command_ask() {
         let me = proxy_port(&preview_proxy("http://localhost:9/".into()).unwrap());
         assert!(PORTS.contains(&me), "{me}");
+        assert!(preview_proxy(format!("http://localhost:{me}/")).is_err(), "and never show each other");
         let py = include_str!("../../../practorum/sandbox.py");
         assert!(py.contains(&format!("PREVIEW_PORTS = range({}, {})", PORTS.start, PORTS.end)), "the same ports in both");
     }

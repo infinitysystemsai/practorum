@@ -210,7 +210,7 @@ Incus are closed, and the ones `DOCKER_HOST` and `SSH_AUTH_SOCK` name. Not cover
 context names.
 
 **The Browser panel's cookies.** The panel shows a dev server through a small proxy that keeps the page's cookies. On macOS it listens on
-the ports 47800 to 47863, which the sandbox closes, so a build also cannot use a server of its own there. On Linux the proxy gives the
+the ports 47800 to 47863, which the sandbox closes, so a build also cannot use a server of its own there, and the panel shows no page from them. On Linux the proxy gives the
 cookies only to the app's own web view. On Windows a build runs in WSL, which does not reach the proxy, unless you set WSL to mirrored
 networking: then a program in it could use the cookies of a page in the panel. A program outside the sandbox on macOS can too.
 
