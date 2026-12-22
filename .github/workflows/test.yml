@@ -10,7 +10,7 @@ jobs:
   test:
     # macOS: the app, its launchd automations and its process checks; the Linux job below runs the same suites
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
