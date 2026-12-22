@@ -316,6 +316,19 @@ fn whatever_ends_the_job_ends_what_it_started_and_nothing_of_another_job() {
 }
 
 #[test]
+fn what_an_app_that_was_killed_left_running_ends_at_the_next_start() {
+    let b = built();
+    // the threads run until the tests end
+    let (app, desk): (&'static Arc<App>, &'static Arc<Desk>) = (Box::leak(Box::new(b.p.app.clone())), Box::leak(Box::new(b.p.desk.clone())));
+    super::super::super::threads(app, Some(desk), World_::default());
+    let end = Instant::now() + Duration::from_secs(20);
+    while !b.host.swept.load(Ordering::SeqCst) {
+        assert!(Instant::now() < end, "nothing was swept");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
 fn the_switch_for_windows_programs_ends_them_when_it_goes_off() {
     let b = built_on(System::Windows);
     let switch = |on: bool| b.p.app.rules.with(|l| l.rules.projects.values_mut().for_each(|p| p.windows_programs = on));

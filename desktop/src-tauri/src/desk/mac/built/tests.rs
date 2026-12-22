@@ -881,6 +881,72 @@ fn live_each_kind_of_program_shows_a_window_of_its_own_behind_the_app_in_front()
     }
 }
 
+/// The whole way of a QA pass, with the real driver: its record, the tools, the log and the end.
+#[test]
+fn live_the_tools_of_a_pass_start_look_press_and_keep_a_picture() {
+    use crate::desk::{jobs::{Facts, JobFile, Own as Whose}, programs::Programs, rules, session::Desk, *};
+    struct Yes(PathBuf);
+    impl Facts for Yes {
+        fn alive(&self, _: i32, _: u64) -> bool { true }
+        fn own(&self, _: &JobFile) -> Option<Whose> { Some(Whose { repo: self.0.clone(), sandbox: true, outside: false, stopped: false }) }
+        fn run_state(&self, _: &str) -> &'static str { "running" }
+        fn trusted(&self, _: &Path) -> bool { true }
+        fn locked(&self) -> bool { false }
+        fn about(&self) -> Option<driver::About> { Some(driver::About { look: true, act: true, mouse: true, missing: vec![] }) }
+    }
+    let Some((w, _alone)) = live() else { return };
+    let repo = w.dir.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let repo = repo.canonicalize().unwrap();
+    crate::permissions::set_trust_in(&w.state, repo.to_str().unwrap(), Some(true)).unwrap();
+    let mut app = App::new(System::Mac, w.dir.join("chats"), w.state.clone());
+    app.programs = Arc::new(Programs::with(System::Mac, &w.state, Some(Box::new(Disk))));
+    app.rules.with(|l| l.rules.projects = [(repo.clone(), rules::Project { testers: true, ..Default::default() })].into());
+    let app = Arc::new(app);
+    let desk = Arc::new(Desk::new(System::Mac, Arc::new(mac::MacDriver::new()), app.clone()));
+    app.pass_starts("t", &repo, &w.wt.canonicalize().unwrap(), false);
+    let (id, jobs) = ("00000000000a", w.state.join("desk-jobs"));
+    fs::create_dir_all(jobs.join(id).join("desk/requests")).unwrap();
+    fs::create_dir_all(jobs.join(id).join("desk/responses")).unwrap();
+    fs::write(w.state.join("desk-jobs-on"), "").unwrap();
+    let record = json!({ "id": id, "kind": "qa", "space": "", "repo": repo, "worktree": w.wt, "automation": null, "outside": false, "sandbox": true, "brief_sha": "",
+                         "token": "t", "engine_pid": 1, "engine_started": 1, "tester": null, "hides": false });
+    fs::write(jobs.join(format!("{id}.json")), record.to_string()).unwrap();
+    app.jobs_round(&Yes(repo));
+    println!("the engine reads {}", fs::read_to_string(jobs.join(format!("{id}.app.json"))).unwrap());
+    let mut n = 0;
+    let mut call = |tool: &str, args: Value| {
+        n += 1;
+        let r = json!({ "tool": tool, "args": args, "at": seconds() });
+        fs::write(jobs.join(id).join(format!("desk/requests/d-{n:012x}.json")), r.to_string()).unwrap();
+        let (mut open, t) = (app.take(), Instant::now());
+        loop {
+            work(&desk, &app, &mut open);
+            if open.is_empty() { break }
+            assert!(t.elapsed() < Duration::from_secs(90), "{tool}: no answer");
+            sleep(Duration::from_millis(200));
+        }
+        let a = read_plain(&jobs.join(id).join(format!("desk/responses/d-{n:012x}.json")), 4 << 20).unwrap();
+        println!("{tool}: {}", a["text"].as_str().unwrap());
+        assert_eq!(a["ok"], true, "{tool}");
+        a
+    };
+    let front = ax::front_pid();
+    call("start_built_app", json!({"program": "Desk Test.app", "folder": "", "args": []}));
+    let look = call("see", json!({"app": "Desk Test"}));
+    let count = look["text"].as_str().unwrap().lines().find(|l| l.contains("Count")).and_then(|l| l.split([',', ' ']).next()).unwrap().to_string();
+    call("press", json!({"id": count}));
+    call("see", json!({"app": "Desk Test"}));
+    call("keep_picture", json!({"scenario": 1, "note": "it counts"}));
+    assert_eq!(ax::front_pid(), front, "the app in front stays");
+    let picture = fs::read(jobs.join(format!("{id}.pictures/1.jpg"))).unwrap();
+    assert!(picture.starts_with(&[0xff, 0xd8]), "a JPEG");
+    println!("{}", fs::read_to_string(jobs.join(format!("{id}.log.jsonl"))).unwrap());
+    let ids = ours(&app.programs.runs, id);
+    assert!(!ids.is_empty() && app.job_stop(id));
+    until(10.0, "Stop ends it", || !ids.iter().any(|p| runs_now(*p)));
+}
+
 #[test]
 fn live_the_same_program_started_outside_is_not_own() {
     let Some((w, _alone)) = live() else { return };
