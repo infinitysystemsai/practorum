@@ -184,9 +184,10 @@ fn send_review(dir: &Path, number: u64, event: &str, body: &str, comments: &[Lin
         if head != sha {
             return Err(format!("head moved: the merge request has new commits ({}); your line comments were not posted", &head[..7.min(head.len())]));
         }
+        let files = get_pages(dir, &format!("merge_requests/{n}/diffs"), &[], DIFF_PAGES)?;
         for c in comments {
-            // shortcut: old_path is the new path, so a comment on a removed line of a renamed file may not anchor; look up the old path from /diffs if that matters
-            let mut pos = json!({ "position_type": "text", "base_sha": base, "start_sha": start, "head_sha": head, "new_path": c.path, "old_path": c.path });
+            let old_path = files.iter().find(|f| f["new_path"] == c.path.as_str()).and_then(|f| f["old_path"].as_str()).unwrap_or(&c.path);
+            let mut pos = json!({ "position_type": "text", "base_sha": base, "start_sha": start, "head_sha": head, "new_path": c.path, "old_path": old_path });
             pos[if c.side == "LEFT" { "old_line" } else { "new_line" }] = json!(c.line);
             if let (true, Some(old)) = (c.side == "RIGHT", c.old_line) {
                 pos["old_line"] = json!(old);   // an unchanged line: GitLab refuses it without both lines
@@ -499,6 +500,19 @@ mod tests {
         review(&r, 12, "comment", "", &[unchanged], &sha).unwrap();
         let stdin = std::fs::read_to_string(r.join("stdin.log")).unwrap();
         assert!(stdin.contains(r#""new_line":9,"new_path":"src/a.rs","old_line":7"#), "an unchanged line names both lines: {stdin}");
+    }
+
+    #[test]
+    fn a_comment_in_a_renamed_file_names_the_files_old_path() {
+        let r = gl_repo("mr-renamed");
+        let sha = "a".repeat(40);
+        fake_glab(&r, &[("merge_requests/12/diffs", r#"[{"old_path":"src/old.rs","new_path":"src/new.rs","renamed_file":true,"diff":"@@ -3 +3 @@\n-a\n+b\n"}]"#),
+            ("merge_requests/12", &format!(r#"{{"iid":12,"sha":"{sha}","diff_refs":{{"base_sha":"{b}","start_sha":"{b}","head_sha":"{sha}"}}}}"#, b = "b".repeat(40)))], &[]);
+        let line = |path: &str| LineComment { path: path.into(), line: 3, side: "LEFT".into(), body: "x".into(), old_line: None };
+        review(&r, 12, "comment", "", &[line("src/new.rs"), line("src/other.rs")], &sha).unwrap();
+        let stdin = std::fs::read_to_string(r.join("stdin.log")).unwrap();
+        assert!(stdin.contains(r#""new_path":"src/new.rs","old_line":3,"old_path":"src/old.rs""#), "{stdin}");
+        assert!(stdin.contains(r#""new_path":"src/other.rs","old_line":3,"old_path":"src/other.rs""#), "a file that kept its name: {stdin}");
     }
 
     #[test]
