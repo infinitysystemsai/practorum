@@ -64,7 +64,7 @@ jobs:
         env:
           WSL_UTF8: 1
         run: |
-          wsl -- sh -c 'mkdir -p ~/src && tar -cf - practorum tests | tar -xf - -C ~/src && cd ~/src && python3 -m unittest tests.test_gateway tests.test_hidden_keys tests.test_hidden_secrets'
+          wsl -- sh -c 'mkdir -p ~/src && tar -cf - practorum tests | tar -xf - -C ~/src && cd ~/src && python3 -m unittest tests.test_gateway tests.test_hidden_keys tests.test_hidden_secrets tests.test_linux_session'
 
       - name: Drive the app
         shell: pwsh

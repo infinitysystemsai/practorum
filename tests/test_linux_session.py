@@ -30,6 +30,41 @@ print(json.dumps([did, {k: os.environ[k] for k in os.environ}, os.listdir(os.env
 ASK_BUS = ["dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.DBus", "/", "org.freedesktop.DBus.ListNames"]
 
 
+@unittest.skipUnless(sandbox.kind() == "bwrap", "needs Linux with bwrap")
+class LinuxClosedTest(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory(dir=Path.home(), prefix=".t-"))).resolve()
+
+    def sandboxed(self, argv, signin) -> subprocess.CompletedProcess:
+        return subprocess.run(sandbox.wrap(argv, [self.work], signin=signin), cwd=self.work, capture_output=True, text=True, timeout=60)
+
+    def test_the_key_of_merge_records_cannot_be_read_or_replaced(self):
+        state = self.work.with_name(self.work.name + "-state")
+        self.addCleanup(shutil.rmtree, state)
+        with mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(state)}):
+            d = sandbox.merge_key_dir()
+            d.mkdir(parents=True)
+            (d / "key").write_text("the key")
+            for signin in (True, False):
+                r = self.sandboxed(["/bin/sh", "-c", 'cat "$1/key"; echo mine > "$1/key"; mv "$1" "$1-2"; echo ran', "sh", str(d)], signin)
+                self.assertEqual(r.stdout, "ran\n", r.stderr)
+                self.assertEqual((d / "key").read_text(), "the key")
+
+    @unittest.skipUnless(sandbox.wsl(), "needs WSL")
+    def test_no_windows_program_starts_from_the_sandbox(self):
+        there = shutil.which("cmd.exe") or "/mnt/c/Windows/System32/cmd.exe"
+        own = self.work / "own.exe"   # a copy in its own folder: what stops it is the way to Windows, not a missing file
+        shutil.copyfile(there, own)
+        own.chmod(0o755)
+        say = [str(own), "/c", "echo out"]
+        self.assertIn("out", subprocess.run(say, cwd=self.work, capture_output=True, text=True, timeout=60).stdout, "it starts outside")
+        for signin in (True, False):
+            for argv in (say, [there, "/c", "echo out"], ["/init", str(own), "/c", "echo out"]):
+                r = subprocess.run(sandbox.wrap(["/bin/sh", "-c", '"$@"; echo ran', "sh", *argv], [self.work], signin=signin), cwd=self.work,
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.stdout, "ran\n", (argv, r.stderr))
+
+
 @unittest.skipUnless(sandbox.kind() == "bwrap" and all(map(shutil.which, TOOLS)), "needs Linux with bwrap, an X server, a bus and tmux")
 class LinuxSessionTest(unittest.TestCase):
     def setUp(self):
