@@ -1,6 +1,9 @@
 // Small faults of the UI, 2026-12-22: one check for each.
 const PASTE = `const paste = (el, types) => { const dt = new DataTransfer(); for (const [k, v] of Object.entries(types)) dt.setData(k, v);
   el.focus(); el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true })); };`;
+// two files of 10,000 lines, each in two hunks
+const LONG = ["a.ts", "b.ts"].map((f) => `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n` + [101, 5201].map((at) => `@@ -${at},2500 +${at},2500 @@\n`
+  + Array.from({ length: 2500 }, (_, i) => `-const old${at + i} = "${f}"\n+const new${at + i} = "${f}"`).join("\n")).join("\n")).join("\n") + "\n";
 const CARD = (changes) => "```practorum-card\n" + JSON.stringify({ type: "setting", changes }) + "\n```";
 
 export default (h) => [
@@ -69,4 +72,25 @@ export default (h) => [
     const got = [left()]; full(true); await __until(() => left() < 40); got.push(left()); full(false); await __until(() => left() === got[0]); got.push(left());
     __q("#sidebar-fold").click(); await __until(() => __q("#sidebar").dataset.collapsed && left() === 76); got.push(left()); full(true); await __until(() => left() < 40); got.push(left());
     return { ok: got[0] === 76 && got[1] < 40 && got[2] === 76 && got[3] === 76 && got[4] < 40, detail: got.join() };` },
+  { name: "a diff of 20,000 lines draws only the lines near the view; find, the page's find, a comment, Expand, Split and Viewed still work", cfg: { runStatus: "done", logTail: h.MERGED, diff: LONG, fileLength: 9000 }, body: `
+    ${h.runA} __q('[data-tab="changes"]').click(); await __until(() => __q("#diff-view .hljs-keyword"));
+    const rows = () => document.querySelectorAll("#diff-view .diff-row").length, file = (f) => __q('.diff-file[data-path="' + f + '"]'), out = {};
+    const main = __q("#main-view"), seen = (e) => { const r = e && e.getBoundingClientRect(), m = main.getBoundingClientRect(); return !!r && r.height > 0 && r.top >= m.top && r.bottom <= m.bottom; };
+    out.few = rows() > 20 && rows() < 1000; const start = rows(), high = file("a.ts").getBoundingClientRect().height;
+    const num = (f, n) => file(f).querySelector('.diff-row[data-new="' + n + '"]');
+    __set(__q("#diff-filter"), "new6000 "); await __until(() => __q("#diff-find-count")?.textContent === "1 of 2");
+    __key(__q("#diff-filter"), "Enter"); out.find = await __until(() => seen(__q(".diff-match-current")) && __q(".diff-match-current").parentElement.closest(".diff-file").dataset.path === "b.ts");
+    __set(__q("#diff-filter"), ""); await __until(() => !__q("#diff-find-count"));
+    out.height = Math.abs(file("a.ts").getBoundingClientRect().height - high) < 2;
+    num("b.ts", 6000).querySelector(".comment-line").click(); __set(await __until(() => __q("#diff-view textarea")), "why this"); await __until(() => !__q(".save-comment").disabled); __q(".save-comment").click();
+    out.comment = await __until(() => __q(".diff-note")?.textContent.includes("why this"));
+    main.scrollTop = 0; await __until(() => !seen(num("b.ts", 6000))); out.kept = !!__q(".diff-note") && __q("#review-bar").textContent.includes("1 comment");
+    document.activeElement.blur(); __key(document.body, "f", true); __set(await __until(() => __q("#find-bar input")), "old7000 "); await __until(() => __q("#find-count").textContent === "1 of 2");
+    out.pageFind = await __until(() => { const r = file("a.ts").querySelector('.diff-row[data-old="7000"]'); return seen(r); });
+    __key(__q("#find-bar input"), "Escape"); await __until(() => !__q("#find-bar"));
+    const text = file("a.ts").textContent; out.text = text.includes("new101 ") && text.includes("new2321 ") && text.includes("new7700 ");
+    const up = file("a.ts").querySelectorAll('.diff-expand[data-dir="up"]')[1]; up.scrollIntoView({ block: "center" }); up.click(); out.expand = await __until(() => num("a.ts", 5181));
+    __q('[data-layout="split"]').click(); await __until(() => !rows()); out.split = await __until(() => { const n = document.querySelectorAll("#diff-view .comment-line").length; return n > 20 && n < 3000; });
+    file("a.ts").querySelector(".diff-viewed").click(); out.viewed = await __until(() => !file("a.ts").querySelector(".comment-line") && __q("#diff-viewed").textContent === "1 of 2 viewed");
+    const bad = Object.keys(out).filter((k) => !out[k]); return { ok: !bad.length, detail: JSON.stringify({ bad, start, end: rows() }) };` },
 ];

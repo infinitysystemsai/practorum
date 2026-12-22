@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState, type RefObject } from "react"
 const OVERSCAN = 10   // rows drawn past each edge of the view
 
 /** The nearest box that scrolls `el` up and down: `el` itself for a log box. */
-function scrollerOf(el: HTMLElement): HTMLElement {
+export function scrollerOf(el: HTMLElement): HTMLElement {
   for (let e: HTMLElement | null = el; e; e = e.parentElement) if (/auto|scroll/.test(getComputedStyle(e).overflowY)) return e
   return document.scrollingElement as HTMLElement
 }
