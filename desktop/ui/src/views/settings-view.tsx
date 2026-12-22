@@ -97,7 +97,7 @@ export function Section({ title, description, vars, children, action }: { title:
 export function Row({ label, hint, vars, htmlFor, children }: { label: string; hint?: React.ReactNode; vars?: Record<string, string | number>; htmlFor?: string; children: React.ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-6 border-b px-4 py-3.5 last:border-0">
-      <label htmlFor={htmlFor} className="flex flex-col gap-0.5"><span className="text-sm">{t(label, vars)}</span>{hint && <span className="text-xs text-muted-foreground">{typeof hint === "string" ? t(hint, vars) : hint}</span>}</label>
+      <label htmlFor={htmlFor} className="flex shrink-[999] flex-col gap-0.5"><span className="text-sm">{t(label, vars)}</span>{hint && <span className="text-xs text-muted-foreground">{typeof hint === "string" ? t(hint, vars) : hint}</span>}</label>
       {children}
     </div>
   )
@@ -586,7 +586,7 @@ function Chats({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void })
             const d = { autonomy: chatDefaults(e.id).autonomy, ...s.chat?.[e.id] }   // the level new chats really start at
             return (
               <Row key={e.id} label={e.name} hint="Model, reasoning, what the agent may do, and the model that writes plans (empty: the chat's model).">
-                <div className="grid w-[28rem] min-w-52 shrink-[0.001] grid-cols-2 gap-2" data-engine={e.id}>
+                <div className="grid w-[28rem] min-w-52 grid-cols-2 gap-2" data-engine={e.id}>
                   <ModelSelect id={`chat-${e.id}-model`} engine={e.id} value={d.model || ""} onChange={(v) => put(e.id, { model: v })} />
                   <EffortSelect id={`chat-${e.id}-effort`} engine={e.id} value={d.effort || ""} onChange={(v) => put(e.id, { effort: v })} />
                   <Pick id={`chat-${e.id}-auto`} className="w-full" label={t("What the agent may do")} value={accessLevel(d.autonomy, e.id)} options={tr(accessLevels(e.id).map(([v, name]) => [v, name]))} onChange={(v) => pickAccess(v, e.id, (autonomy) => put(e.id, { autonomy }))} />
