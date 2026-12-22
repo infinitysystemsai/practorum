@@ -379,6 +379,7 @@ class Answer:
         self._kinds = {*_ALNUM.encode(), *(c for a, *_ in swaps for c in a)}
         self.status = 0
         self._in, self._held, self._state, self._left, self._events = b"", b"", "head", 0, False
+        self._begun, self._fresh = b"", True   # an event stream's short unfinished line; whether what follows begins a line
 
     def feed(self, data: bytes) -> bytes:
         self._in += data
@@ -392,7 +393,7 @@ class Answer:
 
     def end(self) -> bytes:
         """The service closed the connection: what was held back."""
-        return self._swap(b"", True) if self._state == "rest" else b""
+        return self._body(b"", True) if self._state == "rest" else b""
 
     def _swap(self, data: bytes, last: bool = False) -> bytes:
         if self.real & _over:
@@ -482,8 +483,14 @@ class Answer:
 
     def _body(self, data: bytes, last: bool = False) -> bytes:
         if self._events and self.moved:   # the older event stream names the address to post to
-            data = re.sub(rb"(?m)^(data: ?)" + re.escape(self.moved[0].encode()) + rb"(?=/)",
-                          lambda m: m[1] + self.moved[1].encode(), data)
+            old, new = (x.encode() for x in self.moved)
+            data, self._begun = self._begun + data, b""
+            cut = max(data.rfind(b"\n"), data.rfind(b"\r")) + 1
+            if not last and (cut or self._fresh) and len(data) - cut <= len(b"data: ") + len(old):
+                data, self._begun = data[:cut], data[cut:]   # it may still become that address
+            data, middle = (b"" if self._fresh else b"-") + data, not self._fresh
+            data = re.sub(rb"(?<![^\r\n])(data: ?)" + re.escape(old) + rb"(?=/)", lambda m: m[1] + new, data)[middle:]
+            self._fresh = data[-1:] in (b"\r", b"\n") if data else self._fresh
         return self._swap(data, last)
 
     def _rest(self) -> bytes:

@@ -463,6 +463,25 @@ class WordsTest(unittest.TestCase):
             self.assertNotIn(word.encode(), got, text)
 
 
+class EventStreamTest(unittest.TestCase):
+    def test_the_address_is_moved_wherever_the_stream_is_cut(self):
+        there, here = "https://mcp.example.com", "http://127.0.0.1:9"
+        head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+        for end in (b"\n", b"\r\n"):
+            body = end.join([b"event: endpoint", b"data: %s/post?id=1", b"", b"data: see data: https://mcp.example.com/a", b"", b"data: tail"])
+            sent, want = body % there.encode(), body % here.encode()
+            for one in range(len(sent) + 1):
+                for two in (one, min(one + 1, len(sent)), min(one + 7, len(sent))):
+                    a = Answer([], (there, here))
+                    got = a.feed(head) + a.feed(sent[:one]) + a.feed(sent[one:two]) + a.feed(sent[two:]) + a.end()
+                    self.assertEqual(got.partition(b"\r\n\r\n")[2], want, (one, two))
+
+    def test_a_finished_event_does_not_wait(self):
+        a = Answer([], ("https://mcp.example.com", "http://127.0.0.1:9"))
+        a.feed(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+        self.assertEqual(a.feed(b"data: one\n\n"), b"data: one\n\n")
+
+
 class GuessTest(Case):
     """A service that repeats what it is sent must not tell a tool whether a guess at the key is right."""
     LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
