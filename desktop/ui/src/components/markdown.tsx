@@ -223,9 +223,9 @@ function Mermaid({ code }: { code: string }) {
 }
 
 const EXT = /\.(md|txt|json|ya?ml|toml|py|rs|tsx?|jsx?|css|html|sh|go|swift|lock)$/i
-/** A file path an agent wrote in inline code (`src/a.ts:12`, `/repo/README.md`): the path and its line, or null. */
+/** A file path an agent wrote in inline code (`src/a.ts:12`, `src/a.ts:12:5`, `/repo/README.md`): the path and its line, or null. */
 export function pathRef(text: string): { path: string; line?: number } | null {
-  const m = text.trim().match(/^(.+?)(?::(\d+)(?:-\d+)?)?$/)
+  const m = text.trim().match(/^(.+?)(?::(\d+)(?:[:-]\d+)?)?$/)
   if (!m || /[\s\\]/.test(m[1]) || /^[a-z][\w+.-]*:/i.test(m[1])) return null
   const p = m[1], last = p.split("/").pop() || ""
   const isPath = p.includes("/") ? /\.\w+$/.test(last) || last.startsWith(".") || (p.startsWith("/") && p.split("/").length > 2) : EXT.test(p)
