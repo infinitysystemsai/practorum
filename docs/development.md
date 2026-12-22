@@ -25,6 +25,7 @@ the program that measured what each system allows; `desk` still runs it and keep
       tree.py         session tree
       worker.py       build one feature in a worktree, commit, hand off
       validator.py    deterministic checks + the judge seam
+      tester_apps.py  apps for the tester of a run and a QA pass: who gets them, and what counts as not tried
       runner.py       the run loop (plan -> build -> check -> gate -> merge)
       evidence.py     the signed record of a run's merges, and its check
       risk.py         ask before merge: the fixed rule for a risky change, and what waits

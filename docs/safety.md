@@ -341,11 +341,21 @@ less than the Mac: the dialog lists what it cannot do there, and on Linux it mar
   until you confirm or remove such a name in the dialog, you can change nothing else there but switch computer use off.
 - **Runs and automations, off by default (Settings → Computer use).** The tester of a run may use apps when you turn on
   **Testers may use apps** for its project, and an automation that works in apps uses the ones on its list. Both need the sandbox,
-  a trusted folder and no text from outside; a QA pass never gets them. The list you confirmed is the yes for the first use of
+  a trusted folder and no text from outside. The list you confirmed is the yes for the first use of
   each app, so these do not ask again. For an act that needs a yes, **When nobody is there** decides: **Skip it and tell me** (the
   default; what was skipped is in the Inbox), **Wait for me** (the question waits in the Inbox for up to 12 hours; Codex cannot
   wait, so there it is skipped), or **Do what I tick** (acts of the kinds you tick, Send, Delete or Pay, go ahead **without
   asking**, all others are skipped). Text inside an app can trick an agent into such an act.
+- **Which testers get apps.** Only the agent that tries a stage's [user tests](how-it-works.md): no plan, build, check or lead
+  agent of a run ever does, and no tester that runs in Codex. The same switch lets the
+  [QA pass](skills-reviews-wiki.md) of a pull request use the app that it started itself, and no other, on a Mac: not for a
+  pull request from a fork, and not in an automation. The app checks its own copy of the switch, the list and the job; nothing
+  in the repo, the plan or the run's folder can turn this on.
+- **What a tester did not try.** A user test may end as **Not tried**, which is no failure and starts no repair. The tester's
+  word is not enough: the app must have refused the tools or written down the act it skipped, or the system cannot show the
+  window (Linux, and Windows without the switch for built programs). Without such a reason the test counts as failed.
+- **What a run keeps of it.** The app writes, not the tester: which apps were used, with how many acts and how many skipped,
+  and at most 10 pictures, only of the app that the run built, in `<run>/evidence/`.
 - **An app list per chat.** Apps are told apart by **bundle identifier**, not by the name they show. A list entry is an
   app's name, resolved to its identifier when you save the list, or an identifier such as `com.apple.Safari`. On Windows and Linux the
   id comes from the app's program or package (a Flatpak's app id), never from the name it shows; an app run by an
