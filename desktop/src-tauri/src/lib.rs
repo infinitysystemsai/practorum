@@ -673,8 +673,12 @@ pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
 
 /// Kill process `pid` with all it started: its process group (it leads one), or its process tree on Windows.
 pub(crate) fn kill_tree(pid: i32) {
+    // one signal misses a process that the group is just starting: again until nobody of the group can be signalled
     #[cfg(unix)]
-    unsafe { libc::killpg(pid, libc::SIGKILL) };
+    for _ in 0..10 {
+        if unsafe { libc::killpg(pid, libc::SIGKILL) } != 0 { break }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     #[cfg(windows)]
     let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null()).creation_flags(wsl::NO_WINDOW).status();
@@ -2940,7 +2944,7 @@ fn shell_vars_in(shell: &str, names: &[&str], env: &[(&str, &str)], wait: std::t
     std::thread::spawn(move || { let mut b = Vec::new(); let _ = stdout.read_to_end(&mut b); let _ = tx.send(b); });
     // a shell profile that hangs must not block app start, nor stay running
     let got = rx.recv_timeout(wait).ok();
-    if got.is_none() { unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) }; }
+    if got.is_none() { kill_tree(child.id() as i32) }
     let _ = child.wait();
     let Some(out) = got else { return vec![] };
     let text = String::from_utf8_lossy(&out).into_owned();
@@ -4389,6 +4393,21 @@ pub(crate) mod tests {
         stop_run(space.to_string_lossy().into()).unwrap();
         assert!(engine.wait().unwrap().signal().is_some(), "the engine was signalled");
         assert_eq!(run_state(&space), "stopped");
+    }
+
+    #[test]
+    fn a_group_that_is_just_starting_a_process_is_ended_whole() {
+        // each round ends the shell at another moment of its start; whoever is left holds the pipe open for 20 s
+        for i in 0..300u64 {
+            let t = std::time::Instant::now();
+            let mut c = Command::new("sh");
+            c.arg("-c").arg("sleep 20 & wait").stdout(std::process::Stdio::piped()).process_group(0);
+            let child = c.spawn().unwrap();
+            std::thread::sleep(Duration::from_micros(i * 97 % 8000));
+            kill_tree(child.id() as i32);
+            child.wait_with_output().unwrap();
+            assert!(t.elapsed() < Duration::from_secs(15), "round {i}: a process of the group was left");
+        }
     }
 
     #[test]
