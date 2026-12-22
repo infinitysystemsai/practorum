@@ -2,13 +2,14 @@
 // cases get a translated sentence with the next step, and the raw text stays beside it for a bug report.
 import { toast } from "sonner"
 import { t } from "@/lib/i18n"
+import { MAC } from "@/lib/platform"
 
 const SIGNED_OUT = /gh auth login|glab auth login|not logged in|bad credentials|HTTP 401|authentication (failed|required)/i
 /** Whether a gh / glab error means the user is signed out. */
 export const signedOut = (e: unknown) => SIGNED_OUT.test(rawError(e))
 
 const KNOWN: [RegExp, () => string][] = [
-  [/permission denied|operation not permitted|EACCES|EPERM/i, () => t("Permission denied: check the folder's permissions, or Full Disk Access in System Settings › Privacy & Security.")],
+  [/permission denied|operation not permitted|EACCES|EPERM/i, () => MAC ? t("Permission denied: check the folder's permissions, or Full Disk Access in System Settings › Privacy & Security.") : t("Permission denied: check the permissions of the file or folder.")],
   [/no such file or directory|ENOENT/i, () => t("A file or folder it needs is not there any more.")],
   [SIGNED_OUT, () => t("Not signed in: run gh auth login (or glab auth login) in a terminal, then try again.")],
   [/could not resolve host|network is unreachable|connection refused|ETIMEDOUT|ENOTFOUND|timed out/i, () => t("The network did not answer: check the connection and try again.")],

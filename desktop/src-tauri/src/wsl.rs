@@ -22,7 +22,7 @@ use std::time::Duration;
 pub(crate) const NO_WINDOW: u32 = 0x0800_0000;
 
 /// The variables an engine gets inside WSL (unset ones are skipped); /p: a path, translated.
-const WSLENV: &str = "PYTHONPATH/p:PRACTORUM_STATE/p:PRACTORUM_HOME/p:PRACTORUM_WSL_PID:PRACTORUM_PROVIDERS_FILE:PRACTORUM_RUN_SECRETS_FILE";
+const WSLENV: &str = "PYTHONPATH/p:PRACTORUM_STATE/p:PRACTORUM_HOME/p:PRACTORUM_WSL_PID:PRACTORUM_PROVIDERS_FILE:PRACTORUM_RUN_SECRETS_FILE:PRACTORUM_INTAKE_FILE";
 
 /// Where the engine writes its pid inside WSL, beside the app's pid file of its wsl.exe (`run.pid` -> `run.pid.wsl`).
 pub(crate) fn linux_pid_file(pid_file: &std::path::Path) -> std::path::PathBuf {
@@ -49,6 +49,24 @@ pub(crate) fn to_wsl(p: &str) -> String {
         }
     }
     p
+}
+
+/// The distribution a Windows path is in (`\\wsl.localhost\Ubuntu\home` -> `Ubuntu`); None: on a drive of Windows.
+#[cfg(any(windows, test))]
+fn distro_of(p: &str) -> Option<&str> {
+    let p = p.strip_prefix(r"\\?\UNC\").or_else(|| p.strip_prefix(r"\\"))?;
+    let (share, rest) = p.split_once('\\')?;
+    ["wsl.localhost", "wsl$"].iter().any(|s| share.eq_ignore_ascii_case(s)).then(|| rest.split('\\').next().unwrap_or(""))
+}
+
+/// Err for a folder in another distribution than the default one, where the engine runs: it would look for the same path there.
+pub(crate) fn in_default_distro(_p: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    if let (Some(of), Some(d)) = (distro_of(_p), distro()) && !of.eq_ignore_ascii_case(&d.name) {
+        return Err(format!("this folder is in {of}, and Practorum works in your default Linux distribution, {}. Move the folder there, or run \
+            `wsl --set-default {of}` in PowerShell and open Practorum again.", d.name));
+    }
+    Ok(())
 }
 
 /// An argument or a variable's value for a program inside WSL: a Windows path, also one after `--name=`, as its WSL path.
@@ -396,6 +414,15 @@ pub(crate) fn local_day(secs: f64) -> (i32, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_distribution_of_a_folder_is_in_its_share() {
+        for (p, of) in [(r"\\?\UNC\wsl.localhost\Ubuntu\home\me", Some("Ubuntu")), (r"\\wsl$\Debian\srv", Some("Debian")), (r"\\WSL.localhost\Debian", Some("Debian")),
+                        (r"\\?\C:\x", None), (r"C:\x", None), (r"\\server\share\x", None), ("/home/me", None)] {
+            assert_eq!(distro_of(p), of, "{p}");
+        }
+        assert!(cfg!(windows) || in_default_distro("/home/me").is_ok());
+    }
 
     const GOOD: &str = "kernel=5.15.167.4-microsoft-standard-WSL2\ndistro=Ubuntu\npython=Python 3.12.3\nhas=claude\nhas=git\nhas=bwrap\nbwrap=ok\n";
 

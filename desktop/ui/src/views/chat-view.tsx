@@ -1183,10 +1183,10 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
               <TooltipContent>{data?.meta?.computer?.on ? t("Computer use is on…") : t("Computer use…")}</TooltipContent>
             </Tooltip>}
             <Tooltip>
-              <TooltipTrigger render={<Button id={I("chat-mic")} size="icon-sm" variant={mic.state === "idle" ? "ghost" : "secondary"} disabled={!mic.supported}
-                aria-pressed={mic.state !== "idle"} aria-label={mic.state === "idle" ? t("Start dictation") : t("Stop dictation")} onClick={toggleMic}
-                className={cn(mic.state === "idle" ? "text-muted-foreground" : "text-destructive")}>{mic.state === "starting" ? <Loader2 className="animate-spin" /> : <Mic />}</Button>} />
-              <TooltipContent>{mic.state === "idle" ? t("Dictate") : t("Stop dictation")}</TooltipContent>
+              <TooltipTrigger render={<Button id={I("chat-mic")} size="icon-sm" variant={mic.state === "idle" ? "ghost" : "secondary"} aria-disabled={!mic.supported}
+                aria-pressed={mic.state !== "idle"} aria-label={mic.state === "idle" ? t("Start dictation") : t("Stop dictation")} onClick={() => { if (mic.supported) toggleMic() }}
+                className={cn("aria-disabled:cursor-default aria-disabled:opacity-50", mic.state === "idle" ? "text-muted-foreground" : "text-destructive")}>{mic.state === "starting" ? <Loader2 className="animate-spin" /> : <Mic />}</Button>} />
+              <TooltipContent>{!mic.supported ? t("Dictation does not work here: this system has no speech recognition for apps like this one") : mic.state === "idle" ? t("Dictate") : t("Stop dictation")}</TooltipContent>
             </Tooltip>
             {vim && <span id={I("chat-vim")} className="font-mono text-xs text-muted-foreground">{normal ? t("Normal") : t("Insert")}</span>}
             {mic.state === "listening" && <span ref={mic.meter} id={I("chat-mic-level")} aria-hidden className="mic-level h-3 w-1 origin-bottom rounded-full bg-destructive" style={{ transform: "scaleY(var(--level, 0.1))" }} />}

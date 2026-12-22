@@ -1377,6 +1377,10 @@ const CHECKS = [
     await menu(); __q("#chat-delete-yes").click(); await __until(() => __count("delete_chat") === 1);
     const r = ${axeResult.replace("return ", "")};
     return { ok: text.includes("goes to the Trash") && before === 0 && after === 0 && __count("delete_chat") === 1 && r.ok, detail: JSON.stringify({ text, before, after, axe: r.detail }) };` },
+  ...["Win32", "Linux x86_64"].map((platform) => ({ name: "where the core has no bin, a deleted chat is said to be gone for good: " + platform, cfg: { platform }, body: `
+    ${toChat} __q("#chat-tools").click(); await __until(() => __q('[data-tool="delete"]')); __q('[data-tool="delete"]').click(); await __until(() => __q("#chat-delete"));
+    const text = __q("#chat-delete").textContent; __q("#chat-delete-yes").click(); const told = await __until(() => document.body.textContent.includes("Chat deleted for good"));
+    return { ok: text.includes("It is deleted for good") && !text.includes("Trash") && told, detail: JSON.stringify({ text, told }) };` })),
   { name: "renaming from the menu puts the focus in the title field", cfg: {}, body: `
     ${toChat} __q("#chat-tools").click(); await __until(() => __q('[data-tool="rename"]')); __q('[data-tool="rename"]').click();
     const ok = await __until(() => document.activeElement && document.activeElement.classList.contains("title-edit"), 2000);
@@ -3760,7 +3764,18 @@ const CHECKS = [
     return { ok: live === "note: hello there" && on === "true" && fin === "note: hello there." && off === "false",
              detail: JSON.stringify({ live, on, fin, off }) };` },
   { name: "without speech recognition the mic button is off", cfg: { speech: "none" }, body: `
-    ${toChat} return { ok: !!__q("#chat-mic") && __q("#chat-mic").disabled, detail: "disabled=" + (__q("#chat-mic") || {}).disabled };` },
+    ${toChat} const b = __q("#chat-mic"); b.click(); b.focus(); const why = await __until(() => document.body.innerText.includes("Dictation does not work here"));
+    return { ok: b.getAttribute("aria-disabled") === "true" && b.getAttribute("aria-pressed") === "false" && why, detail: b.outerHTML.slice(0, 300) };` },
+  ...["Win32", "Linux x86_64", "MacIntel"].map((platform) => ({ name: "what this system cannot do is not offered: a limited network, cookies of other browsers, a picture of the preview, loops with the app closed: " + platform, cfg: { platform }, body: `
+    ${runA} const mac = ${platform === "MacIntel"}, win = ${platform === "Win32"};
+    ${shiftKey("B")} await __until(() => __q("#browser-more")); const shot = !!__q("#browser-shot");
+    __q("#browser-more").click(); const clear = (await __until(() => __q('[data-act="clear-data"]') && __q('[data-act="clear-data"]').textContent)), imports = document.querySelectorAll('[data-act^="import-"]').length;
+    __key(document.activeElement, "Escape"); await __until(() => !__q('[data-act="clear-data"]'));
+    __click('.mtab[data-mode="settings"]'); await __until(() => __q('[data-tab="general"]')); __click('[data-tab="general"]'); await __until(() => __q("#sbx-network"));
+    const limited = !__q('#sbx-network [data-value="limited"]').disabled, said = document.body.innerText.includes("cannot be limited yet");
+    __click('[data-tab="chats"]'); await __until(() => __q("#set-confirm-stop")); const loops = !!__q("#set-background-loops");
+    return { ok: limited === mac && said === !mac && loops === !win && shot === mac && imports === (mac ? 2 : 0) && clear === (mac ? "Clear cookies and site data" : "Clear cookies"),
+             detail: JSON.stringify({ limited, said, loops, shot, clear, imports }) };` })),
   { name: "the run limits in Settings reach a new run", cfg: { settings: { budgetUsd: 3, idleMinutes: 5, allowNoE2e: true } }, body: `
     ${startNew} const l = c ? c.args.options : null;
     return { ok: !!l && l.budgetUsd === 3 && l.idleMinutes === 5 && l.allowNoE2e === true, detail: JSON.stringify(l) };` },

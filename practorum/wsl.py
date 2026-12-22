@@ -82,7 +82,7 @@ def _login_path() -> str | None:
 def _take_handed() -> dict[str, dict]:
     """What the app's one-time files hold. No program started later finds the files, or their names in its environment."""
     got = {}
-    for what in ("PROVIDERS", "RUN_SECRETS"):
+    for what in ("PROVIDERS", "RUN_SECRETS", "INTAKE"):
         if path := os.environ.pop(f"PRACTORUM_{what}_FILE", ""):
             with contextlib.suppress(OSError, ValueError):
                 try:

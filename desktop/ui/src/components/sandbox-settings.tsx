@@ -9,6 +9,7 @@ import { t } from "@/lib/i18n"
 import { invoke } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { errorText } from "@/lib/errors"
+import { MAC } from "@/lib/platform"
 
 // sandbox_settings (src-tauri/src/sandbox_settings.rs): <state>/sandbox.json, read by practorum/sandbox.py
 type Sandbox = { network: "open" | "limited"; hosts: string[]; writable: string[]; hidden: string[]; docker?: boolean }
@@ -39,13 +40,13 @@ export function SandboxSettings() {
       <div className="flex items-start justify-between gap-6">
         <div>
           <h3 id="sbx-title" className="text-title font-medium">{t("Network in the sandbox")}</h3>
-          <p className="text-xs text-muted-foreground">{t("Limited: sandboxed builds, checks and services reach only the engine's model API, the hosts below and the services the run starts. No other program on this Mac and no name lookups: a test that starts its own server on a random port cannot reach it; a host below written localhost:PORT (a local database) is reached directly, and localhost:* lets builds reach any local port (their own test servers, but also any local program that relays out). Codex builds get no network for their commands. macOS only: elsewhere a limited build does not start.")}</p>
+          <p className="text-xs text-muted-foreground">{!MAC ? t("On this system the network in the sandbox cannot be limited yet: a build with Limited would not start.") : t("Limited: sandboxed builds, checks and services reach only the engine's model API, the hosts below and the services the run starts. No other program on this Mac and no name lookups: a test that starts its own server on a random port cannot reach it; a host below written localhost:PORT (a local database) is reached directly, and localhost:* lets builds reach any local port (their own test servers, but also any local program that relays out). Codex builds get no network for their commands.")}</p>
         </div>
         <div id="sbx-network" className="flex shrink-0 relative isolate rounded-md border p-0.5" role="group" aria-label={t("Network in the sandbox")}>
           <SegPill />
           {MODES.map(([v, name]) => (
-            <button key={v} data-value={v} aria-pressed={network === v} onClick={() => setNetwork(v)}
-              className={cn("rounded-sm px-2.5 py-0.5 text-xs text-muted-foreground hover:text-foreground", network === v && "text-foreground")}>{t(name)}</button>
+            <button key={v} data-value={v} aria-pressed={network === v} disabled={!MAC && v === "limited" && network !== v} onClick={() => setNetwork(v)}
+              className={cn("rounded-sm px-2.5 py-0.5 text-xs text-muted-foreground hover:text-foreground disabled:pointer-events-none disabled:opacity-50", network === v && "text-foreground")}>{t(name)}</button>
           ))}
         </div>
       </div>

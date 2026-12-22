@@ -26,6 +26,19 @@ pub(crate) fn kc() -> &'static dyn Keychain {
     }
 }
 
+/// Windows: the saved keys go along with the engine that reads a link, in a file it deletes as it reads it (wsl.rs `hand`).
+/// shortcut: a Slack automation on a schedule starts without the app and has none, as run_secrets.rs `hand_over` says.
+#[cfg(windows)]
+pub(crate) fn hand_over(cmd: &mut std::process::Command) {
+    let all: serde_json::Map<String, Value> = SECRETS.iter().chain(&PLAIN)
+        .filter_map(|a| Some((a.to_string(), json!(kc().get(a).ok()??)))).collect();
+    if !all.is_empty() {
+        crate::wsl::hand(cmd, "PRACTORUM_INTAKE_FILE", &Value::Object(all));
+    }
+}
+#[cfg(not(windows))]
+pub(crate) fn hand_over(_: &mut std::process::Command) {}
+
 fn keys_in(kc: &dyn Keychain) -> Value {
     let mut out = serde_json::Map::new();
     for a in SECRETS {

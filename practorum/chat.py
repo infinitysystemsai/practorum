@@ -620,7 +620,7 @@ def codex_context(session_id: str) -> dict:
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     files = sorted(home.glob(f"sessions/*/*/*/rollout-*-{session_id}.jsonl"), key=lambda f: f.stat().st_mtime)
     if not files:
-        raise ValueError("Codex keeps no record of this session on this Mac")
+        raise ValueError("Codex keeps no record of this session on this computer")
     est = lambda v: len(v if isinstance(v, str) else json.dumps(v)) // 4
     sizes = {"System instructions": 0, "Skills": 0, "Tools": 0, "MCP tools": 0, "Memory files": 0}
     mcp, memory, used, window = [], [], 0, 0

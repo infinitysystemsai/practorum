@@ -25,6 +25,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from .wsl import HANDED
+
 SERVICE = "practorum.intake"
 WHERE = "Settings → Connectors → Issue links"
 TIMEOUT = 20.0
@@ -54,7 +56,10 @@ class IntakeError(RuntimeError):
 
 
 def secret(account: str) -> str | None:
-    """A key from the Keychain, or None when it is not saved (or there is no Keychain)."""
+    """A key the Windows app handed over (nothing inside WSL can read its keychain), or one from the Keychain; None when it is not
+    saved (or there is no Keychain)."""
+    if given := HANDED.get("INTAKE", {}).get(account):
+        return given
     if sys.platform.startswith("linux"):
         from .connectors import keychain_get
         return keychain_get(account, SERVICE) or None

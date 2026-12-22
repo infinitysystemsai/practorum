@@ -13,7 +13,8 @@ const WORDS: [RegExp, string][] = [
   [/\bOption (?=Shift)/g, "Alt "], [/⌥(?=[^\s,])/g, "Alt+"], [/⌥/g, "Alt"], [/⇧(?=[^\s,])/g, "Shift+"], [/⇧/g, "Shift"],
   [/\b([Tt]his|[Yy]our|[Tt]he) Mac\b/g, "$1 computer"], [/\bin Finder\b/g, "in the file manager"],
   [/\b(the )?(macOS )?Keychain\b/g, "$1system keychain"],
-  ...(WINDOWS ? [[/\bthe Trash\b/g, "the Recycle Bin"] as [RegExp, string]] : []),
+  // only the Mac has a bin that the core uses (worktrees.rs to_trash): elsewhere what is deleted is gone
+  [/\bgo to the Trash(, where you can put them back)?/g, "are deleted for good"], [/\bgoes to the Trash\b/g, "is deleted for good"], [/\bmoved to the Trash\b/g, "deleted for good"],
   [/\bwith macOS\b/g, "with the system"], [/^macOS\b/g, "System"], [/\bmacOS\b/g, "system"],
 ]
 export const here = (s: string) =>

@@ -889,7 +889,7 @@ def build_prompt(feature: Feature, notes: str = "", parallel: int = 1) -> str:
     prompt = _BUILD_PROMPT.format(id=feature.id, desc=feature.description, criteria=crit or "(none)", detail=detail,
                                   cpus=os.cpu_count() or 2)
     if parallel > 1:   # the other builders share this Mac's CPU, memory and ports
-        prompt += (f"\nUp to {parallel} builders run at the same time on this Mac: use only the ports given in the "
+        prompt += (f"\nUp to {parallel} builders run at the same time on this computer: use only the ports given in the "
                    "PRACTORUM_PORT_* variables, install nothing machine-wide and start no daemons, and keep test parallelism "
                    f"to about {max(1, (os.cpu_count() or 2) // parallel)} test jobs.\n")
     if notes.strip():   # the planner's notes: the same architecture and conventions for every builder of the run

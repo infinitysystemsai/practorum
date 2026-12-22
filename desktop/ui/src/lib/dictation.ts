@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import { t } from "@/lib/i18n"
 import { errorText } from "@/lib/errors"
+import { MAC } from "@/lib/platform"
 
 const CAP_MS = 90_000   // a dictation stops itself after this long
 
@@ -21,12 +22,18 @@ const ctor = () => {
   return w.SpeechRecognition || w.webkitSpeechRecognition
 }
 
-const WHY: Record<string, string> = {
+const WHY: Record<string, string> = MAC ? {
   "not-allowed": "Allow Practorum to use the microphone and speech recognition in System Settings → Privacy & Security.",
   "service-not-allowed": "Speech recognition is turned off on this Mac (System Settings → Keyboard → Dictation).",
   "audio-capture": "No microphone was found.",
   network: "Speech recognition could not reach its service.",
   "language-not-supported": "Speech recognition does not support this Mac's language.",
+} : {
+  "not-allowed": "Practorum may not use the microphone: allow it in the settings of your system.",
+  "service-not-allowed": "Speech recognition is turned off on this computer.",
+  "audio-capture": "No microphone was found.",
+  network: "Speech recognition could not reach its service.",
+  "language-not-supported": "Speech recognition does not support the language of this computer.",
 }
 
 /** Dictation into a text box: `onText(final, interim)` gets the newly final words and the words still being heard. */

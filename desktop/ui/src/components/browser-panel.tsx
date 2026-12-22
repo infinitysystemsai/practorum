@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { Bot, Camera, Cookie, Copy, Ellipsis, Eraser, Pencil, Hand, History, Square, ExternalLink, Monitor, MousePointerClick, Plus, RadioTower, Send, SquareDashedMousePointer, RotateCcwSquare, RotateCw, Smartphone, SquareCode, Tablet, Trash2, X } from "lucide-react"
 import { toast } from "sonner"
+import { MAC } from "@/lib/platform"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
@@ -455,7 +456,7 @@ export function BrowserPanel({ suggested, goto, agentGo, visible = true, chat }:
   /** Every loopback preview's cookies and site data (cookies ignore ports), then the tab loads again (preview.rs). */
   const clearData = () => invoke("preview_clear_data").then(() => {
     change(tab.id, (x) => ({ reload: x.reload + 1, logs: [], net: [] }))
-    toast.success(t("Cleared the preview's cookies and site data"))
+    toast.success(MAC ? t("Cleared the preview's cookies and site data") : t("Cleared the preview's cookies"))
   }, (e) => toastError(e, t("Could not clear the data")))
   /** One site's cookies from Chrome or Safari (cookie_import.rs: the core asks the user first, naming the site), then the tab loads again. */
   const importCookies = (browser: "chrome" | "safari") => {
@@ -557,7 +558,7 @@ export function BrowserPanel({ suggested, goto, agentGo, visible = true, chat }:
         <Button id="browser-design" type="button" size="icon-sm" variant="ghost" aria-label={t("Design mode: pick several elements and note each")} aria-pressed={designing === tab.id}
           title={helper ? t("Design mode: pick several elements and note each (Esc in the page stops)") : t("Picking needs the preview proxy")} disabled={!helper}
           className="aria-pressed:bg-muted aria-pressed:text-brand" onClick={design}><SquareDashedMousePointer /></Button>
-        <Button id="browser-shot" type="button" size="icon-sm" variant="ghost" aria-label={t("Screenshot for the chat")} title={t("Screenshot for the chat")} disabled={!tab.src} onClick={shoot}><Camera /></Button>
+        {MAC && <Button id="browser-shot" type="button" size="icon-sm" variant="ghost" aria-label={t("Screenshot for the chat")} title={t("Screenshot for the chat")} disabled={!tab.src} onClick={shoot}><Camera /></Button>}
         {tab.zoom !== 1 && <Button id="browser-zoom" type="button" size="xs" variant="ghost" className="tabular-nums" title={t("Actual size (⌘0)")} onClick={() => zoomBy(0)}>{Math.round(tab.zoom * 100)}%</Button>}
         <Button id="browser-ports" type="button" size="sm" variant="ghost" aria-label={t("Ports on this Mac: {n}", { n: ports.length })} title={t("Ports on this Mac")}
           aria-expanded={portsOpen} data-fresh={!portsOpen && fresh} className="relative h-7 gap-1 px-1.5 text-xs aria-expanded:bg-muted" onClick={togglePorts}>
@@ -570,9 +571,9 @@ export function BrowserPanel({ suggested, goto, agentGo, visible = true, chat }:
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button id="browser-more" type="button" size="icon-sm" variant="ghost" aria-label={t("More")} title={t("More")}><Ellipsis /></Button>} />
           <DropdownMenuContent align="end" className="w-60">
-            <DropdownMenuItem data-act="clear-data" onClick={clearData}><Eraser />{t("Clear cookies and site data")}</DropdownMenuItem>
-            <DropdownMenuItem data-act="import-chrome" disabled={!tab.origin} onClick={() => importCookies("chrome")}><Cookie />{t("Import cookies from Chrome…")}</DropdownMenuItem>
-            <DropdownMenuItem data-act="import-safari" disabled={!tab.origin} onClick={() => importCookies("safari")}><Cookie />{t("Import cookies from Safari…")}</DropdownMenuItem>
+            <DropdownMenuItem data-act="clear-data" onClick={clearData}><Eraser />{MAC ? t("Clear cookies and site data") : t("Clear cookies")}</DropdownMenuItem>
+            {MAC && <DropdownMenuItem data-act="import-chrome" disabled={!tab.origin} onClick={() => importCookies("chrome")}><Cookie />{t("Import cookies from Chrome…")}</DropdownMenuItem>}
+            {MAC && <DropdownMenuItem data-act="import-safari" disabled={!tab.origin} onClick={() => importCookies("safari")}><Cookie />{t("Import cookies from Safari…")}</DropdownMenuItem>}
           </DropdownMenuContent>
         </DropdownMenu>
       </form>

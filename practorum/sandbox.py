@@ -181,7 +181,7 @@ def _user_folder(p, writable: bool) -> str:
         if not os.path.lexists(real):
             return ""
         if not os.path.isdir(real):
-            raise ValueError(f"{p}: not a folder on this Mac")
+            raise ValueError(f"{p}: not a folder on this computer")
     return real
 
 

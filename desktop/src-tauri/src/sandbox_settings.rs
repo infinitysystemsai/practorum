@@ -64,7 +64,7 @@ fn user_folder(p: &str, writable: bool, home: &Path, state: &Path) -> Result<Str
             return Err(format!("{p}: a hidden folder of the home folder, ~/Library, ~/bin, ~/Applications or the app's state holds settings or programs that run outside the sandbox"));
         }
         if !real.is_dir() {
-            return Err(format!("{p}: not a folder on this Mac"));
+            return Err(format!("{p}: not a folder on this computer"));
         }
     }
     Ok(saved)

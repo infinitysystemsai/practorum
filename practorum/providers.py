@@ -138,7 +138,7 @@ def cli_config(backend: str, model: str | None) -> tuple[str | None, list[str], 
     pid, _, name = model[1:].partition("/")
     p = PROVIDERS.get(pid)
     if not isinstance(p, dict) or not name:
-        raise ValueError(f"model source {pid!r} is not set up on this Mac (Settings -> Model sources)")
+        raise ValueError(f"model source {pid!r} is not set up on this computer (Settings -> Model sources)")
     kind, base = p.get("kind"), str(p.get("base_url") or "").rstrip("/")
     key = _key(pid, p) if kind not in ("bedrock", "vertex") else ""
     def local(header: str) -> tuple[str, str]:

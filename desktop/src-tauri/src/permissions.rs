@@ -265,7 +265,9 @@ pub fn pick_folder(app: tauri::AppHandle, title: Option<String>) -> Result<Optio
 /// in the core's folder picker. Never the whole disk, and the home folder only when picked. Empty: no folder.
 pub(crate) fn new_folder(dir: &str) -> Result<String, String> {
     let picked = PICKED.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    new_folder_with(dir, &picked, Path::new(&std::env::var("HOME").unwrap_or_default()), known)
+    let real = new_folder_with(dir, &picked, Path::new(&std::env::var("HOME").unwrap_or_default()), known)?;
+    crate::wsl::in_default_distro(&real)?;
+    Ok(real)
 }
 
 /// Returns the folder as resolved when it was checked, the one to keep (a link changed later changes nothing).

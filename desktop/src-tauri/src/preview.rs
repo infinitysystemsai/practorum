@@ -825,9 +825,10 @@ fn clear_data(webview: &tauri::Webview) -> Result<usize, String> {
     rx.recv_timeout(Duration::from_secs(10)).map_err(|_| "clearing the site data took too long".to_string())
 }
 
+/// The cookies are gone already (the proxy keeps them); what a page stored itself stays, and the menu says only "Clear cookies".
 #[cfg(not(target_os = "macos"))]
 fn clear_data(_: &tauri::Webview) -> Result<usize, String> {
-    Err("clearing the preview's data works on macOS only".into())
+    Ok(0)
 }
 
 #[cfg(not(target_os = "macos"))]

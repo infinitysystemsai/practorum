@@ -392,7 +392,7 @@ class BuilderHandoffTest(__import__("unittest").TestCase):
         from practorum.contract import Feature
         from practorum.engine.cli_agent import build_prompt
         p = build_prompt(Feature(id="f1", description="d"), parallel=4)
-        self.assertIn("Up to 4 builders run at the same time on this Mac", p)
+        self.assertIn("Up to 4 builders run at the same time on this computer", p)
         self.assertIn("PRACTORUM_PORT_", p)
         self.assertIn(f"about {max(1, (os.cpu_count() or 2) // 4)} test jobs", p)
         self.assertNotIn("builders run at the same time", build_prompt(Feature(id="f1", description="d")))

@@ -1950,6 +1950,7 @@ fn brief_from_issue(text: String, home_override: Option<String>) -> Result<Strin
     let home = engine_home_of(home_override)?;
     let mut cmd = practorum_py(&home);
     cmd.arg("intake").arg("--text").arg("-");
+    intake::hand_over(&mut cmd);
     let out = run_with_stdin(cmd, &text).map_err(|e| format!("could not run intake: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());

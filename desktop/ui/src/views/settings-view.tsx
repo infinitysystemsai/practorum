@@ -8,6 +8,7 @@ import { SandboxSettings } from "@/components/sandbox-settings"
 import { keyFields, keyProvider, ProviderKey, type KeyFields } from "@/components/provider-key"
 import { Bell, BookOpen, Boxes, Waypoints, Check, Cpu, Download, FileDiff, FolderGit2, KeyRound, Puzzle, Stethoscope, Inbox, Keyboard, LayoutGrid, MessageSquare, Monitor, MoreHorizontal, Palette, Pencil, Plug, Plus, Server, ShieldCheck, SlidersHorizontal, SquarePen, Trash2, UserRound, Wrench, X } from "lucide-react"
 import { toast } from "sonner"
+import { WINDOWS } from "@/lib/platform"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
@@ -585,13 +586,13 @@ function Chats({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void })
             const d = { autonomy: chatDefaults(e.id).autonomy, ...s.chat?.[e.id] }   // the level new chats really start at
             return (
               <Row key={e.id} label={e.name} hint="Model, reasoning, what the agent may do, and the model that writes plans (empty: the chat's model).">
-                <div className="grid w-[28rem] shrink-0 grid-cols-2 gap-2" data-engine={e.id}>
+                <div className="grid w-[28rem] min-w-52 grid-cols-2 gap-2" data-engine={e.id}>
                   <ModelSelect id={`chat-${e.id}-model`} engine={e.id} value={d.model || ""} onChange={(v) => put(e.id, { model: v })} />
                   <EffortSelect id={`chat-${e.id}-effort`} engine={e.id} value={d.effort || ""} onChange={(v) => put(e.id, { effort: v })} />
                   <Pick id={`chat-${e.id}-auto`} className="w-full" label={t("What the agent may do")} value={accessLevel(d.autonomy, e.id)} options={tr(accessLevels(e.id).map(([v, name]) => [v, name]))} onChange={(v) => pickAccess(v, e.id, (autonomy) => put(e.id, { autonomy }))} />
                   <ModelSelect id={`chat-${e.id}-spec`} label={t("Model for plans")} engine={e.id} value={d.specModel || ""} onChange={(v) => put(e.id, { specModel: v })} />
                   {sizes && (
-                    <label className="col-span-2 flex items-center gap-2 text-xs whitespace-nowrap text-muted-foreground" title={t("Before its next message, a chat that used more context than this is compacted. Empty: only when the CLI does it.")}>{t("Compact at")}
+                    <label className="col-span-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground" title={t("Before its next message, a chat that used more context than this is compacted. Empty: only when the CLI does it.")}>{t("Compact at")}
                       <Input id={`chat-${e.id}-compact`} key={sizes[e.id] ?? 0} type="number" min={10} max={2000} step={10} defaultValue={sizes[e.id] ? String(sizes[e.id] / 1000) : ""}
                         placeholder={t("CLI default")} className="h-8 w-36 text-right font-mono text-xs" onBlur={(ev) => putSize(e.id, ev.target.value)} />
                       {t("thousand tokens")}</label>
@@ -611,9 +612,9 @@ function Chats({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void })
           <Row label="Ask before stopping a turn or a run" hint="Esc or Stop then asks again before the agent is stopped." htmlFor="set-confirm-stop">
             <Switch id="set-confirm-stop" checked={s.confirmStop !== false} onCheckedChange={(v) => set({ confirmStop: v })} />
           </Row>
-          <Row label="Keep loops and goals running when the app is closed" hint="A small helper checks every minute and sends the turns that are due. Off: they wait until the app opens again." htmlFor="set-background-loops">
+          {!WINDOWS && <Row label="Keep loops and goals running when the app is closed" hint="A small helper checks every minute and sends the turns that are due. Off: they wait until the app opens again." htmlFor="set-background-loops">
             <BackgroundLoopsSwitch home={s.practorumHome || ""} />
-          </Row>
+          </Row>}
           <Row label="Spend limit of a goal (USD)" hint="A /goal stops once its turns have cost this much. Codex costs are estimated at API prices; a model without a known price stops only at the marker or after 50 turns." htmlFor="set-goal-usd">
             <Input id="set-goal-usd" type="number" min={0.5} max={1000} step={0.5} defaultValue={s.goalUsd ?? ""} placeholder="20" className="h-8 w-28 text-right font-mono text-xs"
               onBlur={(e) => {
