@@ -35,6 +35,7 @@ WAIT_SECONDS = 45000.0   # 12.5 h: the tool limit of a job that may wait for the
 NO_SANDBOX = "Using apps on this computer needs the sandbox."
 NOT_OPEN = "Practorum was not open."
 NOT_WANTED = "Only chats may use apps on this computer."
+NO_APPS = "This project's list of apps for its testers is empty."   # its switch is on, else a run or a QA pass asks for no job
 PICTURES, PICTURE_MAX = 10, 2_000_000   # how many one job keeps, and the bytes of one: the app takes no more either
 
 
@@ -306,7 +307,7 @@ def opened(kind: str, *, space, repo, worktree="", automation: str | None = None
                "hides": bool(runsecrets.HIDING),   # what such a run built could hand the secret out, so the app starts it only on a plain no
                **({"ports": ports} if ports else {})})
     if why_not or not (sandbox and sandboxing.kind()) or not wanted():
-        job.why = why_not or (NOT_WANTED if sandbox and sandboxing.kind() else NO_SANDBOX)
+        job.why = why_not or (NO_SANDBOX if not (sandbox and sandboxing.kind()) else NOT_WANTED if kind == "task" else NO_APPS)
         yield job
         return
     try:

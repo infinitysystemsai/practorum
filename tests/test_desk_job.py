@@ -70,6 +70,10 @@ class OpenTest(JobCase):
         (self.state / "desk-rules.json").write_text("{}")   # rules alone are no reason
         self.app({"ok": True})
         with desk_job.opened("run", **RUN) as job:
+            self.assertEqual((job.ok, job.why), (False, "This project's list of apps for its testers is empty."))
+        with desk_job.opened("qa", **RUN) as job:
+            self.assertEqual((job.ok, job.why), (False, "This project's list of apps for its testers is empty."))
+        with desk_job.opened("task", **RUN) as job:
             self.assertEqual((job.ok, job.why), (False, "Only chats may use apps on this computer."))
         self.assertFalse(self.jobs.exists())
 
