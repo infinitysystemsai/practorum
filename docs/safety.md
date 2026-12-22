@@ -223,7 +223,7 @@ settings, its commands reach your desktop session on Linux. Your setting stays a
 of `~/.codex/config.toml` counts: a profile or a repo's own `.codex/config.toml` cannot turn the network on for a build.
 
 **Grok Build** runs in the sandbox above in runs and in chats, and the switch in Settings does not turn it off. It gets a small home of its own in
-Practorum's state folder. Of your `~/.grok` it can change only the sign-in file, which `grok` renews, so a command it runs can read that sign-in too.
+Practorum's state folder, which no other command can read. The keys of your connectors are there only while a turn runs. Of your `~/.grok` it can change only the sign-in file, which `grok` renews, so a command it runs can read that sign-in too.
 Every other sandboxed command cannot read `~/.grok`. Grok also cannot read the plugins and settings of your other agents
 (`~/.claude/plugins`, `~/.claude/settings.json`, `~/.cursor`), which it would start by itself.
 

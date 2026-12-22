@@ -26,7 +26,7 @@ On Linux the user's desktop session (its bus, the keyring, the screen) is closed
 what this system cannot close is told by `open_doors()`.
 A QA pass's recording and its browser's socket (`qa_root()`) are closed to every command but that pass's own, even
 where the state folder is under a temp folder. So are the jobs for the user's other apps (`desk_jobs_root()`), to all but a
-job's own agent. So is the key that signs merge records (`merge_key_dir()`), to all.
+job's own agent, and the homes of Grok Build's chats (practorum/engine/grok.py), to all but the chat's own turn. So is the key that signs merge records (`merge_key_dir()`), to all.
 ~/.claude and ~/.claude.json are left out on purpose: the CLI runs without saving to them, and the settings
 and hooks there run unsandboxed later.
 """
@@ -603,7 +603,8 @@ def desk_built_root() -> Path:
 
 def _private_roots() -> list[str]:
     """Closed to every command wrapped here, but for its own folder inside."""
-    return [os.path.realpath(p) for p in (qa_root(), desk_jobs_root())]
+    from .engine.grok import homes
+    return [os.path.realpath(p) for p in (qa_root(), desk_jobs_root(), homes())]
 
 
 def merge_key_dir() -> Path:

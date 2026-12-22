@@ -174,10 +174,30 @@ class Calls(unittest.TestCase):
         engine.chat("one", self.work, autonomy="high")
         self.assertIn('[mcp_servers."tiny"]', self.seen()["config"])
 
+    def test_a_chat_keeps_no_connector_keys_on_disk(self):
+        cfg = self.tmp / "mcp.json"
+        cfg.write_text(json.dumps({"mcpServers": {"tiny": {"command": "x", "env": {"TOKEN": "sk-secret"}}}}))
+        engine, sid = get_engine("grok", mcp_config=str(cfg)), None
+        for _ in range(2):   # the first turn, and one that goes on in the same home
+            sid = engine.chat("one", self.work, resume_id=sid)[1]
+            self.assertIn("sk-secret", self.seen()["config"])
+            self.assertFalse((grok.chat_home(sid) / "config.toml").exists())
+
+    def test_no_level_reads_secret_files_and_medium_refuses_what_others_ask_about(self):
+        calls = {lv: lambda lv=lv: self.engine.chat("one", self.work, autonomy=lv) for lv in ("off", "low", "medium", "high")}
+        for name, call in {**calls, "plan": lambda: self.engine._run("look", self.work, write=False)}.items():
+            call()
+            args = self.seen()["args"]
+            self.assertIn("--deny=Read(**/.env)", args, name)
+            asked = [a for a in args if a.startswith("--deny=Bash(") and ("git push --force" in a or "rm -rf" in a)]
+            self.assertEqual(bool(asked), name == "medium", name)
+        with mock.patch.object(grok.perms, "switches", lambda: {"default_ask": False, "deny_secret_reads": False}):
+            self.engine.chat("one", self.work, autonomy="medium")
+        self.assertFalse([a for a in self.seen()["args"] if a.startswith("--deny=")])
+
     def test_a_config_file_that_a_command_left_does_not_count(self):
         _, sid = self.engine.chat("one", self.work)
         f = grok.chat_home(sid) / "config.toml"
-        f.unlink()
         f.symlink_to(self.tmp / "work" / "mine.toml")
         self.engine.chat("two", self.work, resume_id=sid)
         self.assertFalse((self.tmp / "work" / "mine.toml").exists())
@@ -214,6 +234,19 @@ class Confined(unittest.TestCase):
             self.assertEqual(run(grok=str(auth)), "SIGNIN")
             self.assertEqual(auth.read_text(), "new\n")
         self.assertFalse((home / "user" / "config.toml").exists())
+
+    def test_a_command_reads_no_home_of_another_chat(self):
+        import subprocess
+        state = Path(tempfile.mkdtemp(prefix=".practorum-grok-test-", dir=Path.home()))
+        self.addCleanup(__import__("shutil").rmtree, state, ignore_errors=True)
+        for d in ("grok/mine", "grok/other", "work"):
+            (state / d).mkdir(parents=True)
+            (state / d / "f").write_text(d)
+        with mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(state)}):
+            run = lambda *own: subprocess.run(sandbox.wrap(["/bin/sh", "-c", f"cat {state}/grok/mine/f {state}/grok/other/f"], [state / "work", *own]),
+                                              capture_output=True, text=True).stdout
+            self.assertEqual(run(), "")
+            self.assertEqual(run(state / "grok/mine"), "grok/mine")
 
 
 if __name__ == "__main__":

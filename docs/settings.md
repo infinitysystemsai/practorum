@@ -80,7 +80,8 @@ its folder and temp folders, and a chat cannot commit in a worktree. It cannot a
 | Edit files | Edits files, but runs no commands |
 | Read only | Reads files |
 
-Your rules that ask or block become a refusal. Connectors work at the two upper levels only.
+Your rules that ask or block become a refusal. At **Sandbox + review** a chat also refuses the commands that Practorum else asks about, such as `rm -rf` and
+`git push --force`. No level reads secret files such as `.env` with its own tools, unless you turn that off in the rules editor. Connectors work at the two upper levels only.
 
 What it does not do yet:
 

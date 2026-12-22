@@ -234,9 +234,13 @@ class GrokEngine(cli.CliAgentEngine):
             rules += [f"--allow=MCPTool({cli.ASK}__*)"]
         return servers, rules
 
-    def _rules(self) -> list[str]:
-        """The user's command rules. It cannot ask, so an ask rule refuses the command, as for the others without a user."""
-        r = perms.claude_settings({k: v for k, v in (self.permissions or {}).items() if v and k != "allow"})["permissions"]
+    def _rules(self, level: str) -> list[str]:
+        """The user's rules, and at every level the secret files it may not read. It cannot ask, so an ask rule refuses the
+        command, as for the others without a user; so does the default ask list in a chat at Medium."""
+        mine = {k: list(v) for k, v in (self.permissions or {}).items() if v and k != "allow"}
+        if level == "medium" and perms.switches()["default_ask"]:
+            mine["ask"] = [*mine.get("ask", []), *perms.DEFAULT_ASK]
+        r = perms.claude_settings(mine)["permissions"]
         return [f"--deny={x}" for x in dict.fromkeys(r.get("deny", []) + r.get("ask", []))]
 
     @contextlib.contextmanager
@@ -252,11 +256,13 @@ class GrokEngine(cli.CliAgentEngine):
             with open(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as out:
                 out.write(config(servers))
             roots = [*writable, own] + ([self.ask["log"]] if self.ask else [])
-            yield (sandboxing.wrap(args + rules + (self._rules() if level not in ("off", "low") else []), roots, self.model_hosts(),
+            yield (sandboxing.wrap(args + rules + self._rules(level), roots, self.model_hosts(),
                                    grok=signin_file()),
                    {**_ENV, "GROK_HOME": str(own), "GROK_AUTH_PATH": signin_file()})
         finally:
-            if not home:
+            if home:   # a chat keeps its home, but not the connectors' keys in this file
+                (own / "config.toml").unlink(missing_ok=True)
+            else:
                 shutil.rmtree(own, ignore_errors=True)
 
     def _env(self) -> dict | None:
