@@ -370,8 +370,16 @@ pub fn save_bug_report(home_override: Option<String>, with_logs: Option<bool>) -
 
 // ---------- finish-setup checklist ----------
 
+/// How long a CLI may take to say whether it is signed in: it may wait on a network that never answers.
+const SIGN_IN_LIMIT: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 5 } else { 20 });
+
+/// A CLI's answer about its sign-in; None when it could not run or gave none in time.
+fn sign_in_answer(bin: &str, args: &[&str]) -> Option<std::process::Output> {
+    crate::codehost::output_within(inside(bin, args), None, SIGN_IN_LIMIT).ok().flatten()
+}
+
 fn exit_ok(bin: &str, args: &[&str]) -> bool {
-    inside(bin, args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).no_grants().status().is_ok_and(|s| s.success())
+    sign_in_answer(bin, args).is_some_and(|o| o.status.success())
 }
 
 /// The engine's version, from its package (`__version__ = "…"` in practorum/__init__.py).
@@ -525,9 +533,7 @@ pub fn setup_status() -> Value {
 
 /// Whether `claude auth status` says signed in (Claude Code's own sign-in; the app keeps none).
 fn claude_signed_in(bin: &str) -> bool {
-    let mut cmd = inside(bin, &["auth", "status", "--json"]);
-    cmd.stdin(Stdio::null()).stderr(Stdio::null());
-    cmd.no_grants().output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v["loggedIn"].as_bool()).unwrap_or(false)
+    sign_in_answer(bin, &["auth", "status", "--json"]).and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v["loggedIn"].as_bool()).unwrap_or(false)
 }
 
 /// glab's row: asked about only when a saved project's remote is on GitLab (`needed`), so a GitHub user sees no row.
@@ -636,6 +642,21 @@ mod tests {
         std::fs::write(d.join("signed"), "").unwrap();   // Claude Code's own sign-in, which the app only asks about
         assert!(claude_signed_in(bin));
         assert_eq!(std::fs::read_to_string(d.join("argv")).unwrap(), "auth status --json\nauth status --json\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_sign_in_check_that_never_answers_is_stopped() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = std::env::temp_dir().join(format!("practorum-diag-hang-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let bin = d.join("cli");
+        std::fs::write(&bin, "#!/bin/sh\nsleep 40\necho '{\"loggedIn\": true}'\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (bin, start) = (bin.to_str().unwrap(), std::time::Instant::now());
+        assert!(!exit_ok(bin, &["auth", "status"]) && !claude_signed_in(bin));
+        assert!(start.elapsed() < std::time::Duration::from_secs(30), "{:?}", start.elapsed());
         let _ = std::fs::remove_dir_all(&d);
     }
 
