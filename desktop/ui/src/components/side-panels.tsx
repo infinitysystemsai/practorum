@@ -314,6 +314,7 @@ export function PanelArea({ panels, cwd, feedKey = "", pr, children }: { panels:
                   onKeyDown={(e) => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); set({ open: tabs[(i + d + tabs.length) % tabs.length].id }) } }}>
                   <Icon className="size-3.5 shrink-0" /><span className="truncate">{label}</span>
                   {x.agent && <span className="pane-dot size-1.5 shrink-0 rounded-full bg-brand" aria-label={t("New")} />}
+                  {dirty.has(x.id) && <span role="img" className="pane-unsaved shrink-0 text-micro" aria-label={t("Unsaved edit")}>●</span>}
                 </button>
                 <Button size="icon-xs" variant="ghost" aria-label={t("Close {name}", { name: label })} className="pane-tab-close size-5" onClick={() => closeTabs((y) => y.id !== x.id)}><X /></Button>
                 {menuFor === x.id && <DropdownMenu open onOpenChange={(o) => { if (!o) setMenuFor(null) }}>

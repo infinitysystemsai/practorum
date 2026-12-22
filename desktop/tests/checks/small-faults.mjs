@@ -36,4 +36,12 @@ export default (h) => [
       rail: "Drag a section, or press Command Option U or Option Shift Down on it, to change the order.", access: "⌘⌥O", palette: "⌘⌥L" };
     const bad = Object.keys(want).filter((k) => got[k] !== want[k]);
     return { ok: !bad.length, detail: JSON.stringify(bad.map((k) => [k, got[k]])) };` },
+  { name: "a file tab with an unsaved edit has a sign and says so, also while another tab is open", cfg: { chatCwd: "/demo", files: ["a.ts", "b.ts"] }, body: `
+    const tab = (p) => __q('#side-panel .pane-tab[data-tab="file:/demo:' + p + '"]'), sign = (p) => tab(p).querySelector('button > [aria-label="Unsaved edit"]');
+    ${h.toChat} __q("#panel-files").click();
+    const keep = async (p) => { (await __until(() => __q('#files-list [data-path="' + p + '"]'))).dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); await __until(() => tab(p) && (__q("#side-panel .file-tab:not([hidden]) #preview-path") || {}).textContent === p); };
+    await keep("a.ts"); (await __until(() => __q("#files-edit"))).click(); const clean = !sign("a.ts"); __set(await __until(() => __q("#files-editor")), "edited a\\n");
+    await __until(() => __q("#preview-path").textContent === "● a.ts");
+    __q('#side-panel .pane-tab[data-tab="files"] button').click(); await keep("b.ts");
+    return { ok: clean && !!sign("a.ts") && !sign("b.ts"), detail: JSON.stringify({ clean, a: tab("a.ts").textContent, b: tab("b.ts").textContent }) };` },
 ];
