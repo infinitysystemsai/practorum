@@ -34,6 +34,14 @@ export default (h) => [
   { name: "B18a: a chat opens scrolled to the end of its last message, also when what is around the thread or in it is drawn after the first paint", cfg: { chatLines: 40, chatCwd: "/demo", chatLoop: { prompt: "check CI", every: 600, max: 5, runs: 1, next: 9e9 }, chatTail: [{ event: "agent_message", text: MD }, { event: "turn_done" }] }, body: `
     ${h.toChat} await __sleep(800); const th = __q("#chat-thread"), gap = th.scrollHeight - th.scrollTop - th.clientHeight;
     return { ok: gap < 8, detail: JSON.stringify({ gap, height: th.scrollHeight }) };` },
+  { name: "B18a: text that grows again before the browser reports the last scroll keeps a chat at its end; a reader who scrolled up stays there", cfg: { chatLines: 40, chatTail: [{ event: "agent_message", text: MD }, { event: "turn_done" }] }, body: `
+    ${h.toChat} await __sleep(800); const th = __q("#chat-thread"), rows = th.querySelectorAll(":scope > [data-row]"), row = rows[rows.length - 1];
+    const gap = () => Math.round(th.scrollHeight - th.scrollTop - th.clientHeight), grow = () => { const d = document.createElement("div"); d.style.height = "40px"; row.append(d); };
+    th.scrollTop = th.scrollHeight; await __sleep(100);
+    for (let i = 0; i < 12; i++) await new Promise((r) => requestAnimationFrame(() => { grow(); setTimeout(() => { grow(); r(); }); }));
+    await __sleep(200); const end = gap();
+    th.scrollTop -= 300; await __sleep(100); const at = th.scrollTop; grow(); await __sleep(200);
+    return { ok: end < 8 && th.scrollTop === at && gap() > 300, detail: JSON.stringify({ end, at, now: th.scrollTop, gap: gap() }) };` },
   { name: "the Keychain that Claude's own sign-in keeps open is said once at the first Claude message, and always in Settings › Secrets", cfg: { keychainNote: true }, body: `
     ${h.toChat} const say = async (x) => { __set(__q("#chat-input"), x); await __sleep(20); __key(__q("#chat-input"), "Enter"); await __sleep(200); };
     await say("one"); const first = [...document.querySelectorAll("[data-sonner-toast]")].some((n) => n.textContent.includes("keep your Keychain open"));

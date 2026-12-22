@@ -36,7 +36,7 @@ from pathlib import Path
 
 FRAME_EVERY = 0.25    # seconds between frames while filming
 FILM_FOR = 1.5        # seconds filmed after each command
-FIND_FOR = 3.0   # seconds a click or type waits for its element: the page may still load
+FIND_FOR = 10.0   # seconds a click or type waits for its element: the page may still load
 START_WAIT = 60   # seconds the browser gets to open its page: its first start on a busy machine is slow
 WAIT_MAX = 10_000     # ms one wait may take
 KEYS = {"Enter": 13, "Tab": 9, "Escape": 27, "Backspace": 8, "ArrowDown": 40, "ArrowUp": 38, "ArrowLeft": 37, "ArrowRight": 39, "Space": 32}

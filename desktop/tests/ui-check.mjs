@@ -1033,7 +1033,7 @@ const CHECKS = [
   { name: "Add project takes a folder and a name", cfg: { pickDir: "/new/repo" }, body: `
     __q("#repo").click(); await __until(() => __q("#add-project")); __q("#add-project").click();
     await __until(() => __q("#project-name")); const pre = __q("#project-name").value;
-    __set(__q("#project-name"), "New one"); await __sleep(20); __q("#project-save").click(); await __sleep(300);
+    __set(__q("#project-name"), "New one"); await __sleep(20); __q("#project-save").click(); await __until(() => !__q("#project-dialog"));
     const c = __calls.find((x) => x.cmd === "save_project"), listed = (__calls.filter((x) => x.cmd === "list_runs").pop() || { args: {} }).args.repo;
     const picker = __count("pick_folder") === 1;   // the core's own picker (permissions.rs): the page names no folder of its own
     return { ok: pre === "repo" && !!c && c.args.project.name === "New one" && c.args.project.repo === "/new/repo" && listed === "/new/repo" && !__q("#project-dialog") && picker,
