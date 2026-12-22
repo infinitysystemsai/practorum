@@ -163,6 +163,17 @@ fn all_items(state: &Path, chats: &Path) -> Vec<Value> {
                            "title": title, "automation": name,
                            "time": dir_mtime(&state.join("automations").join(format!("{name}.history.jsonl"))) }));
     }
+    // an app task that did not run at all, for a reason the user can fix (practorum/automations.py `_fire_task`): its newest line.
+    // One item for each skip in a row; one that runs again takes it away
+    for (name, a) in crate::automations(state).into_iter().filter(|(_, a)| a["does"] == "app-task") {
+        let file = state.join("automations").join(format!("{name}.history.jsonl"));
+        let last = fs::read_to_string(&file).ok().and_then(|t| t.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()));
+        let Some(e) = last.filter(|e| e["outcome"] == "skipped" && e["does"] == "app-task") else { continue };
+        let repo = a["repo"].as_str().unwrap_or("");
+        let project = projects.iter().find(|p| p["repo"].as_str() == Some(repo)).and_then(|p| p["name"].as_str()).unwrap_or("");
+        items.push(json!({ "id": format!("app-task:{name}:{}", e["ts"].as_str().unwrap_or("")), "kind": "automation", "project": project,
+                           "title": format!("{name} was skipped: {}", e["why"].as_str().unwrap_or("")), "automation": name, "time": dir_mtime(&file) }));
+    }
     // changes an agent proposed after an automation's last runs (practorum/automations.py `_evolve`), until a Save takes them
     for (name, a) in crate::automations(state) {
         let Some(p) = read_json(&state.join("automations").join(&name).join("proposal.json")) else { continue };
@@ -374,6 +385,30 @@ mod tests {
             fs::write(state.join("autofix.json"), entry(on, pending).to_string()).unwrap();
             assert!(list_in(&state, &chats, None, false).is_empty());
         }
+    }
+
+    #[test]
+    fn an_app_task_that_was_skipped_is_one_item_until_it_runs_again() {
+        let (state, chats) = (tmp("task-state"), tmp("task-chats"));
+        fs::write(state.join("projects.json"), json!({"projects": [{"name": "web", "repo": "/w"}]}).to_string()).unwrap();
+        fs::write(state.join("automations.json"), json!({"mail": {"kind": "cron", "repo": "/w", "does": "app-task"}, "build": {"kind": "cron", "repo": "/w"}}).to_string()).unwrap();
+        fs::create_dir_all(state.join("automations")).unwrap();
+        let history = |name: &str, lines: &[Value]| fs::write(state.join("automations").join(format!("{name}.history.jsonl")),
+                                                               lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let changed = json!({"ts": "2026-12-20T09:00:00Z", "outcome": "skipped", "does": "app-task", "why": "This automation changed. Open it and save it again."});
+        let closed = json!({"ts": "2026-12-20T10:00:00Z", "outcome": "skipped", "does": "app-task", "why": "Practorum was not open."});
+        history("mail", &[changed.clone(), closed.clone()]);
+        history("build", &[json!({"ts": "2026-12-20T10:00:00Z", "outcome": "skipped", "why": "paused"})]);
+        let items = list_in(&state, &chats, None, false);
+        assert_eq!(items.len(), 1, "{items:#?}");
+        assert_eq!((items[0]["id"].as_str(), items[0]["kind"].as_str(), items[0]["project"].as_str(), items[0]["automation"].as_str()),
+                   (Some("app-task:mail:2026-12-20T10:00:00Z"), Some("automation"), Some("web"), Some("mail")));
+        assert_eq!(items[0]["title"], "mail was skipped: Practorum was not open.");
+        // a skip that is no reason to tell (a run of it works now), or one that ran since
+        history("mail", &[closed.clone(), json!({"ts": "2026-12-20T11:00:00Z", "outcome": "skipped", "why": "a run for this automation is in progress"})]);
+        assert!(list_in(&state, &chats, None, false).is_empty());
+        history("mail", &[closed, json!({"ts": "2026-12-20T11:00:00Z", "outcome": "ran", "does": "app-task", "status": "done"})]);
+        assert!(list_in(&state, &chats, None, false).is_empty());
     }
 
     #[test]

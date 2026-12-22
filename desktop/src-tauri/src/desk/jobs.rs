@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use serde::Deserialize;
 
-use super::rules::{project_of, App as Listed, Nobody, Rules, Scope};
+use super::rules::{project_of, App as Listed, Nobody, Rules, Scope, Tied};
 use super::session::Before;
 use super::*;
 
@@ -48,6 +48,8 @@ pub(super) const OVER: &str = "This job is over.";
 pub(super) const STOPPED: &str = "The user pressed Stop. Do not use these tools again in this turn.";
 const UNREADABLE: &str = "Practorum could not read what this job is. It may be older than the engine: update it.";
 const FILE_MAX: u64 = 64 * 1024;
+/// An app task whose text, repo, engine or trigger is not what the user saved in the app.
+pub(super) const CHANGED: &str = "This automation changed. Open it and save it again.";
 /// Refusals in a job's log: an agent can make any number of them. What was done is always written.
 const LOG_MAX: u64 = 1 << 20;
 /// How often an open job is judged again: its engine may have been killed, or the run paused.
@@ -140,6 +142,10 @@ pub trait Facts {
     fn trusted(&self, repo: &Path) -> bool;
     fn locked(&self) -> bool;
     fn about(&self) -> Option<About>;
+    /// What the saved automation of an app task is now, with the hash of the text its engine sends. None: there is none.
+    fn task(&self, _: &JobFile) -> Option<Tied> {
+        None
+    }
 }
 
 /// Whether a job may begin: its project, or why not, in words for the user.
@@ -147,7 +153,7 @@ pub fn check(j: &JobFile, rules: &Rules, w: &dyn Facts) -> Result<PathBuf, Strin
     let repo = still(j, rules, w)?;
     match w.about() {
         None => return Err("Practorum cannot use other apps on this computer.".into()),
-        Some(a) if !a.look => return Err(a.why()),
+        Some(a) if !a.look || (j.kind == "task" && !a.act) => return Err(a.why()),   // an app task that cannot act is nothing
         Some(_) => {}
     }
     if w.locked() {
@@ -189,6 +195,12 @@ fn still(j: &JobFile, rules: &Rules, w: &dyn Facts) -> Result<PathBuf, String> {
         return no("The folder of this project is not trusted.");
     }
     apps_of(rules, j, &project_for_rules(&own.repo))?;
+    if j.kind == "task" {
+        let saved = j.automation.as_deref().and_then(|a| rules.automations.get(a)?.tied.as_ref());
+        if saved.is_none() || saved != w.task(j).as_ref() {
+            return no(CHANGED);
+        }
+    }
     Ok(own.repo)
 }
 
@@ -221,6 +233,10 @@ impl Facts for Here<'_> {
     }
     fn about(&self) -> Option<About> {
         self.1.map(|d| d.about())
+    }
+    fn task(&self, j: &JobFile) -> Option<Tied> {
+        let entry = crate::automations(&self.0.state).remove(j.automation.as_deref()?)?;
+        Some(Tied::of(&entry, &j.brief_sha))
     }
 }
 

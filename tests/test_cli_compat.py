@@ -22,7 +22,7 @@ MCP_SCRIPTS = [PKG / n for n in ("ask_mcp.py", "track_mcp.py", "desk_mcp.py", "b
 
 # added inline by CliAgentEngine (connectors, permission rules, chat limits) or by a model source (providers.cli_config)
 CLAUDE_INLINE = {"--mcp-config", "--allowedTools", "--disallowedTools", "--tools", "--permission-prompt-tool",
-                 "--max-budget-usd", "--settings"}
+                 "--max-budget-usd", "--settings", "--disable-slash-commands"}   # the last: an app task (CliAgentEngine.app_task)
 CODEX_INLINE = {"--disable", "--oss", "--local-provider"}
 # fd's, which cli_agent._searches reads in a shell command; codex_app.py's own; `codex --version`, which every one has
 OTHER_PROGRAMS = {"--exec", "--ask", "--version"}

@@ -170,7 +170,7 @@ fn the_first_app_beyond_the_chats_is_marked_before_it_counts_and_the_mark_stays(
     assert!(!marked(&s));
     let before = s.rules();
     let saved = Store::new(MAC, &tmp("mark-less"));
-    let auto = |apps| Rules { automations: [("n".to_string(), Auto { apps, nobody: None })].into(), ..Default::default() };
+    let auto = |apps| Rules { automations: [("n".to_string(), Auto { apps, nobody: None, tied: None })].into(), ..Default::default() };
     let with_auto = Rules { automations: auto(vec![]).automations, ..before.clone() };
     assert!(!with_auto.beyond_chats());
     for (n, (before, c)) in [(&before, Change::Testers { project: text(&a), on: true }), (&before, add(Some(&b), "Mail")), (&before, Change::Lists(Lists::All)),
@@ -415,7 +415,7 @@ fn a_new_mode_names_each_chat_that_gets_an_app_by_it() {
     assert!(!go(Lists::Own, Lists::Project, &r).iter().any(|l| l.contains("Runs and")), "the testers of /p use no app");
     assert!(go(Lists::Own, Lists::Project, &r)[0].starts_with("The chats and automations of a project use"));
     assert!(go(Lists::Own, Lists::All, &r)[0].starts_with("Every chat, automation and run uses one list. On it now: “Notes”"));
-    r.automations.insert("nightly".into(), Auto { apps: vec![app("Code")], nobody: None });
+    r.automations.insert("nightly".into(), Auto { apps: vec![app("Code")], nobody: None, tied: None });
     assert!(go(Lists::All, Lists::Own, &r).iter().any(|l| l == "The automation “nightly” may also use: “Code” (com.microsoft.VSCode)."));
     assert!(go(Lists::Own, Lists::All, &r).iter().any(|l| l == "The automation “nightly” may also use: all of these."));
     // a mode that gives nobody an app is not asked
@@ -433,7 +433,7 @@ fn from_each_mode_to_each_other_all_that_anybody_gets_is_asked() {
     for (p, a, testers) in [("/p", "Mail", true), ("/q", "Code", true), ("/r", "App 2", false)] {
         r.projects.insert(p.into(), Project { apps: vec![app("Notes"), app(a)], testers, ..Default::default() });
     }
-    r.automations.insert("n".into(), Auto { apps: vec![app("App 3")], nobody: None });
+    r.automations.insert("n".into(), Auto { apps: vec![app("App 3")], nobody: None, tied: None });
     r.automations.insert("empty".into(), Auto::default());
     let projects: Vec<PathBuf> = r.projects.keys().cloned().chain(["/none".into()]).collect();
     let mut owners: Vec<Scope> = vec![Scope::Chat { own: &own, project: None }];
@@ -536,7 +536,7 @@ fn a_confirmed_name_stays_the_app_it_was_as_long_as_that_is_there() {
 
 #[test]
 fn an_automation_may_have_its_own_answer_for_when_nobody_is_there() {
-    let auto = |nobody| Rules { automations: [("n".to_string(), Auto { apps: vec![], nobody })].into(), ..Default::default() };
+    let auto = |nobody| Rules { automations: [("n".to_string(), Auto { apps: vec![], nobody, tied: None })].into(), ..Default::default() };
     let inherits = auto(None);
     assert_eq!((inherits.nobody_for(Some("n")), inherits.nobody_for(None)), (Nobody::Skip, Nobody::Skip));
     let waits = auto(Some(Nobody::Wait));
@@ -777,4 +777,118 @@ fn ticking_send_says_that_it_can_send_money() {
     let said = |n: Nobody| asked(&s, Change::Nobody(n)).join(" ");
     assert!(!said(Nobody::Allow(vec![Kind::Pay])).contains(SEND_PAYS));
     assert!(said(Nobody::Allow(vec![Kind::Pay, Kind::Send])).contains(SEND_PAYS));
+}
+
+fn tie(brief: &str) -> Tied {
+    Tied { brief_sha: brief.into(), repo: "/r".into(), engine: "claude-code".into(), trigger_sha: "t".into() }
+}
+
+#[test]
+fn an_app_task_is_saved_with_its_apps_and_what_it_is_or_not_at_all() {
+    let s = Store::new(MAC, &tmp("task"));
+    let project = repo("task-repo");
+    let mail = || vec!["Mail".to_string()];
+    let engine = std::cell::Cell::new(0);
+    let save = |t: Result<Tied, String>| { engine.set(engine.get() + 1); t };
+    // no in the dialog: the engine is not asked to save it, and nothing changed
+    assert!(s.save_task("n", &project, &mail(), None, find, |_| false, || save(Ok(tie("a")))).unwrap_err().contains("did not agree"));
+    assert_eq!((engine.get(), s.rules(), s.file.exists()), (0, Rules::default(), false));
+    // the engine refuses it: nothing of the apps either
+    assert_eq!(s.save_task("n", &project, &mail(), None, find, |_| true, || save(Err("bad schedule".into()))), Err("bad schedule".into()));
+    assert_eq!((engine.get(), s.rules()), (1, Rules::default()));
+    // a yes: both, after the dialog said which apps
+    let seen = RefCell::new(vec![]);
+    s.save_task("n", &project, &mail(), Some(Nobody::Wait), find, |more| { *seen.borrow_mut() = more.to_vec(); true }, || save(Ok(tie("a")))).unwrap();
+    let said = seen.borrow().join(" ");
+    assert!(said.contains("automation “n”") && said.contains("Mail") && said.contains("12 hours"), "{said}");
+    let want = Auto { apps: vec![app("Mail")], nobody: Some(Nobody::Wait), tied: Some(tie("a")) };
+    assert_eq!(s.rules().automations["n"], want);
+    assert_eq!(on_disk(&s)["automations"]["n"]["tied"]["brief_sha"], "a");
+    assert!(s.marked(), "from now on jobs may open");
+    // saved again as it is, with a new text: nothing wider, so no dialog; the new tie counts
+    s.save_task("n", &project, &mail(), Some(Nobody::Wait), find, |more| panic!("asked: {more:?}"), || Ok(tie("b"))).unwrap();
+    assert_eq!(s.rules().automations["n"].tied, Some(tie("b")));
+    // the rules changed while the engine saved it: nothing of this save counts
+    let other = s.save_task("n", &project, &["Notes".to_string()], None, find, |_| true, || {
+        s.with(|l| l.rules.lists = Lists::All);
+        Ok(tie("c"))
+    });
+    assert!(other.unwrap_err().contains("in the meantime"));
+    assert_eq!(s.rules().automations["n"].tied, Some(tie("b")));
+    // what may never be on a list, and an empty list
+    assert!(s.save_task("n", &project, &["Terminal".to_string()], None, find, |_| true, || Ok(tie("d"))).unwrap_err().contains("deny list"));
+    assert!(s.save_task("m", &project, &[], None, find, |_| true, || Ok(tie("d"))).unwrap_err().contains("at least one app"));
+    assert!(!s.rules().automations.contains_key("m"));
+}
+
+#[test]
+fn a_new_app_task_in_a_shared_list_says_what_it_gets_from_there() {
+    let s = Store::new(MAC, &tmp("task-shared"));
+    let project = repo("task-shared-repo");
+    asked(&s, add(Some(&project), "Notes"));
+    asked(&s, Change::Lists(Lists::Project));
+    let seen = RefCell::new(vec![]);
+    s.save_task("n", &project, &["Mail".to_string()], None, find, |more| { *seen.borrow_mut() = more.to_vec(); true }, || Ok(tie("a"))).unwrap();
+    let said = seen.borrow().join(" ");
+    assert!(said.contains("“n” may also use: “Notes”"), "the project's list, which it uses in this mode: {said}");
+}
+
+#[test]
+fn a_removed_automation_takes_its_rules_with_it() {
+    let s = Store::new(MAC, &tmp("task-gone"));
+    let project = repo("task-gone-repo");
+    s.save_task("n", &project, &["Mail".to_string()], None, find, |_| true, || Ok(tie("a"))).unwrap();
+    s.forget_automation("n");
+    assert!(s.rules().automations.is_empty() && s.rules().found.is_empty());
+    assert_eq!(on_disk(&s)["automations"], json!({}));
+    // a new one of the same name starts with none
+    let r = s.rules();
+    assert!(r.apps_for(&Scope::Automation { name: "n", project: &project }).is_empty());
+    s.forget_automation("never-saved");
+}
+
+#[test]
+fn a_removal_drops_the_rules_before_the_engine_and_they_stay_gone_when_the_engine_fails() {
+    let s = Store::new(MAC, &tmp("task-remove"));
+    let project = repo("task-remove-repo");
+    s.save_task("n", &project, &["Mail".to_string()], None, find, |_| true, || Ok(tie("a"))).unwrap();
+    let got: Result<(), String> = s.remove_automation("n", || {
+        assert!(!s.rules().automations.contains_key("n"), "the rules go first");
+        Err("cannot remove".into())
+    });
+    assert_eq!(got, Err("cannot remove".to_string()));
+    assert!(s.rules().automations.is_empty());
+    assert_eq!(on_disk(&s)["automations"], json!({}));
+}
+
+#[test]
+fn at_the_start_the_rules_of_automations_removed_outside_the_app_go() {
+    let s = Store::new(MAC, &tmp("task-outside"));
+    let project = repo("task-outside-repo");
+    for name in ["kept", "gone"] {
+        s.save_task(name, &project, &["Mail".to_string()], None, find, |_| true, || Ok(tie("a"))).unwrap();
+    }
+    s.keep_automations(|name| name == "kept");
+    assert_eq!(s.rules().automations.keys().collect::<Vec<_>>(), ["kept"]);
+    assert_eq!(on_disk(&s)["automations"].as_object().unwrap().keys().collect::<Vec<_>>(), ["kept"]);
+}
+
+#[test]
+fn what_an_automation_is_tied_to_changes_with_each_part_of_it_and_with_nothing_else() {
+    let entry = json!({ "kind": "cron", "repo": "/r", "engine": "claude-code", "brief_file": "/s/n.brief.txt", "does": "app-task",
+                        "schedule": { "cron": "0 9 * * *" }, "artifact": "/la/x.plist", "ask": true });
+    let was = Tied::of(&entry, "a");
+    assert_eq!((was.brief_sha.as_str(), was.repo.as_path(), was.engine.as_str()), ("a", Path::new("/r"), "claude-code"));
+    // what changes by itself: a pause, the health, where its trigger file is
+    for (k, v) in [("paused", json!(true)), ("health", json!({ "state": "degraded" })), ("artifact", json!("/elsewhere"))] {
+        let mut e = entry.clone();
+        e[k] = v;
+        assert_eq!(Tied::of(&e, "a"), was, "{k}");
+    }
+    for (k, v) in [("kind", json!("watch")), ("repo", json!("/other")), ("engine", json!("codex")), ("does", Value::Null), ("schedule", json!({ "cron": "0 10 * * *" })), ("after", json!("x"))] {
+        let mut e = entry.clone();
+        e[k] = v;
+        assert_ne!(Tied::of(&e, "a"), was, "{k}");
+    }
+    assert_ne!(Tied::of(&entry, "b"), was, "the text");
 }
