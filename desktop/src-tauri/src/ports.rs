@@ -76,8 +76,10 @@ fn parse(out: &str) -> Vec<(u32, String, u16)> {
 /// The listeners worth showing, one per port, lowest port first.
 fn web_ports(found: Vec<(u32, String, u16)>, own: &[u16], own_pid: Option<u32>) -> Vec<(u32, String, u16)> {
     let mut out: Vec<(u32, String, u16)> = Vec::new();
+    // by port, not by process: a program this app is just starting holds a copy of its listeners for a moment
+    let mine: Vec<u16> = found.iter().filter(|x| Some(x.0) == own_pid).map(|x| x.2).collect();
     for (pid, cmd, port) in found {
-        let skip = port >= DYNAMIC || NOT_WEB.contains(&port) || own.contains(&port) || Some(pid) == own_pid
+        let skip = port >= DYNAMIC || NOT_WEB.contains(&port) || own.contains(&port) || mine.contains(&port)
             || NOT_WEB_APPS.iter().any(|a| cmd == *a) || out.iter().any(|x| x.2 == port);
         if !skip { out.push((pid, cmd, port)) }
     }
@@ -181,12 +183,12 @@ mod tests {
     fn parses_lsof_output_and_drops_non_web_and_own_proxy_ports() {
         let out = "p780\ncrapportd\nf11\nn*:64232\np793\ncControlCenter\nf12\nn*:5000\np931\ncredis-server\nf6\nn127.0.0.1:6379\n\
                    p100\ncnode\nf3\nn127.0.0.1:5173\nf4\nn[::1]:5173\np101\ncpython3\nf3\nn*:8000\np102\ncnode\nf3\nn192.168.1.5:3000\n\
-                   p103\ncruby\nf3\nn[::]:4000\np104\ncpractorum\nf3\nn127.0.0.1:4100\np105\ncdeno\nf3\nn127.0.0.1:8080\n";
+                   p103\ncruby\nf3\nn[::]:4000\np104\ncpractorum\nf3\nn127.0.0.1:4100\np106\ncpractorum\nf3\nn127.0.0.1:4100\np105\ncdeno\nf3\nn127.0.0.1:8080\n";
         let found = parse(out);
         assert!(found.contains(&(100, "node".into(), 5173)) && found.contains(&(103, "ruby".into(), 4000)));
         assert!(!found.iter().any(|x| x.2 == 3000), "a listener on another interface is not local");
         let kept: Vec<u16> = web_ports(found, &[8080], Some(104)).into_iter().map(|x| x.2).collect();
-        assert_eq!(kept, vec![4000, 5173, 8000], "no AirPlay, redis, dynamic port, own proxy (8080) or own listener (4100)");
+        assert_eq!(kept, vec![4000, 5173, 8000], "no AirPlay, redis, dynamic port, own proxy (8080) or own listener (4100, also held by a program just starting)");
         assert_eq!(title_of("HTTP/1.1 200 OK\r\n\r\n<html><head><TITLE>\n  My  app &amp; co </title>"), "My app & co");
         assert_eq!(title_of("no title here"), "");
     }
