@@ -363,7 +363,14 @@ less than the Mac: the dialog lists what it cannot do there, and on Linux it mar
   that the app took of the built app, in `<run>/evidence/`; a builder that repairs a failure reads what the tester wrote.
   When an app was used that may show your own data (an app on your list, a built app that is also installed, any built program on
   Windows, or when the app cannot tell), nothing the tester wrote and no picture is kept or given to a builder: only the test,
-  its outcome and the app's reason. A QA report then keeps only which steps passed. On Windows no pictures are taken at all.
+  its outcome and the app's reason; the logs of the services that ran for this test are deleted too. A QA report then keeps only which steps passed. On Windows no pictures are taken at all.
+  **What stays open:** the calls of one run share a temp folder, and `/tmp` is open to all of them, so a file that the tester
+  leaves there can be read by a later builder.
+- **No hooks.** While a tester, a QA pass or an app task may use apps, no hook runs in its session: not yours, not one of a plugin,
+  not one of the repo. A hook could keep what an app showed. A hook of yours that blocks commands does not work there either; your
+  permission rules do. Only hooks that an organisation sets by policy still run. In a chat your hooks run as always.
+- **Opening an app.** On the Mac an agent opens only apps in the Applications folders of the system and of the user. Any other app
+  you open yourself. This holds for chats and app tasks too.
 - **A run that hides a secret** (Settings → Secrets, **Hide from the agent**) cannot start the built app.
 - **An app list per chat.** Apps are told apart by **bundle identifier**, not by the name they show. A list entry is an
   app's name, resolved to its identifier when you save the list, or an identifier such as `com.apple.Safari`. On Windows and Linux the

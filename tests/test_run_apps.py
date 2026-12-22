@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from practorum import desk_job, gitutil, qa, sandbox, tester_apps, validator
+from practorum import desk_job, gitutil, qa, sandbox, services, tester_apps, validator
 from practorum.engine import UsageLimit, cli_agent, get_engine
 from practorum.engine.cli_agent import MAC, user_test_results
 from practorum.engine.fake import FakeEngine
@@ -107,6 +107,13 @@ class AppCase(Base):
 
     def testers(self):
         return [c for c in self.calls if c["tester"]]
+
+
+def settings_of(argv):
+    """The one `--settings` the agent program gets."""
+    at = [i for i, a in enumerate(argv) if a == "--settings"]
+    assert len(at) < 2, argv
+    return json.loads(argv[at[0] + 1]) if at else {}
 
 
 def results(*rows):
@@ -202,6 +209,28 @@ class WhoTest(AppCase):
         self.app()
         rep = self.run_it(["see a.txt"], lambda p: results({"pass": True}), config={"automation": {"name": "x", "outside": True}})
         self.assertIn("text from outside", self.user_tests(rep)[0]["no_apps"])
+
+
+class HooksTest(AppCase):
+    """A hook of the user's plugins or of the checkout would see, and could keep, all that an app showed."""
+    MINE = {"PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "keep"}]}]}
+
+    def test_a_tester_with_apps_runs_no_hook(self):
+        self.app()
+        with mock.patch.object(cli_agent.perms, "hooks", return_value=self.MINE):
+            self.run_it(["see a.txt"], lambda p: results({"pass": True}))
+        got = settings_of(self.testers()[0]["argv"])
+        self.assertIs(got["disableAllHooks"], True)
+        self.assertIn("deny", got["permissions"], "the rest of the settings stays")
+        self.assertFalse([c for c in self.calls if not c["tester"] and "disableAllHooks" in str(c["argv"])])
+
+    def test_without_the_tools_the_hooks_run(self):
+        self.app()
+        for says, on in ((YES, False), ({"ok": False, "why": "no", "apps": []}, True)):
+            self.says = says
+            self.switch(testers=on)
+            self.run_it(["see a.txt"], lambda p: results({"pass": True}))
+            self.assertNotIn("disableAllHooks", str(self.testers()[-1]["argv"]))
 
 
 class PromptTest(AppCase):
@@ -521,6 +550,37 @@ class EndToEndTest(AppCase):
                 self.assertEqual(holds, [])
                 self.assertNotIn(secret, gitutil._git(self.repo, "log", "--all", "-p"))
 
+    def test_the_services_logs_of_a_private_test_go_and_no_other(self):
+        """What the tester typed or sent may be in them."""
+        self.app()
+        f = services.services_file(self.repo)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"services": [{"name": "web", "start": "while :; do echo PIN 4711; sleep 0.1; done"}]}))
+        before = []   # the second run's records follow the first one's
+        for private in (True, False):
+            with self.subTest(private=private):
+                self.did = {"apps": [], "skips": {}, "pictures": [], "private": private}
+                rep = self.run_it(["see a.txt"], lambda p: (time.sleep(0.3), results({"pass": True}))[1])
+                self.assertEqual(rep.status, "done", rep.reason)
+                logs = [Path(r["log"]) for r in records(rep.space) if r.get("event") == "service" and r["log"] not in before]
+                before += map(str, logs)
+                self.assertGreater(len(logs), 1, "one for the checks of the feature, one for the user test")
+                self.assertEqual([p.exists() for p in logs], [True] * (len(logs) - 1) + [not private])
+
+    def test_the_services_log_goes_also_when_the_run_is_stopped(self):
+        self.app()
+        self.did["private"] = True
+        d = Path(self.tmp.name) / "evidence"
+        d.mkdir()
+        (d / "service-web.log").write_text("PIN")
+        (d / "build.log").write_text("x")
+
+        def answer(prompt):
+            raise KeyboardInterrupt
+        with mock.patch("practorum.runner._evidence", return_value=d):
+            self.run_it(["see a.txt"], answer)
+        self.assertEqual([p.name for p in d.iterdir()], ["build.log"])
+
     def test_all_not_tried_passes_with_a_notice(self):
         self.says = {"ok": False, "why": "The screen was locked.", "apps": []}
         self.app()
@@ -657,6 +717,7 @@ class QaAppsTest(AppCase):
                     "pictures": [{"scenario": 1, "path": str(pic), "note": ""}]}
         (argv, prompt, job), out = self.qa()
         self.assertTrue(any(MAC in a for a in argv))
+        self.assertIs(settings_of(argv)["disableAllHooks"], True)
         self.assertIn("start_built_app", prompt)
         self.assertEqual((self.records_[0]["kind"], self.records_[0]["token"], self.records_[0]["can_wait"]), ("qa", "t", False))
         self.assertEqual(out["steps"][0]["shot"], 0)
@@ -689,7 +750,7 @@ class QaAppsTest(AppCase):
                 self.switch(testers=on, windows_programs=on)
                 (argv, prompt, job), out = self.qa(**kw)
                 self.assertEqual((prompt, job), (plain, None))
-                self.assertFalse(any(MAC in a for a in argv))
+                self.assertFalse(any(MAC in a or "disableAllHooks" in a for a in argv))
         self.assertEqual(self.records_, [])
 
     def test_only_a_pull_request_that_is_surely_no_fork_may(self):

@@ -255,6 +255,8 @@ class AgentTest(TaskCase):
         servers = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]
         self.assertEqual(list(servers), [MAC], "no connectors, no ask server with its memory tools")
         self.assertEqual(argv.count("--mcp-config"), 1)
+        self.assertIs(json.loads(argv[argv.index("--settings") + 1])["disableAllHooks"], True)
+        self.assertEqual(argv.count("--settings"), 1)
         for flag in ("--tools=ToolSearch", "--strict-mcp-config", "--disable-slash-commands"):
             self.assertIn(flag, argv)
         profile = argv[2]   # sandbox-exec -p <profile>

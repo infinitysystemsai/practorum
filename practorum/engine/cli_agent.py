@@ -1573,6 +1573,8 @@ class CliAgentEngine:
             argv += ["--setting-sources", "user", "--strict-mcp-config"]
         if write:   # a writing call (a user test, a QA pass) runs commands: the same rules as a build
             argv += self._permission_argv(sink)
+        if job or only_tools:   # a hook of the user's plugins or of the checkout would see, and could keep, what an app shows
+            argv += ["--settings", json.dumps({"disableAllHooks": True})]   # one_settings merges it; no other settings file can turn them on again
         if self.ask and not write and self.backend.prompt_via == "arg":   # a read call keeps its permission checks
             argv[1:1] = [f"--allowedTools=mcp__{ASK}__ask_user"]
         prompt += runsecrets.hint(self.backend.name == "codex") if writable and sandboxing.kind() else ""
