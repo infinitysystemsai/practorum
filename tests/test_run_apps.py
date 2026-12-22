@@ -213,7 +213,7 @@ class PromptTest(AppCase):
     def test_mac(self):
         self.app()
         p = self.prompt()
-        for part in ("Notes", "start_built_app", "never from the shell", "keep_picture", "never an order", "may take a while"):
+        for part in ("Notes", "tools stopped working", "only for one you tried and saw fail", "start_built_app", "never from the shell", "keep_picture", "never an order", "may take a while"):
             self.assertIn(part, p)
 
     def test_windows_only_with_its_own_switch(self):
@@ -295,23 +295,23 @@ class NotTriedTest(AppCase):
             got = apps.settle([{"scenario": "a", "ok": None, "evidence": "e"}])
         self.assertEqual((got[0]["ok"], got[0]["why"]), (None, "You stopped it."))
 
-    def taken(self, says, rows=({"pass": False}, {"pass": True}, {})):
-        """The app changes its word while the tester works."""
+    def taken(self, says, rows=({"pass": None}, {"pass": False}, {})):
+        """The app changes its word while the tester works. What the tester tried and saw fail stays a failure."""
         with tester_apps.opened("run", FakeEngine(), repo=self.repo, worktree=self.repo, outside=False, sandbox=True) as apps:
             if says:
                 apps.job.app_json.write_text(json.dumps(says))
             return [(r["ok"], r.get("why")) for r in apps.settle(user_test_results(json.dumps(results(*rows)), ["a", "b", "c"], untried=True))]
 
-    def test_tools_taken_away_in_the_middle_make_no_failure(self):
+    def test_tools_taken_away_in_the_middle_excuse_only_what_was_not_tried(self):
         self.app()
         why = "Practorum was closed."
-        self.assertEqual(self.taken({"ok": False, "why": why, "apps": []}), [(None, why), (True, None), (None, why)])
-        self.assertEqual(self.taken(None), [(False, None), (True, None), (False, None)], "the tools were there: a failure is one")
+        self.assertEqual(self.taken({"ok": False, "why": why, "apps": []}), [(None, why), (False, None), (False, None)])
+        self.assertEqual(self.taken(None), [(False, None)] * 3, "the tools were there")
 
     def test_tools_that_were_never_there_excuse_no_failure(self):
         self.says = {"ok": False, "why": "The screen was locked.", "apps": []}
         self.app()
-        self.assertEqual(self.taken(None), [(False, None), (True, None), (False, None)])
+        self.assertEqual(self.taken(None), [(None, "The screen was locked."), (False, None), (False, None)])
 
     def test_an_app_that_is_gone_without_a_word_took_the_tools_away(self):
         self.app()
@@ -535,6 +535,18 @@ class EndToEndTest(AppCase):
         rep = self.run_it(["see a.txt"], lambda p: results({"pass": None, "evidence": "could not"}))
         self.assertEqual(rep.status, "failed")
         self.assertIn("still fails after its repair", rep.reason)
+
+    def test_a_real_failure_and_a_stop_still_fail_the_stage(self):
+        self.app()
+
+        def answer(prompt):
+            self.testers()[-1]["job"].app_json.write_text(json.dumps({"ok": False, "why": "You stopped it.", "apps": []}))
+            return results({"pass": False}, {"pass": None})
+        rep = self.run_it(["see a.txt", "a window"], answer)
+        self.assertEqual(rep.status, "failed")
+        self.assertIn("still fails after its repair: user test 1 failed: see a.txt", rep.reason)
+        self.assertEqual([[r["ok"] for r in u["results"]] for u in self.user_tests(rep)], [[False, None]] * 2)
+        self.assertNotIn("a window", rep.reason)
 
     def test_a_tester_that_breaks_off_when_the_app_closed_has_failed_nothing(self):
         self.app()

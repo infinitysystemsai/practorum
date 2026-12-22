@@ -884,7 +884,8 @@ class Practorum:
                 except BudgetExceeded:
                     raise
                 except Exception as e:   # a tester that cannot answer leaves the scenarios unproven
-                    results = tester_apps.settle([{"scenario": s, "ok": False, "evidence": _line(f"tester error: {e}")} for s in scenarios], apps)
+                    ok = None if apps and apps.taken() else False   # it broke off with the tools gone: nothing was tried
+                    results = tester_apps.settle([{"scenario": s, "ok": ok, "evidence": _line(f"tester error: {e}")} for s in scenarios], apps)
                 if apps:
                     # the user paused the run, and the app took the tools away: tried again after Resume, unless all passed
                     paused = paused or not limit and apps.taken() == tester_apps.PAUSED and not all(r["ok"] for r in results or [])
