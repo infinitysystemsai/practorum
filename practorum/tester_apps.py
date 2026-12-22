@@ -18,8 +18,6 @@ from . import desk_job, gitutil
 from .wsl import app_system, to_wsl
 
 OUTSIDE = "This run holds text from outside, so its tester may not use apps on this computer."
-NO_WINDOW = {"linux": "On Linux a window of the app that the run built cannot be tried on your screen.",
-             "windows": "Built Windows programs may not run outside the sandbox in this project."}
 NO_REASON = "Practorum gave no reason."
 UNPROVEN = "The tester did not try it, and the app knows of no reason: "
 NOTE_MAX = 200
@@ -59,10 +57,10 @@ def switch(repo) -> dict | None:
 class Apps:
     """What a tester may do in apps, while its job is open. The app may have refused it (`job.ok`)."""
 
-    def __init__(self, job, project: dict, pictures: Path):
+    def __init__(self, job, pictures: Path):
         self.job, self._pictures, self._did = job, pictures, None
         system = app_system()
-        self.no_window = "" if system == "mac" or system == "windows" and project.get("windows_programs") is True else NO_WINDOW[system]
+        self.no_window = "" if job.start else job.start_why or NO_REASON
         self._xvfb = system == "linux" and bool(shutil.which("xvfb-run"))
 
     def did(self) -> dict:
@@ -138,11 +136,10 @@ def together(first: list[dict], more: list[dict]) -> list[dict]:
 
 
 @contextmanager
-def opened(kind: str, engine, *, repo, worktree, outside: bool, sandbox: bool, space="", token: str = "", run=None) -> Iterator[Apps | None]:
+def opened(kind: str, engine, *, repo, worktree, outside: bool, sandbox: bool, space="", token: str = "", run=None, ports=None) -> Iterator[Apps | None]:
     """The apps for one call of `engine` as the tester, while inside. None: the project's switch is off, so it is called as before.
-    `outside`: it carries text from outside, which never gets the tools. `run`: the run's Budget."""
-    project = switch(repo)
-    if project is None:
+    `outside`: it carries text from outside, which never gets the tools. `run`: the run's Budget. `ports`: the services'."""
+    if switch(repo) is None:
         yield None
         return
     why = OUTSIDE if outside else engine.no_job() if hasattr(engine, "no_job") else ""
@@ -150,6 +147,6 @@ def opened(kind: str, engine, *, repo, worktree, outside: bool, sandbox: bool, s
     # beside the jobs, where no sandboxed command may write: a leftover of the tester cannot put a picture there
     with tempfile.TemporaryDirectory(prefix="desk-pictures-", dir=desk_job.root().parent) as pictures, \
             desk_job.opened(kind, space=space, repo=repo, worktree=worktree, outside=outside, sandbox=sandbox, token=token, why_not=why,
-                            can_wait=waits) as job:
+                            can_wait=waits, ports=ports) as job:
         job.run = run
-        yield Apps(job, project, Path(pictures))
+        yield Apps(job, Path(pictures))

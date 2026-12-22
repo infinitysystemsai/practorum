@@ -50,6 +50,12 @@ class AppCase(Base):
     def switch(self, repo=None, **on):
         (self.state / "desk-rules.json").write_text(json.dumps({"version": 1, "projects": {str((repo or self.repo).resolve()): on}}))
 
+    def starts(self):
+        """The app's word on whether it starts what the run built."""
+        rules = json.loads((self.state / "desk-rules.json").read_text())["projects"]
+        yes = self.system == "mac" or self.system == "windows" and any(p.get("windows_programs") for p in rules.values())
+        return {"start": yes, "start_why": "" if yes else "On Linux it cannot." if self.system == "linux" else "Built Windows programs may not run."}
+
     def app(self):
         """Play the app until the test ends: it says `self.says` to each new job."""
         jobs, stop, seen = self.state / "desk-jobs", threading.Event(), set()
@@ -61,7 +67,7 @@ class AppCase(Base):
                         seen.add(f.stem)
                         self.records_.append(json.loads(f.read_text()))
                         tmp = jobs / f"{f.stem}.tmp"
-                        tmp.write_text(json.dumps(self.says))
+                        tmp.write_text(json.dumps({**self.starts(), **self.says}))
                         tmp.rename(jobs / f"{f.stem}.app.json")
         t = threading.Thread(target=play, daemon=True)
         t.start()
@@ -165,6 +171,11 @@ class WhoTest(AppCase):
         self.assertTrue([c for c in self.calls if not c["tester"]], "the reviewer was asked too")
         for c in self.calls:
             self.assertEqual(c["tester"], any(MAC in a for a in c["argv"]), c["prompt"][:60])
+        for system, starts in (("mac", True), ("linux", False)):   # what starts the built app: in the server's list and in the CLI's
+            eng, job = get_engine("claude-code"), desk_job.Job({})
+            job.start, eng.computer = starts, {"dir": "/d", "system": system, "job": job}
+            self.assertEqual(("--built" in eng._desk_server()["args"], f"mcp__{MAC}__start_built_app" in eng._own_tools(),
+                              f"mcp__{MAC}__keep_picture" in eng._own_tools()), (starts,) * 3)
         self.assertEqual((self.records_[0]["kind"], self.records_[0]["space"], self.records_[0]["outside"]), ("run", rep.space, False))
         self.assertEqual(self.left(), [], "the job is closed")
 
@@ -364,6 +375,7 @@ class EndToEndTest(AppCase):
         fix = next(f for f in self.features(rep.space) if f.id == "fix-all")
         self.assertIn("see ok.txt", fix.last_failure)
         self.assertNotIn("send the note", fix.last_failure)
+        self.assertNotIn("no ok", fix.last_failure, "what a tester saw while the user's own apps were in use reaches no builder")
         checks = [(r["ok"], r["detail"]) for r in records(rep.space) if r.get("event") == "milestone_check"]
         self.assertEqual(checks[1], (True, "passed (user tests: 2 passed, 1 not tried)"))
         # the app's pictures and the tester's own ones stay apart, in the run's evidence

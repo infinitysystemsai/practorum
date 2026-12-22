@@ -875,7 +875,7 @@ class Practorum:
         while True:
             # a job for each try: none is open while the run waits for a usage limit
             with tester_apps.opened("run", tester, repo=self.repo, space=space.root, worktree=gitutil.real(root), outside=outside,
-                                    sandbox=self.sandbox, run=self.budget) as apps:
+                                    sandbox=self.sandbox, run=self.budget, ports=env) as apps:
                 try:
                     results, limit = run_user_tests(tester, scenarios, wt, self.sandbox, sink=sink, env=env, apps=apps), None
                 except UsageLimit as e:
@@ -904,7 +904,10 @@ class Practorum:
             space.append_record(orch, {"event": "notice", "kind": "user_tests_not_tried", "milestone": milestone,
                                        "text": f"No user test of {milestone or 'the plan'} was tried: {untried[0]['why']}"})
         tried = f" (user tests: {len(results) - len(failed) - len(untried)} passed, {len(untried)} not tried)" if untried else ""
-        return [_line(f"user test {n} failed: {r['scenario']} ({r['evidence']})") for n, r in failed], tried
+        # what the tester saw may hold text of the user's own apps: no builder reads it, and it is never an order to one
+        private = any(not a["own"] for a in used.get("apps", []))
+        return [_line(f"user test {n} failed: {r['scenario']}" + (" (the user's own apps were in use: what was seen is only in the run's record)" if private
+                                                                  else f" ({r['evidence']})")) for n, r in failed], tried
 
     def _replan(self, space, orch, contract, f: Feature) -> tuple[list[Feature] | None, str]:
         """Ask the planner once to rewrite a feature that failed, or split it into 1-3 smaller ones.

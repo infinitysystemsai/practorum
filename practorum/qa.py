@@ -313,7 +313,7 @@ def check(engine, title: str, body: str, diff: str, cwd: str, browser: str | Non
             may = tester_apps.opened("qa", engine, repo=_main_repo(cwd), worktree=gitutil.real(cwd), outside=False, sandbox=True, token=token
                                      ) if token and not fork and tester_apps.app_system() == "mac" else nullcontext()
             with may as apps:
-                job = {"job": apps.job} if apps and apps.job.ok else {}
+                job = {"job": apps.job} if apps and apps.job.start else {}
                 reply = run(prompt + (WITH_APPS if job else ""), cwd, write=True, sink=usage.append, writable=writable, untrusted=True,
                             timeout=getattr(engine, "build_timeout", None), **job)
                 stack.close()
