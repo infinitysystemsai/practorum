@@ -91,8 +91,11 @@ class RequestTest(DeskCase):
             "scroll": {"app": "Notes", "id": "1-4", "direction": "down", "amount": 2}, "open_app": {"name": "Notes"},
         }
         self.assertEqual(set(calls), {t["name"] for t in desk_mcp.TOOLS})
+        calls |= {"start_built_app": {"program": "build/Shop.app", "folder": "", "args": ["--port", "4100", ""]}, "keep_picture": {"scenario": 2, "note": ""}}
+        built = desk_mcp.Desk(self.dir, wait=10.0, pickup=5.0, job=True, built=True)
+        self.assertEqual(set(calls), {t["name"] for t in desk_mcp.tools("mac", built=True)})
         for name, args in calls.items():
-            done = self.call(name, args)
+            done = self.call(name, args, built)
             rid, got = self.take()
             self.assertRegex(rid, r"^d-[0-9a-f]{12}$")
             self.assertEqual(set(got), {"tool", "args", "at"})
@@ -112,7 +115,7 @@ class RequestTest(DeskCase):
             names, args = line.split("=>")
             for n in names.split("|"):
                 takes[json.loads(n)] = json.loads(args.strip().rstrip(",").lstrip("&"))
-        self.assertEqual({t["name"]: list(t["inputSchema"]["properties"]) for t in desk_mcp.TOOLS}, takes)
+        self.assertEqual({t["name"]: list(t["inputSchema"]["properties"]) for t in desk_mcp.tools("mac", built=True)}, takes)
 
     def test_bad_arguments_are_told_and_nothing_is_filed(self):
         for name, args, why in [
@@ -131,6 +134,36 @@ class RequestTest(DeskCase):
             self.assertIn(why, text, (name, args))
             text.encode()   # it can be sent
         self.assertFalse(self.req.exists())
+
+    def test_the_app_a_run_built_is_started_only_where_the_app_said_so(self):
+        both = {"start_built_app", "keep_picture"}
+        names = lambda **k: {t["name"] for t in desk_mcp.handle(desk_mcp.Desk(self.dir, **k), {"id": 1, "method": "tools/list"})["result"]["tools"]}
+        self.assertEqual(names(job=True, built=True) - names(job=True), both)
+        self.assertEqual(names(job=True, built=True, system="windows") - names(job=True), both)
+        for no in ({}, {"job": True}, {"job": True, "built": True, "system": "linux"}, {"built": True}):
+            self.assertFalse(names(**no) & both, no)
+            desk = desk_mcp.Desk(self.dir, **no)
+            for name, args in (("start_built_app", {"program": "a", "folder": "", "args": []}), ("keep_picture", {"scenario": 1, "note": "a"})):
+                self.assertIn("There is no tool", self.refused(name, args, desk))
+        self.assertEqual(self.filed(), [])
+        first = lambda **k: desk_mcp.handle(desk_mcp.Desk(self.dir, **k), {"id": 1, "method": "initialize"})["result"]["instructions"]
+        self.assertIn("start_built_app", first(job=True, built=True))
+        self.assertNotIn("start_built_app", first(job=True))
+        says = {s: {t["name"]: t["description"] for t in desk_mcp.tools(s, built=True)}["start_built_app"] for s in ("mac", "windows")}
+        for w in ("never from a shell", "Library", "WebKit"):
+            self.assertIn(w, says["mac"])
+        for w in (".exe", "never from a shell", "Return"):
+            self.assertIn(w, says["windows"])
+        self.assertNotIn("Library", says["windows"])
+
+    def test_the_arguments_of_a_program_are_a_short_list_of_texts(self):
+        desk = desk_mcp.Desk(self.dir, job=True, built=True)
+        for bad in ("--x", {"a": 1}, [1], [None], ["a"] * 51, ["a" * 1001]):
+            self.assertIn("args must be a list", self.refused("start_built_app", {"program": "a", "folder": "", "args": bad}, desk), bad)
+        for name, args in (("start_built_app", {"program": "", "folder": "", "args": []}), ("start_built_app", {"folder": ""}), ("keep_picture", {"scenario": 0, "note": ""}),
+                           ("keep_picture", {"scenario": "1", "note": ""}), ("keep_picture", {"scenario": 1, "note": "a" * 301}), ("keep_picture", {"scenario": 1})):
+            self.refused(name, args, desk)
+        self.assertEqual(self.filed(), [])
 
     def test_a_request_nobody_takes_is_taken_back(self):
         text = self.refused("see", {"app": "Notes"}, desk_mcp.Desk(self.dir, wait=10.0, pickup=0.1))

@@ -11,7 +11,7 @@ An answer with "stop" ends the tools for the rest of this turn (this process). T
 cut to size. The agent can write in that folder too: no link is followed there and every read is capped.
 
 Stdlib only, and run by path:
-  python3 -I practorum/desk_mcp.py --dir <folder of the chat or job> --system mac|windows|linux [--wait seconds] [--job]
+  python3 -I practorum/desk_mcp.py --dir <folder of the chat or job> --system mac|windows|linux [--wait seconds] [--job [--built]]
 """
 from __future__ import annotations
 import argparse
@@ -63,8 +63,33 @@ KEYS = {True: ("a plain key (no F keys), shift+key, cmd+c/v/x/z/shift+z/a/s/f/w/
                 "enter, tab, ctrl+s; backspace deletes left of the cursor, delete right of it)", "ctrl+s")}
 
 
-def tools(system: str) -> list[dict]:
-    """The tools with the texts of the user's system ("mac", "windows" or "linux"): the same calls on each."""
+# what the sandbox of a built app does to it (desk/mac/built.rs, desk/win/built.rs), so that it is not taken for a fault of the app
+BUILT = {True: ("It runs in a sandbox, from a copy of its .app: files beside the .app are not there, what it writes into ~/Library may "
+                "fail, and a page in a WebKit view (WKWebView, Tauri) stays empty. None of that is a fault of the app: say what you "
+                "could not test. A script whose #! line names an interpreter in ~/Library does not start: name the interpreter (python, "
+                "node, java) as the program and the script as its first argument."),
+         False: ("Only an .exe of the worktree starts, from a copy of its folder. In a window that shows a web page a Return does nothing "
+                 "in the background: press the page's own button.")}
+
+
+def _built(mac: bool) -> tuple:
+    return (
+        ("start_built_app", "Start the app that this run built, to test it. Build it first. This is the only way to start one with a window: never from a shell, and "
+         "not with open_app. It needs no app list, and the answer gives the name to look at it by and the file with what it prints. "
+         "Its first window may take a while. At most three run at once; the same program again ends the first one. All of them end "
+         "with this job. " + BUILT[mac], ["program"],
+         {"program": _str("the path of the " + (".app or program" if mac else ".exe") + ", from `folder`", 1000),
+          "folder": _str("the folder it starts in, from the top of the worktree; empty is the top", 1000, 0),
+          "args": {"type": "array", "maxItems": 50, "items": {"type": "string", "maxLength": 1000}, "description": "its arguments, each as one text"}}),
+        ("keep_picture", "Keep the picture of your newest see as proof for a scenario. Only of the app that this run built, and at most 10 in "
+         "this job: keep the one that shows the result.", ["scenario", "note"],
+         {"scenario": {"type": "integer", "minimum": 1, "maximum": 99, "description": "the number of the scenario"},
+          "note": _str("what it shows, in one short sentence", 300, 0)}))
+
+
+def tools(system: str, built: bool = False) -> list[dict]:
+    """The tools with the texts of the user's system ("mac", "windows" or "linux"): the same calls on each. `built`: also those for
+    the app a run built."""
     mac = system == "mac"
     _APP, (keys, combo) = _app(mac), KEYS[mac]
     return [{"name": name, "description": about, "inputSchema": {"type": "object", "required": required, "properties": props}}
@@ -94,7 +119,7 @@ def tools(system: str) -> list[dict]:
          {"reason": _str("why it does not work without, in one short sentence for the user", 300)}),
         ("setup", "What is missing before you can work in other apps: the switch, the app list" + (", the macOS permissions." if mac else "."), [], {}),
         ("release", "Give the apps back. Call it as soon as you are done with them.", [], {}),
-    )]
+        *(_built(mac) if built else ()))]
 
 
 TOOLS = tools("mac")   # the calls themselves are the same on each system
@@ -102,6 +127,7 @@ TOOLS = tools("mac")   # the calls themselves are the same on each system
 NOBODY = (" Nobody is there to answer you. An act that needs the user's yes may be skipped, and its answer says so: go on without it, do "
           "not try to do it in another way, and name it in your report. Or, when the user chose so, the call waits for them, even for "
           "hours: wait for its answer, and after a yes do exactly that one act, once.")
+START = " To test the app this run built, start it with start_built_app and look at it with see: it needs no list and no yes."
 
 
 def _for_a_job(words):
@@ -113,13 +139,13 @@ def _for_a_job(words):
     return json.loads(text)
 
 
-def _wrong(name: str, args) -> str:
+def _wrong(name: str, args, built: bool = False) -> str:
     """Why this call cannot be filed ("": it can). The app checks everything again."""
     try:
         json.dumps([name, args], ensure_ascii=False).encode()
     except UnicodeEncodeError:
         return "The call holds half of a character (a lone surrogate), which is no text. Write the whole character, or leave it out."
-    tool = next((t["inputSchema"] for t in TOOLS if t["name"] == name), None)
+    tool = next((t["inputSchema"] for t in tools("mac", built) if t["name"] == name), None)
     if tool is None:
         return f"There is no tool {name[:40]}."
     if not isinstance(args, dict):
@@ -134,6 +160,9 @@ def _wrong(name: str, args) -> str:
         if "enum" in p:
             if v not in p["enum"]:
                 return f"{k} must be one of: {', '.join(p['enum'])}."
+        elif p["type"] == "array":
+            if not isinstance(v, list) or len(v) > p["maxItems"] or any(not isinstance(x, str) or len(x) > p["items"]["maxLength"] for x in v):
+                return f"{k} must be a list of at most {p['maxItems']} texts, each of at most {p['items']['maxLength']} characters."
         elif p["type"] == "string":
             if not isinstance(v, str) or not p["minLength"] <= len(v) <= p["maxLength"]:
                 return f"{k} must be a text of {p['minLength']} to {p['maxLength']} characters."
@@ -165,8 +194,9 @@ def _folder(owner: Path, name: str, make: bool = False) -> int:
 
 class Desk:
     def __init__(self, folder: str | Path, wait: float = 630.0, pickup: float = 10.0, queue: float = 45.0, system: str = "mac",
-                 job: bool = False):
+                 job: bool = False, built: bool = False):
         self.dir, self.system, self.job = Path(folder), system, job
+        self.built = job and built and system != "linux"   # the app refuses these calls elsewhere too
         # seconds from the call to the answer (the app gives up 30 s earlier), for the app to take a request, and behind
         # another call: the app refuses a request that is a minute old
         self.wait, self.pickup, self.queue = wait, pickup, queue
@@ -280,7 +310,7 @@ class Desk:
 
 
 def call_tool(desk: Desk, name: str, args) -> dict:
-    wrong = _wrong(name, args)
+    wrong = _wrong(name, args, desk.built)
     return ask_mcp._text(wrong, error=True) if wrong else desk.ask(name, args)
 
 
@@ -290,9 +320,9 @@ def handle(desk: Desk, msg: dict) -> dict:
     if method == "initialize":
         result = {"protocolVersion": params.get("protocolVersion") or "2025-06-18",
                   "capabilities": {"tools": {}}, "serverInfo": {"name": "practorum_computer", "version": "1"},
-                  "instructions": words(RULES) + (NOBODY if desk.job else "")}
+                  "instructions": words(RULES) + (NOBODY if desk.job else "") + (START if desk.built else "")}
     elif method == "tools/list":
-        result = {"tools": words(tools(desk.system))}
+        result = {"tools": words(tools(desk.system, desk.built))}
     elif method == "tools/call":
         result = call_tool(desk, str(params.get("name") or ""), params.get("arguments", {}))
     elif method == "ping":
@@ -308,8 +338,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--wait", type=float, default=630.0, help="seconds to wait for the app's answer")
     p.add_argument("--system", required=True, choices=("mac", "windows", "linux"), help="the app's system, for the tools' texts")
     p.add_argument("--job", action="store_true", help="the folder is a job's")
+    p.add_argument("--built", action="store_true", help="the app lets the agent of this job start what the run built (desk_job.Job.start)")
     a = p.parse_args(argv)
-    desk = Desk(a.dir, a.wait, system=a.system, job=a.job)
+    desk = Desk(a.dir, a.wait, system=a.system, job=a.job, built=a.built)
 
     def stop(*_):   # stopped with its agent
         desk.close()
