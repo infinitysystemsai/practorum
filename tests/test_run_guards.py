@@ -329,6 +329,20 @@ class BranchTest(Base):
         self.assertEqual(again.status, "done", again.reason)
         self.assertEqual(self.git("rev-list", "--count", "hotfix"), "1")
 
+    def test_a_run_on_no_branch_does_not_start_and_goes_on_once_there_is_one(self):
+        self.git("checkout", "-q", "--detach")
+        rep = Practorum(self.repo, FakeEngine(), space_root=self.space).run("f1 :: a :: writefile a.txt = a")
+        self.assertEqual(rep.status, "failed")
+        self.assertIn("detached HEAD", rep.reason)
+        self.assertIn("git switch -c", rep.reason)
+        self.git("checkout", "-q", "main")
+        meta = ContextSpace(self.space)
+        meta.update_meta(branch="HEAD")   # as an older engine saved it
+        rep = Practorum(self.repo, FakeEngine(), space_root=self.space).run("f1 :: a :: writefile a.txt = a")
+        self.assertEqual(rep.status, "done", rep.reason)
+        self.assertEqual(meta.meta()["branch"], "main")
+        self.assertEqual(self.git("show", "main:a.txt"), "a")
+
     def test_a_merge_waits_out_another_git_holding_the_index(self):
         import threading
         from practorum import gitutil

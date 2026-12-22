@@ -148,6 +148,9 @@ def blocker(repo: str | Path) -> str | None:
         head(repo)
     except GitError:
         return f"{where} has no commits yet: make a first commit"
+    if current_branch(repo) == "HEAD":
+        return (f"{where} is on a detached HEAD, so what a run merges would be on no branch: run `git switch <branch>` there, or "
+                "`git switch -c <new branch>`")
     return None
 
 

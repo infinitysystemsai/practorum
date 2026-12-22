@@ -356,7 +356,7 @@ class Practorum:
             if self.workdir and not _subfolder(self.repo, self.workdir):
                 raise RunFailed(f"the working folder {self.workdir!r} is not a folder inside {self.repo}")
             meta, self._branch = space.meta() or {}, gitutil.current_branch(self.repo)
-            if meta.get("branch"):
+            if meta.get("branch") not in (None, "", "HEAD"):   # HEAD: an older engine started it on no branch
                 self._branch = str(meta["branch"])
             else:
                 space.update_meta(branch=self._branch)
