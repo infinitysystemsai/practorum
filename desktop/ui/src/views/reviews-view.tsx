@@ -362,11 +362,15 @@ function PrDetail({ repo, number, reviewer, home, onFix, onAsk, onChanged, onOpe
   const review = (event: "approve" | "unapprove" | "request_changes" | "comment") => act(event, async () => {
     const sent = lines, comments = sent.map((c) => ({ path: c.path, line: c.line, side: c.kind === "-" ? "LEFT" : "RIGHT", body: c.note, ...(c.old ? { old_line: c.old } : {}) }))
     // shown at once as posting, and gone from the kept draft (a second view of this PR cannot send them again); on an
-    // error they come back as unsent, ahead of any added meanwhile
+    // error they come back as unsent, ahead of any added meanwhile; not the ones GitLab took before it refused one
     const said = body
+    let posted = 0
     setPosting(sent); setLines([]); setBody("")
-    try { await invoke("pr_review", { repo, number, event, body: said, comments, sha: pr.sha }) }
-    catch (e) { setLines((now) => [...sent, ...now]); setBody((b) => b || said); throw e }
+    try {
+      const part = await invoke<{ posted: number; error: string } | null>("pr_review", { repo, number, event, body: said, comments, sha: pr.sha })
+      if (part) { posted = part.posted; throw part.error }
+    }
+    catch (e) { setLines((now) => [...sent.slice(posted), ...now]); setBody((b) => b || said); throw e }
     finally { setPosting([]) }
     return event === "approve" ? t("Approved") : event === "unapprove" ? t("Approval revoked") : event === "request_changes" ? t("Asked for changes") : t("Review sent")
   })

@@ -406,7 +406,7 @@ pub struct LineComment {
 }
 
 /// Submit a review. Without line comments it is `gh pr review`; with them, one review through the API.
-fn review(dir: &Path, number: u64, event: &str, body: &str, comments: &[LineComment], sha: &str) -> Result<(), String> {
+fn review(dir: &Path, number: u64, event: &str, body: &str, comments: &[LineComment], sha: &str) -> Result<Value, String> {
     if codehost::host(dir) == Host::GitLab {
         return gl::review(dir, number, event, body, comments, sha);
     }
@@ -426,7 +426,7 @@ fn review(dir: &Path, number: u64, event: &str, body: &str, comments: &[LineComm
         if !body.trim().is_empty() {
             args.extend(["--body-file", "-"]);
         }
-        return gh(dir, &args, Some(body)).map(|_| ());
+        return gh(dir, &args, Some(body)).map(|_| Value::Null);
     }
     if !is_sha(sha) {
         return Err("bad commit id".into());
@@ -444,7 +444,7 @@ fn review(dir: &Path, number: u64, event: &str, body: &str, comments: &[LineComm
         "comments": comments.iter().map(|c| json!({ "path": c.path, "line": c.line, "side": c.side, "body": c.body })).collect::<Vec<_>>(),
     });
     let endpoint = format!("repos/{{owner}}/{{repo}}/pulls/{n}/reviews");
-    gh(dir, &["api", "--method", "POST", &endpoint, "--input", "-"], Some(&payload.to_string())).map(|_| ())
+    gh(dir, &["api", "--method", "POST", &endpoint, "--input", "-"], Some(&payload.to_string())).map(|_| Value::Null)
 }
 
 #[cfg(test)]
@@ -1764,7 +1764,7 @@ pub fn pr_checks_list(repo: String, number: u64) -> Result<Value, String> {
 }
 
 #[tauri::command(async)]
-pub fn pr_review(repo: String, number: u64, event: String, body: String, comments: Option<Vec<LineComment>>, sha: Option<String>) -> Result<(), String> {
+pub fn pr_review(repo: String, number: u64, event: String, body: String, comments: Option<Vec<LineComment>>, sha: Option<String>) -> Result<Value, String> {
     review(&repo_of(&repo)?, number, &event, &body, &comments.unwrap_or_default(), sha.as_deref().unwrap_or(""))
 }
 

@@ -95,6 +95,15 @@ export default (h) => {
         && tools,
         detail: JSON.stringify({ tabs, rail, gone, reply: reply && reply.args, reacts, files, tools }) };
     ` },
+    { name: "GitLab: when a line comment is refused, only it and the ones after it come back as unsent, and the reason shows",
+      cfg: { ...GL, reviewSent: { posted: 1, error: "The comment on new.txt:1 was not posted: line_code is not valid" } }, body: `
+      ${h.openPr} __set(__q("#review-body"), "see my notes"); await __sleep(30);
+      ${h.prTab("files")} ${h.lineNote(0, "first note")} ${h.lineNote(3, "second note")}
+      const before = document.querySelectorAll(".pending-line").length; __q("#review-comment").click();
+      const said = await __until(() => ${h.toast("The comment on new.txt:1 was not posted: line_code is not valid")});
+      const left = [...document.querySelectorAll(".pending-line")].map((x) => x.textContent), body = __q("#review-body").value;
+      return { ok: before === 2 && !!said && left.length === 1 && left[0].includes("second note") && body === "see my notes", detail: JSON.stringify({ before, said: !!said, left, body }) };
+    ` },
     { name: "GitLab: a merge request you have not approved offers Approve, which approves at the head you see", cfg: { ...GL, pr: { ...MR, approval: { approved_by: [], approved: false, approvals_left: 1 } } }, body: `
       ${h.openPr} const b = await __until(() => __q("#review-approve")); b.click();
       const c = await __until(() => __calls.find((x) => x.cmd === "pr_review" && x.args.event === "approve"));

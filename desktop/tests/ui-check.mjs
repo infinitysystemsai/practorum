@@ -274,7 +274,7 @@ window.__TAURI__ = { opener: { openUrl: async (u) => { window.__opened.push(u); 
     case "pr_view": return cfg.pr;
     case "pr_diff_text": if (cfg.diffDelay && __count("pr_diff_text") > 1) await __sleep(cfg.diffDelay); return { diff: cfg.diff || "", truncated: false };
     case "pr_checks_list": return cfg.prChecks || [];
-    case "pr_review": if (cfg.reviewDelay) await __sleep(cfg.reviewDelay); if (cfg.reviewError && !window.__reanchored) throw cfg.reviewError; return null;
+    case "pr_review": if (cfg.reviewDelay) await __sleep(cfg.reviewDelay); if (cfg.reviewError && !window.__reanchored) throw cfg.reviewError; return cfg.reviewSent || null;
     case "pr_merge": return "Merged #" + args.number;
     case "pr_fix_worktree": return "/demo/.practorum/pr-" + args.number;
     case "pr_summary": return { text: "## Walkthrough\\nIt adds **export**.", findings: cfg.findings || [], ...(cfg.layers ? { layers: cfg.layers } : {}), input_tokens: 1200, cached_tokens: 0, output_tokens: 300, cost_usd: 0.42,

@@ -150,7 +150,17 @@ pub(crate) fn view_extras(dir: &Path, number: u64, v: &mut Value) {
 
 /// A review: approve (at `sha`: GitLab refuses when the head moved), revoke your approval, or comment; a body is posted
 /// as a note, line comments as diff discussions on the head the user reviewed. GitLab has no "request changes" review.
-pub(crate) fn review(dir: &Path, number: u64, event: &str, body: &str, comments: &[LineComment], sha: &str) -> Result<(), String> {
+/// Null when all of it went. Line comments go one by one: {posted, error} when the first `posted` went and then
+/// something was refused, so the page sends only the rest again.
+pub(crate) fn review(dir: &Path, number: u64, event: &str, body: &str, comments: &[LineComment], sha: &str) -> Result<Value, String> {
+    let mut posted = 0;
+    match send_review(dir, number, event, body, comments, sha, &mut posted) {
+        Err(e) if posted > 0 => Ok(json!({ "posted": posted, "error": e })),
+        r => r.map(|()| Value::Null),
+    }
+}
+
+fn send_review(dir: &Path, number: u64, event: &str, body: &str, comments: &[LineComment], sha: &str, posted: &mut usize) -> Result<(), String> {
     let n = pr_arg(number)?;
     if !matches!(event, "approve" | "unapprove" | "comment") {
         return Err(if event == "request_changes" { "GitLab has no request-changes review: comment instead".into() } else { "unknown review action".to_string() });
@@ -181,7 +191,9 @@ pub(crate) fn review(dir: &Path, number: u64, event: &str, body: &str, comments:
             if let (true, Some(old)) = (c.side == "RIGHT", c.old_line) {
                 pos["old_line"] = json!(old);   // an unchanged line: GitLab refuses it without both lines
             }
-            send(dir, "POST", &format!("merge_requests/{n}/discussions"), &json!({ "body": c.body, "position": pos }))?;
+            send(dir, "POST", &format!("merge_requests/{n}/discussions"), &json!({ "body": c.body, "position": pos }))
+                .map_err(|e| format!("The comment on {}:{} was not posted: {e}", c.path, c.line))?;
+            *posted += 1;
         }
     }
     match event {
@@ -487,6 +499,27 @@ mod tests {
         review(&r, 12, "comment", "", &[unchanged], &sha).unwrap();
         let stdin = std::fs::read_to_string(r.join("stdin.log")).unwrap();
         assert!(stdin.contains(r#""new_line":9,"new_path":"src/a.rs","old_line":7"#), "an unchanged line names both lines: {stdin}");
+    }
+
+    #[test]
+    fn a_refused_line_comment_says_which_ones_were_posted_before_it() {
+        let r = gl_repo("mr-partial");
+        let sha = "a".repeat(40);
+        let refs = format!(r#"{{"iid":12,"sha":"{sha}","diff_refs":{{"base_sha":"{b}","start_sha":"{b}","head_sha":"{sha}"}}}}"#, b = "b".repeat(40));
+        let log = fake_glab(&r, &[("merge_requests/12", &refs)], &[]);
+        // glab takes the first line comment and refuses the ones after it
+        let bin = r.join("bin/glab");
+        let script = std::fs::read_to_string(&bin).unwrap().replace("case \"$args\" in\n", &format!(
+            "case \"$args\" in\n  *'/discussions '*) if [ -e '{0}' ]; then echo 'line_code is not valid' >&2; exit 1; fi; touch '{0}' ;;\n", r.join("one").display()));
+        std::fs::write(&bin, script).unwrap();
+        let line = |n: u64| LineComment { path: "src/a.rs".into(), line: n, side: "RIGHT".into(), body: "x".into(), old_line: None };
+        let got = review(&r, 12, "approve", "all good", &[line(3), line(4), line(5)], &sha).unwrap();
+        assert_eq!(got["posted"], 1, "{got}");
+        let why = got["error"].as_str().unwrap();
+        assert!(why.contains("src/a.rs:4") && why.contains("line_code is not valid"), "{why}");
+        let all = calls(&log);
+        assert!(!all.iter().flatten().any(|x| x.ends_with("/approve") || x.ends_with("/notes")), "no approval and no text after a refused comment");
+        assert!(review(&r, 12, "comment", "", &[line(4)], &sha).unwrap_err().contains("src/a.rs:4"), "nothing was posted: an error");
     }
 
     #[test]
