@@ -15,4 +15,14 @@ export default (h) => [
     paste(box, { "text/html": "<table><tr><th>k</th><th>v</th></tr><tr><td>one<br>two</td><td><p>a</p><p>b</p></td></tr></table>", "text/plain": "k v" });
     await __until(() => box.value.includes("two"));
     return { ok: box.value.trim() === "| k | v |\\n| --- | --- |\\n| one two | a b |", detail: JSON.stringify(box.value) };` },
+  { name: "a settings card whose value is already set shows as applied after the chat is opened again", cfg: { chatCwd: "/demo", settings: { theme: "light", density: "compact" }, chatTail: [
+      { event: "agent_message", text: CARD([{ key: "theme", value: "light" }]) },
+      { event: "agent_message", text: CARD([{ key: "density", value: "compact" }, { key: "textSize", value: "l" }]) }] }, body: `
+    ${h.toChat} await __until(() => document.querySelectorAll(".rich-card").length === 2);
+    const [one, two] = document.querySelectorAll(".rich-card"), state = (one.querySelector(".setting-state") || {}).textContent;
+    const none = !one.querySelector(".setting-apply"), label = two.querySelector(".setting-apply").textContent;
+    two.querySelector(".setting-apply").click(); (await __until(() => __q("#setting-confirm-apply"))).click();
+    const note = await __until(() => __calls.find((x) => x.cmd === "chat_note"));
+    return { ok: state === "Applied" && none && label === "Apply…" && note.args.text === "Settings changed: Text size → Large" && two.querySelector(".setting-state").textContent === "Applied",
+             detail: JSON.stringify({ state, none, label, note: note && note.args.text }) };` },
 ];

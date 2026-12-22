@@ -132,17 +132,18 @@ export const CardChat = createContext("")
 type RowState = "ready" | "refused" | "conflict" | "applied"
 
 /** One or more proposed settings. The value each had when the card showed is kept: on Apply a setting changed since
- *  is skipped as a conflict, the rest are written at once through the app's own setter. */
+ *  is skipped as a conflict, the rest are written at once through the app's own setter. One that is already set shows as applied. */
 function SettingCard({ changes, reason }: { changes: Change[]; reason: string }) {
-  const [asking, setAsking] = useState(false), [done, setDone] = useState<"" | "applied" | "ignored">("")
+  const [asking, setAsking] = useState(false)
   const [seen] = useState(() => { const s = loadSettings() as Record<string, unknown>; return changes.map((c) => s[c.key]) })
-  const [states, setStates] = useState<RowState[]>(() => changes.map((c) => validSetting(c.key, c.value) ? "ready" : "refused"))
+  const [states, setStates] = useState<RowState[]>(() => changes.map((c, i) => !validSetting(c.key, c.value) ? "refused" : same(seen[i], c.value) ? "applied" : "ready"))
+  const [done, setDone] = useState<"" | "applied" | "ignored">(states.includes("ready") ? "" : "applied")
   const ready = changes.filter((_, i) => states[i] === "ready"), single = changes.length === 1 && ready.length === 1
   const label = (k: string) => SETTING_PROPOSALS[k] ? t(SETTING_PROPOSALS[k].label) : k
   const chat = useContext(CardChat)
   /** One line for the thread: what changed, and what was skipped because it changed after the proposal. */
   const receipt = (next: RowState[]) => {
-    const list = (st: RowState) => changes.filter((_, i) => next[i] === st)
+    const list = (st: RowState) => changes.filter((_, i) => states[i] === "ready" && next[i] === st)
     const changed = list("applied").map((c) => `${label(c.key)} → ${showValue(c.key, c.value)}`).join(", ")
     const skipped = list("conflict").map((c) => label(c.key)).join(", ")
     return [changed ? t("Settings changed: {list}", { list: changed }) : t("No setting changed"),
@@ -152,7 +153,7 @@ function SettingCard({ changes, reason }: { changes: Change[]; reason: string })
     setAsking(false)
     const now = loadSettings() as Record<string, unknown>
     const next = states.map((st, i): RowState => st !== "ready" ? st : same(now[changes[i].key], seen[i]) ? "applied" : "conflict")
-    const accepted = Object.fromEntries(changes.filter((_, i) => next[i] === "applied").map((c) => [c.key, c.value]))
+    const accepted = Object.fromEntries(changes.filter((_, i) => states[i] === "ready" && next[i] === "applied").map((c) => [c.key, c.value]))
     const detail = { changes: accepted, applied: false }
     if (Object.keys(accepted).length) {
       dispatchEvent(new CustomEvent("practorum:apply-setting", { detail }))  // App applies them with the setter Settings uses
@@ -170,7 +171,7 @@ function SettingCard({ changes, reason }: { changes: Change[]; reason: string })
           return (
             <li key={i} className="setting-change text-sm" data-key={c.key} data-state={st}>
               <p className="flex flex-wrap items-center gap-x-2">
-                <span><span className="font-medium">{label(c.key)}</span>: {showValue(c.key, seen[i])} → <span className="font-medium">{showValue(c.key, c.value)}</span></span>
+                <span><span className="font-medium">{label(c.key)}</span>: {!same(seen[i], c.value) && <>{showValue(c.key, seen[i])} → </>}<span className="font-medium">{showValue(c.key, c.value)}</span></span>
                 {p && <span className={cn("rounded-sm border px-1.5 text-meta text-muted-foreground", p.risk === "safety" && "border-destructive/40 text-destructive")}>{t(RISK[p.risk])}</span>}
                 {p && <span className="text-xs text-muted-foreground">{t(p.page)} → {t(p.section)}</span>}
               </p>

@@ -997,7 +997,7 @@ const CHECKS = [
     const raw = __q(".e-tool_call pre").textContent.startsWith("[{");
     return { ok: pics.join() === "data:image/png;" && cells === "1,ann,2,bob" && raw, detail: JSON.stringify({ pics, cells, raw }) };` },
   ...["light", "dark"].map((theme) => ({ name: "no serious accessibility problems in the browser tools and rich cards, " + theme,
-    cfg: { proxy: true, chatCwd: "/demo", chatTail: CARDS, settings: { theme }, axe: true }, body: `
+    cfg: { proxy: true, chatCwd: "/demo", chatTail: [...CARDS, { event: "agent_message", text: card({ type: "setting", key: "density", value: "compact" }) }], settings: { theme }, axe: true }, body: `   // the theme card is already applied in the light one
     let found = []; const scan = async (where) => { await __sleep(400);
       const r = await axe.run(document, { iframes: false, resultTypes: ["violations"] });
       for (const v of r.violations) if (v.impact === "serious" || v.impact === "critical") found.push(where + ": " + v.id + " " + v.nodes.map((n) => n.target.join(" ")).join(" | ")); };
