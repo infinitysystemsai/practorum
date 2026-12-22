@@ -84,6 +84,7 @@ pub fn all() -> Vec<Entry> {
 }
 
 /// Read again right before it starts, by its real path: a link may lead to what a run built. The Explorer and a package have no file.
+/// No list of folders as on macOS: Windows picks no copy by an id, and the Start menu itself is closed to a sandboxed command.
 fn not_of_a_run(i: &IShellItem, place: &str) -> bool {
     let target = i.cast::<IShellItem2>().map(|more| text(unsafe { more.GetString(&TARGET) }));
     match target {

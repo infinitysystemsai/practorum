@@ -143,18 +143,49 @@ fn stop_ends_a_program_that_runs() {
     });
 }
 
+/// What a sandboxed command can write, macOS may know as an app too, with any id and the highest version.
 #[test]
-fn no_copy_that_a_run_built_is_opened() {
-    let at = |all: &[&str]| openable("Shop", all.iter().map(PathBuf::from));
-    let theirs = Ok(PathBuf::from("/Applications/Shop.app"));
-    // the system names the one with the highest version first
-    for built in ["/Users/a/.practorum/desk-built/00000000000a/00000000000a-1/Shop.app", "/p/repo/.practorum/run-1/worktrees/t1/build/Shop.app", "/s/desk-built/x/Shop.app",
-                  "/Users/a/.PRACTORUM/x/Shop.app", "/s/desk-built-home/x/Shop.app"] {
-        assert_eq!(at(&[built, "/Applications/Shop.app"]), theirs, "{built}");
-        assert!(matches!(at(&[built]), Err(Fail::Other(why)) if why.contains("Shop") && why.contains("run")), "{built}");
+fn only_a_copy_in_an_applications_folder_is_opened() {
+    struct Dir(PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
-    assert!(at(&[]).is_err(), "nobody knows which one would open");
-    assert_eq!(at(&["/Applications/Shop.app", "/Applications/Shop 2.app"]), theirs);
+    // on a Mac the first one is in /private/var/folders
+    let [dir, tmp] = [std::env::temp_dir().canonicalize().unwrap(), "/private/tmp".into()].map(|d| Dir(d.join(format!("practorum-opens-{}", std::process::id()))));
+    let app = |p: PathBuf| { std::fs::create_dir_all(&p).unwrap(); p };
+    let (top, tmp) = (app(dir.0.join("var")), app(tmp.0.join("tmp")));
+    let home = app(top.join("home"));
+    let theirs = app(home.join("Applications/Sub/Shop.app"));
+    let link = home.join("Applications/Shop.app");
+    std::os::unix::fs::symlink(app(tmp.join("Shop.app")), &link).unwrap();
+    let bad = [tmp.join("Shop.app"), app(top.join("Shop.app")), app(home.join("repo/.practorum/run-1/worktrees/t1/Shop.app")), app(home.join("Applications/repo/.practorum/x/Shop.app")),
+               app(home.join("Applications2/Shop.app")), app(home.join("Downloads/Shop.app")), link, home.join("Applications/../Downloads/Shop.app"), home.join("Applications/Gone.app"), PathBuf::from("Shop.app")];
+    let at = |all: &[&PathBuf]| openable("Shop", &home, all.iter().map(|p| p.to_path_buf()));
+    for p in &bad {
+        assert!(matches!(at(&[p]), Err(Fail::Other(why)) if why.contains("Shop") && why.contains("Ask the user to open it")), "{p:?}");
+        assert_eq!(at(&[p, &theirs]), Ok(theirs.clone()), "{p:?}");
+    }
+    assert!(at(&bad.iter().collect::<Vec<_>>()).is_err() && at(&[]).is_err());
+    // a folder of links is none of the user's
+    let away = app(top.join("away"));
+    app(top.join("else/Shop.app"));
+    std::os::unix::fs::symlink(top.join("else"), away.join("Applications")).unwrap();
+    assert!(openable("Shop", &away, [away.join("Applications/Shop.app")].into_iter()).is_err());
+    // what macOS has: Safari is a link to a place of its own
+    let safari = openable("Safari", &home, ["/private/tmp/Safari.app", "/Applications/Safari.app"].into_iter().map(PathBuf::from)).unwrap();
+    assert!(safari.ends_with("System/Applications/Safari.app") && safari.starts_with("/System/Volumes/Preboot/Cryptexes/App"), "{safari:?}");
+    let calculator = PathBuf::from("/System/Applications/Calculator.app");
+    assert_eq!(openable("Calculator", &home, [calculator.clone()].into_iter()), Ok(calculator));
+}
+
+/// The folders that count are closed to a sandboxed command, whatever the user's settings open.
+#[test]
+fn the_sandbox_keeps_the_applications_folders() {
+    let py = include_str!("../../../../../practorum/sandbox.py");
+    assert!(py.contains("_KEEP = (\"Library\", \"bin\", \"Applications\")"));
+    assert!(py.contains("an extra writable folder must be inside the home folder or a volume"));
 }
 
 #[test]
@@ -377,8 +408,8 @@ impl TestApp {
         static ONE: Mutex<()> = Mutex::new(());
         let _alone = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let id = format!("test.desk.p{}", std::process::id());
-        // not in the temp folder: macOS does not list an app there as installed, so Act::Open could not start it
-        let app = TestApp { dir: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target")).join(&id), id, _alone };
+        // nothing else is opened by Act::Open
+        let app = TestApp { dir: PathBuf::from(std::env::var_os("HOME").unwrap()).join("Applications").join(&id), id, _alone };
         let bin = app.bundle().join("Contents/MacOS");
         std::fs::create_dir_all(&bin).unwrap();
         guard(&app.dir);

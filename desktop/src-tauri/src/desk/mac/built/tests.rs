@@ -946,7 +946,7 @@ fn live_the_tools_of_a_pass_start_look_press_and_keep_a_picture() {
     // by its id the system could start the copy again, outside the sandbox
     let runs = mac::app_of(window_of(1.0, |p| ids.contains(&p)).unwrap()).unwrap();
     let closed = driver::AppId { pid: 0, started: 0, ..runs.clone() };
-    let refused = |a: &driver::AppId| matches!(mac::folder_of(a), Err(driver::Fail::Other(why)) if why.contains("a run"));
+    let refused = |a: &driver::AppId| matches!(mac::folder_of(a), Err(driver::Fail::Other(why)) if why.contains("in an Applications folder"));
     assert!(refused(&runs) && refused(&closed), "{runs:?}");
     assert!(!ids.is_empty() && app.job_stop(id));
     until(10.0, "Stop ends it", || !ids.iter().any(|p| runs_now(*p)));
