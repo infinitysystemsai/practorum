@@ -6,4 +6,4 @@ worker per task runs in its own git worktree and commits. A separate validator
 Work is merged only when all checks pass. State lives in plain files.
 """
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"

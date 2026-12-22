@@ -209,6 +209,10 @@ Docker, and the SSH agent has no switch. The usual places of Docker, Podman, con
 Incus are closed, and the ones `DOCKER_HOST` and `SSH_AUTH_SOCK` name. Not covered: Docker on a network port, and a socket that only a Docker
 context names.
 
+**Browsers in a build on Ubuntu 24.04 and later.** With the `.deb`, a command in the sandbox gets no capabilities, also not in a
+namespace of its own. A browser that makes a sandbox of its own, such as Chrome started by Puppeteer, cannot do so there: start it with
+`--no-sandbox`. Our sandbox stays around it.
+
 **The Browser panel's cookies.** The panel shows a dev server through a small proxy that keeps the page's cookies. On macOS it listens on
 the ports 47800 to 47863, which the sandbox closes, so a build also cannot use a server of its own there, and the panel shows no page from them. On Linux the proxy gives the
 cookies only to the app's own web view. On Windows a build runs in WSL, which does not reach the proxy, unless you set WSL to mirrored
