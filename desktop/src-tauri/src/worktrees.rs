@@ -26,6 +26,7 @@ const KEEP: u64 = 20;
 const PROMPT_MAX: usize = 4000;
 const CLEANUP_MAX: usize = 1000;
 const CLEANUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const SQUASH_TIME: std::time::Duration = std::time::Duration::from_secs(5);
 const MARK: &str = "practorum-profile";   // in the worktree's own git folder: the profile it was set up with
 
 /// Record which profile a worktree was set up with, in git's folder for it (never in the checkout).
@@ -314,6 +315,42 @@ fn is_app_branch(b: &str) -> bool {
     (b.starts_with("practorum-work/") || b.starts_with("practorum/")) && !b.contains("..")
 }
 
+/// Of `branches`, which no base has in its history, those whose work is in a base all the same (a squash or rebase
+/// merge): merging one again changes nothing there. In doubt a branch is left out. Nothing is checked out: git only
+/// stores the trial's result as objects.
+fn squashed(top: &Path, bases: &[&str], mut branches: Vec<String>) -> Vec<String> {
+    if branches.is_empty() {
+        return branches;
+    }
+    // a merge driver may drop the branch's side and so leave the base as it was: here each one is a conflict
+    let drivers = git(top, &["config", "--name-only", "--get-regexp", r"^merge\..+\.driver$"]).unwrap_or_default();
+    if drivers.contains('=') {
+        return Vec::new();   // `-c` cannot name it
+    }
+    let off: Vec<String> = drivers.lines().chain(["merge.union.driver"]).map(|k| format!("{k}=false")).collect();
+    let trial: Vec<&str> = off.iter().flat_map(|o| ["-c", o.as_str()]).chain(["merge-tree", "--write-tree"]).collect();
+    let trees: Vec<(&str, String)> = bases.iter()
+        .filter_map(|b| Some((*b, git(top, &["rev-parse", "--verify", "--quiet", &format!("{b}^{{tree}}")]).ok()?))).collect();
+    // shortcut: the branches after this time stay "not merged"; one `merge-tree --stdin` when repos have hundreds
+    let end = std::time::Instant::now() + SQUASH_TIME;
+    branches.retain(|b| std::time::Instant::now() < end && trees.iter().any(|(base, tree)| {
+        let b = format!("refs/heads/{b}");
+        git(top, &[&trial[..], &[base, &b]].concat()).is_ok_and(|t| t.trim() == tree.trim())
+            // commits that change nothing in the end say nothing about whether their work is in
+            && git(top, &["diff", "--shortstat", &format!("{base}...{b}"), "--"]).is_ok_and(|s| !s.trim().is_empty())
+    }));
+    branches
+}
+
+/// Those of `branches` whose work is not in the checkout's current branch.
+fn not_merged(top: &Path, branches: &[String]) -> Vec<String> {
+    let merged = git(top, &["branch", "--format=%(refname:short)", "--merged", "HEAD"]).unwrap_or_default();
+    let mut open: Vec<String> = branches.iter().filter(|b| !merged.lines().any(|m| m == b.as_str())).cloned().collect();
+    let squashed = squashed(top, &["HEAD"], open.clone());
+    open.retain(|b| !squashed.contains(b));
+    open
+}
+
 fn list_in(repo: &str) -> Result<Value, String> {
     let top = top(repo)?;
     let trees = app_trees(&top)?;
@@ -322,12 +359,11 @@ fn list_in(repo: &str) -> Result<Value, String> {
         "dirty": dirty(&t.path), "inUse": in_use(&chats_root(), &top, &t.path), "modified": modified(&t.path), "missing": !t.path.exists(),
     })).collect();
     let out = git(&top, &["for-each-ref", "--format=%(refname:short)", "refs/heads/practorum-work/", "refs/heads/practorum/"])?;
-    let merged: Vec<String> = git(&top, &["branch", "--format=%(refname:short)", "--merged", "HEAD"]).unwrap_or_default()
-        .lines().map(str::to_string).collect();
     let all_trees = git(&top, &["worktree", "list", "--porcelain"])?;
-    let branches: Vec<Value> = out.lines().filter(|b| is_app_branch(b))
-        .filter(|b| !all_trees.lines().any(|l| l == format!("branch refs/heads/{b}")))
-        .map(|b| json!({ "name": b, "merged": merged.iter().any(|m| m == b) })).collect();
+    let names: Vec<String> = out.lines().filter(|b| is_app_branch(b))
+        .filter(|b| !all_trees.lines().any(|l| l == format!("branch refs/heads/{b}"))).map(str::to_string).collect();
+    let open = not_merged(&top, &names);
+    let branches: Vec<Value> = names.iter().map(|b| json!({ "name": b, "merged": !open.contains(b) })).collect();
     let keep = read_in(&state_dir(), repo)["keep"].as_u64().unwrap_or(KEEP);
     Ok(json!({ "worktrees": worktrees, "branches": branches, "keep": keep }))
 }
@@ -346,7 +382,6 @@ fn remove_in(state: &Path, repo: &str, paths: &[String], branches: &[String], fo
         }
         picked.push(t);
     }
-    let merged = git(&top, &["branch", "--format=%(refname:short)", "--merged", "HEAD"]).unwrap_or_default();
     for b in branches {
         if !is_app_branch(b) || git(&top, &["rev-parse", "--verify", "-q", &format!("refs/heads/{b}")]).is_err() {
             return Err(format!("{b} is not a branch the app made"));
@@ -357,7 +392,7 @@ fn remove_in(state: &Path, repo: &str, paths: &[String], branches: &[String], fo
             let d = dirty(&t.path);
             (!d.is_empty()).then(|| format!("{} has uncommitted changes ({})", t.path.display(), d.join(", ")))
         }).collect();
-        held.extend(branches.iter().filter(|b| !merged.lines().any(|m| m == b.as_str())).map(|b| format!("{b} has commits that are not merged")));
+        held.extend(not_merged(&top, branches).iter().map(|b| format!("{b} has commits that are not merged")));
         if !held.is_empty() {
             return Err(held.join("; "));
         }
@@ -380,7 +415,12 @@ fn remove_in(state: &Path, repo: &str, paths: &[String], branches: &[String], fo
         return Err(format!("kept {}", kept.join("; ")));
     }
     for b in branches {
-        git(&top, &["branch", if force { "-D" } else { "-d" }, b])?;
+        let done = git(&top, &["branch", if force { "-D" } else { "-d" }, b]);
+        if done.is_err() && !squashed(&top, &["HEAD"], vec![b.clone()]).is_empty() {
+            git(&top, &["branch", "-D", b])?;   // `-d` looks only at the history
+        } else {
+            done?;
+        }
     }
     list_in(repo)
 }
@@ -507,8 +547,8 @@ fn work_branches(top: &Path, space: &Path) -> Vec<String> {
         .unwrap_or_default().lines().map(str::to_string).collect()
 }
 
-/// The run's work branches whose commits are in neither the checkout's current branch nor its remote default branch:
-/// deleting the run loses them. (A squash-merged branch shows here too: git cannot tell.)
+/// The run's work branches whose work is in neither the checkout's current branch nor its remote default branch:
+/// deleting the run loses them.
 #[tauri::command(async)]
 pub fn run_unmerged(space: String) -> Result<Vec<String>, String> {
     if !valid_space(&space) {
@@ -522,9 +562,12 @@ pub fn run_unmerged(space: String) -> Result<Vec<String>, String> {
 
 fn unmerged_in(top: &Path, space: &Path) -> Vec<String> {
     let bases: Vec<&str> = ["HEAD", "origin/HEAD"].into_iter().filter(|b| git(top, &["rev-parse", "--verify", "--quiet", b]).is_ok()).collect();
-    work_branches(top, space).into_iter()
+    let mut open: Vec<String> = work_branches(top, space).into_iter()
         .filter(|b| !bases.iter().any(|base| git(top, &["merge-base", "--is-ancestor", b, base]).is_ok()))
-        .collect()
+        .collect();
+    let squashed = squashed(top, &bases, open.clone());
+    open.retain(|b| !squashed.contains(b));
+    open
 }
 
 /// Delete a run: refused while its engine works. Its folder (with its build worktrees, copies made for the run) goes
@@ -582,6 +625,57 @@ mod tests {
         let space = r.join(".practorum/run-x");
         assert_eq!(unmerged_in(&r, &space), ["practorum-work/run-x/open"]);
         assert_eq!(work_branches(&r, &space), ["practorum-work/run-x/merged", "practorum-work/run-x/open"], "only this run's");
+    }
+
+    #[test]
+    fn a_squash_merged_branch_counts_as_merged_and_one_in_doubt_does_not() {
+        let r = repo("squashed");
+        let g = |a: &[&str]| git(&r, a).unwrap();
+        let branch = |name: &str, files: &[(&str, &str)]| {
+            g(&["checkout", "-q", "-b", &format!("practorum-work/run-x/{name}"), "main~0"]);
+            for (f, text) in files {
+                fs::write(r.join(f), text).unwrap();
+                g(&["add", "."]);
+                g(&["commit", "-qm", f]);
+            }
+            g(&["checkout", "-q", "main"]);
+        };
+        fs::write(r.join(".gitattributes"), "lock merge=ours\nlist merge=union\n").unwrap();
+        for f in ["lock", "list"] {
+            fs::write(r.join(f), "one\ntwo\n").unwrap();
+        }
+        g(&["add", "."]);
+        g(&["commit", "-qm", "base"]);
+        g(&["config", "merge.ours.driver", "true"]);   // keeps the base's side of such a file
+        branch("in", &[("b.txt", "b\n"), ("c.txt", "c\n")]);
+        branch("half", &[("d.txt", "d\n"), ("e.txt", "e\n")]);
+        branch("lock", &[("lock", "one\n2\n")]);
+        branch("list", &[("list", "one\n")]);
+        branch("undone", &[("f.txt", "f\n")]);
+        g(&["checkout", "-q", "practorum-work/run-x/undone"]);
+        g(&["revert", "--no-edit", "HEAD"]);
+        g(&["checkout", "-q", "main"]);
+        g(&["merge", "-q", "--squash", "practorum-work/run-x/in"]);
+        g(&["commit", "-qm", "in (#1)"]);
+        for (f, text) in [("d.txt", "d\n"), ("lock", "one\nII\n"), ("list", "one\nII\n")] {
+            fs::write(r.join(f), text).unwrap();
+        }
+        g(&["add", "."]);
+        g(&["commit", "-qm", "later work"]);
+        fs::write(r.join("a.txt"), "not committed\n").unwrap();
+
+        let open = ["half", "list", "lock", "undone"].map(|n| format!("practorum-work/run-x/{n}"));
+        let index = fs::read(r.join(".git/index")).unwrap();
+        assert_eq!(unmerged_in(&r, &r.join(".practorum/run-x")), open);
+        let rs = r.to_string_lossy().to_string();
+        let shown: Vec<Value> = list_in(&rs).unwrap()["branches"].as_array().unwrap().iter().filter(|b| b["merged"] == false).map(|b| b["name"].clone()).collect();
+        assert_eq!(shown, open);
+        assert_eq!((fs::read(r.join(".git/index")).unwrap() == index, g(&["status", "--porcelain"]).trim()), (true, "M a.txt"), "the checkout is as it was");
+
+        // the cleanup deletes the merged one without a question, and still asks for the others
+        assert!(remove_in(&tmp("squashed-state"), &rs, &[], &[open[0].clone()], false).unwrap_err().contains("not merged"));
+        let left = remove_in(&tmp("squashed-state"), &rs, &[], &["practorum-work/run-x/in".into()], false).unwrap();
+        assert_eq!(left["branches"].as_array().unwrap().len(), 4);
     }
 
     fn tmp(name: &str) -> PathBuf {
