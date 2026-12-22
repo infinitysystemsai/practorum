@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 
 from . import gitutil
 
@@ -173,10 +174,14 @@ def untrack(pgid: int) -> None:
 
 
 def _kill(pid: int) -> None:
-    try:
-        os.killpg(pid, signal.SIGKILL)   # the whole group: a test runner's or an install's children too
-    except (ProcessLookupError, PermissionError):
-        pass
+    """End the whole group: a test runner's or an install's children too. One signal misses a process that the group is just
+    starting, so it is sent until nobody of the group can be signalled."""
+    for _ in range(10):
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            return
+        time.sleep(0.005)
 
 
 def _text(b) -> str:

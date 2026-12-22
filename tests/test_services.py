@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from practorum import services
@@ -31,11 +32,9 @@ class ServiceBase(Base):
     def setUp(self):
         super().setUp()
         self.state = Path(self.tmp.name) / "state"
-        os.environ["PRACTORUM_STATE"] = str(self.state)
-
-    def tearDown(self):
-        os.environ.pop("PRACTORUM_STATE", None)
-        super().tearDown()
+        env = mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(self.state)})   # put back after: the tests that follow have their own
+        env.start()
+        self.addCleanup(env.stop)
 
     def services(self, *items):
         p = services.services_file(self.repo)

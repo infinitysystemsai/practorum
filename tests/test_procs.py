@@ -289,6 +289,18 @@ class CommandTest(Case):
         self.assertEqual(r.stdout.strip(), "stopped", r.stderr)
 
 
+class KillTest(unittest.TestCase):
+    def test_a_group_that_is_just_starting_a_process_is_ended_whole(self):
+        for i in range(200):   # each round ends the shell at another moment of its start; whoever is left holds the pipe open
+            p = subprocess.Popen(["sh", "-c", "sleep 20 & wait"], stdout=subprocess.PIPE, start_new_session=True)
+            time.sleep(i * 97 % 8000 / 1e6)
+            procs._kill(p.pid)
+            try:
+                p.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                self.fail(f"round {i}: a process of the group was left")
+
+
 class ServiceStopTest(Case):
     def test_a_stop_of_the_run_cuts_a_slow_service_stop_short(self):
         proc = subprocess.Popen(["/bin/sh", "-c", "sleep 60"], start_new_session=True)
