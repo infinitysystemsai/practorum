@@ -53,4 +53,14 @@ export default (h) => [
       (await __until(() => __q(".sel-side"))).click(); return __until(() => (__q("#side-input") || {}).value === "> The port is 8080.\\n\\n"); };
     const first = await quote(); __set(__q("#side-input"), ""); await __until(() => !__q(".sel-side")); const again = await quote();
     return { ok: twice && first && again && asked() === 2, detail: JSON.stringify({ asked: asked(), first, again }) };` },
+  // Chrome's Tab reaches these without it, so the check reads the attribute WebKit goes by
+  { name: "the first Tab makes plain buttons and checkboxes Tab stops for WebKit; those kept out of the order, and disabled ones, stay out", cfg: { chatCwd: "/demo", files: ["a.ts", "b.ts"] }, body: `
+    ${h.toChat} __q("#panel-files").click(); await __until(() => __q('#files-list [data-path="b.ts"]'));
+    const plain = document.body.appendChild(document.createElement("button")), off = document.body.appendChild(document.createElement("button")), out = document.body.appendChild(document.createElement("button"));
+    const box = document.body.appendChild(document.createElement("input")); box.type = "checkbox"; off.disabled = true; out.tabIndex = -1;
+    const row = __q("#chatlist .run"), before = row.getAttribute("tabindex");
+    __key(document.body, "a"); const early = row.getAttribute("tabindex"); __key(document.body, "Tab");
+    const tree = [...document.querySelectorAll("#files-list .file-row")].map((r) => r.tabIndex).join(), at = [row, plain, box, off, out].map((e) => e.getAttribute("tabindex"));
+    const missed = [...document.querySelectorAll("button:not([tabindex], :disabled)")].length;
+    return { ok: before === null && early === null && at.join() === "0,0,0,,-1" && tree === "0,-1" && !missed, detail: JSON.stringify({ before, early, at, tree, missed }) };` },
 ];

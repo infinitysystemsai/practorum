@@ -5,10 +5,11 @@ import './index.css'
 import App from './App.tsx'
 import { RuntimeGate } from './components/runtime-gate.tsx'
 import { ErrorBoundary } from './components/error-boundary.tsx'
-import { installShortcutGuard } from './lib/shortcuts.ts'
+import { installShortcutGuard, installTabStops } from './lib/shortcuts.ts'
 import { recordSlowUi } from './lib/slow-ui.ts'
 import { invoke } from './lib/tauri.ts'
 
+installTabStops()
 installShortcutGuard()   // before any other key listener
 recordSlowUi()           // long tasks and frames, for Diagnostics → Slow UI
 

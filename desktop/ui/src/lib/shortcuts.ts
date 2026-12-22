@@ -193,6 +193,14 @@ export function clashOf(s: Shortcut, test: string, keys = loadSettings().shortcu
   return other ? other.label : ""
 }
 
+/** With macOS "Keyboard navigation" off (the default), WebKit's Tab goes only to text fields and to what has a tabindex:
+ *  as Tab is pressed, before it moves, the other controls on the page get one. */
+export function installTabStops() {
+  addEventListener("keydown", (e) => {
+    if (e.key === "Tab") document.querySelectorAll<HTMLElement>(":is(button, a[href], input):not([tabindex], :disabled)").forEach((el) => { el.tabIndex = 0 })
+  }, true)
+}
+
 const REBOUND = Symbol("rebound")
 /** A key event as its shortcut's table key (the app menu's items send these): the guard lets it through as it is. */
 export const asTableKey = (e: KeyboardEvent) => { Object.defineProperty(e, REBOUND, { value: true }); return e }
