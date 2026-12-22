@@ -4678,6 +4678,16 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         assert!(wait_for(10, || read_run(first.clone(), None, None).unwrap()["error"] == "cannot remove"));
     }
 
+    /// What a fake run that ended wrong left: the engine's output, its last records and whether its engine still lives.
+    fn why(dir: &Path) -> String {
+        let pid = read_pid(&dir.join("run.pid"));
+        let ps = pid.and_then(|p| Command::new("ps").args(["-p", &p.to_string(), "-o", "stat=,command="]).output().ok())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+        let events: Vec<_> = read_log(dir).iter().rev().take(6).map(|r| r.to_string()).collect();
+        format!("engine.log: {}\npid {pid:?} alive {} ps {ps:?}\nlast records: {events:#?}",
+            fs::read_to_string(dir.join("engine.log")).unwrap_or_default(), pid.is_some_and(engine_alive))
+    }
+
     pub(crate) fn engine_home() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
@@ -4709,7 +4719,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
 
         let mut status = "";
         wait_for(30, || { status = run_state(&dir); status != "running" });
-        assert_eq!(status, "done", "engine.log: {}", fs::read_to_string(dir.join("engine.log")).unwrap_or_default());
+        assert_eq!(status, "done", "{}", why(&dir));
     }
 
     /// A temp repo with one commit and a fake-engine run that stops after planning.
@@ -4727,7 +4737,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         let dir = PathBuf::from(launch_run(cmd, &repo.to_string_lossy(), &brief).unwrap());
         let mut status = "";
         wait_for(30, || { status = run_state(&dir); status != "running" });
-        assert_eq!(status, "awaiting", "engine.log: {}", fs::read_to_string(dir.join("engine.log")).unwrap_or_default());
+        assert_eq!(status, "awaiting", "{}", why(&dir));
         assert!(!repo.join("one.txt").exists(), "nothing is built before approval");
         (home, repo, dir)
     }
@@ -4752,7 +4762,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
                               allow_notes: Some(true), merge_approval: some("high"), skip_user_tests: None, track: None })).unwrap());
         let mut status = "";
         wait_for(30, || { status = run_state(&space); status != "running" });
-        assert_eq!(status, "awaiting", "engine.log: {}", fs::read_to_string(space.join("engine.log")).unwrap_or_default());
+        assert_eq!(status, "awaiting", "{}", why(&space));
         let saved = read_json(&space.join("space.json")).unwrap();
         assert_eq!((saved["plan_model"].as_str(), saved["effort"].as_str(), saved["plan_effort"].as_str(), saved["validator_effort"].as_str()),
                    (Some("plan-m"), Some("low"), Some("high"), Some("medium")));
@@ -4842,7 +4852,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
             at.is_some_and(|i| log[i..].iter().any(|r| event(r) == Some("plan_ready")))
         };
         wait_for(30, replanned);
-        assert_eq!(run_state(&dir), "awaiting", "engine.log: {}", fs::read_to_string(dir.join("engine.log")).unwrap_or_default());
+        assert_eq!(run_state(&dir), "awaiting", "{}", why(&dir));
         let plan = read_json(&dir.join("documents").join("features.json")).unwrap();
         assert_eq!(plan["features"][0]["id"], "only");
         assert!(!repo.join("only.txt").exists(), "a new plan builds nothing");
@@ -4919,7 +4929,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         assert_ne!(run_state(&dir), "awaiting", "after approval the UI must follow the builder");
         let mut status = "";
         wait_for(30, || { status = run_state(&dir); status == "done" || status == "failed" });
-        assert_eq!(status, "done", "engine.log: {}", fs::read_to_string(dir.join("engine.log")).unwrap_or_default());
+        assert_eq!(status, "done", "{}", why(&dir));
         assert!(repo.join("one.txt").is_file() && repo.join("two.txt").is_file());
         assert!(approve(&home, &dir).is_err(), "a finished run cannot be approved again");
     }
@@ -4943,7 +4953,7 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         resume(&home, &dir, false, None).unwrap();
         let mut status = "";
         wait_for(30, || { status = run_state(&dir); status == "done" || status == "failed" });
-        assert_eq!(status, "done", "engine.log: {}", fs::read_to_string(dir.join("engine.log")).unwrap_or_default());
+        assert_eq!(status, "done", "{}", why(&dir));
         assert!(repo.join("one.txt").is_file());
         assert!(resume(&home, &dir, false, None).is_err(), "a finished run cannot be resumed");
     }
