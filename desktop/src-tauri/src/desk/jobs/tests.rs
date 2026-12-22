@@ -610,8 +610,8 @@ fn the_engine_gets_an_answer_and_what_the_record_asks_for_counts_for_nothing() {
     // the record does not say that nothing is hidden, nor is its worktree one that this app knows
     let mut says = p.says(ID);
     // so that a crash of this app is no fault of the agent
-    #[cfg(not(windows))]
-    assert_eq!(says.as_object_mut().unwrap().remove("app"), Some(json!([std::process::id(), super::started(std::process::id() as i32).unwrap()])));
+    let app = (!cfg!(windows)).then(|| json!([std::process::id(), super::started(std::process::id() as i32).unwrap()]));
+    assert_eq!(says.as_object_mut().unwrap().remove("app"), app);
     assert_eq!(says, json!({ "ok": true, "why": "", "apps": ["Notes"], "wait": false, "start": false, "start_why": "The worktree of this job is not where Practorum made it." }));
     assert_eq!(p.says(OTHER)["ok"], false);
     assert_eq!(p.app.turns().iter().map(|t| t.0.clone()).collect::<Vec<_>>(), [Owner::Job(ID.into())]);
