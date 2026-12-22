@@ -36,7 +36,7 @@ class AppCase(Base):
         self.state = Path(tempfile.mkdtemp(prefix="fs-")).resolve()
         for p in (mock.patch.dict(os.environ, {"PRACTORUM_STATE": str(self.state)}), mock.patch.object(desk_job, "APP_WAIT", 5.0),
                   mock.patch.object(sandbox, "kind", return_value="sandbox-exec"), mock.patch.object(tester_apps, "app_system", lambda: self.system),
-                  mock.patch.object(desk_job, "used", lambda job: self.used(job), create=True)):
+                  mock.patch.object(desk_job, "used", lambda job, into: self.used(job), create=True)):
             p.start()
             self.addCleanup(p.stop)
         self.system, self.says, self.records_, self.open_, self.calls = "mac", YES, [], [], []

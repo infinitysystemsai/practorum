@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -58,16 +59,16 @@ def switch(repo) -> dict | None:
 class Apps:
     """What a tester may do in apps, while its job is open. The app may have refused it (`job.ok`)."""
 
-    def __init__(self, job, project: dict):
-        self.job, self._did = job, None
+    def __init__(self, job, project: dict, pictures: Path):
+        self.job, self._pictures, self._did = job, pictures, None
         system = app_system()
         self.no_window = "" if system == "mac" or system == "windows" and project.get("windows_programs") is True else NO_WINDOW[system]
         self._xvfb = system == "linux" and bool(shutil.which("xvfb-run"))
 
     def did(self) -> dict:
-        """What the app says the tester did. Read once the tester has ended and before the job closes, which removes it."""
+        """What the app says the tester did, with its pictures in a folder that is gone after `opened`. Read once the tester has ended."""
         if self._did is None:
-            self._did = desk_job.used(self.job) if self.job.ok else {"apps": [], "skips": {}, "pictures": []}
+            self._did = desk_job.used(self.job, self._pictures) if self.job.ok else {"apps": [], "skips": {}, "pictures": []}
         return self._did
 
     def refused(self) -> str:
@@ -146,7 +147,9 @@ def opened(kind: str, engine, *, repo, worktree, outside: bool, sandbox: bool, s
         return
     why = OUTSIDE if outside else engine.no_job() if hasattr(engine, "no_job") else ""
     waits = kind == "run" and hasattr(engine, "job_waits") and engine.job_waits()
-    with desk_job.opened(kind, space=space, repo=repo, worktree=worktree, outside=outside, sandbox=sandbox, token=token, why_not=why,
-                         can_wait=waits) as job:
+    # beside the jobs, where no sandboxed command may write: a leftover of the tester cannot put a picture there
+    with tempfile.TemporaryDirectory(prefix="desk-pictures-", dir=desk_job.root().parent) as pictures, \
+            desk_job.opened(kind, space=space, repo=repo, worktree=worktree, outside=outside, sandbox=sandbox, token=token, why_not=why,
+                            can_wait=waits) as job:
         job.run = run
-        yield Apps(job, project)
+        yield Apps(job, project, Path(pictures))
