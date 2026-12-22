@@ -1,8 +1,8 @@
 import { QaVideo, type QaVideoData } from "@/components/qa-video"
 import { SegPill } from "@/components/ui/seg-pill"
 import { AutomationFiles } from "@/components/automation-files"
-import { Fragment, lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
-import { ArrowDown, ArrowUp, AtSign, ChevronRight, Maximize2, CalendarClock, Copy, Repeat, Square, CopyPlus, Eye, GitCommitHorizontal, GitPullRequest, HeartPulse, History, KeyRound, LayoutTemplate, Link2, MessageSquareText, MoreHorizontal, Pause, Pencil, Play, Plus, Timer, Trash2, Wand2, Webhook, Workflow } from "lucide-react"
+import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { AppWindow, ArrowDown, ArrowUp, AtSign, Hammer, ChevronRight, Maximize2, CalendarClock, Copy, Repeat, Square, CopyPlus, Eye, GitCommitHorizontal, GitPullRequest, HeartPulse, History, KeyRound, LayoutTemplate, Link2, MessageSquareText, MoreHorizontal, Pause, Pencil, Play, Plus, Timer, Trash2, Wand2, Webhook, Workflow } from "lucide-react"
 import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -23,15 +23,20 @@ import { age, base, duration, repoOf } from "@/lib/format"
 import { MERGE_ASK_WHY, mergeChoice, mergeChoices, mergeDefault } from "@/lib/settings"
 import { ENGINES, engineName } from "@/lib/engines"
 import { didAct } from "@/lib/academy"
-import { invoke, type Automation, type AutomationEvent, type Project } from "@/lib/tauri"
-import { locale, t } from "@/lib/i18n"
+import { invoke, type Automation, type AutomationEvent, type DeskApp, type DeskChange, type DeskNobody, type Project, type SkippedAct } from "@/lib/tauri"
+import { locale, t, tn } from "@/lib/i18n"
 import { QaStepList } from "./pr-panels"
 import { cn } from "@/lib/utils"
 // one list for the engine's tests and this picker
 import TEMPLATES from "../../../../practorum/automation_templates.json"
 import { PageHeader } from "@/components/page-header"
 import { SkeletonRows } from "@/components/ui/skeleton"
-import { toastError, errorText } from "@/lib/errors"
+import { toastError, errorText, rawError } from "@/lib/errors"
+import { Apps, NobodyChoice, nobodyText } from "./computer-settings"
+import { ComputerBar } from "@/components/computer-use"
+import { DeskCard } from "@/components/desk-view"
+import { SkippedActs } from "@/components/skipped-acts"
+import { readDesk, useDesk, useDeskRules } from "@/lib/desk"
 
 type Template = { id: string; name: string; kind: string; summary: string; brief: string; memory?: string
                   schedule?: Automation["schedule"]; trigger?: { event?: string; label?: string; body?: boolean; on?: string } }
@@ -45,6 +50,11 @@ const KINDS = [
   { value: "github", label: "On GitHub activity", icon: GitPullRequest },
   { value: "slack", label: "On a Slack mention or reaction", icon: AtSign },
 ]
+// what an automation does: a run that builds and checks, or a task in the user's apps (practorum/app_task.py)
+const DOES = [{ value: "", label: "Build and check", icon: Hammer }, { value: "app-task", label: "Do a task in apps", icon: AppWindow }]
+const OUTSIDE = ["webhook", "github", "slack"]   // triggers whose outside text reaches the brief: never for a task in apps
+/** One line of an app task's log, in words. */
+const ACT: Record<string, string> = { act: "Did: {text}", skipped: "Skipped: {text}", refused: "Refused: {text}" }
 const ON = [{ value: "any", label: "When its run finishes" }, { value: "done", label: "Only when it succeeds" }, { value: "failed", label: "Only when it fails" }]
 // what `gh` can list (practorum/automations.py github_events); text in an event reaches the run as untrusted input
 const EVENTS = [{ value: "issue", label: "A new issue" }, { value: "issue-labeled", label: "An issue gets a label" },
@@ -124,7 +134,50 @@ function outcome(e: AutomationEvent): [string, "secondary" | "destructive" | "ou
   return ["error", "destructive", e.error || ""]
 }
 
-type Draft = Partial<Automation> & { brief?: string; warning?: string; track?: string }
+/** After a Stop that ended app tasks: a toast that offers to pause them, so that their trigger does not start them again. */
+export function offerPause(names: string[], home: string, after?: () => void) {
+  toast(t("Stopped: {names}", { names: names.join(", ") }), { action: { label: t("Pause automation"), onClick: () => {
+    Promise.all(names.map((name) => invoke("set_automation_paused", { name, paused: true, homeOverride: home })))
+      .then(() => { toast.success(t("Paused")); after?.() }, (e) => toastError(e, t("Could not pause it")))
+  } } })
+}
+
+/** What an app task's job does now: the chat's bar with a Stop for this job, and the card of a question it waits on. */
+function TaskLive({ name, home, onPaused }: { name: string; home: string; onPaused: () => void }) {
+  const all = useDesk(), rows = useMemo(() => all.filter((r) => r.job && r.of?.kind === "task" && r.of.title === name), [all, name])
+  if (!rows.length) return null
+  const q = rows.find((r) => r.question)
+  const stop = () => Promise.all(rows.map((r) => invoke("desk_stop_job", { job: r.job })))
+    .then(() => offerPause([name], home, onPaused), (e) => toastError(e, t("Could not stop it"))).finally(readDesk)
+  return (
+    <div id="auto-task-live" className="flex flex-col gap-2 [&>div>[role=status]]:mt-0">
+      <ComputerBar chat="" rows={rows} visible onChanged={() => {}} onCheck={() => {}} onStop={stop} />
+      {q?.question && <DeskCard key={q.question.id} row={q} q={q.question} visible />}
+    </div>
+  )
+}
+
+type TaskReportData = { report: string; lines: { kind: string; text: string }[]; skipped: SkippedAct[] }
+/** One time an app task ran: its report, what it did in words, and the parts it skipped with their pictures. */
+function TaskReport({ name, at }: { name: string; at: string }) {
+  const [r, setR] = useState<TaskReportData | string | null>(null)
+  useEffect(() => { invoke<TaskReportData>("app_task_report", { name, at }).then(setR, (e) => setR(errorText(e))) }, [name, at])
+  if (r === null) return <p className="text-xs text-muted-foreground">{t("Loading…")}</p>
+  if (typeof r === "string") return <p className="text-xs text-destructive">{t("Could not read the report: {error}", { error: r })}</p>
+  return (
+    <div className="flex flex-col gap-3">
+      <pre className="task-report max-h-64 overflow-auto rounded-md border bg-muted/40 p-2 font-sans text-sm whitespace-pre-wrap">{r.report || t("It left no report.")}</pre>
+      {r.lines.length > 0 && <ul className="task-acts flex flex-col gap-0.5 text-xs text-muted-foreground" aria-label={t("What it did")}>
+        {r.lines.map((l, i) => <li key={i}>{t(ACT[l.kind] ?? "{text}", { text: l.text })}</li>)}</ul>}
+      {r.skipped.length > 0 && <SkippedActs acts={r.skipped} />}
+    </div>
+  )
+}
+/** An app task's run in a line: what came of it, and how many parts it skipped. */
+const taskText = (e: AutomationEvent) => [e.status !== "done" || e.result === "failed" ? e.why || e.error || "" : e.result ? t(RESULT[e.result]) : "",
+  e.skipped ? tn(e.skipped, "{n} part skipped", "{n} parts skipped") : ""].filter(Boolean).join(" · ")
+
+type Draft = Partial<Automation> & { brief?: string; warning?: string; track?: string; agent?: boolean }   // agent: an agent wrote it
 
 const Markdown = lazy(() => import("@/components/markdown").then((m) => ({ default: m.Markdown })))
 
@@ -189,7 +242,7 @@ function fromAgent(d: AgentDraft): Draft {
   const s = (k: string) => (typeof d[k] === "string" && d[k] ? String(d[k]) : undefined)
   const out: Draft = { kind: s("kind") || "cron", name: s("name"), brief: s("brief"), description: s("description"), event: s("event"),
     label: s("label"), branch: s("branch"), after: s("after"), on: s("on") as Automation["on"], model: s("model"), effort: s("effort"),
-    cwd: s("cwd"), warning: s("warning"), schedule: s("schedule") ? { text: s("schedule") } : undefined, ask: true,
+    cwd: s("cwd"), warning: s("warning"), agent: true, schedule: s("schedule") ? { text: s("schedule") } : undefined, ask: true,
     body: d.body === true ? true : undefined, per_hour: typeof d.per_hour === "number" ? d.per_hour : undefined,
     filter: s("filter_path") ? { path: s("filter_path")!, op: s("filter_op") === "contains" ? "contains" : s("filter_op") === "matches" ? "matches" : "equals", value: s("filter_value") || "" } : undefined }
   return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined)) as Draft
@@ -228,6 +281,18 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
   const [channels, setChannels] = useState((draft.channels || []).join(", "))   // a slack automation's channel ids
   const [emoji, setEmoji] = useState(draft.emoji || "")   // with it, a slack automation runs on the user's reaction instead of mentions
   const sources = others.filter((n) => n !== name)
+  // a task in apps: its own list of apps and its answer when nobody is there (null: as in Settings), kept by the core with it
+  const [does, setDoes] = useState<string>(draft.does ?? ""), task = does === "app-task"
+  const [apps, setApps] = useState<DeskApp[]>([]), [nobody, setNobody] = useState<DeskNobody | null>(null), seeded = useRef(false)
+  const own = useDeskRules(editing && task)?.automations?.[draft.name ?? ""]
+  useEffect(() => { if (own && !seeded.current) { seeded.current = true; setApps(own.apps); setNobody(own.nobody) } }, [own])
+  const pickDoes = (v: string) => { setDoes(v); if (v === "app-task") { if (OUTSIDE.includes(kind)) setKind("cron"); setEng("claude-code") } }
+  // the list is saved with the task, so a change here only changes the form
+  const saveApps = async (c: DeskChange) => {
+    if ("add" in c && !apps.some((a) => a.name.toLowerCase() === c.add.app.toLowerCase())) setApps([...apps, { name: c.add.app, id: "" }])
+    if ("remove" in c) setApps(apps.filter((a) => a.name !== c.remove.app))
+    return true
+  }
   const askForced = kind === "webhook" || kind === "github" || kind === "slack"   // the engine always asks for these
   useEffect(() => {   // what the words or the cron expression mean, and the next three runs
     if (kind !== "cron" || repeat !== "custom" || !text.trim()) { setPv(null); return }
@@ -241,7 +306,8 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
     setErr("")
     if (!repo) { setErr(t("Choose a project first")); return }
     if (!name.trim()) { setErr(t("Give it a name.")); return }
-    if (!brief.trim()) { setErr(t("Write a brief to run.")); return }
+    if (!brief.trim()) { setErr(task ? t("Write the task.") : t("Write a brief to run.")); return }
+    if (task && !apps.length) { setErr(t("Add at least one app the task may use.")); return }
     if (kind === "after" && !after) { setErr(t("Pick the automation to follow.")); return }
     if (kind === "cron" && repeat === "custom" && !text.trim()) { setErr(t("Say when it runs, e.g. every weekday at 9.")); return }
     // the engine checks the schedule and the trigger settings and says what is wrong with them
@@ -258,6 +324,17 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
       ...(kind === "github" && event === "pr" ? { action: qaPass ? "qa" : "build" } : {}),
       ...(kind === "slack" ? { channels: channels.trim(), emoji: emoji.trim().replace(/^:|:$/g, "") } : {}) }
     setSaving(true)
+    if (task) {   // its apps go with it: what gives agents more waits for a yes in a dialog of the system
+      try {
+        await invoke("save_app_task", { automation: { kind, repo, brief: brief.trim(), name: name.trim(), engine: eng, ...schedule, ...(kind === "after" ? { after, on } : {}),
+          extra: { model, effort, description: desc.trim(), ...(custom ? { schedule: text.trim() } : {}) }, homeOverride: home },
+          rules: { apps: apps.map((a) => a.name), nobody } })
+        toast.success(editing ? t("Automation saved") : t("Automation added")); didAct("automation-saved"); onSaved()
+      } catch (e) {
+        setErr(/did not agree/.test(rawError(e)) ? t("Nothing was saved: you did not agree in the system's dialog.") : t("Nothing was saved: {error}", { error: errorText(e) }))
+      }
+      setSaving(false); return
+    }
     let made: { id: string; chat?: string } | null = null
     try {
       if (ws === "new") {   // a track that owns this automation: its goal is the brief, its orchestrator the engine
@@ -281,11 +358,19 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
     <>
       <div className="flex flex-col gap-4 overflow-y-auto px-4">
         <div className="flex flex-col gap-1.5">
+          <Label htmlFor="auto-does">{t("What it does")}</Label>
+          <Select items={tl(DOES)} value={does} disabled={editing} onValueChange={(v) => pickDoes(String(v ?? ""))}>
+            <SelectTrigger id="auto-does" className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>{DOES.map((d) => <SelectItem key={d.value} value={d.value}><d.icon />{t(d.label)}</SelectItem>)}</SelectContent>
+          </Select>
+        </div>
+        <div className="flex flex-col gap-1.5">
           <Label htmlFor="auto-kind">{t("When")}</Label>
           <Select items={tl(KINDS)} value={kind} onValueChange={(v) => setKind(String(v))}>
             <SelectTrigger id="auto-kind" className="w-full"><SelectValue /></SelectTrigger>
-            <SelectContent>{KINDS.map((k) => <SelectItem key={k.value} value={k.value}><k.icon />{t(k.label)}</SelectItem>)}</SelectContent>
+            <SelectContent>{KINDS.map((k) => <SelectItem key={k.value} value={k.value} disabled={task && OUTSIDE.includes(k.value)}><k.icon />{t(k.label)}</SelectItem>)}</SelectContent>
           </Select>
+          {task && <p id="auto-outside-why" className="text-xs text-muted-foreground">{t("A task in apps never starts from outside text: a web request, GitHub or Slack could tell it what to do.")}</p>}
         </div>
         {kind === "cron" && (
           <div className="flex flex-col gap-3 rounded-md border p-3">
@@ -408,10 +493,11 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
           <Label htmlFor="auto-engine">{t("Engine")}</Label>
           <Select items={ENGINES.map((e) => ({ value: e.id, label: e.name }))} value={eng} onValueChange={(v) => setEng(String(v))}>
             <SelectTrigger id="auto-engine" className="w-full"><SelectValue /></SelectTrigger>
-            <SelectContent>{ENGINES.map((e) => <SelectItem key={e.id} value={e.id}><Logo id={e.id} tile={false} className="size-3.5" />{e.name}</SelectItem>)}</SelectContent>
+            <SelectContent>{ENGINES.map((e) => <SelectItem key={e.id} value={e.id} disabled={task && e.id !== "claude-code"}><Logo id={e.id} tile={false} className="size-3.5" />{e.name}</SelectItem>)}</SelectContent>
           </Select>
+          {task && <p id="auto-engine-why" className="text-xs text-muted-foreground">{t("App tasks need Claude Code for now.")}</p>}
         </div>
-        <div className="flex flex-col gap-1.5"><Label htmlFor="auto-track">{t("Track")}</Label>
+        {!task && <div className="flex flex-col gap-1.5"><Label htmlFor="auto-track">{t("Track")}</Label>
           <Select items={[{ value: "", label: t("None") }, { value: "new", label: t("New track") }, ...wsList.filter((w) => w.repo === repo).map((w) => ({ value: w.id, label: w.name }))]}
             value={ws} onValueChange={(v) => setWs(String(v ?? ""))}>
             <SelectTrigger id="auto-track" className="w-full"><SelectValue /></SelectTrigger>
@@ -420,10 +506,17 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
               {wsList.filter((w) => w.repo === repo).map((w) => <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>)}
             </SelectContent>
           </Select>
-          <p className="text-xs text-muted-foreground">{t("Its runs show in that track, and its lead agent is woken when one ends.")}</p></div>
+          <p className="text-xs text-muted-foreground">{t("Its runs show in that track, and its lead agent is woken when one ends.")}</p></div>}
         <div className="flex flex-col gap-1.5"><Label htmlFor="auto-desc">{t("Description")}</Label><Input id="auto-desc" value={desc} onChange={(e) => setDesc(e.target.value)} placeholder={t("One line: what it is for")} /></div>
-        <div className="flex flex-col gap-1.5"><Label htmlFor="auto-brief">{t("Brief to run")}</Label><Textarea id="auto-brief" value={brief} onChange={(e) => setBrief(e.target.value)} placeholder={t("What to build each time…")} className="min-h-32" /></div>
-        <div className="flex flex-col gap-1.5"><Label htmlFor="auto-visualization">{t("Dashboard")}</Label>
+        <div className="flex flex-col gap-1.5"><Label htmlFor="auto-brief">{task ? t("Task") : t("Brief to run")}</Label><Textarea id="auto-brief" value={brief} onChange={(e) => setBrief(e.target.value)} placeholder={task ? t("What to do in your apps each time…") : t("What to build each time…")} className="min-h-32" /></div>
+        {task && <>
+          {draft.agent && !editing && <p id="auto-task-draft" className="rounded-md border bg-muted/40 px-3 py-2 text-xs">{t("An agent wrote this draft. It picks no apps and nothing for when nobody is there: choose them yourself.")}</p>}
+          <div className="rounded-lg border bg-card"><Apps id="auto-task-apps" label={t("Apps it may use")} apps={apps} save={saveApps} /></div>
+          <div className="flex flex-col gap-1.5"><span className="text-sm font-medium">{t("When nobody is there")}</span>
+            <NobodyChoice id="auto" inherit value={nobody} onChange={setNobody} /></div>
+          <p id="auto-task-note" className="text-xs text-muted-foreground">{t("Practorum must be open and the screen unlocked when it runs. If not, that time is skipped and the Inbox says why.")}</p>
+        </>}
+        {!task && <><div className="flex flex-col gap-1.5"><Label htmlFor="auto-visualization">{t("Dashboard")}</Label>
           <Textarea id="auto-visualization" value={vis} onChange={(e) => setVis(e.target.value)} className="min-h-16"
             placeholder={t("e.g. failed builds per day as a bar chart. Leave empty for no dashboard.")} /></div>
         <fieldset className="flex flex-col gap-2 rounded-md border p-3">
@@ -434,12 +527,12 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
             <Input id="auto-evolve" type="number" min={0} max={100} value={evolve} onChange={(e) => setEvolve(e.target.value)} className="w-20" />
             <span className="text-sm text-muted-foreground">{t("runs (0: never)")}</span></div>
           <p className="text-xs text-muted-foreground">{t("An agent reads the last runs and proposes changes to the Inbox. Nothing changes until you save them here.")}</p>
-        </fieldset>
+        </fieldset></>}
         <div className="grid grid-cols-2 gap-3">
           <div className="flex flex-col gap-1.5"><Label htmlFor="auto-model">{t("Model")}</Label><ModelSelect id="auto-model" engine={eng} value={model} onChange={setModel} /></div>
           <div className="flex flex-col gap-1.5"><Label htmlFor="auto-effort">{t("Reasoning")}</Label><EffortSelect id="auto-effort" engine={eng} value={effort} onChange={setEffort} /></div>
         </div>
-        <div className="flex flex-col gap-1.5"><Label htmlFor="auto-cwd">{t("Working folder")}</Label>
+        {!task && <><div className="flex flex-col gap-1.5"><Label htmlFor="auto-cwd">{t("Working folder")}</Label>
           <Input id="auto-cwd" value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder={t("the whole repo, or a folder in it like web/app")} spellCheck={false} /></div>
         <div className="flex items-start gap-2">
           <Switch id="auto-ask" checked={ask || askForced} disabled={askForced} onCheckedChange={setAsk} />
@@ -454,11 +547,11 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
             <SelectContent>{mergeChoices(mergeDflt).map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
           </Select>
           <p id="auto-merge-ask-why" className="text-xs text-muted-foreground">{t(MERGE_ASK_WHY[mergePick || mergeDflt])}{ws ? " " + t("When its track is stricter, its track decides.") : ""}</p>
-        </div>
+        </div></>}
         {err && <p id="auto-err" className="text-sm text-destructive">{err}</p>}
       </div>
       <SheetFooter className="flex-row justify-end border-t">
-        {onChat && <Button id="auto-chat-setup" variant="ghost" size="sm" className="mr-auto" title={t("A chat agent asks what it needs, then proposes the automation for you to save")}
+        {onChat && !task && <Button id="auto-chat-setup" variant="ghost" size="sm" className="mr-auto" title={t("A chat agent asks what it needs, then proposes the automation for you to save")}
           onClick={() => onChat({ name: name.trim(), description: desc.trim(), brief: brief.trim(), engine: eng })}><MessageSquareText />{t("Set up in a chat")}</Button>}
         <Button variant="outline" size="sm" onClick={onCancel}>{t("Cancel")}</Button>
         <Button id="auto-add" size="sm" disabled={saving} onClick={save}>{editing ? t("Save") : t("Add automation")}</Button>
@@ -499,6 +592,7 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "name", desc: false })
   const [q, setQ] = useState(""), [state, setState] = useState("all"), [kindF, setKindF] = useState("all"), [evf, setEvf] = useState("all"), [chains, setChains] = useState(false)
   const [notesEdit, setNotesEdit] = useState<string | null>(null), notesSha = useRef("")   // the notes while the user edits them, and the version they started from
+  const [report, setReport] = useState<string | null>(null)   // the event of an app task whose report is on show
   const [qaSteps, setQaSteps] = useState<{ ts: string; r?: QaRunReport; err?: string } | null>(null)   // a QA event's steps (and video) on show
   const [histN, setHistN] = useState(0)   // bumped to read the events again (after a run is marked)
   // chat loops (loops.rs): a prompt a chat sends again on an interval, listed here with a Stop
@@ -527,6 +621,7 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
   }, [load, busy])
   useEffect(() => { if (!adding) setDraft({}) }, [adding])   // closed: the next open starts blank
   const shown = detail && list.find((a) => a.name === detail.name)
+  const task = shown?.does === "app-task", own = useDeskRules(task)?.automations?.[shown ? shown.name : ""]
   const asks = shown ? mergeChoice(shown.merge_approval) ?? mergeDefault(shown.repo || repo, projects) : "off"
   /** "Set up in a chat": a chat in the repo that asks what it needs and ends with a proposal card, which the user saves. */
   async function setupInChat(w: { name: string; description: string; brief: string; engine: string }) {
@@ -608,6 +703,7 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
               <TabsTrigger value="config" data-tab="config" className="flex-none">{t("Settings")}</TabsTrigger>
             </TabsList>
             <TabsContent value="overview" className="flex flex-col gap-4 overflow-y-auto px-4">
+              {task && <TaskLive name={shown.name} home={home} onPaused={load} />}
               {shown.health && (
                 <div id="auto-health-note" role="status" className="flex items-start gap-2 rounded-md border border-destructive/40 p-3 text-sm">
                   <HeartPulse className="mt-0.5 size-4 shrink-0 text-destructive" />
@@ -636,15 +732,19 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
                 <dd id="auto-last">{shown.stats?.last ? fmtAt(shown.stats.last) : t("Not yet")}</dd>
                 <dt className="text-muted-foreground">{t("Next run")}</dt>
                 <dd id="auto-next">{nextRun(shown)}</dd>
-                <dt className="text-muted-foreground">{t("Plan review")}</dt>
-                <dd>{shown.ask ? t("Asks before building") : t("Builds at once")}{asks !== "off" ? " · " + (asks === "always" ? t("asks before every merge") : t("asks before a risky merge")) : ""}{shown.stats?.awaiting ? " · " + t("{n} waited for approval", { n: shown.stats.awaiting }) : ""}</dd>
+                {task ? <div id="auto-task-about" className="contents">
+                  <dt className="text-muted-foreground">{t("Apps")}</dt><dd>{own ? own.apps.map((a) => a.name).join(", ") || t("None") : "…"}</dd>
+                  <dt className="text-muted-foreground">{t("Nobody there")}</dt><dd>{own ? nobodyText(own.nobody) : "…"}</dd>
+                </div> : <><dt className="text-muted-foreground">{t("Plan review")}</dt>
+                <dd>{shown.ask ? t("Asks before building") : t("Builds at once")}{asks !== "off" ? " · " + (asks === "always" ? t("asks before every merge") : t("asks before a risky merge")) : ""}{shown.stats?.awaiting ? " · " + t("{n} waited for approval", { n: shown.stats.awaiting }) : ""}</dd></>}
                 <dt className="text-muted-foreground">{t("Outcomes")}</dt>
                 <dd id="auto-outcomes">{t("{n} did work · {m} nothing to do", { n: shown.stats?.did_work ?? 0, m: shown.stats?.no_op ?? 0 })}</dd>
                 <dt className="text-muted-foreground">{t("Engine")}</dt>
                 <dd>{[engineName(shown.engine || engine), shown.model, shown.effort && t("{effort} reasoning", { effort: shown.effort })].filter(Boolean).join(" · ")}</dd>
                 {shown.cwd && <><dt className="text-muted-foreground">{t("Working folder")}</dt><dd className="font-mono text-xs">{shown.cwd}</dd></>}
               </dl>
-              <div className="flex flex-col gap-1.5">
+              {/* an app task's agent gets no notes, skills or state: only the tools for its apps (practorum/engine/cli_agent.py app_task) */}
+              {!task && <><div className="flex flex-col gap-1.5">
                 <span className="flex items-center justify-between text-sm font-medium">{t("Notes between runs")}
                   {notesEdit === null && <Button id="auto-notes-edit" size="xs" variant="ghost" onClick={() => { notesSha.current = shown.notes_sha || ""; setNotesEdit(shown.notes || "") }}><Pencil />{t("Edit")}</Button>}</span>
                 {notesEdit !== null ? <>
@@ -657,7 +757,7 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
                 : shown.notes ? <pre id="auto-notes" className="max-h-48 overflow-auto rounded-md border bg-muted/40 p-2 text-xs whitespace-pre-wrap">{shown.notes}</pre>
                   : <p className="text-xs text-muted-foreground">{t("None yet. A run can leave a short note for the next one; it is kept outside the repo.")}</p>}
               </div>
-              <AutomationFiles name={shown.name} home={home} />
+              <AutomationFiles name={shown.name} home={home} /></>}
               {shown.url && <div className="flex flex-col gap-1.5"><Label htmlFor="auto-url">{t("Address")}</Label><UrlRow url={shown.url} />
                 <p className="text-xs text-muted-foreground">{t("POST to it from this Mac, e.g.")} <span className="font-mono">{`curl -X POST --data @notes.txt <${t("address")}>`}</span>. {t("Keep it private: the address is the key.")}
                   {shown.filter ? " " + t("Runs only when {path} {op} “{value}”.", { path: shown.filter.path, op: t(shown.filter.op), value: shown.filter.value }) : ""} {t("At most {n} runs an hour.", { n: shown.per_hour ?? 10 })}</p>
@@ -675,7 +775,8 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
                   : hist.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">{t("It has not been triggered yet.")}</p>}
                 {/* alerts: runs that failed and errors that stopped one */}
                 {hist.filter((e) => evf === "all" || (evf === "runs" ? e.outcome === "ran" : e.outcome === "error" || (e.outcome === "ran" && (e.status === "failed" || e.result === "failed")))).map((e, i) => {
-                  const [label, variant, text] = outcome(e)
+                  const [label, variant, said] = outcome(e), text = task && e.outcome === "ran" ? taskText(e) : said
+                  const at = task && e.outcome === "ran" && e.report ? e.report.split(/[\\/]/).slice(-2)[0] : ""
                   const qa = shown.action === "qa" && !!e.space && e.outcome === "ran"
                   const toggle = () => {
                     if (qaSteps?.ts === e.ts) return setQaSteps(null)
@@ -691,17 +792,19 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
                         <span className="truncate text-sm" title={e.space || text}>{text}</span>
                       </div>
                       {e.outcome === "ran" && e.status !== "awaiting" && <DropdownMenu>
-                        <DropdownMenuTrigger render={<Button variant="ghost" size="xs" className="hist-mark" aria-label={t("Mark this run as")}>{e.overridden ? t("Marked") : t("Mark as…")}</Button>} />
+                        <DropdownMenuTrigger render={<Button variant="ghost" size="xs" className="hist-mark" title={t("Mark this run as")}>{e.overridden ? t("Marked") : t("Mark as…")}</Button>} />
                         <DropdownMenuContent align="end" className="w-44">
                           {(Object.keys(RESULT) as (keyof typeof RESULT)[]).map((r) => <DropdownMenuItem key={r} data-mark={r}
                             onClick={() => invoke("automation_override", { name: shown.name, ts: e.ts, result: r, homeOverride: home }).then(() => { setHistN((n) => n + 1); load() }, (err) => toastError(err, t("Could not mark it")))}>{t(RESULT[r])}</DropdownMenuItem>)}
                         </DropdownMenuContent>
                       </DropdownMenu>}
                       {e.ms !== undefined && <span className="hist-ms w-16 shrink-0 text-right font-mono text-xs text-muted-foreground" title={t("How long it ran")}>{duration(e.ms)}</span>}
+                      {at && <Button variant="ghost" size="sm" className="hist-report" aria-expanded={report === e.ts} onClick={() => setReport(report === e.ts ? null : e.ts)}>{t("Report")}</Button>}
                       {qa && <Button variant="ghost" size="sm" className="hist-steps" aria-expanded={qaSteps?.ts === e.ts} onClick={toggle}>{t("Steps")}</Button>}
                       {e.space && repo && repoOf(e.space) === repo &&
                         <Button variant="outline" size="sm" className="hist-open" onClick={() => { setDetail(null); onOpenRun(e.space!) }}>{t("Open run")}</Button>}
                     </div>
+                    {at && report === e.ts && <div className="border-b py-3"><TaskReport name={shown.name} at={at} /></div>}
                     {qaSteps?.ts === e.ts && <div className="hist-row-steps border-b py-2">
                       {qaSteps.err ? <p className="text-xs text-destructive">{qaSteps.err}</p> : qaSteps.r ? <QaRun r={qaSteps.r} /> : <p className="text-xs text-muted-foreground">{t("Loading…")}</p>}
                     </div>}

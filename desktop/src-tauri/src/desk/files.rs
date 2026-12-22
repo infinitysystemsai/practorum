@@ -58,7 +58,8 @@ impl Folder {
     fn file(&self, name: &str) -> io::Result<File> {
         at::open(&self.open, name, libc::O_RDONLY | libc::O_NONBLOCK)
     }
-    fn create(&self, name: &str) -> io::Result<File> {
+    /// A new file: there is none yet, nor a link.
+    pub fn create(&self, name: &str) -> io::Result<File> {
         at::open(&self.open, name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)
     }
     pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
@@ -85,7 +86,7 @@ impl Folder {
         crate::no_follow(o.read(true));
         o.open(self.path.join(name))
     }
-    fn create(&self, name: &str) -> io::Result<File> {
+    pub fn create(&self, name: &str) -> io::Result<File> {
         File::create_new(self.path.join(name))
     }
     pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {

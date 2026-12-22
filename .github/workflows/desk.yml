@@ -324,7 +324,7 @@ jobs:
 
   # what a build may show from inside the sandbox, and how a program outside sees whose it is
   built-mac:
-    if: false   # answered; was: github.ref_name == 'background-mode-3'
+    if: startsWith(github.ref_name, 'background-mode-3')
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -358,8 +358,81 @@ jobs:
           name: built-mac
           path: ${{ runner.temp }}/out
 
+  # the app a run built: windows, whose they are, and that all ends
+  built-app-mac:
+    if: startsWith(github.ref_name, 'background-mode-3')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri
+      - name: Build the test apps
+        run: |
+          mkdir -p "$RUNNER_TEMP/work"
+          $SPIKE3/built_mac.sh "$RUNNER_TEMP/work" "$(which python3)"
+          (cd "$RUNNER_TEMP/work/built" && npm install --no-audit --no-fund electron@45.8.2 && node node_modules/electron/install.js)
+      - name: The helper and the sandbox
+        run: sw_vers && python3 -m unittest -v tests.test_desk_start tests.test_sandbox
+      - name: Build UI   # the Rust build embeds it
+        run: npm --prefix desktop/ui ci && npm --prefix desktop/ui run build
+      - name: Ask
+        working-directory: desktop/src-tauri
+        run: |
+          export PRACTORUM_LIVE_DESK=1 PRACTORUM_BUILT=$RUNNER_TEMP/work/built PRACTORUM_PYTHON=$(which python3)
+          cargo test --lib desk::mac::built -- --nocapture
+
+  # the app a run built, on Windows: built inside WSL, started from a copy outside the sandbox, held by a job object
+  built-app-windows:
+    if: startsWith(github.ref_name, 'background-mode-3')
+    runs-on: windows-2025   # this image runs WSL 2 distributions
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri
+      - name: WSL 2 with Ubuntu, and the Windows programs built in it
+        shell: pwsh
+        env:
+          WSL_UTF8: 1
+        run: |
+          wsl --install -d Ubuntu-24.04 --no-launch
+          wsl -d Ubuntu-24.04 -u root -- sh -c "useradd -m -s /bin/bash dev && printf '\n[user]\ndefault=dev\n' >> /etc/wsl.conf && apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 >/dev/null 2>&1"
+          wsl --terminate Ubuntu-24.04
+          wsl -- sh desktop/src-tauri/tests-live/built-win.sh /home/dev/wt
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Ask
+        shell: pwsh
+        env:
+          PRACTORUM_LIVE_DESK: 1
+          PRACTORUM_BUILT: \\wsl.localhost\Ubuntu-24.04\home\dev\wt
+        run: |
+          # the app embeds the built UI, which these tests never show
+          New-Item -ItemType Directory -Force desktop/ui/dist | Out-Null
+          Set-Content desktop/ui/dist/index.html ""
+          # desk::built::tests are the macOS rules, with paths as macOS writes them
+          cargo test --locked --lib --manifest-path desktop/src-tauri/Cargo.toml -- desk::built::win_tests desk::own desk::win::built --nocapture
+
   built-x11:
-    if: github.ref_name == 'background-mode-3'
+    if: startsWith(github.ref_name, 'background-mode-3')
     strategy:
       fail-fast: false
       matrix:
@@ -401,7 +474,7 @@ jobs:
           path: ${{ runner.temp }}/sealed
 
   built-windows:
-    if: false   # answered; was: github.ref_name == 'background-mode-3'
+    if: startsWith(github.ref_name, 'background-mode-3')
     runs-on: windows-2025   # this image runs WSL 2 distributions
     timeout-minutes: 30
     steps:

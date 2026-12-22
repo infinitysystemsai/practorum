@@ -8,7 +8,7 @@ import { NEVER, Permissions } from "@/components/computer-use"
 import { useDeskRules } from "@/lib/desk"
 import { rawError, toastError } from "@/lib/errors"
 import { t } from "@/lib/i18n"
-import { invoke, type DeskApp, type DeskChange, type DeskKind, type DeskLists, type DeskProject, type DeskRules } from "@/lib/tauri"
+import { invoke, type DeskApp, type DeskChange, type DeskKind, type DeskLists, type DeskNobody, type DeskProject, type DeskRules } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { Row, Section } from "@/views/settings-view"
 
@@ -42,12 +42,45 @@ function Choices<T extends string>({ id, label, value, options, onPick }: { id: 
   )
 }
 
+/** A choice for nobody there in words (null: as in Settings). */
+export const nobodyText = (n: DeskNobody | null) => n === null ? t(INHERIT[1]) : typeof n === "string" ? t(NOBODY.find(([v]) => v === n)?.[1] ?? n)
+  : `${t("Do what I tick")}: ${n.allow.map((k) => t(KINDS.find(([x]) => x === k)?.[1] ?? k)).join(", ") || t("nothing ticked")}`
+
+const INHERIT: ["settings", string, string] = ["settings", "As in Settings", "What Settings › Computer use says, now and after a change there."]
+
+/** What happens when nobody is there: one of the choices, and with Do what I tick its ticks. `inherit`: a first choice that
+ *  stands for the one in Settings (null). Ids: `{id}-nobody`, `{id}-ticks`, `{id}-send-pays`. */
+export function NobodyChoice({ id, value, inherit, onChange }: { id: string; value: DeskNobody | null; inherit?: boolean; onChange: (v: DeskNobody | null) => void }) {
+  const picked = value === null ? "settings" : typeof value === "string" ? value : "allow", ticks = value && typeof value !== "string" ? value.allow : []
+  return (
+    <>
+      <Choices id={id + "-nobody"} label="When nobody is there" value={picked} options={inherit ? [INHERIT, ...NOBODY] : NOBODY}
+        onPick={(v) => onChange(v === "settings" ? null : v === "allow" ? { allow: [] } : v)} />
+      {picked === "allow" && (
+        <div className="flex flex-col gap-3 rounded-lg border bg-card px-4 py-3.5">
+          <div id={id + "-ticks"} role="group" aria-label={t("Goes ahead without asking")} className="flex flex-wrap gap-x-6 gap-y-2">
+            {KINDS.map(([k, name]) => (
+              <label key={k} className="flex items-center gap-2 text-sm">
+                <input type="checkbox" data-kind={k} className="size-4 accent-brand" checked={ticks.includes(k)}
+                  onChange={(e) => onChange({ allow: e.target.checked ? [...ticks, k] : ticks.filter((x) => x !== k) })} />{t(name)}
+              </label>
+            ))}
+          </div>
+          <Warning>{t("Text inside an app can trick an agent into doing this.")}</Warning>
+          {ticks.includes("send") && <p id={id + "-send-pays"} className="text-xs text-muted-foreground">{t("In an app that pays, sending can also send money: tick Send only if every app of the job may do that.")}</p>}
+          <p className="text-xs text-muted-foreground">{t("Always skipped: passwords, sign-ins, installs, your mouse, and anything Practorum is not sure about.")}</p>
+        </div>
+      )}
+    </>
+  )
+}
+
 function Warning({ children, className }: { children: React.ReactNode; className?: string }) {
   return <p className={cn("flex items-start gap-2 text-xs", className)}><TriangleAlert aria-hidden className="mt-px size-3.5 shrink-0 text-warning" /><span className="min-w-0">{children}</span></p>
 }
 
 /** A list of apps: `label` says whose. A new app waits for a yes in a dialog of the system. */
-function Apps({ id, label, apps, project, save }: { id: string; label: string; apps: DeskApp[]; project?: string; save: Save }) {
+export function Apps({ id, label, apps, project, save }: { id: string; label: string; apps: DeskApp[]; project?: string; save: Save }) {
   const [app, setApp] = useState(""), field = useRef<HTMLInputElement>(null)
   return (
     <div id={id} className="desk-apps flex flex-col gap-2.5 px-4 py-3.5">
@@ -90,7 +123,7 @@ function ProjectCard({ p, n, rules, save }: { p: DeskProject; n: number; rules: 
         <Switch id={id + "-testers"} checked={p.testers} onCheckedChange={(on) => { save({ testers: { project: p.repo, on } }) }} />
       </Row>
       {rules.system.windows && (p.testers || p.windows_programs) && (
-        <Row label="Built Windows programs may run outside the sandbox" htmlFor={id + "-windows"} hint={<Warning>{t("Unchecked code from this project then runs with all your rights.")}</Warning>}>
+        <Row label="Built Windows programs may run outside the sandbox" htmlFor={id + "-windows"} hint={<Warning>{t("Unchecked code from this project then runs with all your rights: it can leave programs running and change Practorum itself.")}</Warning>}>
           <Switch id={id + "-windows"} checked={p.windows_programs} onCheckedChange={(on) => { save({ windows_programs: { project: p.repo, on } }) }} />
         </Row>
       )}
@@ -146,7 +179,6 @@ export function ComputerSettings() {
     catch (e) { if (/did not agree/.test(rawError(e))) toast(t("Nothing changed.")); else toastError(e, t("Could not save it")); return false }
     finally { busy.current = false; setAsks(false) }
   }
-  const nobody = typeof rules.nobody === "string" ? rules.nobody : "allow", ticks = typeof rules.nobody === "string" ? [] : rules.nobody.allow
   return (
     <div className="flex flex-col gap-10">
       <span role="status" className="sr-only">{asks ? t("Saving. If this gives agents more, a dialog of the system asks you first.") : ""}</span>
@@ -169,22 +201,7 @@ export function ComputerSettings() {
         </div>
       </Section>
       <Section title="When nobody is there" description="A run or an automation wants to do something that needs your yes, and you are away. A chat always asks you.">
-        <Choices id="desk-nobody" label="When nobody is there" value={nobody} options={NOBODY} onPick={(v) => save({ nobody: v === "allow" ? { allow: [] } : v })} />
-        {nobody === "allow" && (
-          <div className="flex flex-col gap-3 rounded-lg border bg-card px-4 py-3.5">
-            <div id="desk-ticks" role="group" aria-label={t("Goes ahead without asking")} className="flex flex-wrap gap-x-6 gap-y-2">
-              {KINDS.map(([k, name]) => (
-                <label key={k} className="flex items-center gap-2 text-sm">
-                  <input type="checkbox" data-kind={k} className="size-4 accent-brand" checked={ticks.includes(k)}
-                    onChange={(e) => { save({ nobody: { allow: e.target.checked ? [...ticks, k] : ticks.filter((x) => x !== k) } }) }} />{t(name)}
-                </label>
-              ))}
-            </div>
-            <Warning>{t("Text inside an app can trick an agent into doing this.")}</Warning>
-            {ticks.includes("send") && <p id="desk-send-pays" className="text-xs text-muted-foreground">{t("In an app that pays, sending can also send money: tick Send only if every app of the job may do that.")}</p>}
-            <p className="text-xs text-muted-foreground">{t("Always skipped: passwords, sign-ins, installs, your mouse, and anything Practorum is not sure about.")}</p>
-          </div>
-        )}
+        <NobodyChoice id="desk" value={rules.nobody} onChange={(nobody) => { if (nobody) save({ nobody }) }} />
       </Section>
       <Section title="Projects" description="Off at the start: no run uses another app until you turn it on for its project.">
         <div id="desk-projects" role="group" aria-label={t("Projects")} tabIndex={-1} className="flex flex-col gap-4 outline-none">

@@ -63,7 +63,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import codehost, connectors, risk, runsecrets
+from . import app_task, codehost, connectors, risk, runsecrets
 from . import schedule as sched
 from .wsl import MARK, from_wsl
 from .gitutil import AGENT_CONFIG   # what a pull request must not change before an agent starts in its checkout
@@ -391,7 +391,7 @@ def _trigger_settings(kind: str, name: str, trigger: dict, reg: dict) -> dict:
     return {}
 
 
-OPTION_KEYS = ("model", "effort", "cwd", "description", "visualization", "memory", "evolve", "track", "merge_approval")
+OPTION_KEYS = ("model", "effort", "cwd", "description", "visualization", "memory", "evolve", "track", "merge_approval", "does")
 TEXT_OPTIONS = ("visualization", "memory")   # the user's own words for the run, kept with their lines
 TEXT_MAX = 2000
 
@@ -420,6 +420,8 @@ def _options(repo: str, given: dict | None, old: dict) -> dict:
         if not v:
             out.pop(k, None)
             continue
+        if k == "does" and v != "app-task":
+            raise ValueError(f"does: app-task, or empty for a run that builds and checks, not {v!r}")
         if k == "merge_approval" and v not in risk.APPROVALS:
             raise ValueError(f"merge approval: use off, high or always, not {v!r}")
         if k == "model" and not _MODEL.match(v):
@@ -482,6 +484,11 @@ def _install_locked(kind, repo, brief, engine, name, schedule, trigger, ask, opt
     plist, hook block and brief are put back and the entry stays as it was."""
     settings = _trigger_settings(kind, name, trigger, reg)
     opts = _options(repo, options, reg.get(name) or {})
+    if opts.get("does") == "app-task" and kind in app_task.OUTSIDE:   # also an edit that keeps `does`
+        raise ValueError("an app task never starts from outside text (a webhook, GitHub or Slack): pick a schedule, "
+                         "a folder that changes, a commit or another automation")
+    if opts.get("does") == "app-task" and engine != "claude-code":
+        raise ValueError(app_task.CLAUDE_ONLY)
     if opts.get("track") and not (_home(home) / "tracks" / opts["track"] / "meta.json").is_file():
         raise ValueError(f"track: no track {opts['track']}")
     paused = reg.get(name, {}).get("paused", False)
@@ -1563,6 +1570,8 @@ def fire(name, *, home=None, run=None, input: str | None = None, source: str = "
     except Exception:
         pass   # an odd old run folder must not stop this run (or leave the lock behind)
     outside = input is not None if outside is None else outside
+    if entry.get("does") == "app-task":
+        return _fire_task(name, {**entry, "automation": name, "outside": outside}, files, lock, last, via, home, run)
     composed, tainted = _compose(name, entry, home, outside=outside)
     if input is not None:
         entry = {**entry, "outside": outside or tainted,
@@ -1601,6 +1610,31 @@ def fire(name, *, home=None, run=None, input: str | None = None, source: str = "
         _evolve(name, entry, home)
         _chain(name, status, space, home, run, bool(marked))
     return result
+
+
+def _fire_task(name: str, entry: dict, files: Path, lock: Path, last: Path, via: dict, home, run) -> str:
+    """fire() for an app task (practorum/app_task.py), under the lock fire took. Its history line holds no text of an app."""
+    started = time.monotonic()
+    try:
+        got = app_task.run(entry, _home(home))
+    except Exception as e:
+        _record(files, name, outcome="error", error=" ".join(str(e).split()) or type(e).__name__, does="app-task",
+                ms=int((time.monotonic() - started) * 1000), **via)
+        _check_health(name, home)
+        raise
+    finally:
+        last.touch()
+        lock.unlink(missing_ok=True)
+    line = {"does": "app-task", "why": got["why"], "skipped": len(got["skipped"]), "report": got["report"], **via}
+    if got["status"] == "skipped":   # not a failure: health does not count it, and nothing runs it later
+        _record(files, name, outcome="skipped", **line)
+        _notify(f"Skipped: {name}", got["why"])
+        return f"skipped: {got['why']}"
+    _record(files, name, outcome="ran", status=got["status"], result=got["result"], ms=int((time.monotonic() - started) * 1000), **line)
+    _check_health(name, home)
+    # its report may quote an app, so it is outside text for the next one
+    _chain(name, got["status"], str(Path(got["report"]).parent), home, run, True)
+    return "done" if got["status"] == "done" else f"failed ({got['why']})"
 
 
 REPORTS_KEEP = 30

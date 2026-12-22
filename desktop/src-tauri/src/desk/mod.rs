@@ -27,6 +27,8 @@ use system::System;
 #[cfg(target_os = "macos")]
 mod arrow;
 pub(crate) mod asked;
+#[allow(dead_code)]   // not asked by the gate yet
+pub mod built;
 pub mod driver;
 mod evidence;
 pub(crate) mod files;
@@ -36,6 +38,8 @@ mod jobs;
 mod look;
 #[cfg(target_os = "macos")]
 pub mod mac;
+#[allow(dead_code)]
+pub mod own;
 pub mod risk;
 pub mod rules;
 pub mod session;
@@ -667,6 +671,16 @@ fn stop_with(desk: &Arc<Desk>, app: &App, chat: Option<&str>) -> Result<usize, S
     saved.and(held).map(|()| on + jobs)
 }
 
+/// The user's Stop for one job, from the menu bar or the page of its automation. Whether it was working.
+pub(crate) fn stop_job(job: &str) -> bool {
+    DESK.as_ref().is_some_and(|desk| stop_job_with(desk, &APP, job))
+}
+
+fn stop_job_with(desk: &Arc<Desk>, app: &App, job: &str) -> bool {
+    desk.stop(Some(&Owner::Job(job.into())));   // while it is open: its turn is known only then
+    app.job_stop(job)
+}
+
 /// This app starts a QA pass on a pull request of `repo`: the token that its engine shows for its one job, as long as the guard
 /// lives. `outside`: from a fork.
 pub(crate) fn qa_starts(repo: &Path, outside: bool) -> Result<jobs::PassGuard, String> {
@@ -721,6 +735,18 @@ fn in_use() -> bool {
 #[tauri::command(async)]
 pub fn desk_answer(id: String, answer: String) -> Result<(), String> {
     DESK.as_ref().ok_or("this question is not open any more")?.answer(&id, &answer)
+}
+
+/// The user stops one job's agent in the apps; its run or automation goes on. Whether it was working.
+#[tauri::command(async)]
+pub fn desk_stop_job(job: String) -> Result<bool, String> {
+    if !valid_job(&job) { return Err("no such job".into()) }
+    Ok(stop_job(&job))
+}
+
+/// The form of a job's id.
+pub(crate) fn valid_job(id: &str) -> bool {
+    jobs::valid_id(id)
 }
 
 /// The user lets the testers of a run use apps again, after a Stop for everything.

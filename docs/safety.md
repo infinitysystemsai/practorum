@@ -461,6 +461,16 @@ Qt, Java and WPF apps, apps that use WebView2, an input method, an app as admini
 the Stop keys on a keyboard where AltGr types, the tray item's Stop, and security software that reacts to the keyboard
 listener.
 
+**Built Windows programs** (off by default; per project: **Built Windows programs may run outside the sandbox** in Settings,
+Computer use). The tester of a run may then start a program file (`.exe`) the run built, from a copy of its folder, in a
+job object that ends all it started when the test ends. When Practorum runs as administrator, the program gets the rights
+of a normal user (Medium integrity, the administrator groups deny-only), and it gets only the variables a program needs,
+never a token or a proxy with a password. It still runs as you, outside the sandbox: it reads and writes your files and
+settings, and what it has Windows start for it is not in the job and lives on: a task of the Task Scheduler, a service, a
+program started by WMI or by COM, a Run key or a Startup folder entry, a page handed to a browser that already runs. It can
+also open Practorum itself, which runs as the same user, and change it. The never list goes by the file name of the program
+there: a copy of a system program under another name is not seen.
+
 **Linux with X11** (tested on Ubuntu 22.04 and 24.04, under Xvfb with the openbox window manager)
 
 | | |

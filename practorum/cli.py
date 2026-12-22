@@ -497,7 +497,7 @@ def _cmd_automation(a: argparse.Namespace) -> int:
                        "filter_value": a.filter_value, "per_hour": a.per_hour, "action": a.pr_action, "channels": a.channels, "emoji": a.emoji}
             options = {"model": a.model, "effort": a.effort, "cwd": a.cwd, "description": a.description,
                        "visualization": a.visualization, "memory": a.memory, "evolve": a.evolve, "track": a.track,
-                       "merge_approval": a.merge_approval}
+                       "merge_approval": a.merge_approval, "does": a.does}
             ask = None if a.ask is None else a.ask == "on"
             print(au.install_automation(a.kind, a.repo, brief, a.engine, a.name, schedule=schedule,
                                         trigger=trigger, ask=ask, options=options, home=home))
@@ -900,6 +900,8 @@ def main(argv: list[str] | None = None) -> int:
     at.add_argument("--merge-approval", choices=["", *risk.APPROVALS], default=None,
                     help="its runs wait for your yes before a merge: always, or only for a risky change (default, and with an "
                          "empty value: as the project says in the app, then Settings, then off; kept on edit)")
+    at.add_argument("--does", default=None, help="install: app-task (a task in the user's apps; the app ties it to the apps "
+                                                 "it may use), or empty for a run that builds and checks (default; kept on edit)")
     at.add_argument("--after", default=None, help="after: the automation to follow")
     at.add_argument("--on", choices=list(_AU_ON), default="any", help="after: which finished runs to follow")
     at.add_argument("--body", choices=["on", "off"], default="off", help="webhook: append the request body to the brief")

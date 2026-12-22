@@ -2145,9 +2145,9 @@ pub(crate) fn automations(state: &Path) -> serde_json::Map<String, Value> {
 
 /// The `automation install` settings `create_automation` passes from `extra` (each as `--<key>=<value>`, empty
 /// included: an empty model, effort, folder or description removes it).
-const AUTOMATION_EXTRA: [&str; 18] = ["schedule", "branch", "filter-path", "filter-op", "filter-value", "per-hour",
+const AUTOMATION_EXTRA: [&str; 19] = ["schedule", "branch", "filter-path", "filter-op", "filter-value", "per-hour",
                                       "model", "effort", "cwd", "description", "visualization", "memory", "evolve", "action", "channels",
-                                      "track", "emoji", "merge-approval"];   // wave 4: track; wave 14: emoji
+                                      "track", "emoji", "merge-approval", "does"];   // wave 4: track; wave 14: emoji; app tasks: does
 
 /// Create, or replace (edit) by name. The schedule is for `cron`: `at` + `days`, or `every_minutes`
 /// (also a `github` poll interval), or `extra.schedule` (a cron expression or plain words).
@@ -2167,7 +2167,84 @@ fn create_automation(kind: String, repo: String, brief: String, name: String, en
         // launchd fires it with no app to hand over the sources' keys (practorum_module)
         return Err("an automation also runs while the app is closed, where model sources are not available: pick one of the engine's own models".into());
     }
+    if extra.as_ref().and_then(|e| e.get("does")).is_some_and(|d| !d.is_empty()) {
+        return Err("an app task is saved together with its apps (save_app_task)".into());
+    }
     install_automation(kind, repo, brief, name, engine, at, days, every_minutes, ask, after, on, body, event, label, extra, home_override)
+}
+
+/// An automation that does a task in the user's apps, as create_automation takes it.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AppTask {
+    kind: String,
+    repo: String,
+    brief: String,
+    name: String,
+    engine: String,
+    at: Option<String>,
+    days: Option<Vec<String>>,
+    every_minutes: Option<u32>,
+    after: Option<String>,
+    on: Option<String>,
+    extra: Option<std::collections::BTreeMap<String, String>>,
+    home_override: Option<String>,
+}
+
+/// The apps of an app task's own list, and its answer when nobody is there (None: as in Settings).
+#[derive(serde::Deserialize)]
+struct TaskRules {
+    apps: Vec<String>,
+    nobody: Option<desk::rules::Nobody>,
+}
+
+/// The settings an app task is saved with. Text from outside never starts one, and only Claude Code does one: Codex also starts
+/// the MCP servers of its own settings, outside the gate (practorum/app_task.py `CLAUDE_ONLY`).
+fn app_task_extra(kind: &str, engine: &str, extra: Option<std::collections::BTreeMap<String, String>>) -> Result<std::collections::BTreeMap<String, String>, String> {
+    if matches!(kind, "webhook" | "github" | "slack") {
+        return Err("an app task never starts from outside text (a webhook, GitHub or Slack): pick a schedule, a folder that changes, a commit or another automation".into());
+    }
+    if engine != "claude-code" {
+        return Err("App tasks need Claude Code for now: Codex also starts the tools of its own settings, which Practorum cannot hold back.".into());
+    }
+    let mut extra = extra.unwrap_or_default();
+    extra.insert("does".into(), "app-task".into());
+    Ok(extra)
+}
+
+/// A task's text as the engine keeps it: Python reads its input with universal newlines.
+fn engine_brief(brief: &str) -> String {
+    brief.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Save an app task and the apps it may use: both, or neither (desk/rules.rs `save_task`). What gives agents more waits for the
+/// user's yes in a dialog of the system. The app keeps what it saved, so a change in a file is refused when it fires.
+#[tauri::command(async)]
+fn save_app_task(app: tauri::AppHandle, automation: AppTask, rules: TaskRules) -> Result<Value, String> {
+    let a = automation;
+    permissions::known(&a.repo)?;
+    automation_repo_trusted(&state_dir(), &a.repo)?;
+    if a.extra.as_ref().and_then(|e| e.get("model")).is_some_and(|m| m.starts_with('@')) {
+        return Err("an automation also runs while the app is closed, where model sources are not available: pick one of the engine's own models".into());
+    }
+    let extra = app_task_extra(&a.kind, &a.engine, a.extra)?;
+    let brief = engine_brief(&a.brief);
+    let state = state_dir();
+    let new = !automations(&state).contains_key(&a.name);
+    let installed = std::cell::Cell::new(false);
+    let saved = desk::rules::save_task(&app, &a.name, &a.repo, &rules.apps, rules.nobody, || {
+        install_automation(a.kind.clone(), a.repo.clone(), brief.clone(), a.name.clone(), a.engine.clone(), a.at, a.days, a.every_minutes, None,
+                           a.after, a.on, None, None, None, Some(extra), a.home_override.clone())?;
+        installed.set(true);
+        let entry = automations(&state).remove(&a.name)
+            .filter(|e| e["does"] == "app-task" && e["kind"] == a.kind.as_str() && e["engine"] == a.engine.as_str())
+            .ok_or("the automation changed while it was saved: save it again")?;
+        Ok(desk::rules::Tied::of(&entry, &desk::rules::sha(&brief)))
+    });
+    if saved.is_err() && installed.get() && new {   // neither: the one the engine saved goes again
+        let _ = delete_automation(a.name.clone(), a.home_override);
+    }
+    saved.map(|()| desk::rules::desk_rules())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2317,12 +2394,21 @@ fn ci_workflow(repo: String, template: String, engine: String, command: Option<S
 #[tauri::command(async)]
 fn delete_automation(name: String, home_override: Option<String>) -> Result<String, String> {
     let home = engine_home_of(home_override)?;
-    let out = practorum_py(&home).arg("automation").arg("remove").arg(format!("--name={name}"))
-        .no_grants().output().map_err(|e| format!("could not remove automation: {e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    desk::rules::remove_automation(&name, || {
+        let out = practorum_py(&home).arg("automation").arg("remove").arg(format!("--name={name}"))
+            .no_grants().output().map_err(|e| format!("could not remove automation: {e}"))?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    })
+}
+
+/// At the start: the rules of automations removed outside the app go. Not when the list cannot be read (WSL not up, none made).
+fn forget_gone_automations(state: &Path) {
+    if let Some(list) = read_json(&state.join("automations.json")).and_then(|v| v.as_object().cloned()) {
+        desk::rules::keep_automations(|name| list.contains_key(name));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 #[tauri::command(async)]
@@ -2341,6 +2427,32 @@ fn set_automation_paused(name: String, paused: bool, home_override: Option<Strin
 #[tauri::command(async)]
 fn automation_history(name: String, home_override: Option<String>) -> Result<Vec<Value>, String> {
     json_list(automation_cli(home_override, &["history".into(), format!("--name={name}")], "")?)
+}
+
+/// What an app task did once (practorum/app_task.py): its report, the app's log of the acts, and the parts it skipped with their
+/// pictures while the Inbox keeps them. `at`: the name of that time's folder, from the history line's `report`.
+#[tauri::command(async)]
+fn app_task_report(name: String, at: String) -> Result<Value, String> {
+    app_task_report_in(&state_dir(), &name, &at)
+}
+
+fn app_task_report_in(state: &Path, name: &str, at: &str) -> Result<Value, String> {
+    // the engine's name rule (practorum/automations.py _NAME), and the folder's time with its count
+    let plain = |s: &str, more: &[u8]| (1..=63).contains(&s.len()) && s.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || more.contains(&b));
+    if !plain(name, b"._-") || !plain(at, b"-") { return Err("no such report".into()) }
+    let dir = state.join("automations").join(name).join("tasks").join(at);
+    let read = |f: &str| -> String {   // the engine cuts a report at 64 KB, maybe inside a letter
+        let mut b = Vec::new();
+        let _ = fs::File::open(dir.join(f)).map(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, 256 * 1024), &mut b));
+        String::from_utf8_lossy(&b).into_owned()
+    };
+    if !dir.is_dir() { return Err("no such report: only the last 30 are kept".into()) }
+    let lines: Vec<Value> = read("log.jsonl").lines().filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .map(|v| json!({ "kind": v["kind"], "text": v["text"], "n": v["n"] })).collect();
+    let job = read("job");
+    let skipped: Vec<Value> = if job.is_empty() { vec![] } else { desk::asked::all(state).into_iter().filter(|a| a["job"] == job.as_str()).collect() };
+    Ok(json!({ "report": read("report.md"), "lines": lines, "skipped": skipped }))
 }
 
 /// Run now: start the same `fire` a trigger starts, detached, so a long run never blocks the window.
@@ -2931,6 +3043,7 @@ pub fn run() {
             }
             watch::start(app.handle().clone());
             desk::rules::load();
+            forget_gone_automations(&state_dir());
             desk::start(app.handle().clone());   // before anything starts a turn
             std::thread::spawn(browser::start);
             std::thread::spawn(|| {   // wave 12-chat: a closed-app tick under way ends first; from then on it leaves loops to us
@@ -2965,7 +3078,7 @@ pub fn run() {
             run_settings::read_services, run_settings::write_services, run_settings::read_permissions,
             run_settings::write_permissions, run_settings::read_evidence_image,
             providers::read_providers, providers::save_provider, providers::remove_provider, providers::test_provider,
-            list_automations, create_automation, delete_automation,
+            list_automations, create_automation, save_app_task, app_task_report, delete_automation,
             set_automation_paused, automation_history, run_automation, preview_schedule, rotate_automation_secret,
             automation_health, automation_dashboard, automation_agent, cancel_agent_call, ci_workflow,
             list_chats, read_chat, new_chat, send_chat, stop_chat, rename_chat, delete_chat,
@@ -3064,7 +3177,7 @@ pub fn run() {
             readiness::print_page, readiness::readiness_criteria, readiness::set_readiness_criteria,
             worktrees::disk_space, diagnostics::network_check,
             computer::computer_permissions, computer::computer_here, computer::open_privacy_pane, computer::pick_window,
-            desk::desk_answer, desk::desk_allow_run, desk::desk_run_stopped, desk::desk_status, desk::desk_picture, desk::desk_wait_picture, desk::desk_skipped_picture, desk::desk_confirmed, desk::rules::desk_rules, desk::rules::set_desk_rules, desk::hotkey::stop_keys, desk::hotkey::set_stop_keys, desk::hotkey::pause_stop_keys,
+            desk::desk_answer, desk::desk_stop_job, desk::desk_allow_run, desk::desk_run_stopped, desk::desk_status, desk::desk_picture, desk::desk_wait_picture, desk::desk_skipped_picture, desk::desk_confirmed, desk::rules::desk_rules, desk::rules::set_desk_rules, desk::hotkey::stop_keys, desk::hotkey::set_stop_keys, desk::hotkey::pause_stop_keys,
             stats::plan_limits, diagnostics::update_cli,
             // end of wave 7
             // wave 8-sessions: its own commands
@@ -4355,6 +4468,83 @@ pub(crate) mod tests {
         assert!(automation_repo_trusted(&state, &rs).unwrap_err().contains("not trusted"));
         permissions::set_trust_in(&state, &rs, Some(true)).unwrap();
         assert_eq!(automation_repo_trusted(&state, &rs), Ok(()));
+    }
+
+    #[test]
+    fn an_app_task_is_saved_only_with_its_apps_and_never_from_outside_text() {
+        let extra = |d: &str| Some([("does".to_string(), d.to_string())].into());
+        let made = create_automation("cron".into(), "".into(), "b".into(), "n".into(), "fake".into(), None, None, None, None, None, None, None, None, None,
+                                     extra("app-task"), None);
+        assert!(made.unwrap_err().contains("save_app_task"));
+        for kind in ["webhook", "github", "slack"] {
+            assert!(app_task_extra(kind, "claude-code", None).unwrap_err().contains("outside text"), "{kind}");
+        }
+        for kind in ["cron", "watch", "git-hook", "after"] {
+            assert_eq!(app_task_extra(kind, "claude-code", extra("")).unwrap()["does"], "app-task", "{kind}");
+            for engine in ["codex", "fake", ""] {   // only Claude Code: the other starts its own settings' servers
+                assert!(app_task_extra(kind, engine, None).unwrap_err().contains("need Claude Code"), "{kind} {engine}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_tie_an_app_task_is_saved_with_is_the_one_its_fire_sends() {
+        if !has("python3") || !has("git") || cfg!(windows) {   // on Windows the engine is in WSL, with its own state
+            return;
+        }
+        let repo = tmp("tie-repo");
+        assert!(Command::new("git").current_dir(&repo).args(["init", "-q"]).output().unwrap().status.success());
+        let text = "Sortiere die neue Post nach Größe ✓\r\nund dann\rdas Übrige\n";
+        let home = engine_home();
+        let extra = app_task_extra("git-hook", "claude-code", None).unwrap();   // a hook: nothing goes to launchd
+        let brief = engine_brief(text);
+        install_automation("git-hook".into(), repo.to_string_lossy().into_owned(), brief.clone(), "tie-check".into(), "claude-code".into(),
+                           None, None, None, None, None, None, None, None, None, Some(extra), Some(home.to_string_lossy().into_owned())).unwrap();
+        let entry = automations(&state_dir()).remove("tie-check").unwrap();
+        // what app_task.run sends when it fires: the hash of the brief file, as Python reads it
+        let fired = Command::new("python3").current_dir(&home).env("PYTHONPATH", &home)
+            .args(["-B", "-c", "import sys; from pathlib import Path; from practorum import app_task; print(app_task.sha(Path(sys.argv[1]).read_text()))"])
+            .arg(entry["brief_file"].as_str().unwrap()).output().unwrap();
+        assert!(fired.status.success(), "{}", String::from_utf8_lossy(&fired.stderr));
+        let fired = String::from_utf8(fired.stdout).unwrap().trim().to_string();
+        assert_eq!(desk::rules::Tied::of(&entry, &desk::rules::sha(&brief)), desk::rules::Tied::of(&automations(&state_dir())["tie-check"], &fired));
+        assert_eq!(entry["does"], "app-task");
+    }
+
+    #[test]
+    fn an_app_tasks_report_has_its_acts_and_the_skipped_parts_of_its_own_job_only() {
+        let state = tmp("task-report");
+        let dir = state.join("automations/mail/tasks/20261220-090000-2");
+        fs::create_dir_all(&dir).unwrap();
+        // cut by the engine inside a letter
+        let mut report = "Sent 2 of 3. Skipped “Send” to Ann.".as_bytes().to_vec();
+        report.extend_from_slice(&"é".as_bytes()[..1]);
+        fs::write(dir.join("report.md"), report).unwrap();
+        fs::write(dir.join("log.jsonl"), [json!({"at": 1, "kind": "act", "text": "Pressed “Send” in Mail"}),
+            json!({"at": 2, "kind": "skipped", "n": 1, "text": "Press “Send” in Mail"}), json!({"at": 3, "kind": "refused", "text": "Not on the list: Notes"})]
+            .map(|l| format!("{l}\n")).concat() + "not json\n").unwrap();
+        fs::write(dir.join("job"), "0123456789ab").unwrap();
+        let asked = state.join("desk-jobs/asked");
+        fs::create_dir_all(&asked).unwrap();
+        #[cfg(unix)]
+        for d in [state.join("desk-jobs"), asked.clone()] { fs::set_permissions(&d, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap(); }
+        for job in ["0123456789ab", "ba9876543210"] {
+            fs::write(asked.join(format!("{job}-1.json")), json!({"job": job, "n": 1, "at": 2.0, "app": "Mail", "what": "Press “Send” in “Mail”", "says": "",
+                "why": "", "no_picture": null, "kind": "task", "title": "mail"}).to_string()).unwrap();
+        }
+        let r = app_task_report_in(&state, "mail", "20261220-090000-2").unwrap();
+        assert!(r["report"].as_str().unwrap().starts_with("Sent 2 of 3. Skipped “Send” to Ann."), "{r}");
+        assert_eq!(r["lines"].as_array().unwrap().iter().map(|l| (l["kind"].as_str().unwrap(), l["text"].as_str().unwrap())).collect::<Vec<_>>(),
+                   [("act", "Pressed “Send” in Mail"), ("skipped", "Press “Send” in Mail"), ("refused", "Not on the list: Notes")]);
+        assert_eq!(r["skipped"].as_array().unwrap().iter().map(|a| a["job"].as_str().unwrap()).collect::<Vec<_>>(), ["0123456789ab"], "another start's are not its");
+        // a time that is gone, or a name or time that would leave the folder
+        assert!(app_task_report_in(&state, "mail", "20261219-090000").unwrap_err().contains("only the last 30"));
+        for (name, at) in [("../mail", "20261220-090000-2"), ("mail", "../tasks"), ("mail", ""), ("", "1"), ("mail", "20261220/../x")] {
+            assert_eq!(app_task_report_in(&state, name, at), Err("no such report".into()), "{name} {at}");
+        }
+        // no job: an app task that never opened one
+        fs::remove_file(dir.join("job")).unwrap();
+        assert_eq!(app_task_report_in(&state, "mail", "20261220-090000-2").unwrap()["skipped"], json!([]));
     }
 
     #[test]

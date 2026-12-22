@@ -52,6 +52,7 @@ for g in groups:
 """
 WATCH_GRACE = 8.0   # as cli_agent.STOP_GRACE: an agent's wrapper (codex_app.py) stops the CLI it started meanwhile
 _watch: list[int] = []   # the write end of the watcher's pipe, once it runs
+_watcher: list[subprocess.Popen] = []   # the watcher itself, kept so it is not collected while it still runs (a test reaps it)
 _watch_lock = threading.Lock()
 
 
@@ -63,14 +64,15 @@ def watch() -> bool:
             r, w = os.pipe()   # neither end is inherited by the commands the engine starts
             try:
                 # a session of its own: the signal that ends the engine's group does not end it
-                subprocess.Popen([sys.executable, "-I", "-S", "-c", _WATCHER, str(WATCH_GRACE)], stdin=r,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/", start_new_session=True)
+                p = subprocess.Popen([sys.executable, "-I", "-S", "-c", _WATCHER, str(WATCH_GRACE)], stdin=r,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/", start_new_session=True)
             except OSError:
                 os.close(w)
                 return False
             finally:
                 os.close(r)
             _watch.append(w)
+            _watcher.append(p)
         return True
 
 

@@ -214,9 +214,16 @@ class EngineTest(JobCase):
         self.assertIn(f'(allow file-read* file-write* (subpath "{job.folder.resolve()}/desk"))', got["argv"][2])
         self.assertNotIn(f'(allow file-read* file-write* (subpath "{job.folder.resolve()}"))', got["argv"][2])
         self.assertIs(got["job"], job)
-        got = self.run_(CODEX, job)["argv"]
-        self.assertIn(f"mcp_servers.{MAC}.tool_timeout_sec=5030", got)
-        self.assertTrue(any(str(job.folder) in a for a in got))
+        # only the servers of --mcp-config: the user's own would act in apps outside the gate
+        self.assertIn("--strict-mcp-config", got["argv"])
+        self.assertNotIn("--strict-mcp-config", self.run_(CLAUDE_CODE, None)["argv"], "a tester with no job keeps the user's servers")
+
+    def test_codex_gets_no_job(self):
+        # it starts the MCP servers of its own settings itself, and no option turns them off
+        self.assertEqual(CliAgentEngine(CODEX).no_job(), cli_agent.CODEX_NO_JOB)
+        self.assertEqual(CliAgentEngine(CLAUDE_CODE).no_job(), "")
+        with self.assertRaisesRegex(RuntimeError, "cannot use your apps"):
+            self.run_(CODEX, self.job())
 
     def shut(self, kind):
         return f'permissions.{cli_agent._CODEX_PROFILE}.extends="{kind}"'
@@ -227,8 +234,7 @@ class EngineTest(JobCase):
         today = build()
         self.assertFalse(any("permissions" in a for a in today), "without the user's rules all is as before")
         self.assertIn("--sandbox", self.run_(CODEX, None, write=False, writable=None)["argv"])
-        tester = self.run_(CODEX, self.job())["argv"]   # its own shell has no business there either
-        self.assertTrue(deny in tester and self.shut(":workspace") in tester and "--approve-for-me" in tester)
+        self.state.mkdir(parents=True, exist_ok=True)
         (self.state / "desk-rules.json").write_text("{}")
         self.assertEqual(build(), today, "rules that give no app to a job cost nothing")
         self.mark.touch()
@@ -243,14 +249,10 @@ class EngineTest(JobCase):
         # --sandbox would win over the folder that is closed
         self.assertTrue(deny in argv and 'approval_policy="never"' in argv and not {"--sandbox", "--approve-for-me"} & set(argv))
 
-    def test_an_old_codex_gets_no_job_and_no_way_to_write_one(self):
+    def test_an_old_codex_has_no_way_to_write_into_the_jobs(self):
         self.closes.return_value = False
         self.state.mkdir()
         self.mark.touch()
-        self.assertEqual(CliAgentEngine(CODEX).no_job(), cli_agent.CODEX_TOO_OLD)
-        self.assertEqual(CliAgentEngine(CLAUDE_CODE).no_job(), "")
-        with self.assertRaisesRegex(RuntimeError, "Update Codex"):
-            self.run_(CODEX, self.job())
         said = [{}]
         argv = CliAgentEngine(CODEX, sandbox=True)._codex_network(CODEX.stream_argv(None), True, said.append)
         self.assertEqual(argv[argv.index("--sandbox") + 1], "workspace-write")
@@ -270,14 +272,15 @@ class EngineTest(JobCase):
                 self.run_(CLAUDE_CODE, self.job(), **kw)
 
     def test_a_failure_tells_nothing_that_an_app_showed(self):
-        line = json.dumps({"type": "item.completed", "item": {"type": "mcp_tool_call", "arguments": {"text": "hunter2"}}})
-        out = line + "\n" + json.dumps({"type": "turn.failed", "error": "broken"})
-        done = subprocess.CompletedProcess([], 1, out, "")
-        with mock.patch.object(cli_agent, "_call", lambda *a, **k: done), mock.patch.object(sandbox, "kind", return_value="sandbox-exec"), \
-                self.assertRaises(RuntimeError) as e:
-            CliAgentEngine(CODEX)._run("x", "/w", write=True, writable=["/w"], job=self.job())
-        self.assertIn("broken", str(e.exception))
-        self.assertNotIn("hunter2", str(e.exception))
+        line = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"text": "hunter2"}}]}})
+        out = line + "\n" + json.dumps({"type": "result", "is_error": True, "result": "The mail said hunter2"})
+        for err in ("", "broken"):   # only stderr, or the exit code
+            done = subprocess.CompletedProcess([], 1, out, err)
+            with mock.patch.object(cli_agent, "_call", lambda *a, **k: done), mock.patch.object(sandbox, "kind", return_value="sandbox-exec"), \
+                    self.assertRaises(RuntimeError) as e:
+                CliAgentEngine(CLAUDE_CODE)._run("x", "/w", write=True, writable=["/w"], job=self.job())
+            self.assertIn(err or "exit 1", str(e.exception))
+            self.assertNotIn("hunter2", str(e.exception))
 
     def test_the_agents_process_is_written_into_the_record(self):
         job = self.job()

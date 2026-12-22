@@ -89,6 +89,39 @@ pub struct Auto {
     pub apps: Vec<App>,
     /// None: as in Settings.
     pub nobody: Option<Nobody>,
+    /// An app task: what the user saved in the app (`save_task`). It may begin only while it is still that (desk/jobs.rs).
+    pub tied: Option<Tied>,
+}
+
+/// What an app task is: an agent could change its text or its trigger in a file, and the next session would do that with the
+/// apps the user gave to another one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Tied {
+    /// Of the text the engine sends (practorum/app_task.py `sha`).
+    pub brief_sha: String,
+    pub repo: PathBuf,
+    pub engine: String,
+    /// Of the rest of its entry: the trigger, what it does, its settings.
+    pub trigger_sha: String,
+}
+
+impl Tied {
+    /// The automation as its entry in the engine's automations.json says now. Left out is what changes by itself.
+    pub fn of(entry: &Value, brief_sha: &str) -> Tied {
+        let mut rest = entry.as_object().cloned().unwrap_or_default();
+        for k in ["paused", "health", "artifact", "repo", "engine", "brief_file"] {
+            rest.remove(k);
+        }
+        let s = |k: &str| entry[k].as_str().unwrap_or("").to_string();
+        Tied { brief_sha: brief_sha.into(), repo: s("repo").into(), engine: s("engine"), trigger_sha: sha(&Value::Object(rest).to_string()) }
+    }
+}
+
+/// Hex of SHA-256. serde_json keeps the keys of an object in order, so the same entry gives the same text.
+pub fn sha(text: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -214,6 +247,13 @@ impl Rules {
         groups.iter().map(|(apps, who)| format!("{} {} may also use: {}.", if who.len() == 1 { one } else { many }, who.join(", "), if whole(apps) { "all of these".into() } else { self.names(apps) })).collect()
     }
 
+    /// The own names of apps that are on no list any more go.
+    fn keep_found(&mut self) {
+        let lists = [&self.all].into_iter().chain(self.projects.values().map(|p| &p.apps)).chain(self.automations.values().map(|a| &a.apps));
+        let used: Vec<String> = lists.flatten().map(|a| a.1.clone()).collect();
+        self.found.retain(|id, _| used.contains(id));
+    }
+
     fn list(&mut self, project: Option<PathBuf>) -> &mut Vec<App> {
         match project {
             Some(p) => &mut self.projects.entry(p).or_default().apps,
@@ -308,22 +348,25 @@ pub fn wider(sys: System, old: &Rules, new: &Rules, chats: &[Chat]) -> Vec<Strin
         added(format!("New on the list of the automation “{}”", label(n)), &old.automations.get(n).cloned().unwrap_or_default().apps, &now.apps);
     }
     let all: &[App] = if new.lists == Lists::All && old.lists != Lists::All { &new.all } else { &[] };   // named at the top then
+    // the project of an automation is not known here: what it would get in any of them, or in one without a rule, counts
+    let places: Vec<&Path> = new.projects.keys().map(PathBuf::as_path).chain([Path::new("")]).collect();
+    let automations = |names: Vec<&String>| names.into_iter().map(|n| {
+        let more = places.iter().flat_map(|p| {
+            let it = Scope::Automation { name: n, project: p };
+            gains(&old.apps_for(&it), &new.apps_for(&it))
+        });
+        (format!("“{}”", label(n)), more.collect())
+    }).collect::<Vec<_>>();
     if new.lists != old.lists {
         let runs = new.projects.iter().filter(|p| p.1.testers).map(|(p, _)| {
             let run = Scope::Run { project: p };
             (named(p), gains(&old.apps_for(&run), &new.apps_for(&run)))
         });
-        // the project of an automation is not known here: what it would get in any of them, or in one without a rule, counts
-        let places: Vec<&Path> = new.projects.keys().map(PathBuf::as_path).chain([Path::new("")]).collect();
-        let automations = new.automations.keys().map(|n| {
-            let more = places.iter().flat_map(|p| {
-                let it = Scope::Automation { name: n, project: p };
-                gains(&old.apps_for(&it), &new.apps_for(&it))
-            });
-            (format!("“{}”", label(n)), more.collect())
-        });
         out.extend(new.together("Runs of the project", "Runs of the projects", all, runs.collect()));
-        out.extend(new.together("The automation", "The automations", all, automations.collect()));
+        out.extend(new.together("The automation", "The automations", all, automations(new.automations.keys().collect())));
+    } else if new.lists != Lists::Own {
+        // one that is new uses the shared list from now on; its own list is named above
+        out.extend(new.together("The automation", "The automations", all, automations(new.automations.keys().filter(|n| !old.automations.contains_key(*n)).collect())));
     }
     out.extend(new.together("The chat", "The chats", all, chats.iter().map(|c| (format!("“{}”", label(&c.title)), c.gains(old, new))).collect()));
     let any = !out.is_empty();
@@ -509,6 +552,18 @@ impl Store {
         Ok(())
     }
 
+    /// The app a name the user typed stands for, as it goes on a list that has `had`, and its own name.
+    fn listed(&self, typed: &str, had: &[App], find: impl Fn(&str) -> Option<App>) -> Result<(App, String), String> {
+        let name = app_name(typed)?;
+        if name.is_empty() { return Err("type the name of an app".into()) }
+        let found = app_by(&name, had, find);
+        if never(self.sys, &name, &name) || found.as_ref().is_some_and(|f| never(self.sys, &name, &f.1) || never(self.sys, &f.0, &f.1)) {
+            return Err(format!("{name} is on the deny list: the agent never operates it"));
+        }
+        let Some((real, id)) = found else { return Err(format!("“{name}” was not found on this {}", self.sys.computer())) };
+        Ok(((name, id), real))
+    }
+
     /// `find`: the app a name stands for, its own name and the id.
     fn changed(&self, old: &Rules, change: Change, find: impl Fn(&str) -> Option<App>) -> Result<Rules, String> {
         // a project whose folder is gone can still be changed
@@ -529,16 +584,10 @@ impl Store {
                 new.nobody = n;
             }
             Change::Add { project, app } => {
-                let name = app_name(&app)?;
-                if name.is_empty() { return Err("type the name of an app".into()) }
                 let project = project.map(key).transpose()?;
-                let found = app_by(&name, new.list(project.clone()), find);
-                if never(self.sys, &name, &name) || found.as_ref().is_some_and(|f| never(self.sys, &name, &f.1) || never(self.sys, &f.0, &f.1)) {
-                    return Err(format!("{name} is on the deny list: the agent never operates it"));
-                }
-                let Some((real, id)) = found else { return Err(format!("“{name}” was not found on this {}", self.sys.computer())) };
-                new.found.insert(id.clone(), real);
-                let app = (name.clone(), id);
+                let (app, real) = self.listed(&app, new.list(project.clone()), find)?;
+                let name = app.0.clone();
+                new.found.insert(app.1.clone(), real);
                 let list = new.list(project);
                 if !list.iter().any(|a| same(a, &app)) {
                     list.retain(|a| a.0.to_lowercase() != name.to_lowercase());   // the name means another app now
@@ -555,9 +604,7 @@ impl Store {
             Change::Forget { project } => _ = new.projects.remove(Path::new(&project)),
         }
         new.projects.retain(|_, p| *p != Project::default());
-        let lists = [&new.all].into_iter().chain(new.projects.values().map(|p| &p.apps)).chain(new.automations.values().map(|a| &a.apps));
-        let used: Vec<&String> = lists.flatten().map(|a| &a.1).collect();
-        new.found.retain(|id, _| used.contains(&id));
+        new.keep_found();
         Ok(new)
     }
 
@@ -598,9 +645,93 @@ impl Store {
     }
 }
 
+impl Store {
+    /// An app task with its apps and its answer for nobody there: `save` has the engine save the automation and gives what it is
+    /// now. Both are saved, or neither: the dialog first, then the engine, then the rules. `project`: the one of its repo.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn save_task(&self, name: &str, project: &Path, apps: &[String], nobody: Option<Nobody>, find: impl Fn(&str) -> Option<App>,
+                            ask: impl FnOnce(&[String]) -> bool, save: impl FnOnce() -> Result<Tied, String>) -> Result<(), String> {
+        let old = self.rules();
+        let mut new = Rules { closed: None, ..old.clone() };
+        let had = old.automations.get(name).map(|a| a.apps.clone()).unwrap_or_default();
+        let mut list: Vec<App> = vec![];
+        for typed in apps {
+            let (app, real) = self.listed(typed, &had, &find)?;
+            new.found.insert(app.1.clone(), real);
+            if !list.iter().any(|a| same(a, &app)) { list.push(app) }
+        }
+        if list.len() > MAX_APPS { return Err(format!("at most {MAX_APPS} apps")) }
+        let tied = old.automations.get(name).and_then(|a| a.tied.clone());
+        new.automations.insert(name.into(), Auto { apps: list, nobody, tied });
+        if new.apps_for(&Scope::Automation { name, project }).is_empty() { return Err("an app task needs at least one app on its list".into()) }
+        new.keep_found();
+        let (more, _) = fitting(self.sys, &old, &new, &[])?;   // no chat gains by it
+        if !more.is_empty() && !ask(&more) { return Err("nothing changed: the user did not agree".into()) }
+        let tied = save()?;
+        if let Some(a) = new.automations.get_mut(name) { a.tied = Some(tied) }
+        self.with(|l| {
+            // shortcut: the engine has saved it by now; it stays tied to what was saved before, so it cannot use apps until it is saved again
+            if l.rules != old { return Err("the rules changed in the meantime, so its apps were not saved: save it again".into()) }
+            self.mark(&new)?;
+            self.write(&new, l.problem.is_some())?;
+            *l = Loaded { rules: new, problem: None };
+            Ok(())
+        })
+    }
+
+    /// An automation is gone: its apps and what it was tied to go too. Less needs no dialog, and counts also when the file cannot
+    /// be written.
+    pub(super) fn forget_automation(&self, name: &str) {
+        self.with(|l| {
+            if !l.rules.automations.contains_key(name) { return }
+            let mut new = l.rules.clone();
+            new.automations.remove(name);
+            new.keep_found();
+            if l.problem.is_none() { let _ = self.write(&new, false); }   // a file that does not count stays as it is
+            l.rules = new;
+        })
+    }
+
+    /// Remove an automation: its rules first, then the engine's entry with `remove`. Less needs no yes, a new one of this name
+    /// starts with none, and its rules stay gone when `remove` fails.
+    pub(super) fn remove_automation<T>(&self, name: &str, remove: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        self.forget_automation(name);
+        remove()
+    }
+
+    /// The rules of each automation `known` does not name go: one removed outside the app (`practorum automation remove`).
+    pub(super) fn keep_automations(&self, known: impl Fn(&str) -> bool) {
+        for name in self.rules().automations.keys().filter(|n| !known(n)) {
+            self.forget_automation(name);
+        }
+    }
+}
+
 /// Called when the app starts.
 pub fn load() {
     super::APP.rules.start();
+}
+
+/// Remove an automation (lib.rs `delete_automation`): its rules go first, then `remove` removes the engine's entry.
+pub fn remove_automation<T>(name: &str, remove: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    super::APP.rules.remove_automation(name, remove)
+}
+
+/// At the start: the rules of automations the engine no longer lists go. That narrows, so no dialog.
+pub fn keep_automations(known: impl Fn(&str) -> bool) {
+    super::APP.rules.keep_automations(known);
+}
+
+/// Save an app task and its rules (lib.rs `save_app_task`), with the dialog of the system where it gives more.
+pub fn save_task(app: &AppHandle, name: &str, repo: &str, apps: &[String], nobody: Option<Nobody>, save: impl FnOnce() -> Result<Tied, String>) -> Result<(), String> {
+    let project = project_of(Path::new(repo)).ok_or(format!("{repo} is not a git repository"))?;
+    let find = |name: &str| super::DESK.as_ref()?.app_of(name);
+    let saved = super::APP.rules.save_task(name, &project, apps, nobody, find, |more| {
+        crate::permissions::ask_native(app, "Give agents more access?", &more.join("\n\n"), "Allow", None) == Some(true)
+    }, save);
+    if let Some(desk) = super::DESK.as_ref() { desk.lists_changed() }
+    super::APP.changed();
+    saved
 }
 
 /// The names of a chat's own list, when the window showed another one or the chat uses another one now: that must not become
@@ -630,6 +761,8 @@ fn view(rules: &Rules, problem: Option<&str>, saved: &[Value]) -> Value {
     projects.sort_by_key(|p| p.1.0.to_lowercase());
     json!({
         "lists": rules.lists, "all": names(&rules.all), "nobody": rules.nobody, "problem": problem,
+        // an app task's own list and answer, for its form; null: as in Settings
+        "automations": rules.automations.iter().map(|(n, a)| (n.clone(), json!({ "apps": names(&a.apps), "nobody": a.nobody }))).collect::<serde_json::Map<_, _>>(),
         "projects": projects.iter().map(|(repo, (name, p))| json!({
             "name": label(name), "repo": repo, "apps": names(&p.apps), "testers": p.testers, "windows_programs": p.windows_programs,
             "gone": project_of(repo).as_ref() != Some(repo),
