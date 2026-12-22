@@ -291,6 +291,7 @@ function UserTest({ space, ut, onOpen }: { space: string; ut: LogRecord; onOpen:
         )
       })}
       {!!ut.no_apps && <p className="utest-no-apps text-muted-foreground">{t("The tester could use no apps: {why}", { why: String(ut.no_apps) })}</p>}
+      {!!ut.no_pictures && <p className="utest-no-pictures text-muted-foreground">{String(ut.no_pictures)}</p>}
       {!!apps?.length && <ul className="utest-apps text-muted-foreground" aria-label={t("Apps the tester used")}>{apps.map((a, i) => (
         <li key={i}>{a.own ? t("{app}, built by this run", { app: a.app }) : a.app}{" · "}{tn(a.acts, "{n} act", "{n} acts")}{a.skipped ? " · " + t("{n} skipped", { n: a.skipped }) : ""}</li>))}</ul>}
       {pictures.paths.length > 0 && <div className="utest-pictures"><p className="text-muted-foreground">{t("Pictures taken by Practorum")}</p>

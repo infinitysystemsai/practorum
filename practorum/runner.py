@@ -871,43 +871,50 @@ class Practorum:
         # an approved or resumed run has it in its engine; what the run folder says can only take the tools away
         auto = (space.meta() or {}).get("automation")
         outside = getattr(tester, "outside", False) or isinstance(auto, dict) and auto.get("outside") is not False
-        used, limit = {}, None
+        used, limit, paused, pause = {}, None, False, space.root / "run.pause"
         while True:
             # a job for each try: none is open while the run waits for a usage limit
             with tester_apps.opened("run", tester, repo=self.repo, space=space.root, worktree=gitutil.real(root), outside=outside,
                                     sandbox=self.sandbox, run=self.budget, ports=env) as apps:
                 try:
-                    results, limit = run_user_tests(tester, scenarios, wt, self.sandbox, sink=sink, env=env, apps=apps), None
+                    limit, paused = None, bool(apps) and apps.refused() == tester_apps.PAUSED and pause.exists()   # before the test began
+                    results = [] if paused else run_user_tests(tester, scenarios, wt, self.sandbox, sink=sink, env=env, apps=apps)
                 except UsageLimit as e:
                     limit = e
                 except BudgetExceeded:
                     raise
                 except Exception as e:   # a tester that cannot answer leaves the scenarios unproven
-                    results, limit = [{"scenario": s, "ok": False, "evidence": _line(f"tester error: {e}")} for s in scenarios], None
+                    ok = None if apps and apps.taken() else False   # it broke off with the tools gone: nothing was tried
+                    results = tester_apps.settle([{"scenario": s, "ok": ok, "evidence": _line(f"tester error: {e}")} for s in scenarios], apps)
                 if apps:
-                    did = apps.record(None if limit else evidence)
-                    used = {**did, "apps": tester_apps.together(used.get("apps", []), did["apps"])}
-            if not limit:
+                    # the user paused the run, and the app took the tools away: tried again after Resume, unless all passed
+                    paused = paused or not limit and apps.taken() == tester_apps.PAUSED and not all(r["ok"] for r in results or [])
+                    did = apps.record(None if limit or paused or used.get("private") else evidence)
+                    used = {**({"private": True} if used.get("private") else {}), **did, "apps": tester_apps.together(used.get("apps", []), did["apps"])}
+            if limit:
+                self._wait_out(space, orch, limit)
+            elif paused:
+                self._hold(space, orch, {"reason": "paused by you"}, None)
+            else:
                 break
-            self._wait_out(space, orch, limit)
         if results is None:   # no tester for this engine: nothing was tried
             space.append_record(orch, {"event": "user_test", "milestone": milestone, "ok": True, "skipped": True,
                                        "results": [{"scenario": s, "ok": True, "evidence": "not tried: the engine has no tester"}
                                                    for s in scenarios]})
             return [], ""
+        private = used.get("private")   # in one try: the next one may have read what it left in the checkout
+        if private:
+            results = tester_apps.hide(results)
         failed = [(n, r) for n, r in enumerate(results, 1) if r["ok"] is False]
         untried = [r for r in results if r["ok"] is None]
-        shots = keep_screenshots(wt, evidence) if evidence else []
+        shots = keep_screenshots(wt, evidence) if evidence and not private else []
         space.append_record(orch, {"event": "user_test", "milestone": milestone, "ok": not failed,
                                    "by": tester.name, "results": results, **({"screenshots": shots} if shots else {}), **used})
         if untried and len(untried) == len(results):
             space.append_record(orch, {"event": "notice", "kind": "user_tests_not_tried", "milestone": milestone,
                                        "text": f"No user test of {milestone or 'the plan'} was tried: {untried[0]['why']}"})
         tried = f" (user tests: {len(results) - len(failed) - len(untried)} passed, {len(untried)} not tried)" if untried else ""
-        # what the tester saw may hold text of the user's own apps: no builder reads it, and it is never an order to one
-        private = any(not a["own"] for a in used.get("apps", []))
-        return [_line(f"user test {n} failed: {r['scenario']}" + (" (the user's own apps were in use: what was seen is only in the run's record)" if private
-                                                                  else f" ({r['evidence']})")) for n, r in failed], tried
+        return [_line(f"user test {n} failed: {r['scenario']} ({r['evidence']})") for n, r in failed], tried
 
     def _replan(self, space, orch, contract, f: Feature) -> tuple[list[Feature] | None, str]:
         """Ask the planner once to rewrite a feature that failed, or split it into 1-3 smaller ones.

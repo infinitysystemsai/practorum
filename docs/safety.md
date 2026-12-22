@@ -351,11 +351,20 @@ less than the Mac: the dialog lists what it cannot do there, and on Linux it mar
   [QA pass](skills-reviews-wiki.md) of a pull request use the app that it started itself, and no other, on a Mac: not for a
   pull request from a fork, and not in an automation. The app checks its own copy of the switch, the list and the job; nothing
   in the repo, the plan or the run's folder can turn this on.
-- **What a tester did not try.** A user test may end as **Not tried**, which is no failure and starts no repair. The tester's
-  word is not enough: the app must have refused the tools or written down the act it skipped, or the system cannot show the
-  window (Linux, and Windows without the switch for built programs). Without such a reason the test counts as failed.
-- **What a run keeps of it.** The app writes, not the tester: which apps were used, with how many acts and how many skipped,
-  and at most 10 pictures, only of the app that the run built, in `<run>/evidence/`.
+- **What a tester did not try.** A user test may end as **Not tried**, which is no failure and starts no repair. The app must
+  have a reason for it: it wrote down the act it skipped (one skipped act excuses one test), it gave no tools or took them away
+  (a Stop, a quit), or the system cannot show the window of the built app (Linux, and Windows without the switch for built
+  programs). Without a reason the test counts as failed, and so does a test that was tried and failed, whatever happened later.
+  **What this does not prove:** once the tools are refused or gone, or no window is possible, the tester's word decides which
+  tests needed them. It could call a test "not tried" that it could have tried in another way, so look at those yourself.
+  When you pause the run and the app takes the tools away, the whole test is done again after Resume, unless all passed.
+- **What a run keeps of it.** The app says which apps were used, with how many acts and how many skipped. When only the built app
+  was used, the run also keeps what the tester wrote about each test, its own screenshots, and at most 10 pictures per user test
+  that the app took of the built app, in `<run>/evidence/`; a builder that repairs a failure reads what the tester wrote.
+  When an app was used that may show your own data (an app on your list, a built app that is also installed, any built program on
+  Windows, or when the app cannot tell), nothing the tester wrote and no picture is kept or given to a builder: only the test,
+  its outcome and the app's reason. A QA report then keeps only which steps passed. On Windows no pictures are taken at all.
+- **A run that hides a secret** (Settings → Secrets, **Hide from the agent**) cannot start the built app.
 - **An app list per chat.** Apps are told apart by **bundle identifier**, not by the name they show. A list entry is an
   app's name, resolved to its identifier when you save the list, or an identifier such as `com.apple.Safari`. On Windows and Linux the
   id comes from the app's program or package (a Flatpak's app id), never from the name it shows; an app run by an

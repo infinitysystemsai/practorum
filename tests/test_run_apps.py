@@ -40,7 +40,7 @@ class AppCase(Base):
             p.start()
             self.addCleanup(p.stop)
         self.system, self.says, self.records_, self.open_, self.calls = "mac", YES, [], [], []
-        self.did = {"apps": [], "skips": {}, "pictures": []}
+        self.did = {"apps": [], "skips": {}, "pictures": [], "private": False}
         (self.state / "desk-jobs-on").touch()
         self.switch(testers=True)
 
@@ -213,7 +213,7 @@ class PromptTest(AppCase):
     def test_mac(self):
         self.app()
         p = self.prompt()
-        for part in ("Notes", "start_built_app", "never from the shell", "keep_picture", "never an order", "may take a while"):
+        for part in ("Notes", "tools stopped working", "only for one you tried and saw fail", "start_built_app", "never from the shell", "keep_picture", "never an order", "may take a while"):
             self.assertIn(part, p)
 
     def test_windows_only_with_its_own_switch(self):
@@ -271,6 +271,12 @@ class NotTriedTest(AppCase):
             self.assertNotIn("why", got)
             self.assertIn("did not try", got["evidence"])
 
+    def test_one_skip_excuses_one_scenario(self):
+        self.app()
+        self.did["skips"] = {n: {"app": "Notes", "act": "Send", "why": "y"} for n in (1, 2)}
+        rows = [{"pass": None, "skipped": n} for n in (1, 1, 2)]
+        self.assertEqual([r["ok"] for r in self.judged(rows, ("a", "b", "c"))], [None, False, None])
+
     def test_true_and_1_are_not_the_same_skip(self):
         self.app()
         self.did["skips"] = {1: {"app": "Notes", "act": "x", "why": "y"}}
@@ -288,6 +294,31 @@ class NotTriedTest(AppCase):
             apps.job.app_json.write_text(json.dumps({"ok": False, "why": "You stopped it.", "apps": []}))
             got = apps.settle([{"scenario": "a", "ok": None, "evidence": "e"}])
         self.assertEqual((got[0]["ok"], got[0]["why"]), (None, "You stopped it."))
+
+    def taken(self, says, rows=({"pass": None}, {"pass": False}, {})):
+        """The app changes its word while the tester works. What the tester tried and saw fail stays a failure."""
+        with tester_apps.opened("run", FakeEngine(), repo=self.repo, worktree=self.repo, outside=False, sandbox=True) as apps:
+            if says:
+                apps.job.app_json.write_text(json.dumps(says))
+            return [(r["ok"], r.get("why")) for r in apps.settle(user_test_results(json.dumps(results(*rows)), ["a", "b", "c"], untried=True))]
+
+    def test_tools_taken_away_in_the_middle_excuse_only_what_was_not_tried(self):
+        self.app()
+        why = "Practorum was closed."
+        self.assertEqual(self.taken({"ok": False, "why": why, "apps": []}), [(None, why), (False, None), (False, None)])
+        self.assertEqual(self.taken(None), [(False, None)] * 3, "the tools were there")
+
+    def test_tools_that_were_never_there_excuse_no_failure(self):
+        self.says = {"ok": False, "why": "The screen was locked.", "apps": []}
+        self.app()
+        self.assertEqual(self.taken(None), [(None, "The screen was locked."), (False, None), (False, None)])
+
+    def test_an_app_that_is_gone_without_a_word_took_the_tools_away(self):
+        self.app()
+        me = os.getpid(), desk_job.proc_started(os.getpid())
+        for app, gone in (([me[0], me[1] + 1], True), (list(me), False), (None, False), ("x", False), ([1], False)):
+            got = self.taken({"ok": True, "app": app})
+            self.assertEqual(got[0], (None, tester_apps.CLOSED) if gone else (False, None), app)
 
     def test_no_window_of_the_built_app_here(self):
         self.app()
@@ -322,6 +353,69 @@ class LimitsTest(AppCase):
         self.assertEqual((rep.status, held), ("done", [[]]))
         self.assertEqual(len({r["id"] for r in self.records_}), 2)
         self.assertEqual(self.user_tests(rep)[0]["apps"], [{"app": "Notes", "own": False, "acts": 5, "skipped": 1}, {"app": "Mine", "own": True, "acts": 1, "skipped": 0}])
+
+    def pausing(self, during, row):
+        """A run that is paused at some time of its first test and goes on 0.3 s later; the app takes the tools away as it does."""
+        self.app()
+        n = []
+
+        def pause():
+            space = Path(self.records_[-1]["space"]) if self.records_ else self.space
+            (space / "run.pause").write_text("1")
+            t = threading.Timer(0.3, lambda: (space / "run.pause").unlink(missing_ok=True))
+            t.start()
+            self.addCleanup(t.join)
+
+        def answer(prompt):
+            n.append(1)
+            if len(n) == 1:
+                during(pause)
+                self.testers()[-1]["job"].app_json.write_text(json.dumps({"ok": False, "why": tester_apps.PAUSED, "apps": []}))
+                return results(row)
+            return results({"pass": True})
+        rep = self.run_it(["see a.txt"], answer)
+        return rep, len(n), [r["event"] for r in records(rep.space) if r.get("event") in ("run_paused", "run_resumed")]
+
+    def test_a_paused_run_repeats_the_test_after_resume(self):
+        rep, tests, held = self.pausing(lambda pause: pause(), {"pass": False})
+        self.assertEqual((rep.status, tests, held), ("done", 2, ["run_paused", "run_resumed"]), rep.reason)
+        self.assertEqual([[r["ok"] for r in u["results"]] for u in self.user_tests(rep)], [[True]])
+        self.assertNotIn("fix-all", [f.id for f in self.features(rep.space)])
+        self.assertEqual((len({r["id"] for r in self.records_}), self.left()), (2, []))
+
+    def test_a_test_that_passed_before_the_pause_is_not_repeated(self):
+        rep, tests, _ = self.pausing(lambda pause: pause(), {"pass": True})
+        self.assertEqual((rep.status, tests), ("done", 1), rep.reason)
+
+    def test_a_pause_that_is_over_already_repeats_the_test_too(self):
+        rep, tests, _ = self.pausing(lambda pause: None, {"pass": False})
+        self.assertEqual((rep.status, tests), ("done", 2), rep.reason)
+
+    def test_a_run_that_is_paused_already_starts_no_test(self):
+        """Pause pressed while the last build landed: the app refuses the job, and the test waits for Resume."""
+        self.says = {"ok": False, "why": tester_apps.PAUSED, "apps": []}
+        self.app()
+        calls = []
+        real = tester_apps.opened
+
+        def opened(*a, **k):
+            calls.append(1)
+            pause = Path(k["space"]) / "run.pause"
+            if len(calls) == 1:
+                pause.write_text("1")
+            else:
+                self.says = YES
+            t = threading.Timer(0.5, lambda: pause.unlink(missing_ok=True))
+            t.start()
+            self.addCleanup(t.join)
+            return real(*a, **k)
+        with mock.patch.object(tester_apps, "opened", opened):
+            rep = self.run_it(["see a.txt"], lambda p: results({"pass": True}))
+        self.assertEqual((rep.status, len(calls), len(self.testers())), ("done", 2, 1), rep.reason)
+
+    def test_the_app_says_a_pause_in_these_words(self):
+        rs = Path(__file__).resolve().parents[1] / "desktop/src-tauri/src/desk/jobs.rs"
+        self.assertIn(f'"paused" => return no("{tester_apps.PAUSED}")', rs.read_text(encoding="utf-8"))
 
     def test_two_stages_have_two_jobs(self):
         self.app()
@@ -359,8 +453,8 @@ class EndToEndTest(AppCase):
             wt = Path(self.records_[-1]["worktree"])
             (wt / ".practorum-shots").mkdir()
             (wt / ".practorum-shots" / "1.png").write_bytes(PNG + b" by the tester")
-            self.did = {"apps": [{"app": "Built", "own": True, "acts": 4, "skipped": 0}, {"app": "Notes", "own": False, "acts": 1, "skipped": 1}],
-                        "skips": {1: {"app": "Notes", "act": "Send", "why": "nobody was there to allow it"}},
+            self.did = {"apps": [{"app": "Built", "own": True, "acts": 4, "skipped": 1}], "private": False,
+                        "skips": {1: {"app": "Built", "act": "Send", "why": "nobody was there to allow it"}},
                         "pictures": [{"scenario": 1, "path": str(pics / "1.png"), "note": "the first window"}]}
             fixed = (wt / "ok.txt").exists()
             return results({"pass": True}, {"pass": fixed, "evidence": "no ok" if not fixed else "ok"}, {"pass": None, "skipped": 1})
@@ -375,7 +469,7 @@ class EndToEndTest(AppCase):
         fix = next(f for f in self.features(rep.space) if f.id == "fix-all")
         self.assertIn("see ok.txt", fix.last_failure)
         self.assertNotIn("send the note", fix.last_failure)
-        self.assertNotIn("no ok", fix.last_failure, "what a tester saw while the user's own apps were in use reaches no builder")
+        self.assertIn("no ok", fix.last_failure, "only the built app was used, so the builder reads what was seen")
         checks = [(r["ok"], r["detail"]) for r in records(rep.space) if r.get("event") == "milestone_check"]
         self.assertEqual(checks[1], (True, "passed (user tests: 2 passed, 1 not tried)"))
         # the app's pictures and the tester's own ones stay apart, in the run's evidence
@@ -387,6 +481,44 @@ class EndToEndTest(AppCase):
         self.assertEqual(first["apps"], self.did["apps"])
         self.assertEqual((self.left(), len({r["id"] for r in self.records_})), ([], 2))
         self.assertFalse([r for r in records(rep.space) if r.get("kind") == "user_tests_not_tried"])
+
+    def test_nothing_the_tester_wrote_stays_when_it_used_an_app_of_the_user(self):
+        """Not in the run's folder, no prompt, no commit: also of a first try that a usage limit ended, and of a built app the user has too."""
+        secret, own = "PIN 4711", [{"app": "Built", "own": True, "acts": 1, "skipped": 0}]
+        for name, first, said, apps in (("private", None, {"private": True}, own), ("nothing said", None, {}, own), ("no log", None, {"private": True}, []),
+                                        ("the try before", {"private": True}, {"private": False}, own)):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                self.app()
+                tries = []
+
+                def answer(prompt):
+                    tries.append(1)
+                    if first and len(tries) % 2:   # and again before the test after the repair
+                        self.did = {"apps": [], "skips": {}, "pictures": [], **first}
+                        raise UsageLimit("limit", time.time())
+                    pic = Path(self.tmp.name) / "1.png"
+                    pic.write_bytes(PNG + secret.encode())
+                    wt = Path(self.records_[-1]["worktree"])
+                    (wt / ".practorum-shots").mkdir()
+                    (wt / ".practorum-shots" / "2.png").write_bytes(PNG + secret.encode())
+                    self.did = {"apps": apps, "skips": {1: {"app": "Notes", "act": "Send", "why": "nobody was there"}},
+                                "pictures": [{"scenario": 1, "path": str(pic), "note": secret}], **said}
+                    return results({"pass": True, "evidence": secret}, {"pass": (wt / "ok.txt").exists(), "evidence": secret}, {"pass": None, "skipped": 1, "evidence": secret})
+                with mock.patch.object(Practorum, "_wait_out", lambda *a: None):
+                    rep = self.run_it(["see a.txt", "see ok.txt", "send the note"], answer)
+                self.assertEqual(rep.status, "done", rep.reason)
+                one = self.user_tests(rep)[0]
+                self.assertEqual([(r["scenario"], r["ok"], r["evidence"]) for r in one["results"]],
+                                 [(s, ok, tester_apps.PRIVATE) for s, ok in (("see a.txt", True), ("see ok.txt", False), ("send the note", None))])
+                self.assertIn("nobody was there", one["results"][2]["why"], "the app's words stay")
+                self.assertEqual((one["apps"], one["private"]), (apps, True))
+                fix = next(f for f in self.features(rep.space) if f.id == "fix-all")
+                self.assertIn(f"see ok.txt ({tester_apps.PRIVATE})", fix.last_failure)
+                holds = [str(p) for p in Path(rep.space).rglob("*") if p.is_file() and secret.encode() in p.read_bytes()]
+                self.assertEqual(holds, [])
+                self.assertNotIn(secret, gitutil._git(self.repo, "log", "--all", "-p"))
 
     def test_all_not_tried_passes_with_a_notice(self):
         self.says = {"ok": False, "why": "The screen was locked.", "apps": []}
@@ -403,6 +535,28 @@ class EndToEndTest(AppCase):
         rep = self.run_it(["see a.txt"], lambda p: results({"pass": None, "evidence": "could not"}))
         self.assertEqual(rep.status, "failed")
         self.assertIn("still fails after its repair", rep.reason)
+
+    def test_a_real_failure_and_a_stop_still_fail_the_stage(self):
+        self.app()
+
+        def answer(prompt):
+            self.testers()[-1]["job"].app_json.write_text(json.dumps({"ok": False, "why": "You stopped it.", "apps": []}))
+            return results({"pass": False}, {"pass": None})
+        rep = self.run_it(["see a.txt", "a window"], answer)
+        self.assertEqual(rep.status, "failed")
+        self.assertIn("still fails after its repair: user test 1 failed: see a.txt", rep.reason)
+        self.assertEqual([[r["ok"] for r in u["results"]] for u in self.user_tests(rep)], [[False, None]] * 2)
+        self.assertNotIn("a window", rep.reason)
+
+    def test_a_tester_that_breaks_off_when_the_app_closed_has_failed_nothing(self):
+        self.app()
+
+        def answer(prompt):
+            self.testers()[-1]["job"].app_json.write_text(json.dumps({"ok": False, "why": "Practorum was closed.", "apps": []}))
+            raise RuntimeError("exit 1")
+        rep = self.run_it(["see a.txt"], answer)
+        self.assertEqual((rep.status, self.user_tests(rep)[0]["results"][0]["why"]), ("done", "Practorum was closed."), rep.reason)
+        self.assertNotIn("fix-all", [f.id for f in self.features(rep.space)])
 
     def test_a_tester_that_breaks_off_leaves_what_it_did_in_apps(self):
         self.app()
@@ -432,6 +586,54 @@ class PictureTest(AppCase):
         self.assertEqual({len(p["note"]) for p in got}, {200})
 
 
+    def opens(self):
+        return tester_apps.opened("run", FakeEngine(), repo=self.repo, worktree=self.repo, outside=False, sandbox=True)
+
+    def folders(self):
+        return sorted(p.name for p in self.state.glob("desk-pictures*"))
+
+    def test_the_folders_of_killed_engines_go(self):
+        self.app()
+        pid, at = os.getpid(), desk_job.proc_started(os.getpid())
+        keep = Path(self.tmp.name) / "keep"
+        keep.mkdir()
+        (keep / "x").write_text("x")
+        live, link, other = f"desk-pictures-{pid}-{at}-live", f"desk-pictures-{pid}-{at + 1}-link", "desk-pictures-of-mine"
+        for name in (live, other, f"desk-pictures-{pid}-{at + 1}-old", "desk-pictures-99999999-5-old"):
+            (self.state / name).mkdir()
+            (self.state / name / "in").symlink_to(keep)
+        (self.state / link).symlink_to(keep)
+        with self.opens() as apps:
+            self.assertTrue(apps.job.ok)
+            mine = [n for n in self.folders() if n not in (live, link, other)]
+            self.assertEqual(len(mine), 1, mine)
+            self.assertTrue(mine[0].startswith(f"desk-pictures-{pid}-{at}-"))
+        self.assertEqual(self.folders(), sorted([live, link, other]))
+        self.assertTrue((keep / "x").exists())
+
+    def test_a_full_disk_takes_the_tools_and_not_the_test(self):
+        self.app()
+        full = OSError(28, "No space left on device")
+        with mock.patch.object(tester_apps.tempfile, "mkdtemp", side_effect=full), self.opens() as apps:
+            self.assertFalse(apps.job.ok)
+            self.assertIn("No space left on device", apps.refused())
+            self.assertEqual(apps.record(None)["apps"], [])
+        self.assertEqual(self.records_, [], "the app was not asked")
+
+    def test_pictures_that_cannot_be_kept_are_said(self):
+        self.app()
+        pic = Path(self.tmp.name) / "1.png"
+        pic.write_bytes(PNG)
+        self.did = {"apps": [{"app": "Built", "own": True, "acts": 1, "skipped": 0}], "private": False, "skips": {}, "pictures": [{"scenario": 1, "path": str(pic), "note": ""}]}
+        with mock.patch.object(validator, "keep_images", side_effect=OSError(28, "No space left on device")):
+            rep = self.run_it(["see a.txt"], lambda p: results({"pass": True}))
+        self.assertEqual(rep.status, "done", rep.reason)
+        one = self.user_tests(rep)[0]
+        self.assertEqual((one["ok"], one["apps"], "pictures" in one), (True, self.did["apps"], False))
+        self.assertIn("No space left on device", one["no_pictures"])
+        self.assertNotIn("fix-all", [f.id for f in self.features(rep.space)])
+
+
 class QaAppsTest(AppCase):
     REPLY = '{"summary":"Tried it","steps":[{"action":"open","expected":"a window","observed":"a window","pass":true}]}'
 
@@ -450,7 +652,7 @@ class QaAppsTest(AppCase):
         self.app()
         pic = Path(self.tmp.name) / "p.png"
         pic.write_bytes(PNG)
-        self.did = {"apps": [{"app": "Built", "own": True, "acts": 3, "skipped": 1}], "skips": {1: {"app": "Built", "act": "Delete", "why": "nobody was there"}},
+        self.did = {"apps": [{"app": "Built", "own": True, "acts": 3, "skipped": 1}], "private": False, "skips": {1: {"app": "Built", "act": "Delete", "why": "nobody was there"}},
                     "pictures": [{"scenario": 1, "path": str(pic), "note": ""}]}
         (argv, prompt, job), out = self.qa()
         self.assertTrue(any(MAC in a for a in argv))
@@ -460,6 +662,20 @@ class QaAppsTest(AppCase):
         self.assertTrue(out["shots"][0].startswith("data:image/png;base64,"))
         self.assertIn("Built", out["summary"])
         self.assertEqual(self.left(), [])
+
+    def test_a_report_keeps_nothing_the_tester_wrote_when_the_built_app_may_show_the_users_data(self):
+        self.app()
+        pic = Path(self.tmp.name) / "p.png"
+        pic.write_bytes(PNG)
+        apps, pictures = [{"app": "Built", "own": True, "acts": 3, "skipped": 0}], [{"scenario": 1, "path": str(pic), "note": ""}]
+        for said, apps, reply in ((said, apps, reply) for said, apps in (({"private": True}, apps), ({}, apps), ({"private": True}, [])) for reply in (self.REPLY.replace("a window", "PIN 4711").replace("open", "PIN 4711").replace("Tried it", "PIN 4711"), "PIN 4711")):
+            self.did = {"apps": apps, "skips": {}, "pictures": pictures, **said}
+            with mock.patch.object(self, "REPLY", reply):
+                out = self.qa()[1]
+            self.assertNotIn("PIN", json.dumps(out))
+            self.assertEqual((out["shots"], out["ok"], out["steps"][0]["pass"]), ([], reply != "PIN 4711", reply != "PIN 4711"))
+            self.assertIn(tester_apps.PRIVATE, out["summary"])
+            self.assertEqual("It used Built" in out["summary"], bool(apps))
 
     def test_no_tools_and_the_same_prompt(self):
         self.app()
