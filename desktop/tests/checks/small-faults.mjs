@@ -10,4 +10,9 @@ export default (h) => [
     ref.click(); const mark = await __until(() => __q("#preview-line-mark"));
     const read = __calls.filter((x) => x.cmd === "read_file").pop(), refs = [...document.querySelectorAll(".ref-link")].map((x) => x.dataset.path).join();
     return { ok: refs === "src/app.py,src/app.py" && !!mark && mark.dataset.line === "2" && read.args.path === "src/app.py", detail: JSON.stringify({ refs, line: mark && mark.dataset.line }) };` },
+  { name: "a pasted table cell with line breaks stays one row", cfg: {}, body: `
+    ${PASTE} ${h.toChat} const box = await __until(() => __q("#chat-input"));
+    paste(box, { "text/html": "<table><tr><th>k</th><th>v</th></tr><tr><td>one<br>two</td><td><p>a</p><p>b</p></td></tr></table>", "text/plain": "k v" });
+    await __until(() => box.value.includes("two"));
+    return { ok: box.value.trim() === "| k | v |\\n| --- | --- |\\n| one two | a b |", detail: JSON.stringify(box.value) };` },
 ];

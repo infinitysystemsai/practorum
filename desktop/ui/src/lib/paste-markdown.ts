@@ -50,7 +50,7 @@ function list(n: HTMLElement): string {
 }
 
 function table(n: HTMLElement): string {
-  const rows = [...n.querySelectorAll("tr")].map((r) => [...r.children].map((c) => inline(c).trim().replace(/\|/g, "\\|")))
+  const rows = [...n.querySelectorAll("tr")].map((r) => [...r.children].map((c) => inline(c).trim().replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|")))   // a row is one line
   if (!rows.length) return ""
   const w = Math.max(...rows.map((r) => r.length)), line = (r: string[]) => "| " + Array.from({ length: w }, (_, i) => r[i] ?? "").join(" | ") + " |"
   return [line(rows[0]), "| " + Array(w).fill("---").join(" | ") + " |", ...rows.slice(1).map(line)].join("\n")
