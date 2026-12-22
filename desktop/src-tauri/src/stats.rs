@@ -245,11 +245,12 @@ fn run_item(log: &[Value], cfg: &Value) -> Item {
 }
 
 /// How many records a chat starts with that are its parent's: a fork or a "before rewind" copy holds `parent_at` of
-/// them, which the parent counts while it is there.
-fn inherited(dir: &Path, meta: &Value) -> usize {
+/// them, which the parent counts: while it is there, and in `deleted` (deleted_in) after its delete.
+fn inherited(dir: &Path, meta: &Value, deleted: &[Value]) -> usize {
     let parent = meta["parent"].as_str().filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric()));
     match (parent, dir.parent()) {
-        (Some(p), Some(root)) if root.join(p).join("meta.json").is_file() => meta["parent_at"].as_u64().unwrap_or(0) as usize,
+        (Some(p), Some(root)) if root.join(p).join("meta.json").is_file()
+            || deleted.iter().any(|d| d["kind"] == "chat" && d["id"] == p) => meta["parent_at"].as_u64().unwrap_or(0) as usize,
         _ => 0,
     }
 }
@@ -324,8 +325,8 @@ pub(crate) fn remember_run(state: &Path, repo: &str, space: &Path) {
 /// Before a chat is deleted: keep what it added up to (its own records, not a parent's).
 pub(crate) fn remember_chat(state: &Path, dir: &Path) {
     let Some(meta) = read_json(&dir.join("meta.json")) else { return };
-    let item = chat_item(read_messages(dir).get(inherited(dir, &meta)..).unwrap_or(&[]), &meta);
-    remember(state, json!({ "kind": "chat", "item": item_json(&item) }));
+    let item = chat_item(read_messages(dir).get(inherited(dir, &meta, &deleted_in(state))..).unwrap_or(&[]), &meta);
+    remember(state, json!({ "kind": "chat", "id": dir.file_name().unwrap_or_default().to_string_lossy(), "item": item_json(&item) }));
 }
 
 fn deleted_in(state: &Path) -> Vec<Value> {
@@ -562,7 +563,7 @@ fn stats_in_with(state: &Path, chats: &Path, today: i64, connectors: &[String], 
         let Some(meta) = read_json(&dir.join("meta.json")) else { continue };
         let file = dir.join("messages.jsonl");
         let size = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-        let from = inherited(&dir, &meta);   // in the key too: the parent's delete changes what is the chat's own
+        let from = inherited(&dir, &meta, &deleted);   // in the key too: it changes when the parent goes uncounted
         let item = cached(&CHATS, &file, size | (from as u64) << 48, || chat_item(read_messages(&dir).get(from..).unwrap_or(&[]), &meta));
         chat_count += 1;
         turns += item.days.len() as u64;
@@ -740,6 +741,7 @@ pub fn plan_limits() -> Vec<Value> {
 fn sessions_in(state: &Path, chats: &Path) -> Vec<Value> {
     let total = |item: &Item| item.usage.values().fold(Use::default(), |a, u| Use { tokens: a.tokens + u.tokens, cost: a.cost + u.cost, priced: a.priced || u.priced });
     let projects = projects::load_or_empty(state);
+    let deleted = deleted_in(state);
     let mut rows = Vec::new();
     let mut repos = HashSet::new();
     for p in &projects {
@@ -761,7 +763,7 @@ fn sessions_in(state: &Path, chats: &Path) -> Vec<Value> {
         let Some(meta) = read_json(&dir.join("meta.json")) else { continue };
         let file = dir.join("messages.jsonl");
         let size = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-        let from = inherited(&dir, &meta);   // in the key too: the parent's delete changes what is the chat's own
+        let from = inherited(&dir, &meta, &deleted);   // in the key too: it changes when the parent goes uncounted
         let item = cached(&CHATS, &file, size | (from as u64) << 48, || chat_item(read_messages(&dir).get(from..).unwrap_or(&[]), &meta));
         let cwd = meta["cwd"].as_str().unwrap_or("");
         let project = projects.iter().find(|p| !cwd.is_empty() && p["repo"].as_str() == Some(cwd)).and_then(|p| p["name"].as_str()).unwrap_or("");
@@ -1102,8 +1104,14 @@ mod tests {
         fs::write(f.join("messages.jsonl"), lines(&[usage("2026-12-11T09:00:00Z", None, 5, Some(0.1)), usage("2026-12-11T10:00:00Z", None, 5, Some(0.2))])).unwrap();
         let s = stats_in(&state, &chats, days_from_civil(2026, 12, 11));
         assert_eq!(s["costDays"][29], json!({"day": "2026-12-11", "costUsd": 0.3}), "{s}");
-        // once the parent is gone, the fork's copy of its records is the only one left
+        // once the parent is deleted, what it added up to stays, so the fork still adds only its own
+        let deleted = tmp("days-deleted");
+        fs::copy(state.join("projects.json"), deleted.join("projects.json")).unwrap();
+        remember_chat(&deleted, &c);
         fs::remove_dir_all(&c).unwrap();
+        let s = stats_in(&deleted, &chats, days_from_civil(2026, 12, 11));
+        assert_eq!(s["costDays"][29], json!({"day": "2026-12-11", "costUsd": 0.3}), "{s}");
+        // a parent that is gone with no trace: the fork's copy of its records is the only one left
         let s = stats_in(&state, &chats, days_from_civil(2026, 12, 11));
         assert_eq!(s["costDays"][29], json!({"day": "2026-12-11", "costUsd": 0.3}));
     }
