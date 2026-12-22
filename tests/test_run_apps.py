@@ -171,11 +171,11 @@ class WhoTest(AppCase):
         self.assertTrue([c for c in self.calls if not c["tester"]], "the reviewer was asked too")
         for c in self.calls:
             self.assertEqual(c["tester"], any(MAC in a for a in c["argv"]), c["prompt"][:60])
-        for system, starts in (("mac", True), ("linux", False)):   # what starts the built app: in the server's list and in the CLI's
+        for system, starts, keeps in (("mac", True, True), ("windows", True, False), ("linux", False, False)):   # what starts the built app: in the server's list and in the CLI's
             eng, job = get_engine("claude-code"), desk_job.Job({})
             job.start, eng.computer = starts, {"dir": "/d", "system": system, "job": job}
             self.assertEqual(("--built" in eng._desk_server()["args"], f"mcp__{MAC}__start_built_app" in eng._own_tools(),
-                              f"mcp__{MAC}__keep_picture" in eng._own_tools()), (starts,) * 3)
+                              f"mcp__{MAC}__keep_picture" in eng._own_tools()), (starts, starts, keeps))
         self.assertEqual((self.records_[0]["kind"], self.records_[0]["space"], self.records_[0]["outside"]), ("run", rep.space, False))
         self.assertEqual(self.left(), [], "the job is closed")
 
@@ -221,6 +221,7 @@ class PromptTest(AppCase):
         self.system = "windows"
         self.assertNotIn("start_built_app", self.prompt())
         self.assertIn("start_built_app", self.prompt(windows_programs=True))
+        self.assertNotIn("keep_picture", self.prompt(windows_programs=True), "it runs with the user's own data there")
 
     def test_linux(self):
         self.app()

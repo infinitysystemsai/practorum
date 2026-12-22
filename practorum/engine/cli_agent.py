@@ -1303,7 +1303,8 @@ class CliAgentEngine:
 
     def _mac_tools(self) -> tuple:
         c = self.computer or {}
-        return (MAC_TOOLS + (BUILT_TOOLS if c.get("job") and c["job"].start else ())) if c else ()
+        built = BUILT_TOOLS if c and c.get("job") and c["job"].start else ()
+        return (MAC_TOOLS + (built[:1] if c["system"] == "windows" else built)) if c else ()   # no pictures there (desk_mcp.tools)
 
     def _hidden_tools(self, init: dict, settings: list[Path], agent: str = "") -> str:
         """What the chat says when the CLI starts a turn without some of our tools ("": it has them all). `settings`: the
