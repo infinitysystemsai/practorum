@@ -815,7 +815,7 @@ class RealSandboxTest(unittest.TestCase):
         getconf = lambda w: subprocess.run(["/usr/bin/getconf", w], capture_output=True, text=True).stdout.strip()   # noqa: E731
         t, c = (Path(os.path.realpath(getconf(w))) for w in ("DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR"))
         name = f"probe-{os.getpid()}"
-        other = t / "practorum-pr-another-run"   # another run's own, made outside
+        other = t / f"practorum-pr-{name}"   # another run's own, made outside
         theirs = [t / f"xcrun_db-{name}", t / f"swbuild.tmp.{name}/f", t / f"TemporaryItems/NSIRD_{name}/f", other / "f",
                   t / f"TemporaryDirectory.{name}x/f", t / f"TemporaryItems/NSIRD_xcodebuild_{name}x/f"]
         for f in theirs:
