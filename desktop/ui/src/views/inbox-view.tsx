@@ -31,6 +31,7 @@ const KIND: Record<InboxItem["kind"], [typeof Inbox, string]> = {
   question: [CircleHelp, "Agent question"],
   desk: [AppWindow, "Skipped in other apps"],
   "desk-wait": [AppWindow, "Waiting for you in another app"],
+  "app-task": [AppWindow, "App task skipped"],
   review: [GitPullRequest, "Review comments"],
   automation: [HeartPulse, "Automation failing"],
   proposal: [Wand2, "Automation changes proposed"],
@@ -39,7 +40,7 @@ const KIND: Record<InboxItem["kind"], [typeof Inbox, string]> = {
 
 // type chips: what each one shows
 const TYPES: [string, string, InboxItem["kind"][]][] = [
-  ["all", "All", []], ["plan", "Plans", ["plan"]], ["merge", "Merges", ["merge"]], ["question", "Questions", ["question", "desk-wait"]], ["desk", "Skipped", ["desk"]], ["review", "Reviews", ["review"]],
+  ["all", "All", []], ["plan", "Plans", ["plan"]], ["merge", "Merges", ["merge"]], ["question", "Questions", ["question", "desk-wait"]], ["desk", "Skipped", ["desk", "app-task"]], ["review", "Reviews", ["review"]],
   ["paused", "Paused", ["paused"]], ["failed", "Failed", ["failed", "automation"]], ["finished", "Finished", ["done", "chat"]],
 ]
 const POPUP = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'

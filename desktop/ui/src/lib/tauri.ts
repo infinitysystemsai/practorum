@@ -194,7 +194,7 @@ export type ComputerHere = { available: boolean; mouse: boolean; limited: string
 // (desktop/src-tauri/src/desk). A job's question waits for you ("Wait for me"), answered from the Inbox; no_picture: why there is none
 export type DeskQuestion = { id: string; text: string; why: string; answers: string[]; mouse: boolean; no_picture?: string | null }
 export type DeskRow = { chat?: string; job?: string; app: string; mode: "background" | "front"; waiting: boolean; question: DeskQuestion | null
-  picture?: unknown }   // another value for each picture and place of the arrow; null: there is no picture
+  picture?: unknown; of?: { kind: string; space?: string; repo?: string; title?: string } }   // of: the job's run or automation (kind "task": an app task); picture: another value for each picture and place of the arrow; null: there is no picture
 export type DeskPicture = { jpeg_base64: string; arrow: [number, number] | null; app: string }   // arrow: a pixel of the picture
 export type DeskKnown = { on: boolean; apps: string[]; open: string[]; more: number   // open: apps in the chat's list that the user did not confirm; more: how many of them are not named
   shared?: { project: string | null; ids: string[] } | null   // the list is the one of this project, or (null) the one for everything; ids: the apps on it
@@ -206,6 +206,7 @@ export type DeskNobody = "skip" | "wait" | { allow: DeskKind[] }
 export type DeskApp = { name: string; id: string; real?: string | null }   // real: its own name, when the user typed another one
 export type DeskProject = { name: string; repo: string; apps: DeskApp[]; testers: boolean; windows_programs: boolean; gone?: boolean }
 export type DeskRules = { lists: DeskLists; all: DeskApp[]; nobody: DeskNobody; projects: DeskProject[]; problem: "broken" | "new" | null
+  automations?: Record<string, { apps: DeskApp[]; nobody: DeskNobody | null }>   // an app task's own list and answer (null: as in Settings)
   system: { name: string; windows: boolean; linux: boolean }; works?: { look: boolean; act: boolean; mouse: boolean; missing: string[] } }
 export type DeskChange = { lists: DeskLists } | { nobody: DeskNobody } | { add: { project?: string; app: string } } | { remove: { project?: string; app: string } }
   | { testers: { project: string; on: boolean } } | { windows_programs: { project: string; on: boolean } } | { forget: { project: string } }
@@ -228,6 +229,7 @@ export type Automation = { name: string; kind: string; repo?: string; engine?: s
                            notes?: string; dashboard?: boolean    // its memory between runs; whether a run published a dashboard
                            dashboards?: string[]; days?: Record<string, { done: number; noop: number; failed: number }>; visualization?: string   // runs that kept a dashboard, newest first; what it shows
                            merge_approval?: "off" | "high" | "always"   // its runs wait for your yes before a merge (unset: as the project says)
+                           does?: "app-task"                      // a task in the user's apps (practorum/app_task.py), else a run that builds and checks
                            memory?: string; evolve?: number       // what runs keep in their notes; every N runs an agent proposes changes
                            running?: boolean; notes_sha?: string  // a run of it is working now; the notes' sha256 (an edit starts from it)
                            proposal?: { proposal: { brief?: string; description?: string; schedule?: string }; why: string; diff: string }
@@ -236,7 +238,8 @@ export type Automation = { name: string; kind: string; repo?: string; engine?: s
                                      did_work?: number; no_op?: number
                                      last_event?: Pick<AutomationEvent, "outcome" | "status" | "result"> | null } }   // the newest event, for Last result
 export type AutomationEvent = { ts: string; outcome: "ran" | "skipped" | "error" | "resumed"; space?: string; status?: string; why?: string
-                                error?: string; via?: string; result?: "did_work" | "no_op" | "failed"; ms?: number; overridden?: boolean }
+                                error?: string; via?: string; result?: "did_work" | "no_op" | "failed"; ms?: number; overridden?: boolean
+                                does?: "app-task"; skipped?: number; report?: string }   // an app task's: the parts it skipped, its report file
 // The connectors file never holds a secret: a saved value is {keychain: true}; a string is a new value to save.
 export type SecretValue = { keychain: true } | string
 export type McpServer = { type?: "http" | "sse"; command?: string; args?: string[]; env?: Record<string, SecretValue>
@@ -250,7 +253,7 @@ export type ImportSource = { source: string; label: string; path: string; server
 // A project: a repo and the run defaults saved for it (missing keys fall back to Settings).
 export type Project = { name: string; repo: string; defaults?: Record<string, string | number | boolean | null>; archived?: boolean }
 export type SkippedAct = { job: string; n: number; times: number; app: string; what: string; says: string; why: string; no_picture: string | null }
-export type InboxItem = { id: string; kind: "plan" | "merge" | "paused" | "failed" | "done" | "chat" | "question" | "review" | "automation" | "proposal" | "track_message" | "desk" | "desk-wait"; project: string; title: string
+export type InboxItem = { id: string; kind: "plan" | "merge" | "paused" | "failed" | "done" | "chat" | "question" | "review" | "automation" | "proposal" | "track_message" | "desk" | "desk-wait" | "app-task"; project: string; title: string
                           merge?: MergeWait
                           time: number; seen: boolean; done?: boolean; space?: string; chat?: string; automation?: string; job?: string
                           track?: string; text?: string   // track_message: what its orchestrator told the user

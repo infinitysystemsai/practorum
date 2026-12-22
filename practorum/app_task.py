@@ -69,9 +69,13 @@ def run(entry: dict, home, *, engine=None) -> dict:
     name = entry["automation"]
     out = _folder(home, name)
 
+    job_id = ""   # the app finds the pictures of the skipped parts by it (lib.rs app_task_report)
+
     def end(status: str, result: str, why: str, report: str = "", lines=()) -> dict:
         (out / "report.md").write_bytes(report.encode()[:REPORT_MAX])
         (out / "log.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+        if job_id:
+            (out / "job").write_text(job_id)
         skipped = [line for line in lines if line.get("kind") in ("skipped", "refused")]
         return {"status": status, "result": result, "why": why, "skipped": skipped, "report": str(out / "report.md")}
 
@@ -88,6 +92,7 @@ def run(entry: dict, home, *, engine=None) -> dict:
         with desk_job.opened("task", space="", repo=entry["repo"], automation=name, sandbox=bool(sandboxing.kind()), brief_sha=sha(task),
                              why_not=engine.no_job(), can_wait=engine.job_waits()) as job:
             # job.run stays None: an app task has no run whose time could stand still; its own limit is the job's Clock
+            job_id = job.id
             if not job.ok:
                 return end("skipped", "no_op", job.why)
             try:

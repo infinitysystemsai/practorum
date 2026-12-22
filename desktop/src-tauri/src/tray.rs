@@ -137,24 +137,26 @@ fn show_recent(app: &AppHandle, items: &[Recent]) {
 const CHATS_MAX: usize = 5;
 const STOP_ALL: &str = "agent-stop-all";
 
-/// One item of the agents' part. The id holds the chat, never a place in the list.
+/// One item of the agents' part. The id holds the chat or the job, never a place in the list.
 #[derive(Clone, Debug, PartialEq)]
 struct Line { id: String, text: String, on: bool }
 
-/// The agents' part of the menu, from `desk_status`: what each chat's agent does, which opens the chat, and its Stop.
+/// The agents' part of the menu, from `desk_status`: what each chat's agent and each job (of a run or an automation) does, which
+/// opens it, and its Stop. A job is named by its run's or automation's title (`of`).
 fn agent_lines(rows: &[Value], title: impl Fn(&str) -> String) -> Vec<Line> {
     let line = |id: String, text: String, on| Line { id, text: text.replace('&', "&&"), on };
     let name = |r: &Value| format!("“{}”", r["app"].as_str().unwrap_or(""));
-    let mut chats: Vec<(&str, Vec<&Value>)> = Vec::new();
+    // (part of the id, chat or job, its rows)
+    let mut owners: Vec<(&str, &str, Vec<&Value>)> = Vec::new();
     for r in rows {
-        let Some(c) = r["chat"].as_str() else { continue };
-        match chats.iter_mut().find(|x| x.0 == c) {
-            Some(x) => x.1.push(r),
-            None => chats.push((c, vec![r])),
+        let Some((kind, id)) = r["chat"].as_str().map(|c| ("", c)).or_else(|| r["job"].as_str().map(|j| ("-job", j))) else { continue };
+        match owners.iter_mut().find(|x| x.0 == kind && x.1 == id) {
+            Some(x) => x.2.push(r),
+            None => owners.push((kind, id, vec![r])),
         }
     }
     let mut out = Vec::new();
-    for (chat, rows) in chats.iter().take(CHATS_MAX) {
+    for (kind, id, rows) in owners.iter().take(CHATS_MAX) {
         let names = rows.iter().take(2).map(|r| name(r)).collect::<Vec<_>>().join(", ");
         let names = if rows.len() > 2 { format!("{names} and {} more", rows.len() - 2) } else { names };
         let find = |f: &dyn Fn(&Value) -> bool| rows.iter().copied().find(|r| f(r));
@@ -167,11 +169,12 @@ fn agent_lines(rows: &[Value], title: impl Fn(&str) -> String) -> Vec<Line> {
         } else {
             format!("{names}: working in the background")
         };
-        out.push(line(format!("agent-open:{chat}"), format!("{what} · {}", title(chat)), true));
-        out.push(line(format!("agent-stop:{chat}"), format!("Stop the agent in {names}"), true));
+        let whose = if kind.is_empty() { title(id) } else { rows[0]["of"]["title"].as_str().unwrap_or("").to_string() };
+        out.push(line(format!("agent-open{kind}:{id}"), format!("{what} · {whose}"), true));
+        out.push(line(format!("agent-stop{kind}:{id}"), format!("Stop the agent in {names}"), true));
     }
-    if chats.len() > CHATS_MAX { out.push(line("agent-more".into(), format!("and {} more", chats.len() - CHATS_MAX), false)); }
-    if chats.len() > 1 { out.push(line(STOP_ALL.into(), "Stop all agents in apps".into(), true)); }
+    if owners.len() > CHATS_MAX { out.push(line("agent-more".into(), format!("and {} more", owners.len() - CHATS_MAX), false)); }
+    if owners.len() > 1 { out.push(line(STOP_ALL.into(), "Stop all agents in apps".into(), true)); }
     out
 }
 
@@ -185,18 +188,38 @@ fn keep_place(shown: &[Line], now: Vec<Line>, open: bool) -> Vec<Line> {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Click { Open(Value), Stop(Option<String>), Nothing }
+pub(crate) enum Click { Open(Value), OpenJob(String), Stop(Option<String>), StopJob(String), Nothing }
 
-/// What a click on an item of the agents' part does; None: it is not of that part. A Stop stops the chat it names, also when
-/// its turn just ended or its folder is gone.
+/// What a click on an item of the agents' part does; None: it is not of that part. A Stop stops the chat or job it names, also
+/// when its turn just ended or its folder is gone.
 pub(crate) fn agent_click(id: &str) -> Option<Click> {
     let what = id.strip_prefix("agent-")?;
     if id == STOP_ALL { return Some(Click::Stop(None)) }
     Some(match what.split_once(':') {
         Some(("open", c)) => shell::notification_target(&HashMap::from([("chat".to_string(), json!(c))])).map_or(Click::Nothing, Click::Open),
         Some(("stop", c)) if crate::valid_chat_id(c) => Click::Stop(Some(c.into())),
+        Some(("open-job", j)) if desk::valid_job(j) => Click::OpenJob(j.into()),
+        Some(("stop-job", j)) if desk::valid_job(j) => Click::StopJob(j.into()),
         _ => Click::Nothing,
     })
+}
+
+/// Where a job's line leads, from its row in `desk_status`: a question waits in the Inbox, else its run or its automation.
+pub(crate) fn job_target(rows: &[Value], job: &str) -> Option<Value> {
+    let mine: Vec<&Value> = rows.iter().filter(|r| r["job"] == job).collect();
+    let of = &mine.first()?["of"];
+    let (key, v) = if mine.iter().any(|r| r["question"].is_object()) { ("inbox", "1") }
+        else if of["kind"] == "run" { ("space", of["space"].as_str()?) }
+        else { ("automation", of["title"].as_str()?) };
+    shell::notification_target(&HashMap::from([(key.to_string(), json!(v))]))
+}
+
+/// The automations whose app tasks a Stop ends: the window offers to pause them, since the Stop does not.
+pub(crate) fn stopped_tasks(rows: &[Value], job: Option<&str>) -> Vec<String> {
+    let mut names: Vec<String> = rows.iter().filter(|r| r["job"].is_string() && job.is_none_or(|j| r["job"] == j) && r["of"]["kind"] == "task")
+        .filter_map(|r| r["of"]["title"].as_str().map(String::from)).collect();
+    names.dedup();
+    names
 }
 
 /// Whether a menu of the app is open now.
@@ -425,6 +448,58 @@ mod tests {
         for other in ["inbox", "recent:chat:a1", "stop"] {
             assert_eq!(click(other), None, "{other}");
         }
+    }
+
+    fn job(id: &str, kind: &str, title: &str, app: &str, asks: bool) -> Value {
+        json!({ "job": id, "app": app, "mode": "background", "waiting": asks, "question": asks.then(|| json!({ "id": "q" })),
+                "of": { "kind": kind, "space": "/w/.practorum/run-1", "repo": "/w", "title": title } })
+    }
+    const J1: &str = "0123456789ab";
+    const J2: &str = "ba9876543210";
+
+    #[test]
+    fn a_jobs_line_names_its_run_or_automation_and_has_its_own_stop() {
+        let l = |id: &str, text: &str| (id.to_string(), text.to_string(), true);
+        assert_eq!(lines(&[job(J1, "task", "weekly-report", "Mail", false)]),
+            [l("agent-open-job:0123456789ab", "“Mail”: working in the background · weekly-report"), l("agent-stop-job:0123456789ab", "Stop the agent in “Mail”")]);
+        // a chat and a job: each its own lines, and a Stop for all, which stops chats and jobs (shell.rs stop_agents)
+        let both = lines(&[row("a1", "Notes", "background", false, false), job(J1, "run", "Add sign in", "Mail", true)]);
+        assert_eq!(both.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(),
+            ["agent-open:a1", "agent-stop:a1", "agent-open-job:0123456789ab", "agent-stop-job:0123456789ab", "agent-stop-all"]);
+        assert_eq!(both[2].1, "“Mail”: asks for your OK · Add sign in");
+        assert_eq!(status((1, 0), 0, 1).0, State::NeedsYou, "its question counts like a chat's");
+        assert_eq!(agent_click("agent-stop-all"), Some(Click::Stop(None)));
+        assert_eq!(agent_click("agent-open-job:0123456789ab"), Some(Click::OpenJob(J1.into())));
+        assert_eq!(agent_click("agent-stop-job:0123456789ab"), Some(Click::StopJob(J1.into())));
+        for none in ["agent-stop-job:../x", "agent-stop-job:0123456789AB", "agent-open-job:", "agent-stop-job:0123456789abc"] {
+            assert_eq!(agent_click(none), Some(Click::Nothing), "{none}");
+        }
+    }
+
+    #[test]
+    fn a_jobs_line_opens_the_inbox_while_it_asks_else_its_run_or_automation() {
+        let space = std::env::temp_dir().join(format!("practorum-tray-job-{}", std::process::id())).join(".practorum").join("run-1");
+        std::fs::create_dir_all(&space).unwrap();
+        let mut run = job(J1, "run", "Add sign in", "Mail", false);
+        run["of"]["space"] = json!(space);
+        // a run that also waits for a merge keeps its line: the line is the job's, whatever the run waits for
+        assert_eq!(job_target(std::slice::from_ref(&run), J1), Some(json!({ "space": space })));
+        let mut asks = run.clone();
+        asks["question"] = json!({ "id": "q" });
+        assert_eq!(job_target(&[run.clone(), asks], J1), Some(json!({ "inbox": true })), "a question waits in the Inbox");
+        assert_eq!(job_target(&[job(J2, "task", "weekly-report", "Mail", false)], J2), Some(json!({ "automation": "weekly-report" })));
+        assert_eq!(job_target(&[run], J2), None, "it ended");
+        assert_eq!(job_target(&[job(J2, "task", "../x", "Mail", false)], J2), None);
+        let _ = std::fs::remove_dir_all(space.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn a_stop_names_the_automations_it_ended_so_the_window_can_offer_to_pause_them() {
+        let rows = [row("a1", "Notes", "background", false, false), job(J1, "task", "weekly-report", "Mail", false),
+                    job(J1, "task", "weekly-report", "Notes", false), job(J2, "run", "Add sign in", "Mail", false)];
+        assert_eq!(stopped_tasks(&rows, None), ["weekly-report"], "a run is not paused, a chat has nothing to pause");
+        assert_eq!(stopped_tasks(&rows, Some(J1)), ["weekly-report"]);
+        assert!(stopped_tasks(&rows, Some(J2)).is_empty());
     }
 
     #[test]

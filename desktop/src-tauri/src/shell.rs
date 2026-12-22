@@ -370,7 +370,9 @@ pub(crate) fn stop_agents<R: Runtime>(app: &AppHandle<R>, chat: Option<String>, 
     use tauri_plugin_notification::NotificationExt as _;
     let app = app.clone();
     std::thread::spawn(move || {
+        let tasks = if chat.is_none() { super::tray::stopped_tasks(&super::desk::desk_status(), None) } else { vec![] };
         let r = super::computer::stop_computer(chat);
+        if r.is_ok() { tell_stopped(&app, tasks) }
         if let Some((title, body)) = stop_note(&r, say) {
             let _ = app.notification().builder().title(title).body(body).show();
         }
@@ -378,6 +380,11 @@ pub(crate) fn stop_agents<R: Runtime>(app: &AppHandle<R>, chat: Option<String>, 
             let _ = app.emit("stop-failed", e);   // notifications may be off
         }
     });
+}
+
+/// The windows offer to pause the automations whose app tasks a Stop ended: the Stop ends a task, not its automation.
+fn tell_stopped<R: Runtime>(app: &AppHandle<R>, tasks: Vec<String>) {
+    if !tasks.is_empty() { let _ = app.emit("tasks-stopped", tasks); }
 }
 
 /// The app menu's and the menu-bar item's actions. The UI carries out most (`menu` with the id, sent to the
@@ -393,7 +400,14 @@ pub fn on_menu<R: Runtime>(app: &AppHandle<R>, e: tauri::menu::MenuEvent) {
         },
         id if id.starts_with("agent-") => match super::tray::agent_click(id) {
             Some(Click::Open(t)) => if let Some(label) = front(app) { let _ = app.emit_to(label.as_str(), "notification-open", t); },
+            Some(Click::OpenJob(job)) => if let Some(t) = super::tray::job_target(&super::desk::desk_status(), &job) && let Some(label) = front(app) {
+                let _ = app.emit_to(label.as_str(), "notification-open", t);
+            },
             Some(Click::Stop(chat)) => stop_agents(app, chat, false),
+            Some(Click::StopJob(job)) => {
+                let tasks = super::tray::stopped_tasks(&super::desk::desk_status(), Some(&job));
+                if super::desk::stop_job(&job) { tell_stopped(app, tasks) }
+            }
             _ => {}
         },
         id => if let Some(label) = front(app) { let _ = app.emit_to(label.as_str(), "menu", id); },

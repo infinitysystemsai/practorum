@@ -80,9 +80,14 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
     catch (e) { toastError(e, t("Could not save it")); return false }
     finally { setBusy(false); onChanged() }
   }
+  // the field is off while a save or a read of the list runs (an app typed then would be lost); the focus comes back after
+  const field = useRef<HTMLInputElement>(null), refocus = useRef(false)
+  useEffect(() => { if (!open) refocus.current = false; else if (!held && refocus.current && document.activeElement === document.body) field.current?.focus() }, [held, open])
   async function add() {
     const a = app.trim()
-    if (a && !held && await save({ on: !!known?.on, apps: [...yes, a] })) setApp("")
+    if (!a || held) return
+    refocus.current = document.activeElement === field.current
+    if (await save({ on: !!known?.on, apps: [...yes, a] })) setApp("")
   }
   // off always works, also when it is not known what was confirmed
   const turn = (v: boolean) => v ? save({ on: true, apps: yes }) : known ? save({ on: false, apps: yes }) : stopComputer(chat).then(onChanged)
@@ -149,7 +154,7 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
             </div>
           ) : (
             <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); add() }}>
-              <Input id="computer-app" value={app} onChange={(e) => setApp(e.target.value)} placeholder={t("App name")} aria-label={t("App name")} spellCheck={false} className="h-8" disabled={known === null || unconfirmed} />
+              <Input id="computer-app" value={app} onChange={(e) => setApp(e.target.value)} placeholder={t("App name")} aria-label={t("App name")} spellCheck={false} className="h-8" ref={field} disabled={held} />
               <Button type="submit" size="sm" variant="outline" disabled={held || !app.trim()}><Plus />{t("Add")}</Button>
             </form>
           )}
@@ -220,8 +225,8 @@ export function useStopKey() {
 }
 
 /** The bar under the header while computer use is on or an app is in use: what the agent does, the newest picture and Stop. */
-export function ComputerBar({ id, chat, computer, rows, visible, onChanged, onCheck }: { id?: string; chat: string; computer?: Computer; rows: DeskRow[]
-  visible: boolean; onChanged: () => void; onCheck: () => void }) {
+export function ComputerBar({ id, chat, computer, rows, visible, onChanged, onCheck, onStop }: { id?: string; chat: string; computer?: Computer; rows: DeskRow[]
+  visible: boolean; onChanged: () => void; onCheck: () => void; onStop?: () => void }) {   // onStop: in place of a chat's Stop (an app task's job)
   const on = !!computer?.on || rows.length > 0   // an app in use shows also when the chat's file, which an agent can write, says off
   const known = useDeskKnown(chat, computer, visible && !!computer?.on), failed = useDeskFailed(), { signs } = useStopKeys(), [pictures, setPictures] = useState(true)
   const working = rows.length > 0, live = working && visible && !rows.some((r) => r.question)   // the question's card has its own picture
@@ -237,7 +242,7 @@ export function ComputerBar({ id, chat, computer, rows, visible, onChanged, onCh
         {live && (pic || !pictures) && <Button size="xs" variant="ghost" className="desk-live-toggle" aria-expanded={pictures} onClick={() => setPictures(!pictures)}>
           {pictures ? <ImageOff /> : <Image />}{pictures ? t("Hide picture") : t("Show picture")}</Button>}
         {signs && <span className="computer-keys hidden shrink-0 text-muted-foreground @xl:inline">{t("{keys} stops every agent", { keys: signs })}</span>}
-        <Button size="xs" variant={tone === "mouse" ? "destructive" : "outline"} className="computer-stop" onClick={() => stopComputer(chat).then(onChanged)}><MonitorOff />{t("Stop")}</Button>
+        <Button size="xs" variant={tone === "mouse" ? "destructive" : "outline"} className="computer-stop" onClick={() => onStop ? onStop() : stopComputer(chat).then(onChanged)}><MonitorOff />{t("Stop")}</Button>
       </div>
       {pic && <LivePicture pic={pic} />}
     </div>

@@ -721,6 +721,25 @@ fn the_users_stop_stops_the_jobs_too() {
 }
 
 #[test]
+fn a_stop_for_one_job_ends_that_job_and_no_other() {
+    let p = place();
+    p.job(ID);
+    p.job(OTHER);
+    p.round();
+    assert_eq!(p.done(ID, 1, "see", json!({"app": "Notes"}))["ok"], true);
+    assert!(stop_job_with(&p.desk, &p.app, ID));
+    assert_eq!((p.says(ID)["ok"].clone(), p.says(ID)["why"].clone()), (json!(false), json!(STOPPED)), "its engine learns it at once");
+    assert!(p.desk.picture(&Owner::Job(ID.into())).is_none());
+    assert!(text(&p.done(ID, 2, "see", json!({"app": "Notes"}))).contains("pressed Stop"));
+    // the other one works on, and a chat's Stop and a second Stop find nothing of it
+    assert_eq!(p.says(OTHER)["ok"], true);
+    assert_eq!(p.done(OTHER, 1, "see", json!({"app": "Notes"}))["ok"], true, "and gets the app the stopped one let go");
+    assert!(!stop_job_with(&p.desk, &p.app, ID), "it was over");
+    assert!(!stop_job_with(&p.desk, &p.app, "00000000000c"), "no such job");
+    assert_eq!(p.app.jobs_open().len(), 1);
+}
+
+#[test]
 fn a_stop_ends_what_agents_do_before_it_looks_at_any_job() {
     let p = place();
     for id in [ID, OTHER] {
