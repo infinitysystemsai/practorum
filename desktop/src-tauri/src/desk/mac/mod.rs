@@ -251,7 +251,10 @@ const INSTALLED: [&str; 4] = ["/Applications", "/System/Applications", "/System/
 /// what a run built would run outside its sandbox.
 fn openable(name: &str, home: &Path, all: impl Iterator<Item = PathBuf>) -> Result<PathBuf, Fail> {
     let own = home.canonicalize().ok().map(|h| h.join("Applications"));
-    let is = |p: &PathBuf| INSTALLED.iter().map(Path::new).chain(own.as_deref()).any(|d| p.starts_with(d)) && !super::built::of_a_run(p);   // a project may lie there
+    // a project may lie in the user's own folder, and its chats and runs write there. What cannot be looked at may be one
+    let project = |d: &Path| !d.join(".git").symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    let is = |p: &PathBuf| !super::built::of_a_run(p) && (INSTALLED.iter().any(|d| p.starts_with(d))
+        || own.as_ref().is_some_and(|own| p.starts_with(own) && !p.ancestors().take_while(|d| d.starts_with(own)).any(project)));
     all.filter(|p| p.is_absolute()).filter_map(|p| p.canonicalize().ok()).find(is)
         .ok_or_else(|| Fail::Other(format!("{name} was not opened: only an app in an Applications folder is. Ask the user to open it")))
 }

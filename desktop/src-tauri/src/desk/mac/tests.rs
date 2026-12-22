@@ -168,6 +168,19 @@ fn only_a_copy_in_an_applications_folder_is_opened() {
         assert_eq!(at(&[p, &theirs]), Ok(theirs.clone()), "{p:?}");
     }
     assert!(at(&bad.iter().collect::<Vec<_>>()).is_err() && at(&[]).is_err());
+    // a project may lie in the user's own folder, and its chats and runs write there; `.git` is a file in a worktree
+    let project = app(home.join("Applications/shop/build/Shop.app"));
+    assert_eq!(at(&[&project]), Ok(project.clone()));
+    for (git, is_dir) in [("shop/.git", true), ("shop/.git", false), ("shop/build/.git", true), ("shop/build/Shop.app/.git", true), (".git", true)] {
+        let git = home.join("Applications").join(git);
+        if is_dir { _ = app(git.clone()) } else { std::fs::write(&git, "gitdir: /x").unwrap() }
+        assert!(at(&[&project]).is_err(), "{git:?}");
+        assert_eq!(at(&[&project, &theirs]).is_ok(), !git.ends_with("Applications/.git"), "{git:?}");
+        if is_dir { std::fs::remove_dir(&git).unwrap() } else { std::fs::remove_file(&git).unwrap() }
+    }
+    // a home folder under version control is no project of the apps in it
+    app(home.join(".git"));
+    assert!(at(&[&theirs]).is_ok());
     // a folder of links is none of the user's
     let away = app(top.join("away"));
     app(top.join("else/Shop.app"));
