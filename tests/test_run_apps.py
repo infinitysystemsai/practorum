@@ -271,6 +271,12 @@ class NotTriedTest(AppCase):
             self.assertNotIn("why", got)
             self.assertIn("did not try", got["evidence"])
 
+    def test_one_skip_excuses_one_scenario(self):
+        self.app()
+        self.did["skips"] = {n: {"app": "Notes", "act": "Send", "why": "y"} for n in (1, 2)}
+        rows = [{"pass": None, "skipped": n} for n in (1, 1, 2)]
+        self.assertEqual([r["ok"] for r in self.judged(rows, ("a", "b", "c"))], [None, False, None])
+
     def test_true_and_1_are_not_the_same_skip(self):
         self.app()
         self.did["skips"] = {1: {"app": "Notes", "act": "x", "why": "y"}}

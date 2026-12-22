@@ -101,8 +101,9 @@ class Apps:
                 + (WINDOW.format(why=self.no_window) + xvfb if self.no_window else BUILT) + UNTRIED)
 
     def _why(self, n) -> str:
-        """Why a scenario was not tried, in the app's words; "" when the app knows of no reason. `n`: the skipped act the tester names."""
-        skip = self.did()["skips"].get(n) if type(n) is int else None
+        """Why a scenario was not tried, in the app's words; "" when the app knows of no reason. `n`: the skipped act the tester names,
+        which excuses one scenario only."""
+        skip = self.did()["skips"].pop(n, None) if type(n) is int else None
         if skip and self.job.ok:
             return f"Skipped in {skip['app']}: {skip['act']}. {skip['why']}".strip()
         return self.refused() or self.no_window
