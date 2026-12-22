@@ -161,7 +161,9 @@ fn a_damaged_file_closes_each_chat_until_it_is_confirmed_again_or_the_page_is_sa
 fn the_first_app_beyond_the_chats_is_marked_before_it_counts_and_the_mark_stays() {
     let marked = |s: &Store| s.file.with_file_name("desk-jobs-on").exists();
     let (a, b) = (repo("mark-a"), repo("mark-b"));
-    let s = Store::new(MAC, &tmp("mark"));
+    // Linux: there no run starts what it built, so only a list gives a job an app
+    let sys = System::X11;
+    let s = Store::new(sys, &tmp("mark"));
     // the list for everything counts for chats only, or for nobody; so does the one of a project without testers
     asked(&s, add(None, "Notes"));
     asked(&s, add(Some(&a), "Notes"));
@@ -169,13 +171,13 @@ fn the_first_app_beyond_the_chats_is_marked_before_it_counts_and_the_mark_stays(
     asked(&s, Change::Nobody(Nobody::Wait));
     assert!(!marked(&s));
     let before = s.rules();
-    let saved = Store::new(MAC, &tmp("mark-less"));
+    let saved = Store::new(sys, &tmp("mark-less"));
     let auto = |apps| Rules { automations: [("n".to_string(), Auto { apps, nobody: None, tied: None })].into(), ..Default::default() };
     let with_auto = Rules { automations: auto(vec![]).automations, ..before.clone() };
-    assert!(!with_auto.beyond_chats());
+    assert!(!with_auto.beyond_chats(sys));
     for (n, (before, c)) in [(&before, Change::Testers { project: text(&a), on: true }), (&before, add(Some(&b), "Mail")), (&before, Change::Lists(Lists::All)),
                              (&with_auto, Change::Lists(Lists::Project)), (&with_auto, Change::Lists(Lists::All))].into_iter().enumerate() {
-        let s = Store::new(MAC, &tmp(&format!("mark-{n}")));
+        let s = Store::new(sys, &tmp(&format!("mark-{n}")));
         s.with(|l| l.rules = before.clone());
         // it cannot be written: nothing is saved, and nothing counts
         let file = s.file.with_file_name("desk-jobs-on");
@@ -196,11 +198,11 @@ fn the_first_app_beyond_the_chats_is_marked_before_it_counts_and_the_mark_stays(
             quiet(&s, Change::Forget { project: text(p) });
         }
         quiet(&s, Change::Remove { project: None, app: "Notes".into() });
-        assert!(marked(&s) && !s.rules().beyond_chats(), "{n}: it is never removed");
+        assert!(marked(&s) && !s.rules().beyond_chats(sys), "{n}: it is never removed");
     }
     // an automation with a list of its own
     let auto = auto(vec![app("Notes")]);
-    assert!(auto.beyond_chats());
+    assert!(auto.beyond_chats(sys));
     // less counts also where it is missing and cannot be written
     saved.with(|l| l.rules = auto);
     saved.with(|l| l.rules.all = vec![app("Notes")]);
@@ -209,10 +211,25 @@ fn the_first_app_beyond_the_chats_is_marked_before_it_counts_and_the_mark_stays(
     assert!(saved.rules().all.is_empty());
     // a start with rules of before there was a mark
     fs::create_dir_all(saved.file.parent().unwrap()).unwrap();
-    let none = Store::new(MAC, &tmp("mark-none"));
+    let none = Store::new(sys, &tmp("mark-none"));
     none.start();
     saved.start();
     assert!(!none.marked() && saved.marked());
+}
+
+#[test]
+fn testers_without_a_list_get_the_app_a_run_built_so_they_are_marked_too() {
+    let a = repo("mark-built");
+    let testers = || Change::Testers { project: text(&a), on: true };
+    let mac = Store::new(MAC, &tmp("mark-mac"));
+    let said = asked(&mac, testers());
+    assert!(mac.marked() && said.iter().any(|l| l.contains("the app that a run built")), "{said:?}");
+    // on Windows only with the switch that lets it run
+    let win = Store::new(System::Windows, &tmp("mark-win"));
+    let said = asked(&win, testers());
+    assert!(!win.marked() && !said.iter().any(|l| l.contains("a run built")), "{said:?}");
+    asked(&win, Change::WindowsPrograms { project: text(&a), on: true });
+    assert!(win.marked());
 }
 
 #[test]

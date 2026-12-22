@@ -27,7 +27,7 @@ use system::System;
 #[cfg(target_os = "macos")]
 mod arrow;
 pub(crate) mod asked;
-#[allow(dead_code)]   // not asked by the gate yet
+#[cfg_attr(target_os = "macos", allow(dead_code))]   // its part for Windows
 pub mod built;
 pub mod driver;
 mod evidence;
@@ -38,8 +38,8 @@ mod jobs;
 mod look;
 #[cfg(target_os = "macos")]
 pub mod mac;
-#[allow(dead_code)]
 pub mod own;
+mod programs;
 pub mod risk;
 pub mod rules;
 pub mod session;
@@ -97,6 +97,7 @@ struct App {
     /// The QA passes this app started, by token.
     passes: Mutex<BTreeMap<String, jobs::Pass>>,
     stops: Mutex<Option<jobs::Stops>>,
+    programs: Arc<programs::Programs>,
     /// How often the user stopped everything, since the app started.
     halts: AtomicU64,
     window: OnceLock<AppHandle>,
@@ -160,7 +161,7 @@ fn is_track(meta: &Value) -> bool {
 
 impl App {
     fn new(sys: System, root: PathBuf, state: PathBuf) -> App {
-        App { rules: rules::Store::new(sys, &state), sys, root, state, start: Instant::now(), turns: Mutex::default(), confirmed: Mutex::default(), offs: AtomicU64::new(0), open: Mutex::default(), jobs: Mutex::default(), passes: Mutex::default(), stops: Mutex::default(), halts: AtomicU64::new(0), window: OnceLock::new() }
+        App { rules: rules::Store::new(sys, &state), programs: Arc::new(programs::Programs::new(sys, &state)), sys, root, state, start: Instant::now(), turns: Mutex::default(), confirmed: Mutex::default(), offs: AtomicU64::new(0), open: Mutex::default(), jobs: Mutex::default(), passes: Mutex::default(), stops: Mutex::default(), halts: AtomicU64::new(0), window: OnceLock::new() }
     }
 
     fn turn_starts(&self, chat: &str, read_only: bool, meta: &Value) -> u64 {
@@ -357,7 +358,7 @@ impl App {
         if let (Owner::Job(job), false) = (owner, r.ok) {
             // a skip is in the log already, with its number
             if !r.text.starts_with(session::SKIPPED) {
-                self.job_log(job, "refused", &r.text);
+                if self.job_is_task(job) { self.job_log(job, "refused", &r.text) } else { self.job_writes(job, json!({ "at": seconds(), "kind": "refused" })) }
             }
         }
         let mut v = json!({ "ok": r.ok, "text": r.text });
@@ -426,7 +427,8 @@ impl World for App {
     fn note(&self, owner: &Owner, text: &str) {
         let chat = match owner {
             Owner::Chat(id) => id,
-            Owner::Job(id) => return self.job_log(id, "act", text),
+            // the one of a run gets `did` alone
+            Owner::Job(id) => return if self.job_is_task(id) { self.job_log(id, "act", text) },
         };
         let Ok(dir) = crate::chat_dir(&self.root, chat) else { return };
         let log = dir.join("messages.jsonl");
@@ -467,7 +469,7 @@ impl World for App {
             self.job_skips(id, what);
         }
     }
-    fn waiting(&self, owner: &Owner, about: Option<(&str, &str)>) {
+    fn waiting(&self, owner: &Owner, about: Option<&session::Asked>) {
         if let Owner::Job(id) = owner {
             self.job_waiting(id, about);
         }
@@ -477,6 +479,36 @@ impl World for App {
             Owner::Job(id) => self.job_asker(id),
             Owner::Chat(_) => None,
         }
+    }
+    fn own(&self, owner: &Owner, app: &driver::AppId) -> Result<own::Own, String> {
+        self.own_app(owner, app)
+    }
+    fn has_built(&self, owner: &Owner) -> bool {
+        matches!(owner, Owner::Job(id) if self.programs.runs.any(id))
+    }
+    fn mine(&self, owner: &Owner, pid: i32) -> bool {
+        matches!(owner, Owner::Job(id) if pid > 0 && self.programs.runs.mine(id, pid))
+    }
+    fn start_built(&self, owner: &Owner, ask: &built::Ask) -> Result<session::Starting, String> {
+        self.starts_built(owner, ask)
+    }
+    fn keep_picture(&self, owner: &Owner, app: &str, scenario: u8, note: &str, jpeg: &[u8]) -> Result<u8, String> {
+        match owner {
+            Owner::Job(id) => self.job_keeps(id, app, scenario, note, jpeg),
+            Owner::Chat(_) => Err("A picture is kept only for a run and a QA pass.".into()),
+        }
+    }
+    fn did(&self, owner: &Owner, app: &str, own: bool, act: &'static str, result: &'static str) {
+        let Owner::Job(id) = owner else { return };
+        if self.job_is_task(id) {
+            return;
+        }
+        let app = label(app);
+        self.job_writes(id, if act == "see" {
+            json!({ "at": seconds(), "kind": "look", "app": app, "own": own })
+        } else {
+            json!({ "at": seconds(), "kind": "act", "app": app, "own": own, "act": act, "result": result })
+        });
     }
 }
 
@@ -546,6 +578,7 @@ fn driver() -> Option<Arc<dyn Driver>> {
 /// The app quits: no agent waits on for an answer.
 pub fn quit() {
     APP.jobs_quit();
+    APP.programs.quit();
     if let Some(d) = DESK.as_ref() {
         d.quit();
     }
@@ -575,6 +608,7 @@ fn threads(app: &'static App, desk: Option<&'static Arc<Desk>>, w: impl jobs::Fa
     // the jobs, also where nothing can use other apps: their engine then learns why. In a thread of their own, for which no chat
     // waits: it looks into projects and asks for processes
     std::thread::spawn(move || {
+        let _ = catch_unwind(AssertUnwindSafe(|| app.programs.sweep()));
         let _ = catch_unwind(AssertUnwindSafe(|| app.jobs_left(&w)));
         loop {
             let ended = catch_unwind(AssertUnwindSafe(|| app.jobs_round(&w))).unwrap_or_default();
@@ -686,11 +720,12 @@ fn stop_job_with(desk: &Arc<Desk>, app: &App, job: &str) -> bool {
     app.job_stop(job)
 }
 
-/// This app starts a QA pass on a pull request of `repo`: the token that its engine shows for its one job, as long as the guard
-/// lives. `outside`: from a fork.
-pub(crate) fn qa_starts(repo: &Path, outside: bool) -> Result<jobs::PassGuard, String> {
+/// This app starts a QA pass on a pull request of `repo`, in its `worktree`: the token that its engine shows for its one job, as
+/// long as the guard lives. `outside`: from a fork.
+pub(crate) fn qa_starts(repo: &Path, worktree: &Path, outside: bool) -> Result<jobs::PassGuard, String> {
     let token = crate::account::random_token()?;
-    APP.pass_starts(&token, &repo.canonicalize().map_err(|e| e.to_string())?, outside);
+    let real = |p: &Path| p.canonicalize().map_err(|e| e.to_string());
+    APP.pass_starts(&token, &real(repo)?, &real(worktree)?, outside);
     Ok(jobs::PassGuard(token))
 }
 

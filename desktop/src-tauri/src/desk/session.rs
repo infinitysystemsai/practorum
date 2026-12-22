@@ -2,18 +2,21 @@
 // the user, in memory only; `step` takes one request of one of them a step further. Files, threads and the app's own facts are behind `World`.
 // The lock guards short reads and writes only: it is never held while the driver runs or a question is open.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use super::built::{self, Ask};
 use super::driver::{parse_combo, private_use, stayed, About, Act, AppId, Combo, Control, Dir, Driver, Effect, Fail, Outcome, Seen, Target};
-use super::gate::{access, decide, Now, Session as Gate, Verdict};
+use super::gate::{access, closed, decide, Now, Session as Gate, Verdict};
 use super::jobs::Owner;
-use super::risk::{invisible, is_secret, line_break, returns, risk, with_amounts, Kinds, Risk};
+use super::own::Own;
+use super::risk::{invisible, is_secret, line_break, returns, risk, top, with_amounts, Kinds, Risk};
 use super::rules::Nobody;
 use super::system::{never, System};
 
@@ -49,6 +52,8 @@ const TEXT_MAX: usize = 8 * 1024;
 pub const PICTURE_MAX: usize = 1_500_000;
 const CONTROLS_MAX: usize = 500;
 const TYPE_MAX: usize = 2000;
+/// How long the start of a built app waits for its first window.
+const WINDOW_IN: Duration = Duration::from_secs(15);
 /// The order of the plan, for when the keyboard cannot be heard while an agent types.
 const UNHEARD: &str = "Practorum could not hear your keyboard while the agent typed. Press the stop keys to take over. A single key may not be noticed.";
 
@@ -59,6 +64,9 @@ pub enum Call {
     Setup,
     Release,
     AskForMouse(String),
+    StartBuilt(Ask),
+    /// The number of the scenario, and what the picture shows.
+    KeepPicture(u8, String),
     /// The app by name; None: the app whose newest look gave the id in the act.
     Act(Option<String>, Act, Effect),
 }
@@ -79,6 +87,8 @@ pub struct Known {
     pub claims: Vec<String>,
     /// For a job: what happens to an act that needs a yes.
     pub nobody: Nobody,
+    /// Its agent may start what the run built.
+    pub start: bool,
 }
 
 /// Time, files and what the app knows; a fake in the tests.
@@ -102,9 +112,52 @@ pub trait World: Send + Sync {
     fn skipped(&self, owner: &Owner, what: &Skipped);
     /// A job's question opened, with the app's name and what the act is (`Some`), or ended (`None`): while open, the job's
     /// clocks stand still, and should this app quit meanwhile, its next start records the act as skipped.
-    fn waiting(&self, owner: &Owner, about: Option<(&str, &str)>);
+    fn waiting(&self, owner: &Owner, about: Option<&Asked>);
     /// The process of a job's agent, while it lives: a question it asked is over when another process or none waits on it.
     fn asker(&self, owner: &Owner) -> Option<(i32, u64)>;
+
+    // ---------- the app a run built; without an answer there is none ----------
+
+    /// What a process is to this owner, asked again before each look and each act. Err: why it may not use it at all.
+    fn own(&self, _: &Owner, _: &AppId) -> Result<Own, String> {
+        Ok(Own::No)
+    }
+    /// Whether this app started anything for this owner that may still run.
+    fn has_built(&self, _: &Owner) -> bool {
+        false
+    }
+    /// Whether a process is a program this app started for this owner, or something such a one started.
+    fn mine(&self, _: &Owner, _pid: i32) -> bool {
+        false
+    }
+    /// Starts it in a thread of its own. Err: it may not be started.
+    fn start_built(&self, _: &Owner, _: &Ask) -> Result<Starting, String> {
+        Err("There is nothing to start it with.".into())
+    }
+    /// Keeps a picture of the app a run built as proof. Gives its number.
+    fn keep_picture(&self, _: &Owner, _app: &str, _scenario: u8, _note: &str, _jpeg: &[u8]) -> Result<u8, String> {
+        Err("A picture is kept only for a run.".into())
+    }
+    /// For the record of a run: a look or an act, with nothing in it that an app shows but its name. `act`: "see", or the word
+    /// of `word`. `result`: done, no_visible_change, not_known or refused.
+    fn did(&self, _: &Owner, _app: &str, _own: bool, _act: &'static str, _result: &'static str) {}
+}
+
+/// A program that is being started.
+pub struct Starting {
+    /// Where what it prints goes, as its agent reads it.
+    pub log: String,
+    /// Its process and when that began, or why there is none.
+    pub answer: Receiver<Result<(i32, u64), String>>,
+}
+
+/// What a job waits for the user about.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asked {
+    pub app: String,
+    pub what: String,
+    pub act: &'static str,
+    pub own: bool,
 }
 
 /// What is known of the skips of a job from an earlier start of this app.
@@ -122,6 +175,10 @@ pub struct Skipped {
     /// How often its agent tried the same act.
     pub times: u8,
     pub app: String,
+    /// The app is one that the run built.
+    pub own: bool,
+    /// The word of `word`, or "ask_for_mouse".
+    pub act: String,
     pub what: String,
     /// What the window says about it. With the name in `what` at most 300 characters are the app's.
     pub says: String,
@@ -166,11 +223,25 @@ pub struct Job {
     /// A "wait for me" yes, taken from the session by this act: it is good for the next act only, whatever that is.
     once: Option<Once>,
     took_once: bool,
+    /// The program it starts.
+    start: Option<Start>,
+}
+
+/// A start under way.
+struct Start {
+    starting: Starting,
+    /// The windows of the job's programs before.
+    before: Vec<AppId>,
+    /// What was in front then, and when that was.
+    front: Option<AppId>,
+    began: Duration,
+    /// Its process runs, and until when its window is waited for.
+    ran: Option<(i32, Duration)>,
 }
 
 impl Job {
     pub fn new(owner: Owner, turn: u64, call: Call, until: Duration) -> Job {
-        Job { owner, turn, call, until, question: None, approved: None, asks: 0, waits: None, lined: None, once: None, took_once: false }
+        Job { owner, turn, call, until, question: None, approved: None, asks: 0, waits: None, lined: None, once: None, took_once: false, start: None }
     }
 }
 
@@ -189,6 +260,8 @@ pub fn parse(sys: System, tool: &str, args: &Value) -> Result<Call, String> {
         "key" => &["app", "combo", "effect"],
         "scroll" => &["app", "id", "direction", "amount", "effect"],
         "open_app" => &["name", "effect"],
+        "start_built_app" => &["program", "folder", "args"],
+        "keep_picture" => &["scenario", "note"],
         _ => return Err("there is no such tool".into()),
     };
     let args = args.as_object().ok_or("its arguments are not an object")?;
@@ -224,6 +297,16 @@ pub fn parse(sys: System, tool: &str, args: &Value) -> Result<Call, String> {
         "setup" => return Ok(Call::Setup),
         "release" => return Ok(Call::Release),
         "ask_for_mouse" => return Ok(Call::AskForMouse(text("reason", 1, 300)?)),
+        "start_built_app" => {
+            let folder = if args.contains_key("folder") { text("folder", 0, 1024)? } else { String::new() };
+            let given = args.get("args").map_or(Some(vec![]), |a| a.as_array().filter(|a| a.len() <= 100)?.iter().map(|a| a.as_str().map(String::from)).collect::<Option<Vec<_>>>());
+            let given = given.filter(|a| a.iter().all(|a| a.len() <= TEXT_MAX)).ok_or("args must be a list of at most 100 texts")?;
+            return Ok(Call::StartBuilt(Ask { program: text("program", 1, 1024)?, folder, args: given }));
+        }
+        "keep_picture" => {
+            let n = args.get("scenario").and_then(Value::as_u64).filter(|n| (1..=99).contains(n)).ok_or("scenario must be the number of a scenario")?;
+            return Ok(Call::KeepPicture(n as u8, text("note", 0, 300)?));
+        }
         "press" => Act::Press(id()?),
         "set_text" => Act::SetText(id()?, text("text", 0, TYPE_MAX)?),
         "click" => Act::Click(at("x")?, at("y")?),
@@ -339,6 +422,25 @@ fn quoted(s: &str) -> String {
 
 fn named(c: Option<&Control>) -> String {
     c.map(|c| clean(&c.name, 100)).filter(|n| !n.is_empty()).map_or("a control with no name".into(), |n| format!("“{n}”"))
+}
+
+/// An act for the record of a run, by the name of its tool.
+fn word(act: &Act) -> &'static str {
+    match act {
+        Act::Press(_) => "press",
+        Act::Click(..) => "click",
+        Act::SetText(..) => "set_text",
+        Act::Type(_) => "type",
+        Act::Key(_) => "key",
+        Act::Scroll(..) => "scroll",
+        Act::Open => "open_app",
+    }
+}
+
+/// The name of a built app as a tool takes it: it wrote that name itself.
+fn callable(name: &str) -> String {
+    let name: String = clean(&name.replace('/', " "), usize::MAX).chars().take(50).collect();
+    if name.trim().is_empty() { "the built app".into() } else { name.trim().into() }
 }
 
 /// What an act does, for the user. A secret is not shown. `kept`: for the chat's file, where a text for an unknown place does
@@ -563,6 +665,10 @@ struct Look {
     pictured: bool,
     /// Why the user finds no picture of it beside an act that was skipped.
     unkept: Option<String>,
+    /// Why there was no picture at all.
+    no_picture: Option<String>,
+    /// What the app was to the job right after the picture was taken.
+    own: Own,
     /// As in `Seen`.
     scale: f64,
     /// Another one for each look.
@@ -639,6 +745,8 @@ struct State {
     line: Vec<(Owner, AppId)>,
     /// Not in the session: a changed list ends that, and the count goes on.
     skips: HashMap<Owner, Skips>,
+    /// The names and ids by which a job knew what it started: they never mean an app of the user, also when the program is gone.
+    built: HashMap<Owner, HashSet<String>>,
 }
 
 /// What must outlive the session of a job: its skips, how many and each act once with its number.
@@ -739,6 +847,7 @@ impl Desk {
             let mut st = self.lock();
             st.halted.retain(|c, (n, _)| turns.iter().any(|t| (&t.0, t.1) == (c, *n)));
             st.skips.retain(|o, _| turns.iter().any(|t| t.0 == *o));
+            st.built.retain(|o, _| turns.iter().any(|t| t.0 == *o));
             st.line.retain(|l| turns.iter().any(|t| t.0 == l.0));
             if st.sessions.is_empty() {
                 return;
@@ -825,10 +934,12 @@ impl Desk {
         let known = self.world.known(&job.owner);
         let call = job.call.clone();
         match call {
-            Call::Setup => return Ok(Step::Answer(self.setup(&known, job.owner.word()))),
+            Call::Setup => return Ok(Step::Answer(self.setup(&known, &job.owner))),
             Call::Release => return Ok(Step::Answer(self.release(job))),
             _ if !known.on => return Err(no(off(&known, job.owner.word()))),
             Call::AskForMouse(_) if !self.driver.about().mouse => return Err(no(self.sys.no_mouse())),
+            Call::StartBuilt(ask) => self.start_built(job, &ask),
+            Call::KeepPicture(scenario, note) => self.keep_picture(job, scenario, &note),
             Call::See(name) => {
                 let app = self.find(&job.owner, &known, &name)?;
                 match self.enter(job, &app, false)? {
@@ -883,12 +994,21 @@ impl Desk {
     /// The app by the name the user confirmed it under, so no other app can call itself that.
     fn find(&self, owner: &Owner, known: &Known, name: &str) -> Result<AppId, Reply> {
         let low = name.to_lowercase();
+        if let Some(a) = self.built(owner).into_iter().find(|a| [a.name.to_lowercase(), with_pid(a).to_lowercase(), a.id.to_lowercase()].contains(&low)) {
+            return Ok(a);
+        }
+        if self.lock().built.get(owner).is_some_and(|b| b.contains(&low)) {
+            return Err(no(format!("{} was started for this job, and it has no window now: it may still be starting, or it ended. Look again in a few seconds; when it ended, start it again with start_built_app.", quoted(name))));
+        }
         let id = known.apps.iter().find(|(n, id)| !id.is_empty() && n.to_lowercase() == low).map_or(name, |a| a.1.as_str());
         self.one(owner, id).ok_or_else(|| no(format!("No app with the name {} was found.", quoted(name))))
     }
 
     /// The app, when it is still that process.
     fn still(&self, owner: &Owner, app: &AppId) -> Result<AppId, Reply> {
+        if self.world.mine(owner, app.pid) {
+            return self.built(owner).into_iter().find(|now| same(now, app)).ok_or_else(|| no(LOOK_AGAIN));
+        }
         self.one(owner, &app.id).filter(|now| same(now, app)).ok_or_else(|| no(LOOK_AGAIN))
     }
 
@@ -899,7 +1019,31 @@ impl Desk {
         if first.pid == 0 || allowed(&first) {
             return Some(first);
         }
-        Some(self.driver.copies(&first.id).into_iter().map(|c| c.0).find(allowed).unwrap_or(first))
+        let copies: Vec<AppId> = self.driver.copies(&first.id).into_iter().map(|c| c.0).collect();
+        if let Some(a) = copies.iter().find(|a| allowed(a)) {
+            return Some(a.clone());
+        }
+        // one that a run built and started may have the same id: it is only for its tester
+        let free = |a: &AppId| self.world.own(owner, a).is_ok();
+        Some(if free(&first) { first } else { copies.into_iter().find(free).unwrap_or(first) })
+    }
+
+    /// The windows of what this app started for a job, the newest program first, also when the system lists it as no app.
+    fn built(&self, owner: &Owner) -> Vec<AppId> {
+        if !self.world.has_built(owner) {
+            return vec![];
+        }
+        let mut all = self.driver.windows_of(&|pid| self.world.mine(owner, pid));
+        all.iter_mut().for_each(|a| a.name = callable(&a.name));
+        all.retain(|a| self.world.own(owner, a) != Ok(Own::No));
+        all.sort_by_key(|a| std::cmp::Reverse(a.started));
+        let names = all.iter().flat_map(|a| [a.name.to_lowercase(), a.id.to_lowercase()]).filter(|n| !n.is_empty());
+        self.lock().built.entry(owner.clone()).or_default().extend(names);
+        all
+    }
+
+    fn is_own(&self, owner: &Owner, app: &AppId) -> bool {
+        self.world.own(owner, app).is_ok_and(|o| o != Own::No)
     }
 
     /// The world for the gate, read now.
@@ -915,7 +1059,11 @@ impl Desk {
             }
             st.front.iter().find(|f| idle.is_none() && same(&f.0, app)).map(|f| at.saturating_sub(f.1))
         };
-        let now = Now { nobody: matches!(job.owner, Owner::Job(_)).then(|| known.nobody.clone()), stopped: self.live(job).is_err(), on: known.on, trusted: known.trusted, read_only: known.read_only, locked, idle, left, approved };
+        let (own, barred) = match self.world.own(&job.owner, app) {
+            Ok(own) => (own, None),
+            Err(why) => (Own::No, Some(why.trim_end_matches('.').to_string())),
+        };
+        let now = Now { own, barred, nobody: matches!(job.owner, Owner::Job(_)).then(|| known.nobody.clone()), stopped: self.live(job).is_err(), on: known.on, trusted: known.trusted, read_only: known.read_only, locked, idle, left, approved };
         (known, now)
     }
 
@@ -1238,7 +1386,8 @@ impl Desk {
 
     // ---------- looking ----------
 
-    fn setup(&self, known: &Known, whose: &str) -> Reply {
+    fn setup(&self, known: &Known, owner: &Owner) -> Reply {
+        let whose = owner.word();
         let mut out = vec![];
         if !known.on {
             out.push(off(known, whose));
@@ -1249,7 +1398,9 @@ impl Desk {
         if known.read_only {
             out.push("This turn is read-only, so you may not use other apps.".into());
         }
-        if known.on && known.apps.is_empty() {
+        if known.start && known.apps.is_empty() {
+            out.push("No app of the user is on the list of this job. You may use what this run built: start it with start_built_app.".into());
+        } else if known.on && known.apps.is_empty() {
             out.push(format!("The app list of this {whose} is empty. Ask the user to add the apps you need."));
         }
         out.extend(known.apps.iter().filter(|a| a.1.is_empty()).map(|a| format!("{} was not found on this {}.", quoted(&a.0), self.sys.computer())));
@@ -1262,6 +1413,10 @@ impl Desk {
         }
         if !may.is_empty() {
             out.push(format!("Apps on the list: {}.", may.iter().map(|a| a.0.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+        let built = self.built(owner);
+        if !built.is_empty() {
+            out.push(format!("Built apps that you started: {}.", built.iter().map(|a| quoted(&self.called(a, &built))).collect::<Vec<_>>().join(", ")));
         }
         yes(out.join("\n"))
     }
@@ -1289,6 +1444,8 @@ impl Desk {
         let seen = self.look_for(&job.owner, app);
         self.after(job, app)?;
         let seen = seen.map_err(|f| self.failed(app, f))?;
+        // after the picture: what it shows must be of the program that was asked about
+        let own = self.world.own(&job.owner, app).map_err(no)?;
         static N: AtomicU64 = AtomicU64::new(1);
         let (jpeg, n) = (Arc::new(if seen.no_picture.is_some() { vec![] } else { seen.jpeg }), N.fetch_add(1, Ordering::Relaxed));
         let unkept = if seen.controls.iter().any(is_secret) {
@@ -1298,22 +1455,28 @@ impl Desk {
                 // a field for a secret may be in the rest
                 .or_else(|| seen.left_out.then(|| "not all of the window could be read".into()))
         };
+        let no_picture = seen.no_picture.as_ref().map(|why| clean(why, 300)).or_else(|| jpeg.is_empty().then(|| "there was no picture of the window".into()));
         let shows = look_hash(&jpeg, &seen.controls);
         let pictured = !jpeg.is_empty() && jpeg.len().div_ceil(3) * 4 <= PICTURE_MAX;
-        {
+        let first = {
             let mut st = self.lock();
             let s = st.mine(job)?;
+            let first = !s.seen.iter().any(|l| same(&l.app, app));
             // the driver reads the controls for about a second: a drawing, a map or a slow page changes without them
             if !s.seen.iter().any(|l| same(&l.app, app) && l.shows == shows) {
                 s.vain.retain(|v| !same(&v.app, app));
             }
             s.seen.retain(|l| !same(&l.app, app));
-            s.seen.push(Look { app: app.clone(), ids: seen.controls.iter().map(|c| c.id.clone()).collect(), jpeg: jpeg.clone(), pictured, unkept, scale: seen.scale, n, shows });
+            s.seen.push(Look { app: app.clone(), ids: seen.controls.iter().map(|c| c.id.clone()).collect(), jpeg: jpeg.clone(), pictured, unkept, no_picture, own, scale: seen.scale, n, shows });
             s.arrow = None;
             // a yes is for the window the user saw: a later look that changed it takes the yes away
             if s.once.as_ref().is_some_and(|o| same(&o.app, app) && o.shows != Some(shows)) {
                 s.once = None;
             }
+            first
+        };
+        if first {
+            self.world.did(&job.owner, &app.name, own != Own::No, "see", "done");
         }
         self.world.changed();
         let mut text = format!("The window of {}.", quoted(&app.name));
@@ -1343,6 +1506,83 @@ impl Desk {
         Ok(Step::Answer(Reply { image, ..yes(text) }))
     }
 
+    // ---------- the app a run built ----------
+
+    /// The name that says which one it is, when several have the same.
+    fn called(&self, app: &AppId, all: &[AppId]) -> String {
+        let twins = all.iter().filter(|a| a.name.eq_ignore_ascii_case(&app.name)).count() > 1;
+        if twins { with_pid(app) } else { app.name.clone() }
+    }
+
+    /// Starts it, and waits for its window. The start takes seconds, so another thread does it and nobody else waits meanwhile.
+    fn start_built(&self, job: &mut Job, ask: &Ask) -> Result<Step, Reply> {
+        let owner = job.owner.clone();
+        let Some(start) = &mut job.start else {
+            let none = AppId { name: String::new(), id: String::new(), pid: 0, started: 0 };
+            let (known, now) = self.now(job, &none, false);
+            if let Some(Verdict::Refuse(why)) = closed(&now) {
+                return Err(self.refused(job, &known, &none, &why));
+            }
+            let (before, front, began) = (self.built(&owner), self.driver.front(), self.world.now());
+            let starting = self.world.start_built(&owner, ask).map_err(|why| no(format!("Nothing was started. {why}")))?;
+            if let Some(name) = built::stem(ask) {
+                self.lock().built.entry(owner).or_default().insert(name.to_lowercase());
+            }
+            job.start = Some(Start { starting, before, front, began, ran: None });
+            return Ok(Step::Wait);
+        };
+        let now = self.world.now();
+        let (pid, until) = match start.ran {
+            Some(ran) => ran,
+            None => match start.starting.answer.try_recv() {
+                Err(TryRecvError::Empty) => return Ok(Step::Wait),
+                Err(TryRecvError::Disconnected) => return Err(no("Something went wrong in Practorum. It is not known if the program was started: look with setup.")),
+                Ok(Err(why)) => return Err(no(format!("Nothing was started. {why}"))),
+                Ok(Ok((pid, _))) => *start.ran.insert((pid, now + WINDOW_IN)),
+            },
+        };
+        let all = self.built(&owner);
+        let new = all.iter().find(|a| !start.before.iter().any(|b| same(a, b)));
+        let printed = format!("What it prints is in {}.", start.starting.log);
+        if let Some(app) = new {
+            let (front, began, name) = (start.front.clone(), start.began, quoted(&self.called(app, &all)));
+            let pushed = self.put_back(job, app, front, began).unwrap_or_default();
+            return Ok(Step::Answer(yes(format!("Started. Its name for these tools is {name}: look at it with see. {printed}{pushed}"))));
+        }
+        if !self.world.mine(&owner, pid) {
+            return Ok(Step::Answer(yes(format!("It was started and has ended already, with no window. {printed} If it started another program, setup names that one once it has a window."))));
+        }
+        if now < until {
+            return Ok(Step::Wait);
+        }
+        Ok(Step::Answer(yes(format!("It runs, but has no window yet. {printed} Ask setup in a while: it names each built app that has a window."))))
+    }
+
+    /// Only of an app that the run built and that holds nothing of the user: the newest look, not a new one, so the agent has seen
+    /// what is kept.
+    fn keep_picture(&self, job: &Job, scenario: u8, note: &str) -> Result<Step, Reply> {
+        let look = {
+            let st = self.lock();
+            let look = st.sessions.get(&job.owner).filter(|s| s.turn == job.turn).and_then(|s| s.seen.last());
+            look.map(|l| (l.app.name.clone(), l.own, l.jpeg.clone(), l.pictured, l.no_picture.clone()))
+        };
+        let (app, own, jpeg, pictured, none) = look.ok_or_else(|| no("There is no picture yet. Look at the app with see first."))?;
+        let name = quoted(&app);
+        match own {
+            Own::Yes | Own::IdNotKnown => {}
+            Own::No => return Err(no(format!("{name} is not an app that this run built, so its picture is not kept. Say in words what you saw."))),
+            Own::SameIdInstalled => return Err(no(format!("The user has an app with the id of {name}, so its window may show their data and its picture is not kept. Say in words what you saw."))),
+        }
+        if let Some(why) = none {
+            return Err(no(format!("Your newest look at {name} has no picture: {why}. Say in words what you saw.")));
+        }
+        if !pictured {
+            return Err(no(format!("The picture of {name} is too large to keep. Say in words what you saw.")));
+        }
+        let n = self.world.keep_picture(&job.owner, &app, scenario, &clean(note, 300), &jpeg).map_err(no)?;
+        Ok(Step::Answer(yes(format!("Kept as picture {n}, for scenario {scenario}."))))
+    }
+
     // ---------- acting ----------
 
     fn failed(&self, app: &AppId, f: Fail) -> Reply {
@@ -1366,6 +1606,10 @@ impl Desk {
     fn act(&self, job: &mut Job, app: AppId, act: &Act, effect: Effect) -> Result<Step, Reply> {
         if let Some(s) = self.enter(job, &app, *act == Act::Open)? {
             return Ok(s);
+        }
+        let own = self.is_own(&job.owner, &app);
+        if own && *act == Act::Open {
+            return Ok(Step::Answer(yes("It is open already. Look at it with see.")));   // `open` would start the one the user has
         }
         // while the user is there, the app is left alone
         if let Some((_, target)) = job.waits.clone() {
@@ -1421,7 +1665,9 @@ impl Desk {
         if std::mem::replace(&mut self.lock().mine(job)?.arrow, arrow.clone()) != arrow {
             self.world.changed();
         }
-        let mut risk = risk(self.sys, act, &target, effect, &app.id);
+        let as_id = |id: &str| risk(self.sys, act, &target, effect, id);
+        // the id of a built app is its own word: it may add a question, and takes none away
+        let mut risk = if own { top(as_id(&app.id), as_id("")) } else { as_id(&app.id) };
         if matches!(job.owner, Owner::Job(_)) {
             risk = with_amounts(risk, act, &target);
         }
@@ -1477,6 +1723,7 @@ impl Desk {
             }
             None => (format!("use the mouse in {}", quoted(&app.name)), String::new(), false),
         };
+        let tool = act.as_ref().map_or("ask_for_mouse", |a| word(a.0));
         // the mouse is the only thing that would bring the app to the front
         let (act, target, front_mode) = act.map_or((Act::Open, Target::default(), true), |(a, t, _)| (a.clone(), t.clone(), false));
         let (n, times, all) = {
@@ -1504,7 +1751,7 @@ impl Desk {
                 Some(l) => Ok(l.jpeg.clone()),
             }
         };
-        let record = Skipped { n, times, app: clean(&app.name, 100), what: cut(what.clone(), TYPE_MAX), says: cut(says, 150), why: why.into(), picture };
+        let record = Skipped { n, times, app: clean(&app.name, 100), own: self.is_own(&job.owner, app), act: tool.into(), what: cut(what.clone(), TYPE_MAX), says: cut(says, 150), why: why.into(), picture };
         self.world.skipped(&job.owner, &record);
         let again = if times >= SAME_MAX { " Do not try this again." } else { "" };
         let text = format!("{SKIPPED}{n}): {}. {said}{again} Go on without it and say so in your report.", cut(what, 300));
@@ -1571,7 +1818,8 @@ impl Desk {
         if !self.held(&app) {
             self.driver.release(&app);
         }
-        self.world.waiting(&job.owner, Some((&clean(&app.name, 100), &cut(kept_what, TYPE_MAX))));
+        let act = what.as_ref().map_or("ask_for_mouse", |w| word(&w.0));
+        self.world.waiting(&job.owner, Some(&Asked { app: clean(&app.name, 100), what: cut(kept_what, TYPE_MAX), act, own: self.is_own(&job.owner, &app) }));
         self.driver.asks();
         self.world.changed();
         Ok(Step::Ask)
@@ -1656,6 +1904,7 @@ impl Desk {
     fn perform(&self, job: &Job, app: AppId, act: &Act, target: &Target, effect: Effect, front_mode: bool) -> Result<Reply, Reply> {
         let (old, began) = (self.driver.front(), self.world.now());
         self.in_time(job)?;
+        let own = self.is_own(&job.owner, &app);
         let result = self.driver.act(&app, act, target, front_mode);
         let app = if app.pid == 0 { self.opened(job, app) } else { app };
         let pushed = if front_mode { None } else { self.put_back(job, &app, old, began) };
@@ -1681,6 +1930,12 @@ impl Desk {
                 _ => {}
             }
         }
+        self.world.did(&job.owner, &app.name, own, word(act), match &result {
+            Ok(Outcome::Done) => "done",
+            Ok(Outcome::NoVisibleChange | Outcome::AlreadyOpen) => "no_visible_change",
+            Ok(Outcome::NotKnown | Outcome::NotKnownBecause(_)) | Err(Fail::Partly(..)) => "not_known",
+            Err(_) => "refused",
+        });
         let came_to = came_to(&result);
         let mut reply = match result {
             Ok(Outcome::Done) => yes("Done."),
@@ -1770,6 +2025,10 @@ impl Desk {
 /// What a yes is for: the apps on the list that were found.
 fn ids(known: &Known) -> Vec<String> {
     known.apps.iter().map(|a| a.1.clone()).filter(|id| !id.is_empty()).collect()
+}
+
+fn with_pid(app: &AppId) -> String {
+    format!("{} ({})", app.name, app.pid)
 }
 
 fn off(known: &Known, whose: &str) -> String {

@@ -20,8 +20,9 @@ pub struct Proc {
     pub mine: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Own {
+    #[default]
     No,
     /// No list, no first yes, no question for a risky act.
     Yes,

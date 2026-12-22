@@ -401,6 +401,10 @@ impl Driver for WinDriver {
         }).collect()
     }
 
+    fn windows_of(&self, mine: &dyn Fn(i32) -> bool) -> Vec<AppId> {
+        running(&windows::list()).into_iter().map(|f| f.0).filter(|a| mine(a.pid)).collect()
+    }
+
     fn front(&self) -> Option<AppId> {
         let h = windows::front_window();
         let pid = Some(owner_of(h, &windows::class(h)).0).filter(|_| h != 0)?;

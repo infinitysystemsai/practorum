@@ -36,6 +36,22 @@ fn load(file: &Path) -> Vec<Value> {
         .and_then(|v| v["secrets"].as_array().cloned()).unwrap_or_default()
 }
 
+/// Whether a job of one of these `kinds` in `repo` has a secret that is hidden from its agent, as the list says now. None: it cannot
+/// be read. An entry that is not as this app writes it counts as one.
+pub(crate) fn hides(file: &Path, kinds: &[&str], repo: &Path) -> Option<bool> {
+    let text = match fs::read_to_string(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(false),
+        t => t.ok()?,
+    };
+    let v = serde_json::from_str::<Value>(&text).ok()?;
+    let real = |p: &str| fs::canonicalize(crate::wsl::from_wsl(p)).ok();
+    let not_other = |list: &Value, is: &dyn Fn(&str) -> bool| list.as_array().is_none_or(|l| l.iter().any(|x| x.as_str().is_none_or(is)));
+    Some(v["secrets"].as_array()?.iter().any(|e| {
+        e.get("hidden").is_some() && not_other(&e["kinds"], &|k| kinds.contains(&k))
+            && not_other(&e["repos"], &|r| r == "*" || real(r) == real(&repo.to_string_lossy()))
+    }))
+}
+
 fn write(file: &Path, list: &[Value]) -> Result<(), String> {
     if let Some(d) = file.parent() {
         fs::create_dir_all(d).map_err(|e| e.to_string())?;
@@ -195,6 +211,29 @@ pub fn delete_run_secret(name: String) -> Result<Vec<Value>, String> {
 mod tests {
     use super::*;
     use crate::keychain::MemKeychain;
+
+    #[test]
+    fn whether_a_run_hides_a_secret_is_known_or_taken_as_so() {
+        let dir = std::env::temp_dir().join(format!("practorum-run-secrets-hides-{}", std::process::id()));
+        let (repo, other) = (dir.join("repo"), dir.join("other"));
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let file = dir.join("run-secrets.json");
+        let says = |secrets: Value| { fs::write(&file, json!({ "secrets": secrets }).to_string()).unwrap(); hides(&file, &["build", "automation"], &repo) };
+        let one = |kinds: &[&str], repo: &str| json!([{ "name": "K", "kinds": kinds, "repos": [repo], "hidden": { "hosts": ["a.example.com"] } }]);
+        let at = |p: &Path| p.to_string_lossy().into_owned();
+        assert_eq!(hides(&file, &["build"], &repo), Some(false), "no list");
+        assert_eq!(says(json!([{ "name": "K", "kinds": ["build"], "repos": ["*"] }])), Some(false), "not hidden");
+        assert_eq!(says(one(&["build"], "*")), Some(true));
+        assert_eq!(says(one(&["automation"], &at(&repo))), Some(true));
+        assert_eq!(says(one(&["build"], &at(&other))), Some(false));
+        assert_eq!(says(one(&["qa"], "*")), Some(false));
+        assert_eq!(says(json!([{ "name": "K", "hidden": 1 }])), Some(true), "nothing is known of it");
+        assert_eq!(says(json!("x")), None);
+        fs::write(&file, "{").unwrap();
+        assert_eq!(hides(&file, &["build"], &repo), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn run_secret_names_refuse_what_changes_how_programs_start_but_not_lookalikes() {

@@ -389,7 +389,7 @@ pub(super) fn is_secret(c: &Control) -> bool {
 }
 
 // Both at once: the reason of the worse one, and all that either may do. What is not known can be anything.
-fn top(a: Risk, b: Risk) -> Risk {
+pub(super) fn top(a: Risk, b: Risk) -> Risk {
     match (a, b) {
         (Risk::Risky(why, a), Risk::Risky(_, b)) => Risk::Risky(why, a.and(b)),
         (Risk::Risky(why, k), Risk::Unsure(_)) | (Risk::Unsure(_), Risk::Risky(why, k)) => Risk::Risky(why, k.and(OTHER)),

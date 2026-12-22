@@ -184,6 +184,10 @@ pub trait Driver: Send + Sync {
     /// The copies of an app that run, by its bundle id, each with the title of its top window on the screen. None: it has no
     /// window there.
     fn copies(&self, id: &str) -> Vec<(AppId, Option<String>)>;
+    /// The programs with a window on the screen, of those that are `mine`: also one that the system lists as no app.
+    fn windows_of(&self, _mine: &dyn Fn(i32) -> bool) -> Vec<AppId> {
+        vec![]
+    }
     /// None: not known. On Wayland nobody tells which app is in front, but an app's own window says whether it is "active": the
     /// driver gives the agent's app while it says so, or the focus guard would not see that an act brought it forward.
     fn front(&self) -> Option<AppId>;
@@ -256,6 +260,7 @@ pub mod fake {
     #[derive(Default)]
     struct State {
         apps: Vec<AppId>,
+        shown: Vec<AppId>,
         windows: HashMap<i32, String>,
         seen: HashMap<String, Seen>,
         front: Option<AppId>,
@@ -317,6 +322,10 @@ pub mod fake {
         /// One more copy, which `resolve` finds first.
         pub fn add_app(&self, app: AppId) {
             self.st().apps.insert(0, app);
+        }
+        /// The windows there are, also of what `resolve` does not find.
+        pub fn set_shown(&self, apps: &[AppId]) {
+            self.st().shown = apps.to_vec();
         }
         pub fn set_window(&self, app: &AppId, title: &str) {
             self.st().windows.insert(app.pid, title.into());
@@ -391,6 +400,10 @@ pub mod fake {
         fn copies(&self, id: &str) -> Vec<(AppId, Option<String>)> {
             let st = self.st();
             st.apps.iter().filter(|a| a.pid > 0 && a.id.eq_ignore_ascii_case(id)).map(|a| (a.clone(), st.windows.get(&a.pid).cloned())).collect()
+        }
+        fn windows_of(&self, mine: &dyn Fn(i32) -> bool) -> Vec<AppId> {
+            let shown = self.st().shown.clone();
+            shown.into_iter().filter(|a| mine(a.pid)).collect()
         }
         fn front(&self) -> Option<AppId> {
             self.starts("front");

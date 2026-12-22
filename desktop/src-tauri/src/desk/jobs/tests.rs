@@ -5,6 +5,9 @@ use crate::desk::driver::fake::FakeDriver;
 use crate::desk::driver::{AppId, Control, Seen};
 use crate::desk::rules::{Auto, Lists, Project, Tied};
 
+#[cfg(unix)]
+mod built;
+
 const ID: &str = "00000000000a";
 const OTHER: &str = "00000000000b";
 
@@ -19,13 +22,14 @@ struct World_ {
     about: RefCell<Option<About>>,
     /// What the saved automation of an app task is now.
     task: RefCell<Option<Tied>>,
+    sys: System,
 }
 
 impl Default for World_ {
     fn default() -> Self {
         let about = RefCell::new(Some(About { look: true, act: true, mouse: true, missing: vec![] }));
         World_ { repo: "/r".into(), alive: true.into(), own: RefCell::new(Some(own("/r"))), state: "running".into(), trusted: true.into(), locked: false.into(), about,
-                 task: RefCell::new(Some(tied())) }
+                 task: RefCell::new(Some(tied())), sys: System::Mac }
     }
 }
 
@@ -39,6 +43,9 @@ fn own(repo: &str) -> Own {
 }
 
 impl Facts for World_ {
+    fn sys(&self) -> System {
+        self.sys
+    }
     fn alive(&self, pid: i32, started: u64) -> bool {
         self.alive.get() && (pid, started) == (4242, 77)
     }
@@ -147,8 +154,13 @@ impl Place {
         self.answer(id, n).unwrap_or_else(|| panic!("no answer to {n}"))
     }
     fn log(&self, id: &str) -> Vec<(String, String)> {
+        self.lines(id).iter().map(|v| (v["kind"].as_str().unwrap().into(), v["text"].as_str().unwrap_or_default().into())).collect()
+    }
+    /// The lines of its log, without their time.
+    fn lines(&self, id: &str) -> Vec<Value> {
         let all = fs::read_to_string(self.jobs.join(format!("{id}.log.jsonl"))).unwrap_or_default();
-        all.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).map(|v| (v["kind"].as_str().unwrap().into(), v["text"].as_str().unwrap().into())).collect()
+        let line = |l: &str| { let mut v: Value = serde_json::from_str(l).unwrap(); assert!(v.as_object_mut().unwrap().remove("at").unwrap().is_f64()); v };
+        all.lines().map(line).collect()
     }
 }
 
@@ -166,7 +178,14 @@ fn each_thing_that_must_be_so_refuses_with_its_own_words() {
         (j.kind, j.automation) = (kind.into(), Some("a".into()));
         assert_eq!(judge(&j, &World_::default()), Ok("/r".into()), "{kind}");
     }
-    assert!(judge(&file(|v| v["kind"] = json!("qa")), &World_::default()).unwrap_err().contains("A QA pass may not"));
+    // a QA pass gets the app that was built, so only where one can be started; it needs no list, and the testers' switch counts for it too
+    let qa = file(|v| v["kind"] = json!("qa"));
+    assert_eq!(judge(&qa, &World_::default()), Ok("/r".into()));
+    for (sys, why) in [(System::Windows, "A QA pass does not start"), (System::X11, "On Linux"), (System::Wayland, "On Linux")] {
+        let e = judge(&qa, &World_ { sys, ..Default::default() }).unwrap_err();
+        assert!(e.starts_with(why), "{sys:?}: {e}");
+    }
+    assert!(check(&qa, &Rules::default(), &World_::default()).unwrap_err().contains("in this project"));
     let mut texts = vec![];
     let records: [(&str, fn(&mut Value)); 4] = [
         ("kind", |v| v["kind"] = json!("chat")), ("sandbox", |v| v["sandbox"] = json!(false)), ("outside", |v| v["outside"] = json!(true)),
@@ -478,14 +497,14 @@ fn each_mode_says_which_apps_a_job_gets() {
     let mut r = rules(Path::new("/r"));
     r.all = vec![app("all")];
     let file = |kind: &str, name: Value| { let mut v = can_wait(ID); (v["kind"], v["automation"]) = (json!(kind), name); serde_json::from_value::<JobFile>(v).unwrap() };
-    let got = |r: &Rules, j: &JobFile| apps_of(r, j, Path::new("/r")).map(|a| a.into_iter().map(|a| a.0).collect::<Vec<_>>().join(","));
+    let got = |r: &Rules, j: &JobFile| apps_of(System::Mac, r, j, Path::new("/r")).map(|a| a.into_iter().map(|a| a.0).collect::<Vec<_>>().join(","));
     r.automations = [("a".to_string(), Auto { apps: vec![app("its own")], nobody: None, tied: None })].into();
     for (lists, run, task) in [(Lists::Own, "Notes", "its own"), (Lists::Project, "Notes", "Notes"), (Lists::All, "all", "all")] {
         r.lists = lists;
         assert_eq!(got(&r, &file("run", json!("a"))).unwrap(), run, "{lists:?}");
         let off = Rules { projects: [("/r".into(), Project { testers: false, ..r.project(Path::new("/r")) })].into(), ..r.clone() };
         assert!(got(&off, &file("run", json!("a"))).unwrap_err().contains("Testers may not"), "{lists:?}");
-        assert!(got(&r, &file("qa", json!("a"))).unwrap_err().contains("A QA pass may not"), "{lists:?}");
+        assert_eq!(got(&r, &file("qa", json!("a"))).unwrap(), "", "{lists:?}: no app of the user");
         assert_eq!(got(&r, &file("task", json!("a"))).unwrap(), task, "{lists:?}");
         for none in [json!("b"), Value::Null] {
             assert!(got(&r, &file("task", none)).unwrap_err().contains("No app is on the list"), "{lists:?}");
@@ -551,7 +570,8 @@ fn the_engine_gets_an_answer_and_what_the_record_asks_for_counts_for_nothing() {
     v["kind"] = json!("chat");
     p.file(OTHER, &v);
     p.round();
-    assert_eq!(p.says(ID), json!({ "ok": true, "why": "", "apps": ["Notes"], "wait": false }));
+    // the record does not say that nothing is hidden, nor is its worktree one that this app knows
+    assert_eq!(p.says(ID), json!({ "ok": true, "why": "", "apps": ["Notes"], "wait": false, "start": false, "start_why": "The worktree of this job is not where Practorum made it." }));
     assert_eq!(p.says(OTHER)["ok"], false);
     assert_eq!(p.app.turns().iter().map(|t| t.0.clone()).collect::<Vec<_>>(), [Owner::Job(ID.into())]);
     let k = p.app.known(&Owner::Job(ID.into()));
@@ -597,9 +617,9 @@ fn the_agent_of_a_job_works_in_its_listed_app_and_the_log_tells_it() {
     let a = p.done(ID, 3, "see", json!({"app": "Mail"}));
     assert!(text(&a).contains("not on this job's app list"), "{a}");
     assert!(text(&p.done(ID, 4, "eval", json!({}))).contains("no such tool"));
-    let log = p.log(ID);
-    assert_eq!(log.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["act", "refused", "refused"]);
-    assert_eq!(log[0].1, "Pressed “Bold” in “Notes”: done");
+    // it goes into the run's record: nothing that a window shows, and no text of the agent
+    assert_eq!(p.lines(ID), [json!({"kind": "look", "app": "Notes", "own": false}), json!({"kind": "act", "app": "Notes", "own": false, "act": "press", "result": "done"}),
+                             json!({"kind": "refused"}), json!({"kind": "refused"})]);
     #[cfg(unix)]
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(p.jobs.join(format!("{ID}.log.jsonl"))).unwrap().permissions()) & 0o777, 0o600);
     assert_eq!(p.desk.status()[0]["job"], ID);
@@ -636,7 +656,9 @@ fn when_the_engine_closes_the_job_all_of_it_ends() {
     p.ask(ID, 2, "press", json!({"id": "1-1"}));
     let mut taken = p.app.take();
     p.ask(ID, 3, "setup", json!({}));
-    fs::remove_file(p.jobs.join(format!("{ID}.json"))).unwrap();
+    for f in ["json", "log.jsonl"] {
+        fs::remove_file(p.jobs.join(format!("{ID}.{f}"))).unwrap();
+    }
     p.round();
     assert!(p.app.turns().is_empty() && p.desk.status().is_empty() && p.desk.picture(&Owner::Job(ID.into())).is_none());
     assert!(p.answer(ID, 1).is_none(), "no picture stays");
@@ -850,7 +872,7 @@ fn a_job_that_opens_while_a_stop_reads_the_notes_is_ended() {
         }
     }
     let p = place();
-    p.app.pass_starts("t", &p.w.repo, false);
+    p.app.pass_starts("t", &p.w.repo, Path::new("/r/wt"), false);
     p.job(ID);
     let notes = p.app.stops.lock().unwrap();
     let stop = Cell::new(None);
@@ -972,8 +994,8 @@ fn a_qa_pass_is_known_by_the_token_this_app_gave_it_and_only_for_one_job() {
     let p = place();
     let here = Here(&p.app, Some(&p.desk));
     let file = |id: &str, token: &str| { let mut v = record(id); (v["kind"], v["token"]) = (json!("qa"), json!(token)); serde_json::from_value::<JobFile>(v).unwrap() };
-    p.app.pass_starts("t1", Path::new("/r"), false);
-    p.app.pass_starts("t2", Path::new("/r"), true);
+    p.app.pass_starts("t1", Path::new("/r"), Path::new("/r/wt"), false);
+    p.app.pass_starts("t2", Path::new("/r"), Path::new("/r/wt"), true);
     for no in ["", "t3", "T1"] {
         assert_eq!(here.own(&file(ID, no)), None, "{no}");
     }
@@ -984,7 +1006,7 @@ fn a_qa_pass_is_known_by_the_token_this_app_gave_it_and_only_for_one_job() {
     stop_with(&p.desk, &p.app, None).unwrap();
     assert!(here.own(&file(ID, "t1")).unwrap().stopped);
     // the token ends with the pass
-    let guard = qa_starts(&p.w.repo, false).unwrap();
+    let guard = qa_starts(&p.w.repo, &p.w.repo, false).unwrap();
     let token = guard.0.clone();
     assert!(token.len() >= 43 && lock(&APP.passes).contains_key(&token));
     drop(guard);
@@ -1143,9 +1165,7 @@ fn a_skipped_act_is_kept_for_the_user_until_they_are_done_with_it() {
     let state = &p.app.state;
     let a = skips(&p, ID, 1);
     assert!(a["ok"] == false && text(&a).starts_with("Skipped (s1): Press “Send” in “Notes”."), "{a}");
-    let log = fs::read_to_string(p.jobs.join(format!("{ID}.log.jsonl"))).unwrap();
-    let line: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
-    assert_eq!((&line["kind"], &line["n"], &line["text"]), (&json!("skipped"), &json!(1), &json!("Press “Send” in “Notes”")));
+    assert_eq!(*p.lines(ID).last().unwrap(), json!({"kind": "skipped", "n": 1, "app": "Notes", "own": false, "act": "press", "why": "this may send, delete or pay for something"}));
     assert_eq!(p.log(ID).iter().filter(|l| l.0 == "refused").count(), 0, "one line for it");
     let asked = p.jobs.join("asked");
     let files = || { let mut f: Vec<String> = fs::read_dir(&asked).into_iter().flatten().map(|f| f.unwrap().file_name().into_string().unwrap()).collect(); f.sort(); f };
@@ -1278,7 +1298,7 @@ fn a_flood_of_refusals_does_not_hide_a_skip_from_the_next_start() {
 }
 
 fn kept(p: &Place, job: &str, n: u8, times: u8, picture: usize) {
-    let s = super::super::session::Skipped { n, times, app: "Mail".into(), what: "Press".into(), says: "".into(), why: "w".into(), picture: Ok(Arc::new(vec![n; picture])) };
+    let s = super::super::session::Skipped { n, times, app: "Mail".into(), own: false, act: "press".into(), what: "Press".into(), says: "".into(), why: "w".into(), picture: Ok(Arc::new(vec![n; picture])) };
     asked::keep(&p.app.state, job, json!({ "kind": "task", "space": "", "repo": "/r", "title": "a" }), &s);
 }
 

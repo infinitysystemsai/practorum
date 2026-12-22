@@ -17,7 +17,7 @@ use windows_sys::Win32::Security::*;
 use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Threading::*;
 
-use crate::desk::built::{copy_folder, not_started, wants_admin, windows_env, windows_line, windows_plain, End, Files, Most, Plan, Started};
+use crate::desk::built::{copy_folder, not_started, wants_admin, windows_env, windows_line, windows_plain, End, Files, For, Host, Most, Plan, Started};
 use crate::desk::own::Proc;
 use crate::grants::NoGrants as _;
 
@@ -29,20 +29,6 @@ const ACTIVE: u32 = 256;
 const FREES: Duration = Duration::from_secs(2);
 const HIDDEN: &str = "This run hides a secret, so the app it built is not started.";
 const HIDDEN_UNKNOWN: &str = "It is not known whether this run hides a secret, so the app it built is not started.";
-
-/// What the app knows of a job when it starts a program for it.
-pub struct For<'a> {
-    pub state: &'a Path,
-    pub job: &'a str,
-    /// As the engine named it: the steps from it to the folder are looked at again around the copy.
-    pub worktree: &'a Path,
-    /// Whether the run hides a secret, from the app's own notes of the run; None: not known. Both that and yes refuse.
-    pub hides: Option<bool>,
-    /// The services of the run: ("PRACTORUM_PORT_WEB", 4100).
-    pub ports: &'a [(String, u16)],
-    /// Where what it prints goes.
-    pub log: File,
-}
 
 /// The copies of a job: what is own on Windows is a program file in here (own.rs takes its real path as the worktree).
 pub fn copies(state: &Path, job: &str) -> PathBuf {
@@ -513,6 +499,31 @@ pub fn proc_of(pid: i32, mine: &dyn Fn(i32) -> bool) -> Option<Proc> {
 // ---------- the disk ----------
 
 pub struct Disk;
+
+impl Host for Disk {
+    fn files(&self) -> &dyn Files {
+        self
+    }
+    fn start(&self, f: For, plan: &Plan) -> Result<Box<dyn Started>, String> {
+        start(f, plan)
+    }
+    fn proc_of(&self, pid: i32, mine: &dyn Fn(i32) -> bool) -> Option<Proc> {
+        proc_of(pid, mine)
+    }
+    /// A program file here has no id that Windows vouches for, so a risky act in it always asks.
+    fn told_id(&self, _: i32) -> String {
+        String::new()
+    }
+    fn installed(&self, _: &str, _: &Path, _: &Path) -> bool {
+        true   // never asked: it needs an id
+    }
+    fn copies(&self, state: &Path, job: &str) -> PathBuf {
+        copies(state, job)
+    }
+    fn sweep(&self, state: &Path) {
+        sweep(state)
+    }
+}
 
 impl Files for Disk {
     /// A reparse point that leads nowhere else is no path: a link that WSL made may look like one that is plain here.

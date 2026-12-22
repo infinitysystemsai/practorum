@@ -4,7 +4,7 @@
 // app runs, and where it is gone or says something else, nothing is started and nothing is own.
 
 use std::ffi::{c_char, c_int, c_void, CString};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
@@ -23,7 +23,7 @@ use objc2_foundation::{NSData, NSDictionary, NSString};
 use serde_json::Value;
 
 use super::ax;
-use crate::desk::built::{script_at, takes_a_script, End, Files, Plan, Started};
+use crate::desk::built::{script_at, takes_a_script, End, Files, For, Host, Plan, Started};
 use crate::desk::own::Proc;
 use crate::grants::NoGrants as _;
 
@@ -106,20 +106,6 @@ fn helper(state: &Path) -> Command {
     cmd.args(["-I", "-B"]).arg(home.join("practorum/desk_start.py")).env("PRACTORUM_STATE", state).current_dir("/");
     cmd.process_group(0).stdout(Stdio::piped());
     cmd
-}
-
-/// What the app knows of a job when it starts a program for it.
-pub struct For<'a> {
-    pub state: &'a Path,
-    pub job: &'a str,
-    /// As the engine named it, not resolved: the helper too looks whether it was moved or replaced.
-    pub worktree: &'a Path,
-    /// Whether the run hides a secret, from the app's own notes of the run; None: not known. Both that and yes refuse.
-    pub hides: Option<bool>,
-    /// The services of the run: ("PRACTORUM_PORT_WEB", 4100).
-    pub ports: &'a [(String, u16)],
-    /// Where what it prints goes. Opened by the app and never through a link: the tester can write where it is.
-    pub log: File,
 }
 
 /// The copies that the app bundles of a job start from, one folder for each start, named by its mark (as its note is). No sandboxed
@@ -520,7 +506,7 @@ struct Region {
 }
 
 /// The program file of a process, when that file is still the one that runs: it was not replaced or deleted since.
-fn program_of(pid: i32) -> Option<PathBuf> {
+pub(super) fn program_of(pid: i32) -> Option<PathBuf> {
     const MOST: usize = 4096;
     const REGION: i32 = 8;   // PROC_PIDREGIONPATHINFO
     let mut buf = [0u8; 4 * libc::PATH_MAX as usize];
@@ -574,6 +560,30 @@ fn args_in(b: &[u8]) -> Option<Vec<String>> {
 // ---------- the disk and the installed apps ----------
 
 pub struct Disk;
+
+impl Host for Disk {
+    fn files(&self) -> &dyn Files {
+        self
+    }
+    fn start(&self, f: For, plan: &Plan) -> Result<Box<dyn Started>, String> {
+        start(f, plan)
+    }
+    fn proc_of(&self, pid: i32, mine: &dyn Fn(i32) -> bool) -> Option<Proc> {
+        proc_of(pid, mine)
+    }
+    fn told_id(&self, pid: i32) -> String {
+        told_id(pid)
+    }
+    fn installed(&self, id: &str, worktree: &Path, state: &Path) -> bool {
+        installed(id, worktree, state)
+    }
+    fn copies(&self, state: &Path, job: &str) -> PathBuf {
+        copies(state, job)
+    }
+    fn sweep(&self, state: &Path) {
+        sweep(state)
+    }
+}
 
 impl Files for Disk {
     fn real(&self, p: &Path) -> Option<PathBuf> {

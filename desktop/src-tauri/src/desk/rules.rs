@@ -173,11 +173,11 @@ impl Rules {
         automation.and_then(|a| self.automations.get(a)?.nobody.clone()).unwrap_or_else(|| self.nobody.clone())
     }
 
-    /// Whether a run, a QA pass or an automation gets an app.
-    fn beyond_chats(&self) -> bool {
+    /// Whether a run, a QA pass or an automation gets an app: one of a list, or the one that a run built, which needs none.
+    fn beyond_chats(&self, sys: System) -> bool {
         let some = |o: Scope| !self.apps_for(&o).is_empty();
         let places = || self.projects.keys().map(PathBuf::as_path).chain([Path::new("")]);
-        self.projects.iter().any(|(project, p)| p.testers && some(Scope::Run { project }))
+        self.projects.iter().any(|(project, p)| p.testers && (super::built::offered(sys, "run", p.windows_programs).is_ok() || some(Scope::Run { project })))
             || self.automations.keys().any(|name| places().any(|project| some(Scope::Automation { name, project })))
     }
 
@@ -388,7 +388,9 @@ pub fn wider(sys: System, old: &Rules, new: &Rules, chats: &[Chat]) -> Vec<Strin
         if now.testers && !was.testers {
             let apps = new.apps_for(&Scope::Run { project: p });
             let list = if apps.is_empty() { "The list is empty now".into() } else { format!("On the list now: {}", new.names(&apps)) };
-            out.push(format!("Testers of the project {} may use apps on this {}. {list}.", named(p), sys.computer()));
+            // on Windows that has a switch of its own, below
+            let built = if sys == System::Mac { " They may also start and use the app that a run built, in the sandbox and without a list; so may the check of a pull request." } else { "" };
+            out.push(format!("Testers of the project {} may use apps on this {}. {list}.{built}", named(p), sys.computer()));
         }
         if now.windows_programs && !was.windows_programs {
             out.push(format!("Windows programs that runs of the project {} build may run outside the sandbox. Unchecked code from this project then runs with all your rights.", named(p)));
@@ -531,7 +533,7 @@ impl Store {
     /// job may still run when the last app goes.
     fn mark(&self, rules: &Rules) -> Result<(), String> {
         let file = self.jobs_file();
-        if !rules.beyond_chats() || self.marked() { return Ok(()) }
+        if !rules.beyond_chats(self.sys) || self.marked() { return Ok(()) }
         fs::write(&file, "").map_err(|e| format!("{}: {e}", file.display()))
     }
 
@@ -636,7 +638,7 @@ impl Store {
             // a chat that the user confirms from here on waits for the new rules (`App::allow`)
             same(before.iter().filter(|c| !left.iter().any(|l| l.id == c.id)).collect())?;
             let marked = self.mark(&new);   // before they count
-            if more.is_empty() && (marked.is_ok() || old.beyond_chats()) { l.rules = Rules { closed: old.closed, ..new.clone() } }   // less counts also when the file cannot be written
+            if more.is_empty() && (marked.is_ok() || old.beyond_chats(self.sys)) { l.rules = Rules { closed: old.closed, ..new.clone() } }   // less counts also when the file cannot be written
             marked?;
             self.write(&new, l.problem.is_some())?;
             *l = Loaded { rules: new.clone(), problem: None };

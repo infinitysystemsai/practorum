@@ -175,7 +175,7 @@ impl World for Room {
     fn over(&self, _: &Owner) {}
     fn skips_before(&self, _: &Owner) -> Before { Before::default() }
     fn skipped(&self, _: &Owner, _: &Skipped) {}
-    fn waiting(&self, _: &Owner, _: Option<(&str, &str)>) {}
+    fn waiting(&self, _: &Owner, _: Option<&crate::desk::session::Asked>) {}
     fn asker(&self, _: &Owner) -> Option<(i32, u64)> { None }
 }
 

@@ -27,7 +27,6 @@ use ax::{Ax, Frame, Layout, To};
 use read::{default_button, dialog, facts, hit, inside, out_of_secure, snap, stopped, sure_facts, ups, window, Clock, Facts, Node, Open, Snap, Win};
 
 pub(super) mod ax;
-#[allow(dead_code)]   // as desk/built.rs
 pub mod built;
 mod read;
 #[cfg(test)]
@@ -204,6 +203,12 @@ fn post(to: To, s: &Stroke) {
 fn app_id(a: &NSRunningApplication, pid: i32) -> Option<AppId> {
     let name = ax::string(&*a.localizedName()?);
     Some(AppId { name, id: a.bundleIdentifier().map(|b| ax::string(&b)).unwrap_or_default(), pid, started: ax::started(pid)? })
+}
+
+/// Also of a program that the system lists as no app: that one has the name of its file.
+fn app_of(pid: i32) -> Option<AppId> {
+    let bare = || Some(AppId { name: built::program_of(pid)?.file_name()?.to_string_lossy().into_owned(), id: String::new(), pid, started: ax::started(pid)? });
+    ax::running(pid).and_then(|a| app_id(&a, pid)).or_else(bare)
 }
 
 /// Every running app `is` accepts; the ones with a window first. Read from the process list: NSWorkspace's own list is
@@ -1103,7 +1108,14 @@ impl Driver for MacDriver {
     }
 
     fn front(&self) -> Option<AppId> {
-        autoreleasepool(|_| { let pid = ax::front_pid()?; app_id(&*ax::running(pid)?, pid) })
+        autoreleasepool(|_| app_of(ax::front_pid()?))
+    }
+
+    fn windows_of(&self, mine: &dyn Fn(i32) -> bool) -> Vec<AppId> {
+        autoreleasepool(|_| {
+            let pids: HashSet<i32> = ax::windows().iter().filter(|w| w.layer == 0).map(|w| w.pid).collect();
+            pids.into_iter().filter(|p| mine(*p)).filter_map(app_of).collect()
+        })
     }
 
     fn see(&self, app: &AppId) -> Result<Seen, Fail> {

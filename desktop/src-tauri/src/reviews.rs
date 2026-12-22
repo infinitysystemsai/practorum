@@ -1645,7 +1645,7 @@ fn qa(state: &Path, home: &Path, dir: &Path, number: u64, engine: &str, model: &
         // `fork`: false only when gh says the branch is in this repo; QA secrets go only to such a PR
         let fork = pr["isCrossRepository"].as_bool() != Some(false);
         // on its stdin, where no command of its agent can read it; a folder that is not trusted gets no tools either way
-        let pass = super::desk::qa_starts(dir, fork)?;
+        let pass = super::desk::qa_starts(dir, &wt, fork)?;
         agent_call(state, home, "practorum.qa", engine, model, effort, &wt, &json!({ "title": pr["title"], "body": pr["body"], "diff": diff, "fork": fork, "job": pass.0 }))
     })?;
     v["sha"] = json!(sha);

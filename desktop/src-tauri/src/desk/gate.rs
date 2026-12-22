@@ -5,9 +5,10 @@
 use std::time::Duration;
 
 use super::driver::{Act, AppId};
+use super::own::Own;
 use super::risk::{Kinds, Risk};
 use super::rules::Nobody;
-use super::system::{never, System};
+use super::system::{never, never_named, System};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Verdict {
@@ -36,6 +37,10 @@ pub struct Now {
     pub idle: Option<Duration>,
     /// The time since the target left the front.
     pub left: Option<Duration>,
+    /// Whether the app is one that this app started for this job: a run built it.
+    pub own: Own,
+    /// Why nobody but the job it was started for may use it, or not even that one.
+    pub barred: Option<String>,
     /// The user just said "Allow once" to exactly this act. It skips only the question about risk.
     pub approved: bool,
 }
@@ -111,8 +116,8 @@ impl Session {
     }
 }
 
-/// Steps 1 to 4: whether the agent may use this app at all. None: it may. Looking uses this too.
-pub fn access(sys: System, s: &Session, app: &AppId, now: &Now) -> Option<Verdict> {
+/// What refuses every app, before anything is asked about one.
+pub fn closed(now: &Now) -> Option<Verdict> {
     let no = |t: &str| Some(Verdict::Refuse(t.into()));
     let whose = if now.nobody.is_some() { "job" } else { "chat" };
     if now.stopped {
@@ -130,8 +135,27 @@ pub fn access(sys: System, s: &Session, app: &AppId, now: &Now) -> Option<Verdic
     if now.locked {
         return no("The screen is locked");
     }
-    if never(sys, &app.name, &app.id) {
+    None
+}
+
+/// Steps 1 to 4: whether the agent may use this app at all. None: it may. Looking uses this too.
+pub fn access(sys: System, s: &Session, app: &AppId, now: &Now) -> Option<Verdict> {
+    let no = |t: &str| Some(Verdict::Refuse(t.into()));
+    let whose = if now.nobody.is_some() { "job" } else { "chat" };
+    if let Some(v) = closed(now) {
+        return Some(v);
+    }
+    if let Some(why) = &now.barred {
+        return no(why);
+    }
+    // a program that a run built may have no id; its names count all the same
+    let own = now.own != Own::No;
+    let forbidden = if own { never_named(sys, &app.name, &app.id) } else { never(sys, &app.name, &app.id) };
+    if forbidden {
         return no(&format!("{} is never used by an agent", app.name));
+    }
+    if own {
+        return None;   // no list and no first yes: the run made it, and the user let testers use it
     }
     if !s.listed(app) {
         return no(&format!("{} is not on this {whose}'s app list", app.name));
@@ -148,7 +172,7 @@ pub fn decide(sys: System, s: &Session, app: &AppId, _act: &Act, risk: Risk, now
     if let Some(v) = access(sys, s, app, now) {
         return v;
     }
-    if !now.approved {
+    if !now.approved && now.own != Own::Yes {
         let asks = match risk {
             Risk::Risky(why, kinds) => Some((why, kinds)),
             Risk::Unsure(why) if !s.unnamed.has(app) => Some((why, Kinds::default())),
@@ -223,6 +247,30 @@ mod tests {
             assert!(!refused(go(&s, &notes(), Risk::Plain, &n)).contains("chat"));
         }
         assert_eq!(refused(go(&s, &app("Mail", "com.apple.mail"), Risk::Plain, &job(|_| {}))), "Mail is not on this job's app list");
+    }
+
+    #[test]
+    fn what_the_run_built_needs_no_list_and_no_first_yes_but_all_that_comes_before_and_after() {
+        let s = Session::new(vec![]);
+        let shop = app("Shop", "");
+        let job = |own: Own, f: fn(&mut Now)| { let mut n = Now { nobody: Some(Nobody::Skip), own, ..ok_now() }; f(&mut n); n };
+        let risky = Risk::Risky("it sends", SEND);
+        assert_eq!(go(&s, &shop, risky, &job(Own::Yes, |_| {})), Verdict::Go);
+        for own in [Own::IdNotKnown, Own::SameIdInstalled] {
+            assert_eq!(go(&s, &shop, Risk::Plain, &job(own, |_| {})), Verdict::Go);
+            assert!(matches!(go(&s, &shop, risky, &job(own, |_| {})), Verdict::Skip(_)), "{own:?}");
+            assert!(matches!(go(&s, &shop, risky, &job(own, |n| n.nobody = Some(Nobody::Wait))), Verdict::AskWait(_)), "{own:?}");
+        }
+        for f in [|n: &mut Now| n.stopped = true, |n: &mut Now| n.on = false, |n: &mut Now| n.trusted = false, |n: &mut Now| n.read_only = true, |n: &mut Now| n.locked = true] {
+            refused(go(&s, &shop, Risk::Plain, &job(Own::Yes, f)));
+        }
+        for (name, id) in [("Terminal", ""), ("Shop", "com.apple.Terminal"), ("Practorum", "")] {
+            assert!(refused(go(&s, &app(name, id), Risk::Plain, &job(Own::Yes, |_| {}))).contains("never"), "{name} {id}");
+        }
+        assert_eq!(go(&s, &shop, Risk::Plain, &job(Own::Yes, |n| n.idle = Some(Duration::from_secs(1)))), Verdict::Wait);
+        assert_eq!(go(&s, &shop, Risk::Plain, &job(Own::Yes, |n| n.left = Some(Duration::from_secs(1)))), Verdict::Wait);
+        // a program of another job: also when its id is on the list
+        assert_eq!(refused(go(&session(), &notes(), Risk::Plain, &Now { barred: Some("not yours".into()), ..ok_now() })), "not yours");
     }
 
     #[test]

@@ -4,6 +4,7 @@ use super::*;
 use crate::desk::driver::fake::FakeDriver;
 use crate::desk::driver::{About, Seen};
 
+mod built;
 mod nobody;
 
 const S: Duration = Duration::from_secs(1);
@@ -26,6 +27,12 @@ struct Place {
     asleep: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The process of a job's agent.
     asker: Mutex<Option<(i32, u64)>>,
+    /// The programs this app started: for whom, and what each is to them.
+    programs: Mutex<HashMap<i32, (Owner, Result<Own, String>)>>,
+    starts: Mutex<Vec<Starting>>,
+    /// The owner, the app, own or not, the act and its result.
+    did: Mutex<Vec<(Owner, String, bool, &'static str, &'static str)>>,
+    pictures: Mutex<Vec<(String, u8, String, Vec<u8>)>>,
 }
 
 impl World for Place {
@@ -62,15 +69,39 @@ impl World for Place {
     fn skipped(&self, _: &Owner, what: &Skipped) {
         self.skipped.lock().unwrap().push(what.clone());
     }
-    fn waiting(&self, owner: &Owner, about: Option<(&str, &str)>) {
+    fn waiting(&self, owner: &Owner, about: Option<&Asked>) {
         let mut w = self.waiting.lock().unwrap();
         w.retain(|o| o.0 != *owner);
-        if let Some((app, what)) = about {
-            w.push((owner.clone(), app.into(), what.into()));
+        if let Some(a) = about {
+            w.push((owner.clone(), a.app.clone(), a.what.clone()));
         }
     }
     fn asker(&self, _: &Owner) -> Option<(i32, u64)> {
         *self.asker.lock().unwrap()
+    }
+    fn own(&self, owner: &Owner, app: &AppId) -> Result<Own, String> {
+        match self.programs.lock().unwrap().get(&app.pid) {
+            None => Ok(Own::No),
+            Some((whose, own)) if whose == owner => own.clone(),
+            Some(_) => Err("only its tester may use it".into()),
+        }
+    }
+    fn has_built(&self, owner: &Owner) -> bool {
+        self.programs.lock().unwrap().values().any(|p| p.0 == *owner)
+    }
+    fn mine(&self, owner: &Owner, pid: i32) -> bool {
+        self.programs.lock().unwrap().get(&pid).is_some_and(|p| p.0 == *owner)
+    }
+    fn start_built(&self, _: &Owner, _: &Ask) -> Result<Starting, String> {
+        self.starts.lock().unwrap().pop().ok_or("It is not in the worktree of this run.".into())
+    }
+    fn keep_picture(&self, _: &Owner, app: &str, scenario: u8, note: &str, jpeg: &[u8]) -> Result<u8, String> {
+        let mut p = self.pictures.lock().unwrap();
+        p.push((app.into(), scenario, note.into(), jpeg.to_vec()));
+        Ok(p.len() as u8)
+    }
+    fn did(&self, owner: &Owner, app: &str, own: bool, act: &'static str, result: &'static str) {
+        self.did.lock().unwrap().push((owner.clone(), app.into(), own, act, result));
     }
 }
 

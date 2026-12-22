@@ -11,12 +11,20 @@ use super::own::{Ids, Proc};
 use super::system::System;
 
 /// What the tester asks for.
+#[derive(Clone, PartialEq)]
 pub struct Ask {
     /// A path in the worktree, or the name of an interpreter.
     pub program: String,
     /// Where it starts, in the worktree; "": the worktree.
     pub folder: String,
     pub args: Vec<String>,
+}
+
+/// An argument may hold a secret.
+impl std::fmt::Debug for Ask {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Ask")
+    }
 }
 
 /// What was checked. Not printed anywhere: an argument may hold a secret.
@@ -74,6 +82,13 @@ pub fn takes_a_script(program: &Path) -> bool {
 pub fn script_at(program: &Path, args: &[String]) -> Option<usize> {
     let at = usize::from(plain(program) == "java");
     (at == 0 || args.first().is_some_and(|a| a == "-jar")).then_some(at).filter(|at| args.get(*at).is_some_and(|a| !a.is_empty() && !a.starts_with('-')))
+}
+
+/// The name of what is asked for, without its ending: what its app is likely called before its window says it.
+pub fn stem(a: &Ask) -> Option<String> {
+    let name = a.program.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next()?;
+    let name = [".app", ".exe"].iter().find_map(|e| name.len().checked_sub(e.len()).filter(|at| name.is_char_boundary(*at) && name[*at..].eq_ignore_ascii_case(e)).map(|at| &name[..at])).unwrap_or(name);
+    (!name.is_empty()).then(|| name.into())
 }
 
 /// Checks what a tester asks for. Err: why not, for the tester.
@@ -181,6 +196,36 @@ pub trait Started: Send {
     fn end(&mut self) -> End;
 }
 
+/// What the app knows of a job when it starts a program for it.
+pub struct For<'a> {
+    pub state: &'a Path,
+    pub job: &'a str,
+    /// As the engine named it, not resolved: the start too looks whether it was moved or replaced.
+    pub worktree: &'a Path,
+    /// Whether the run hides a secret, from the app's own notes of the run; None: not known. Both that and yes refuse.
+    pub hides: Option<bool>,
+    /// The services of the run: ("PRACTORUM_PORT_WEB", 4100).
+    pub ports: &'a [(String, u16)],
+    /// Where what it prints goes. Opened by the app and never through a link: the tester can write where it is.
+    pub log: std::fs::File,
+}
+
+/// The system's own part (mac/built.rs, win/built.rs); a fake in the tests.
+pub trait Host: Send + Sync {
+    fn files(&self) -> &dyn Files;
+    fn start(&self, f: For, plan: &Plan) -> Result<Box<dyn Started>, String>;
+    /// `mine`: what `Runs::mine` says of it. None: it is gone, or the number went to another process while it was read.
+    fn proc_of(&self, pid: i32, mine: &dyn Fn(i32) -> bool) -> Option<Proc>;
+    /// The id that the system knows of a process; "": none.
+    fn told_id(&self, pid: i32) -> String;
+    /// Whether the user has an app with this id that no run built.
+    fn installed(&self, id: &str, worktree: &Path, state: &Path) -> bool;
+    /// The copies that the programs of a job start from.
+    fn copies(&self, state: &Path, job: &str) -> PathBuf;
+    /// When the app starts, before any job: ends what an app that was killed left behind.
+    fn sweep(&self, state: &Path);
+}
+
 /// Programs of one job at the same time.
 const MOST: usize = 3;
 const OVER: &str = "This job is over.";
@@ -276,6 +321,16 @@ impl Runs {
     /// Whether a process is a program of this job, or something one of them started.
     pub fn mine(&self, job: &str, pid: i32) -> bool {
         super::lock(&self.jobs).get(job).is_some_and(|j| j.runs.iter().any(|r| r.is.mine(pid)))
+    }
+
+    /// The job that a process belongs to.
+    pub fn whose(&self, pid: i32) -> Option<String> {
+        super::lock(&self.jobs).iter().find(|(_, j)| j.runs.iter().any(|r| r.is.mine(pid))).map(|(id, _)| id.clone())
+    }
+
+    /// Whether anything runs for this job, or could.
+    pub fn any(&self, job: &str) -> bool {
+        super::lock(&self.jobs).get(job).is_some_and(|j| !j.runs.is_empty() || j.busy > 0)
     }
 
     /// The ids of a process of this job. `told`: what the system says. What a program started has only that one, and so has a

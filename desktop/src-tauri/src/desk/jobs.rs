@@ -5,7 +5,7 @@
 // is not so any more. A record says what the job is, never what it may do: that is in the user's rules. Whose it is, and whether
 // its agent is in the sandbox and reads no text from outside, the app takes from its own notes (`Own`): the record may only say no.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::Deserialize;
 
@@ -77,16 +77,25 @@ pub struct JobFile {
     /// Whether its agent program keeps a tool call open while the user is asked. Not said: it does not, so Wait acts as Skip.
     #[serde(default)]
     pub can_wait: bool,
+    /// Whether the engine hides a secret from the agents of this run. Not said: not known.
+    #[serde(default)]
+    pub hides: Option<bool>,
+    /// The ports of the run's services, by their variable.
+    #[serde(default)]
+    pub ports: BTreeMap<String, String>,
 }
 
 /// The apps on the list for this job, or why its agent may not use any app. `project`: as `project_for_rules` gives it.
-fn apps_of(rules: &Rules, j: &JobFile, project: &Path) -> Result<Vec<Listed>, String> {
-    if j.kind == "qa" {
-        return Err("A QA pass may not use the apps on this computer.".into());
-    }
+fn apps_of(sys: System, rules: &Rules, j: &JobFile, project: &Path) -> Result<Vec<Listed>, String> {
     if j.kind != "task" {
-        let testers = rules.project(project).testers;
-        return if testers { Ok(rules.apps_for(&Scope::Run { project })) } else { Err("Testers may not use apps on this computer in this project.".into()) };
+        if !rules.project(project).testers {
+            return Err("Testers may not use apps on this computer in this project.".into());
+        }
+        // it reads what a stranger wrote, so whatever the lists say it gets only the app that was built
+        if j.kind == "qa" {
+            return super::built::offered(sys, "qa", false).map(|()| vec![]);
+        }
+        return Ok(rules.apps_for(&Scope::Run { project }));
     }
     let apps = rules.apps_for(&Scope::Automation { name: j.automation.as_deref().unwrap_or(""), project });
     if apps.is_empty() { Err("No app is on the list for this automation.".into()) } else { Ok(apps) }
@@ -133,6 +142,9 @@ pub struct Own {
 
 /// What the app knows besides the record; a fake in the tests.
 pub trait Facts {
+    fn sys(&self) -> System {
+        System::here()
+    }
     /// A process that started at that time still runs.
     fn alive(&self, pid: i32, started: u64) -> bool;
     /// What this app started and whose engine asks; None: not so.
@@ -194,7 +206,7 @@ fn still(j: &JobFile, rules: &Rules, w: &dyn Facts) -> Result<PathBuf, String> {
     if !w.trusted(&own.repo) {
         return no("The folder of this project is not trusted.");
     }
-    apps_of(rules, j, &project_for_rules(&own.repo))?;
+    apps_of(w.sys(), rules, j, &project_for_rules(&own.repo))?;
     if j.kind == "task" {
         let saved = j.automation.as_deref().and_then(|a| rules.automations.get(a)?.tied.as_ref());
         if saved.is_none() || saved != w.task(j).as_ref() {
@@ -210,6 +222,9 @@ fn still(j: &JobFile, rules: &Rules, w: &dyn Facts) -> Result<PathBuf, String> {
 pub(super) struct Here<'a>(pub &'a App, pub Option<&'a Arc<Desk>>);
 
 impl Facts for Here<'_> {
+    fn sys(&self) -> System {
+        self.0.sys
+    }
     fn alive(&self, pid: i32, started: u64) -> bool {
         self::started(pid) == Some(started)
     }
@@ -266,6 +281,8 @@ fn stat_started(stat: &str) -> Option<u64> {
 /// A QA pass this app started and that runs now.
 pub(super) struct Pass {
     own: Own,
+    /// The real path of the pull request's worktree.
+    worktree: PathBuf,
     /// The one job it opened.
     job: Option<String>,
 }
@@ -323,9 +340,13 @@ impl App {
         Some(Own { repo, sandbox: true, outside: from_outside(&saved, name), stopped: self.with_stops(|_, s| began <= s.at) })
     }
 
-    pub(super) fn pass_starts(&self, token: &str, repo: &Path, outside: bool) {
+    pub(super) fn pass_worktree(&self, token: &str) -> Option<PathBuf> {
+        lock(&self.passes).get(token).map(|p| p.worktree.clone())
+    }
+
+    pub(super) fn pass_starts(&self, token: &str, repo: &Path, worktree: &Path, outside: bool) {
         let own = Own { repo: repo.into(), sandbox: true, outside, stopped: false };   // practorum/qa.py runs in no other way
-        lock(&self.passes).insert(token.into(), Pass { own, job: None });
+        lock(&self.passes).insert(token.into(), Pass { own, worktree: worktree.into(), job: None });
     }
 
     fn with_stops<T>(&self, f: impl FnOnce(&Path, &mut Stops) -> T) -> T {
@@ -387,7 +408,8 @@ impl App {
             Some(o) if o.is.is_ok() => o.is = Err(STOPPED.into()),
             _ => return false,
         }
-        self.job_answer(id, &Err(STOPPED.into()), false);
+        self.programs.end_soon(id);
+        self.job_answer(id, &Err(STOPPED.into()), None);
         true
     }
 
@@ -452,13 +474,15 @@ pub(super) struct Open {
     engine: Option<(i32, u64)>,
     /// Err: why its agent may do nothing (more).
     is: Result<Live, String>,
+    /// An app task: its log says what was done in words. The one of a run or a QA pass goes into its record, so it has none.
+    task: bool,
 }
 
 #[derive(Clone)]
-struct Live {
-    file: JobFile,
-    repo: PathBuf,
-    project: PathBuf,
+pub(super) struct Live {
+    pub(super) file: JobFile,
+    pub(super) repo: PathBuf,
+    pub(super) project: PathBuf,
     title: String,
     /// It got the longer tool limit when it opened: only then may a question wait for the user, for the limit stays.
     waits: bool,
@@ -538,6 +562,9 @@ impl App {
                         if let Some(Open { next, is: Ok(live), .. }) = lock(&self.jobs).get_mut(&id) {
                             (*next, live.file) = (now + AGAIN, file);
                         }
+                        if self.built_over(&id) {
+                            self.programs.end_soon(&id);
+                        }
                         continue;
                     }
                     Err(why) => why,
@@ -547,10 +574,11 @@ impl App {
             if let Some(o) = lock(&self.jobs).get_mut(&id) {
                 o.is = Err(why.clone());
             }
+            self.programs.end_soon(&id);
             if gone {
                 self.clear_answers(&Owner::Job(id));
             } else {
-                self.job_answer(&id, &Err(why), false);
+                self.job_answer(&id, &Err(why), None);
             }
             ended.push(n);
         }
@@ -583,17 +611,19 @@ impl App {
         };
         let owner = Owner::Job(id.into());
         self.clear_taken(&owner);
+        let task = is.as_ref().is_ok_and(|l: &Live| l.file.kind == "task");
+        let start = is.as_ref().ok().filter(|_| !task).map(|l| self.may_start(l).map(|_| ()));
         let mut jobs = lock(&self.jobs);
         if stops() != before {   // while it was judged. A Stop from here on finds it in the list
             is = Err(STOPPED.into());
         }
         let says = is.as_ref().map(|_| ()).map_err(String::clone);
-        jobs.insert(id.into(), Open { n: number(), since: seconds(), next: self.now() + AGAIN, engine, is });
+        jobs.insert(id.into(), Open { n: number(), since: seconds(), next: self.now() + AGAIN, engine, is, task });
         drop(jobs);
         let says = says.map(|()| self.known(&owner).apps.iter().map(|a| label(&a.0)).collect());
         // a Wait job may hold a tool call open for the user, so the engine gives it the longer tool limit (desk_job.py)
         let waits = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok()).is_some_and(|l| l.waits);
-        if let Some(asked) = self.job_answer(id, &says, waits) {
+        if let Some(asked) = self.job_answer(id, &says, Some((waits, start))) {
             self.closed_while_asked(id, &asked, false);
         }
         self.changed();   // Stop has something to stop now
@@ -606,7 +636,7 @@ impl App {
     fn closed_while_asked(&self, id: &str, asked: &Value, quits: bool) {
         let text = |k: &str| asked[k].as_str().unwrap_or("").to_string();
         let n = self.job_skipped(id).last.saturating_add(1);
-        let s = super::session::Skipped { n, times: 1, app: text("app"), what: text("what"), says: String::new(), why: "Practorum was closed".into(), picture: Err("Practorum was closed".into()) };
+        let s = super::session::Skipped { n, times: 1, app: text("app"), own: asked["own"] == true, act: text("act"), what: text("what"), says: String::new(), why: "Practorum was closed".into(), picture: Err("Practorum was closed".into()) };
         self.job_skips(id, &s);
         let reply = no(format!("{}{n}): {}. {CLOSED} Go on without it and say so in your report.", super::session::SKIPPED, s.what));
         let owner = Owner::Job(id.into());
@@ -622,9 +652,11 @@ impl App {
         }
     }
 
-    /// For the engine: the names for the prompt, or why not. `waits`: the job may wait for the user (Nobody::Wait), so it gets the
-    /// longer tool limit. A question that waited is over with it (a Stop, a pause, a quit): what it was about, when one was open.
-    fn job_answer(&self, id: &str, says: &Result<Vec<String>, String>, waits: bool) -> Option<Value> {
+    /// For the engine: the names for the prompt, or why not. `gets`, for a job that opens: whether it may wait for the user
+    /// (Nobody::Wait), so it gets the longer tool limit; and for a run and a QA pass, whether its agent may start what was built, or
+    /// why not. A question that waited is over with it (a Stop, a pause, a quit): what it was about, when one was open.
+    fn job_answer(&self, id: &str, says: &Result<Vec<String>, String>, gets: Option<(bool, Option<Result<(), String>>)>) -> Option<Value> {
+        let (waits, start) = gets.unwrap_or_default();
         // when it cannot be written, the engine goes on without it: no answer is a no
         self.app_json(id, |v| {
             let asked = wait_ends(v);
@@ -632,6 +664,9 @@ impl App {
             match says {
                 Ok(apps) => v.extend([("ok".into(), json!(true)), ("why".into(), json!("")), ("apps".into(), json!(apps)), ("wait".into(), json!(waits))]),
                 Err(why) => v.extend([("ok".into(), json!(false)), ("why".into(), json!(why)), ("apps".into(), json!([]))]),
+            }
+            if let (Ok(_), Some(start)) = (says, &start) {
+                v.extend([("start".into(), json!(start.is_ok())), ("start_why".into(), json!(start.as_ref().err()))]);
             }
             asked
         })
@@ -657,6 +692,19 @@ impl App {
         lock(&self.jobs).values().filter(|o| o.is.as_ref().is_ok_and(|l| l.file.kind == "task")).count()
     }
 
+    pub(super) fn job_live(&self, id: &str) -> Result<Live, String> {
+        lock(&self.jobs).get(id).ok_or(OVER)?.is.clone()
+    }
+
+    /// Whether its log says what was done in words: only the one of an app task.
+    pub(super) fn job_is_task(&self, id: &str) -> bool {
+        lock(&self.jobs).get(id).is_some_and(|o| o.task)
+    }
+
+    pub(super) fn has_record(&self, id: &str) -> bool {
+        fs::symlink_metadata(self.jobs_dir().join(format!("{id}.json"))).is_ok()
+    }
+
     pub(super) fn job_runs(&self, id: &str) -> Result<(u64, f64), String> {
         let jobs = lock(&self.jobs);
         let o = jobs.get(id).ok_or(OVER)?;
@@ -667,13 +715,14 @@ impl App {
     pub(super) fn job_known(&self, id: &str) -> Known {
         let Some(live) = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok().cloned()) else { return Known::default() };
         let rules = self.rules.rules();
-        let apps = apps_of(&rules, &live.file, &live.project);
+        let apps = apps_of(self.sys, &rules, &live.file, &live.project);
         // Skip widened to Wait during the job: its calls keep the short limit, so a question would outlive the call that asked it
         let nobody = match nobody_of(&rules, &live.file) {
             Nobody::Wait if !live.waits => Nobody::Skip,
             n => n,
         };
-        Known { nobody, title: live.title, trusted: crate::permissions::trusted(&self.state, &live.repo), on: apps.is_ok(), apps: apps.unwrap_or_default(), ..Default::default() }
+        let start = live.file.kind != "task" && self.may_start(&live).is_ok();
+        Known { nobody, start, title: live.title, trusted: crate::permissions::trusted(&self.state, &live.repo), on: apps.is_ok(), apps: apps.unwrap_or_default(), ..Default::default() }
     }
 
     /// What the log and the records say this job skipped before this app started. The log has each skip, but may have been lost.
@@ -695,7 +744,13 @@ impl App {
 
     /// The log first: its numbers go on after a restart. Then for the Inbox. The job is known still: its agent just asked.
     pub(super) fn job_skips(&self, id: &str, s: &super::session::Skipped) {
-        self.job_writes(id, json!({ "at": seconds(), "kind": "skipped", "n": s.n, "text": s.what }));
+        self.job_writes(id, if self.job_is_task(id) {
+            json!({ "at": seconds(), "kind": "skipped", "n": s.n, "text": s.what })
+        } else {
+            // why it wants the mouse says the agent itself, and may hold what a window showed
+            let why = if s.act == "ask_for_mouse" { "it asked for the mouse" } else { s.why.as_str() };
+            json!({ "at": seconds(), "kind": "skipped", "n": s.n, "app": s.app, "own": s.own, "act": s.act, "why": why })
+        });
         let Some(of) = self.job_of(id) else { return };
         asked::keep(&self.state, id, of, s);
     }
@@ -720,10 +775,10 @@ impl App {
     /// The job's agent waits for the user: while `waiting_since` is in its answer, the clocks of the engine stand still
     /// (practorum/desk_job.py `Clock`). `about`: the app and the act, kept with the calls that wait, for a next start of this app
     /// should it quit meanwhile (`closed_while_asked`). None: the question is over.
-    pub(super) fn job_waiting(&self, id: &str, about: Option<(&str, &str)>) {
+    pub(super) fn job_waiting(&self, id: &str, about: Option<&super::session::Asked>) {
         let rids: Vec<String> = lock(&self.open).iter().filter(|o| o.0 == Owner::Job(id.into())).map(|o| o.1.clone()).collect();
         self.app_json(id, |v| match about {
-            Some((app, what)) => {
+            Some(a) => {
                 v.insert("waiting_since".into(), json!(seconds()));
                 // the engine counts the wait only while this app lives, should it end without quitting. The engine of Windows runs
                 // in WSL, where this process is not seen
@@ -731,7 +786,7 @@ impl App {
                 if let Some(at) = started(std::process::id() as i32) {
                     v.insert("app".into(), json!([std::process::id(), at]));
                 }
-                v.insert("asked".into(), json!({ "app": app, "what": what, "rids": rids }));
+                v.insert("asked".into(), json!({ "app": a.app, "what": a.what, "act": a.act, "own": a.own, "rids": rids }));
             }
             None => _ = wait_ends(v),
         });
@@ -742,8 +797,8 @@ impl App {
         self.job_writes(id, json!({ "at": seconds(), "kind": kind, "text": text }));
     }
 
-    fn job_writes(&self, id: &str, line: Value) {
-        if fs::symlink_metadata(self.jobs_dir().join(format!("{id}.json"))).is_err() {
+    pub(super) fn job_writes(&self, id: &str, line: Value) {
+        if !self.has_record(id) {
             return;
         }
         let mut o = fs::OpenOptions::new();
