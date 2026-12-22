@@ -313,12 +313,12 @@ fn remember(state: &Path, line: Value) {
         .and_then(|mut f| writeln!(f, "{line}"));
 }
 
-/// Before a run is deleted: keep what it added up to (its project `repo`, status and item).
+/// Before a run is deleted: keep what it added up to (its project `repo`, status, pull request, validated features and item).
 pub(crate) fn remember_run(state: &Path, repo: &str, space: &Path) {
     let cfg = read_json(&space.join("space.json")).unwrap_or(json!({}));
     let item = with_log(space, |_, log| run_item(log, &cfg));
-    let status = all_runs(repo).into_iter().find(|r| Path::new(&r.space) == space).map(|r| r.status).unwrap_or_default();
-    remember(state, json!({ "kind": "run", "repo": repo, "status": status, "item": item_json(&item) }));
+    let (status, pr, done) = all_runs(repo).into_iter().find(|r| Path::new(&r.space) == space).map(|r| (r.status, r.pr, r.done)).unwrap_or_default();
+    remember(state, json!({ "kind": "run", "repo": repo, "status": status, "pr": pr, "done": done, "item": item_json(&item) }));
 }
 
 /// Before a chat is deleted: keep what it added up to (its own records, not a parent's).
@@ -467,6 +467,20 @@ fn stats_in_with(state: &Path, chats: &Path, today: i64, connectors: &[String], 
             _ => {}
         }
     };
+    let mut made = |repo: &str, pr: &str, validated: u64, item: &Item| {
+        if item.usage.values().any(|u| u.priced) {
+            let cost: f64 = item.usage.values().map(|u| u.cost).sum();
+            if !pr.is_empty() {
+                opened += 1;
+                match merged(repo, pr) {
+                    Some(true) => { prs += 1; pr_cost += cost; }
+                    Some(false) => {}
+                    None => unknown += 1,
+                }
+            }
+            if validated > 0 { feats += validated; feat_cost += cost; }
+        }
+    };
     let merge = |into: &mut Item, item: &Item| {
         into.active_ms += item.active_ms;
         for (d, c) in &item.cost_days {
@@ -505,18 +519,7 @@ fn stats_in_with(state: &Path, chats: &Path, today: i64, connectors: &[String], 
             }
             run_days.extend(&item.days);
             ended(&item, &run.status);
-            if item.usage.values().any(|u| u.priced) {
-                let cost: f64 = item.usage.values().map(|u| u.cost).sum();
-                if !run.pr.is_empty() {
-                    opened += 1;
-                    match merged(repo, &run.pr) {
-                        Some(true) => { prs += 1; pr_cost += cost; }
-                        Some(false) => {}
-                        None => unknown += 1,
-                    }
-                }
-                if run.done > 0 { feats += run.done as u64; feat_cost += cost; }
-            }
+            made(repo, &run.pr, run.done as u64, &item);
             merge(&mut proj, &item);
         }
         for d in deleted.iter().filter(|d| d["kind"] == "run" && d["repo"] == repo) {
@@ -526,6 +529,7 @@ fn stats_in_with(state: &Path, chats: &Path, today: i64, connectors: &[String], 
             failed += u64::from(d["status"] == "failed");
             run_days.extend(&item.days);
             ended(&item, d["status"].as_str().unwrap_or(""));
+            made(repo, d["pr"].as_str().unwrap_or(""), d["done"].as_u64().unwrap_or(0), &item);
             merge(&mut proj, &item);
         }
         runs += count;
@@ -541,6 +545,7 @@ fn stats_in_with(state: &Path, chats: &Path, today: i64, connectors: &[String], 
         failed += u64::from(d["status"] == "failed");
         run_days.extend(&item.days);
         ended(&item, d["status"].as_str().unwrap_or(""));
+        made(d["repo"].as_str().unwrap_or(""), d["pr"].as_str().unwrap_or(""), d["done"].as_u64().unwrap_or(0), &item);
         merge(&mut total, &item);
     }
     let (mut chat_count, mut turns) = (0u64, 0u64);
@@ -1002,6 +1007,12 @@ mod tests {
         assert_eq!(s["perFeature"], json!({"count": 3, "costUsd": 0.5}), "(1.0 + 0.5) / 3 validated features");
         assert!(asked.borrow().iter().all(|x| x.starts_with(&*a.to_string_lossy())), "gh is asked in the run's repo");
         assert_eq!(asked.borrow().len(), 3, "never for a link that is not a pull request");
+        for space in [&r1, &r2, &r4] {
+            remember_run(&state, &a.to_string_lossy(), space);
+            fs::remove_dir_all(space).unwrap();
+        }
+        let after = stats_in_with(&state, &chats, days_from_civil(2026, 12, 11), &[], &[], &merged);
+        assert_eq!((&after["perPr"], &after["perFeature"]), (&s["perPr"], &s["perFeature"]), "a deleted run stays in both averages");
     }
 
     #[test]
