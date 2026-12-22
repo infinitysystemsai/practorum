@@ -319,7 +319,7 @@ def check(engine, title: str, body: str, diff: str, cwd: str, browser: str | Non
                 stack.close()
                 summary, steps = _steps(reply)
                 if job:
-                    private = tester_apps.private(apps.did()["apps"])
+                    private = apps.private()
                     if private:   # the report is kept where other agents can read it
                         summary, why = tester_apps.PRIVATE, "the app may have shown your own data"
                         steps = [{"action": f"step {n}", "expected": "not kept", "observed": tester_apps.PRIVATE, "pass": st["pass"]} for n, st in enumerate(steps, 1)]

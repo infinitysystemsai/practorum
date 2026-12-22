@@ -40,7 +40,7 @@ class AppCase(Base):
             p.start()
             self.addCleanup(p.stop)
         self.system, self.says, self.records_, self.open_, self.calls = "mac", YES, [], [], []
-        self.did = {"apps": [], "skips": {}, "pictures": []}
+        self.did = {"apps": [], "skips": {}, "pictures": [], "private": False}
         (self.state / "desk-jobs-on").touch()
         self.switch(testers=True)
 
@@ -352,8 +352,7 @@ class LimitsTest(AppCase):
             rep = self.run_it(["see a.txt"], answer)
         self.assertEqual((rep.status, held), ("done", [[]]))
         self.assertEqual(len({r["id"] for r in self.records_}), 2)
-        self.assertEqual(self.user_tests(rep)[0]["apps"], [{"app": "Notes", "own": False, "acts": 5, "skipped": 1, "private": True}, {"app": "Mine", "own": True, "acts": 1, "skipped": 0, "private": True}],
-                         "an app of which nothing is said is private")
+        self.assertEqual(self.user_tests(rep)[0]["apps"], [{"app": "Notes", "own": False, "acts": 5, "skipped": 1}, {"app": "Mine", "own": True, "acts": 1, "skipped": 0}])
 
     def pausing(self, during, row):
         """A run that is paused at some time of its first test and goes on 0.3 s later; the app takes the tools away as it does."""
@@ -454,7 +453,7 @@ class EndToEndTest(AppCase):
             wt = Path(self.records_[-1]["worktree"])
             (wt / ".practorum-shots").mkdir()
             (wt / ".practorum-shots" / "1.png").write_bytes(PNG + b" by the tester")
-            self.did = {"apps": [{"app": "Built", "own": True, "acts": 4, "skipped": 1, "private": False}],
+            self.did = {"apps": [{"app": "Built", "own": True, "acts": 4, "skipped": 1}], "private": False,
                         "skips": {1: {"app": "Built", "act": "Send", "why": "nobody was there to allow it"}},
                         "pictures": [{"scenario": 1, "path": str(pics / "1.png"), "note": "the first window"}]}
             fixed = (wt / "ok.txt").exists()
@@ -485,10 +484,9 @@ class EndToEndTest(AppCase):
 
     def test_nothing_the_tester_wrote_stays_when_it_used_an_app_of_the_user(self):
         """Not in the run's folder, no prompt, no commit: also of a first try that a usage limit ended, and of a built app the user has too."""
-        secret, own = "PIN 4711", {"app": "Built", "own": True, "acts": 1, "skipped": 0, "private": False}
-        notes = {"app": "Notes", "own": False, "acts": 1, "skipped": 1}
-        for name, first, apps in (("their app", [], [own, notes]), ("nothing said", [], [{**own, "private": None}]), ("installed too", [], [{**own, "private": True}]),
-                                  ("the try before", [notes], [own])):
+        secret, own = "PIN 4711", [{"app": "Built", "own": True, "acts": 1, "skipped": 0}]
+        for name, first, said, apps in (("private", None, {"private": True}, own), ("nothing said", None, {}, own), ("no log", None, {"private": True}, []),
+                                        ("the try before", {"private": True}, {"private": False}, own)):
             with self.subTest(name):
                 self.tearDown()
                 self.setUp()
@@ -498,7 +496,7 @@ class EndToEndTest(AppCase):
                 def answer(prompt):
                     tries.append(1)
                     if first and len(tries) % 2:   # and again before the test after the repair
-                        self.did = {"apps": first, "skips": {}, "pictures": []}
+                        self.did = {"apps": [], "skips": {}, "pictures": [], **first}
                         raise UsageLimit("limit", time.time())
                     pic = Path(self.tmp.name) / "1.png"
                     pic.write_bytes(PNG + secret.encode())
@@ -506,7 +504,7 @@ class EndToEndTest(AppCase):
                     (wt / ".practorum-shots").mkdir()
                     (wt / ".practorum-shots" / "2.png").write_bytes(PNG + secret.encode())
                     self.did = {"apps": apps, "skips": {1: {"app": "Notes", "act": "Send", "why": "nobody was there"}},
-                                "pictures": [{"scenario": 1, "path": str(pic), "note": secret}]}
+                                "pictures": [{"scenario": 1, "path": str(pic), "note": secret}], **said}
                     return results({"pass": True, "evidence": secret}, {"pass": (wt / "ok.txt").exists(), "evidence": secret}, {"pass": None, "skipped": 1, "evidence": secret})
                 with mock.patch.object(Practorum, "_wait_out", lambda *a: None):
                     rep = self.run_it(["see a.txt", "see ok.txt", "send the note"], answer)
@@ -515,7 +513,7 @@ class EndToEndTest(AppCase):
                 self.assertEqual([(r["scenario"], r["ok"], r["evidence"]) for r in one["results"]],
                                  [(s, ok, tester_apps.PRIVATE) for s, ok in (("see a.txt", True), ("see ok.txt", False), ("send the note", None))])
                 self.assertIn("nobody was there", one["results"][2]["why"], "the app's words stay")
-                self.assertTrue(one["apps"])
+                self.assertEqual((one["apps"], one["private"]), (apps, True))
                 fix = next(f for f in self.features(rep.space) if f.id == "fix-all")
                 self.assertIn(f"see ok.txt ({tester_apps.PRIVATE})", fix.last_failure)
                 holds = [str(p) for p in Path(rep.space).rglob("*") if p.is_file() and secret.encode() in p.read_bytes()]
@@ -555,7 +553,7 @@ class EndToEndTest(AppCase):
         def answer(prompt):
             raise RuntimeError("exit 1")
         rep = self.run_it(["see a.txt"], answer)
-        self.assertEqual((self.user_tests(rep)[0]["apps"], self.user_tests(rep)[0]["ok"]), ([{**self.did["apps"][0], "private": True}], False))
+        self.assertEqual((self.user_tests(rep)[0]["apps"], self.user_tests(rep)[0]["ok"]), (self.did["apps"], False))
 
 
 class PictureTest(AppCase):
@@ -614,7 +612,7 @@ class PictureTest(AppCase):
         self.app()
         pic = Path(self.tmp.name) / "1.png"
         pic.write_bytes(PNG)
-        self.did = {"apps": [{"app": "Built", "own": True, "acts": 1, "skipped": 0, "private": False}], "skips": {}, "pictures": [{"scenario": 1, "path": str(pic), "note": ""}]}
+        self.did = {"apps": [{"app": "Built", "own": True, "acts": 1, "skipped": 0}], "private": False, "skips": {}, "pictures": [{"scenario": 1, "path": str(pic), "note": ""}]}
         with mock.patch.object(validator, "keep_images", side_effect=OSError(28, "No space left on device")):
             rep = self.run_it(["see a.txt"], lambda p: results({"pass": True}))
         self.assertEqual(rep.status, "done", rep.reason)
@@ -642,7 +640,7 @@ class QaAppsTest(AppCase):
         self.app()
         pic = Path(self.tmp.name) / "p.png"
         pic.write_bytes(PNG)
-        self.did = {"apps": [{"app": "Built", "own": True, "acts": 3, "skipped": 1, "private": False}], "skips": {1: {"app": "Built", "act": "Delete", "why": "nobody was there"}},
+        self.did = {"apps": [{"app": "Built", "own": True, "acts": 3, "skipped": 1}], "private": False, "skips": {1: {"app": "Built", "act": "Delete", "why": "nobody was there"}},
                     "pictures": [{"scenario": 1, "path": str(pic), "note": ""}]}
         (argv, prompt, job), out = self.qa()
         self.assertTrue(any(MAC in a for a in argv))
@@ -657,14 +655,15 @@ class QaAppsTest(AppCase):
         self.app()
         pic = Path(self.tmp.name) / "p.png"
         pic.write_bytes(PNG)
-        self.did = {"apps": [{"app": "Built", "own": True, "acts": 3, "skipped": 0, "private": True}], "skips": {}, "pictures": [{"scenario": 1, "path": str(pic), "note": ""}]}
-        for reply in (self.REPLY.replace("a window", "PIN 4711").replace("open", "PIN 4711").replace("Tried it", "PIN 4711"), "PIN 4711"):
+        apps, pictures = [{"app": "Built", "own": True, "acts": 3, "skipped": 0}], [{"scenario": 1, "path": str(pic), "note": ""}]
+        for said, apps, reply in ((said, apps, reply) for said, apps in (({"private": True}, apps), ({}, apps), ({"private": True}, [])) for reply in (self.REPLY.replace("a window", "PIN 4711").replace("open", "PIN 4711").replace("Tried it", "PIN 4711"), "PIN 4711")):
+            self.did = {"apps": apps, "skips": {}, "pictures": pictures, **said}
             with mock.patch.object(self, "REPLY", reply):
                 out = self.qa()[1]
             self.assertNotIn("PIN", json.dumps(out))
             self.assertEqual((out["shots"], out["ok"], out["steps"][0]["pass"]), ([], reply != "PIN 4711", reply != "PIN 4711"))
             self.assertIn(tester_apps.PRIVATE, out["summary"])
-            self.assertIn("It used Built", out["summary"])
+            self.assertEqual("It used Built" in out["summary"], bool(apps))
 
     def test_no_tools_and_the_same_prompt(self):
         self.app()

@@ -888,8 +888,8 @@ class Practorum:
                 if apps:
                     # the user paused the run, and the app took the tools away: tried again after Resume, unless all passed
                     paused = paused or not limit and apps.taken() == tester_apps.PAUSED and not all(r["ok"] for r in results or [])
-                    did = apps.record(None if limit or paused or tester_apps.private(used.get("apps", [])) else evidence)
-                    used = {**did, "apps": tester_apps.together(used.get("apps", []), did["apps"])}
+                    did = apps.record(None if limit or paused or used.get("private") else evidence)
+                    used = {**({"private": True} if used.get("private") else {}), **did, "apps": tester_apps.together(used.get("apps", []), did["apps"])}
             if limit:
                 self._wait_out(space, orch, limit)
             elif paused:
@@ -901,7 +901,7 @@ class Practorum:
                                        "results": [{"scenario": s, "ok": True, "evidence": "not tried: the engine has no tester"}
                                                    for s in scenarios]})
             return [], ""
-        private = tester_apps.private(used.get("apps", []))
+        private = used.get("private")   # in one try: the next one may have read what it left in the checkout
         if private:
             results = tester_apps.hide(results)
         failed = [(n, r) for n, r in enumerate(results, 1) if r["ok"] is False]

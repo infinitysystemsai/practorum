@@ -71,8 +71,12 @@ class Apps:
         """What the app says the tester did, with its pictures in a folder that is gone after `opened`. Read once the tester has ended."""
         if self._did is None:
             self._did = desk_job.used(self.job, self._pictures) if self.job.ok else {"apps": [], "skips": {}, "pictures": []}
-            self._did["apps"] = [{**a, "private": a.get("private") is not False} for a in self._did["apps"]]
         return self._did
+
+    def private(self) -> bool:
+        """Whether the tester may have seen the user's own data in an app, by the app's word; without its word it may. Then nothing the
+        tester wrote may go into the run's folder, which every builder can read, nor into a prompt or a report."""
+        return self.job.ok and self.did().get("private") is not False
 
     def refused(self) -> str:
         """Why the app gives the tools to nobody: from the start, or since (a Stop, a pause, a quit). "": it gives them."""
@@ -123,7 +127,7 @@ class Apps:
         from .validator import keep_images
         did, out = self.did(), {}
         kept = {}
-        if evidence and not private(did["apps"]):
+        if evidence and not self.private():
             try:
                 kept = keep_images([Path(p["path"]) for p in did["pictures"]], Path(evidence) / "app")
             except OSError as e:   # a full disk: the test counts without them
@@ -133,7 +137,7 @@ class Apps:
         if kept:
             out["pictures"] = [{"scenario": p["scenario"], "path": kept[Path(p["path"])], "note": " ".join(str(p.get("note") or "").split())[:NOTE_MAX]}
                                for p in did["pictures"] if Path(p["path"]) in kept]
-        return {"apps": did["apps"], **out}
+        return {"apps": did["apps"], **({"private": True} if self.private() else {}), **out}
 
 
 def _settled(r: dict, why_not) -> dict:
@@ -150,12 +154,6 @@ def settle(results: list[dict], apps: Apps | None) -> list[dict]:
     return apps.settle(results) if apps else [_settled(r, lambda n: "") for r in results]
 
 
-def private(apps: list[dict]) -> bool:
-    """Whether one of the apps may have shown the user's own data (the app's word: `did`). Then nothing the tester wrote may go into the
-    run's folder, which every builder can read, nor into a prompt."""
-    return any(a["private"] for a in apps)
-
-
 def hide(results: list[dict]) -> list[dict]:
     """The results without the tester's words: the plan's scenario, the outcome and the app's reason stay."""
     return [{**r, "evidence": (UNPROVEN if r["evidence"].startswith(UNPROVEN) else "") + PRIVATE} for r in results]
@@ -166,7 +164,7 @@ def together(first: list[dict], more: list[dict]) -> list[dict]:
     out = {(a["app"], a["own"]): dict(a) for a in first}
     for a in more:
         was = out.setdefault((a["app"], a["own"]), {**a, "acts": 0, "skipped": 0})
-        was.update(acts=was["acts"] + a["acts"], skipped=was["skipped"] + a["skipped"], private=was["private"] or a["private"])
+        was["acts"], was["skipped"] = was["acts"] + a["acts"], was["skipped"] + a["skipped"]
     return list(out.values())
 
 
