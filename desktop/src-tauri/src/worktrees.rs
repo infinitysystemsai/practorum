@@ -46,7 +46,7 @@ fn profile_of(wt: &Path) -> Option<String> {
 /// (`pr-<n>`, others' code): the command runs outside the sandbox.
 fn run_cleanup_for(state: &Path, repo: &Path, wt: &Path, limit: std::time::Duration) {
     use std::io::Write;
-    if !crate::permissions::trusted(state, wt) {
+    if !crate::permissions::trusted(state, wt) || crate::still_there(wt).is_err() {
         return;
     }
     let all = read_in(state, &repo.to_string_lossy());

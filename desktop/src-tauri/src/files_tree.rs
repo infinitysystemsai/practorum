@@ -24,6 +24,7 @@ fn folder(cwd: &str, rel: &str) -> Result<(PathBuf, PathBuf), String> {
     if cwd.is_empty() {
         return Err("no folder to look at".into());
     }
+    super::still_there(Path::new(cwd))?;
     let root = Path::new(cwd).canonicalize().map_err(|_| "folder not found".to_string())?;
     if rel.is_empty() {
         return Ok((root.clone(), root));

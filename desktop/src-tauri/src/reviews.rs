@@ -91,6 +91,7 @@ pub(crate) const GH_NET_LIMIT: std::time::Duration = std::time::Duration::from_s
 
 /// Run gh in `dir`: (succeeded, stdout, stderr). `input` goes to its stdin.
 fn gh_raw(dir: &Path, args: &[&str], input: Option<&str>) -> Result<(bool, String, String), String> {
+    super::still_there(dir)?;
     if codehost::host(dir) == Host::GitLab {
         return Err(codehost::GITHUB_ONLY.into());
     }

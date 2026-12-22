@@ -18,6 +18,7 @@ pub(crate) fn inside(root: &str, path: &str) -> Result<PathBuf, String> {
     if path.is_empty() || rel.is_absolute() || rel.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
         return Err("path must be relative and stay inside the folder".into());
     }
+    crate::still_there(Path::new(root))?;
     let root = Path::new(root).canonicalize().map_err(|_| "folder not found".to_string())?;
     let full = root.join(rel).canonicalize().map_err(|_| "file not found".to_string())?;
     if !full.starts_with(&root) {
@@ -79,6 +80,7 @@ pub(crate) fn write_target(root: &str, path: &str, create: bool) -> Result<PathB
         return Err("files under .git are not edited here".into()); // its hooks would run code
     }
     let (name, dirs) = parts.split_last().ok_or("path must name a file")?;
+    crate::still_there(Path::new(root))?;
     let root = Path::new(root).canonicalize().map_err(|_| "folder not found".to_string())?;
     // the deepest folder that is there must resolve inside root; only what is missing below it is made
     let (mut have, mut probe) = (0, root.clone());

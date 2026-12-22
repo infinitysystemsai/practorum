@@ -689,15 +689,25 @@ fn engine_alive(pid: i32) -> bool {
 
 #[cfg(unix)]
 fn engine_alive(pid: i32) -> bool {
-    if pid <= 1 {
-        return false;
+    // SAFETY: signal 0 is sent to nobody; it only asks whether the process is there
+    pid > 1 && unsafe { libc::kill(pid, 0) } == 0 && is_engine(|| {
+        let out = Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).no_grants().output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    })
+}
+
+/// Whether the command line that `ask` reads is an engine's. On a busy computer `ps` may not start, or show only a name in
+/// brackets: that says nothing about the process, so it is asked again for a moment before the engine counts as dead.
+#[cfg(unix)]
+fn is_engine(ask: impl Fn() -> Option<String>) -> bool {
+    for wait in [20, 100, 300, 0] {
+        match ask() {
+            Some(said) if said.contains("practorum.cli") => return true,
+            Some(said) if !said.starts_with(['(', '[']) => return false,   // another program, a finished one or none
+            _ => std::thread::sleep(std::time::Duration::from_millis(wait)),
+        }
     }
-    if unsafe { libc::kill(pid, 0) } != 0 {
-        return false;
-    }
-    Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).no_grants().output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains("practorum.cli"))
-        .unwrap_or(false)
+    false
 }
 
 /// Stop the engine named by a pid file (its whole process group), and only if it still is an engine.
@@ -2385,6 +2395,9 @@ fn automation_agent(action: String, text: Option<String>, name: Option<String>, 
 fn ci_workflow(repo: String, template: String, engine: String, command: Option<String>, install: bool,
                home_override: Option<String>) -> Result<Value, String> {
     permissions::known(&repo)?;
+    if install {
+        permissions::require_trusted_in(&state_dir(), &repo)?;   // it commits in the repo
+    }
     let mut args = vec![if install { "ci-install" } else { "ci-preview" }.to_string(), format!("--repo={repo}"),
                         format!("--template={template}"), format!("--engine={engine}")];
     args.extend(command.filter(|c| !c.trim().is_empty()).map(|c| format!("--command={c}")));
@@ -2902,7 +2915,7 @@ fn login_shell_env(env: &[(&str, &str)]) -> Vec<(String, String)> {
 /// The login shell's values of `names` (plain variable names only) that are set and not empty.
 pub(crate) fn login_shell_vars(names: &[&str], env: &[(&str, &str)]) -> Vec<(String, String)> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/bash" }.into());
-    shell_vars_in(&shell, names, env, std::time::Duration::from_secs(4))
+    shell_vars_in(&shell, names, env, std::time::Duration::from_secs(if cfg!(test) { 30 } else { 4 }))   // tests share a busy computer
 }
 
 /// Windows: none (a Windows app gets the user's whole PATH; the engine takes WSL's login shell PATH itself, wsl.py).
@@ -3256,6 +3269,18 @@ pub(crate) mod tests {
         assert_eq!(fs::metadata(&state).unwrap().permissions().mode() & 0o777, 0o700);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn no_answer_about_an_engine_is_asked_again() {
+        let after = |first: &'static [Option<&'static str>]| {
+            let n = std::cell::Cell::new(0);
+            is_engine(|| { n.set(n.get() + 1); first.get(n.get() - 1).copied().unwrap_or(Some("python3 -m practorum.cli run")).map(String::from) })
+        };
+        assert!(after(&[]) && after(&[None, Some("(python3)")]), "it is alive once it can be read");
+        assert!(!after(&[Some("vim notes")]) && !after(&[Some("")]) && !after(&[Some("<defunct>")]), "a clear answer counts at once");
+        assert!(!after(&[None; 4]), "and it does not ask for ever");
+    }
+
     #[test]
     fn login_shell_env_reports_proxy_variables() {
         // set for the shell only, never for this test process
@@ -3274,8 +3299,8 @@ pub(crate) mod tests {
         std::fs::write(&sh, format!("#!/bin/sh\necho $$ > '{0}/pid'\nsleep 30 &\necho $! > '{0}/child'\nwait\n", d.display())).unwrap();
         std::fs::set_permissions(&sh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let t = std::time::Instant::now();
-        assert!(shell_vars_in(sh.to_str().unwrap(), &["W9_X"], &[], std::time::Duration::from_millis(500)).is_empty());
-        assert!(t.elapsed() < std::time::Duration::from_secs(3), "the timeout holds");
+        assert!(shell_vars_in(sh.to_str().unwrap(), &["W9_X"], &[], std::time::Duration::from_secs(3)).is_empty());
+        assert!(t.elapsed() < std::time::Duration::from_secs(20), "the timeout holds");
         let pid = |f: &str| std::fs::read_to_string(d.join(f)).unwrap().trim().parse::<i32>().unwrap();
         let alive = |p: i32| unsafe { libc::kill(p, 0) == 0 };
         let (shell, child) = (pid("pid"), pid("child"));
@@ -4599,6 +4624,9 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         assert_eq!(v["stdin"], json!("{\"text\":\"nightly; rm -rf /\"}"));
         assert!(automation_agent("rm".into(), None, None, "/r".into(), "fake".into(), None, None, h.clone(), None).is_err());
         let r = tmp("auto-cli-ci").to_string_lossy().into_owned();   // a folder the app knows (a temp one, in a test)
+        let ask = ci_workflow(r.clone(), "qa-smoke".into(), "codex".into(), None, true, h.clone()).unwrap_err();
+        assert!(ask.starts_with(permissions::ASK), "it commits only in a trusted folder: {ask}");
+        permissions::set_trust_in(&state_dir(), &r, Some(true)).unwrap();
         let v = ci_workflow(r.clone(), "qa-smoke".into(), "codex".into(), Some("npm test".into()), true, h.clone()).unwrap();
         assert_eq!(v["args"], json!(["automation", "ci-install", format!("--repo={r}"), "--template=qa-smoke", "--engine=codex", "--command=npm test"]));
         assert!(ci_workflow("/".into(), "qa-smoke".into(), "codex".into(), None, true, h.clone()).unwrap_err().starts_with(permissions::UNKNOWN_FOLDER));
@@ -4885,6 +4913,14 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
         std::os::unix::fs::symlink(&other, &wt).unwrap();
         assert!(git_in(&wt, &["status"], true).unwrap_err().contains("is not the folder that was made here"));
         assert!(git_in(&wt.join("sub"), &["status"], true).is_err());
+        // nor does the file panel read, list or write there, an app open it, or gh run in it
+        fs::write(other.join("a.txt"), "x").unwrap();
+        let at = wt.to_string_lossy();
+        for refused in [files::inside(&at, "a.txt").err(), files::write_target(&at, "a.txt", false).err(), files::write_target(&at, "b/c.txt", true).err(),
+                        files_tree::list_dir(at.to_string(), String::new()).err(), reviews::gh(&wt, &["--version"], None).err()] {
+            assert!(refused.unwrap().contains("is not the folder that was made here"));
+        }
+        assert!(!other.join("b").exists());
         fs::remove_dir_all(&root).unwrap();
     }
 

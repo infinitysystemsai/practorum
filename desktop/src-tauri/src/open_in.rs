@@ -27,6 +27,7 @@ fn argv(full: &Path, bundle: &str) -> Result<Vec<OsString>, String> {
 
 /// The file (or, with an empty path, the folder itself) under `root`: inside it once links are followed.
 fn target(root: &str, path: &str) -> Result<std::path::PathBuf, String> {
+    crate::still_there(Path::new(root))?;
     if path.is_empty() { Path::new(root).canonicalize().map_err(|_| "folder not found".to_string()) } else { crate::files::inside(root, path) }
 }
 

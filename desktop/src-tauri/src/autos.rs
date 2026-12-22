@@ -43,6 +43,7 @@ pub fn ci_workflows_status(repo: String, home_override: Option<String>) -> Resul
 #[tauri::command(async)]
 pub fn ci_workflow_remove(repo: String, template: String, home_override: Option<String>) -> Result<serde_json::Value, String> {
     crate::permissions::known(&repo)?;
+    crate::permissions::require_trusted_in(&crate::state_dir(), &repo)?;   // it commits in the repo
     serde_json::from_str(&automation_cli(home_override, &["ci-remove".into(), format!("--repo={repo}"), format!("--template={template}")], "")?)
         .map_err(|e| format!("unexpected answer from the engine: {e}"))
 }

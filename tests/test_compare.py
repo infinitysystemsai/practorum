@@ -98,8 +98,8 @@ class CompareTest(unittest.TestCase):
 
             def poll(self):
                 return None
-        real = subprocess.Popen   # git still runs for real
-        return started, lambda argv, **kw: real(argv, **kw) if argv[0] == "git" else Kid(argv, **kw)
+        real = subprocess.Popen   # git, and getconf for the sandbox's temp folder, still run for real
+        return started, lambda argv, **kw: real(argv, **kw) if os.path.basename(argv[0]) in ("git", "getconf") else Kid(argv, **kw)
 
     def test_each_side_leads_its_own_group_and_an_interrupt_stops_both_groups(self):
         started, kid = self._fake_kids()
@@ -131,7 +131,7 @@ class CompareTest(unittest.TestCase):
         sources = {"gw": {"kind": "anthropic", "base_url": "https://gw.example", "key": "sk-KEY-SECRET"}}
         with mock.patch.dict(providers.PROVIDERS, sources, clear=True), \
                 mock.patch.object(providers, "CLAUDE_TOKEN", "sk-ant-oat01-SECRET"), \
-                mock.patch("subprocess.Popen", side_effect=lambda argv, **kw: real(argv, **kw) if argv[0] == "git" else Kid(argv, **kw)), \
+                mock.patch("subprocess.Popen", side_effect=lambda argv, **kw: real(argv, **kw) if os.path.basename(argv[0]) in ("git", "getconf") else Kid(argv, **kw)), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(["compare", "--repo", str(self.repo), "--brief", str(self.brief), "--a", "fake", "--b", "fake:m"]), 0)
         self.assertEqual(len(got), 2)
@@ -170,7 +170,7 @@ class CompareTest(unittest.TestCase):
         started, kid = self._fake_kids(interrupt=False)
 
         def popen(argv, **kw):
-            if argv[0] != "git" and started:
+            if os.path.basename(argv[0]) not in ("git", "getconf") and started:
                 raise OSError("no more processes")
             return kid(argv, **kw)
         err = io.StringIO()

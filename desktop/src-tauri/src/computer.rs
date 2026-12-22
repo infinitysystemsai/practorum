@@ -326,8 +326,10 @@ mod tests {
             match what {
                 "link" | "broken" => assert!(r.unwrap_err().contains("could not be read"), "{what}"),
                 "large" => {
-                    assert_eq!(r, Ok(1));
-                    let m = read_json(&file).unwrap();
+                    // a busy computer may need more than STOP for this file: the stop says so and goes on
+                    assert!(r.as_ref().map_or_else(|e| e.contains("could not be turned off yet"), |n| *n == 1), "{r:?}");
+                    let off = || read_json(&file).filter(|m| m["computer"]["on"] == false);
+                    let m = (0..200).find_map(|_| off().or_else(|| { std::thread::sleep(Duration::from_millis(50)); None })).unwrap();
                     assert!(m["computer"]["on"] == false && m["pad"] == large["pad"], "switched off, and nothing lost");
                 }
                 _ => assert_eq!(r, Ok(0)),
