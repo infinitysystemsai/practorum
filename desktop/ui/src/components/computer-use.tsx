@@ -53,8 +53,8 @@ export function Permissions({ open }: { open: boolean }) {
 
 /** Computer use for one chat: the switch and the apps the agent may use (opened from the chat menu). An agent can write in
  *  the chat's file, so nothing here saves a name of that file unless the user confirms the list as it is shown. */
-export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, onChanged }: { open: boolean; onOpenChange: (o: boolean) => void
-  chat: string; computer?: Computer; untrusted?: boolean; onChanged: () => void }) {
+export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, engine, onChanged }: { open: boolean; onOpenChange: (o: boolean) => void
+  chat: string; computer?: Computer; untrusted?: boolean; engine: string; onChanged: () => void }) {
   const [app, setApp] = useState(""), [busy, setBusy] = useState(false), on = !!computer?.on
   const known = useDeskKnown(chat, computer, open)
   const yes = known?.apps ?? [], open_ = known?.open ?? [], more = known?.more ?? 0
@@ -123,9 +123,9 @@ export function ComputerDialog({ open, onOpenChange, chat, computer, untrusted, 
         <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
           <label htmlFor="computer-on" className="flex flex-col gap-1 text-sm font-medium">
             <span className="flex items-center gap-2">{t("Let the agent use this Mac")}{LINUX && <Badge id="computer-limited-label" variant="outline" className="border-warning/40 text-warning">{t("Limited")}</Badge>}</span>
-            <span className="text-xs font-normal text-muted-foreground">{untrusted ? t("This chat's folder is not trusted, so this stays off.") : t("For the next turns of this chat (not with Plan first or Read only).")}</span>
+            <span className="text-xs font-normal text-muted-foreground">{untrusted ? t("This chat's folder is not trusted, so this stays off.") : engine === "grok" ? t("Grok Build cannot use your apps yet. Choose Claude Code or Codex for this.") : t("For the next turns of this chat (not with Plan first or Read only).")}</span>
           </label>
-          <Switch id="computer-on" checked={on} disabled={busy || (!on && (untrusted || held || here?.available === false))} onCheckedChange={turn} />
+          <Switch id="computer-on" checked={on} disabled={busy || (!on && (untrusted || engine === "grok" || held || here?.available === false))} onCheckedChange={turn} />
         </div>
         <div className="flex flex-col gap-2">
           <p className="text-sm font-medium" id="computer-apps-label">{t("Apps it may operate")}</p>

@@ -2,7 +2,7 @@
 
 Install on any Mac (Apple Silicon):
 
-1. Install git and the agent CLI you use (`claude` or `codex`). `gh` is needed for pull requests. The app brings its
+1. Install git and the agent CLI you use (`claude`, `codex` or `grok`). `gh` is needed for pull requests. The app brings its
    own Python 3.12 for the engine. The app checks these when it starts; Settings → General lists what it found.
 2. Open the `.dmg` from a release and drag Practorum to Applications. Open it from there, not from the disk image.
 3. A build without a Developer ID signature asks once: System Settings → Privacy & Security → Open Anyway.
@@ -11,7 +11,7 @@ Install on Windows 10 or 11 (beta). The engine, git and the agents run inside WS
 
 1. In PowerShell as administrator run `wsl --install`, restart, and create the Linux user it asks for.
 2. In WSL (the Ubuntu app) run `sudo apt install -y git python3 bubblewrap lsof openssl`, and install the agent CLI you use there
-   (`claude` or `codex`) and `gh`. The ones installed on Windows itself are not used. The app needs Python 3.11 or newer:
+   (`claude`, `codex` or `grok`) and `gh`. The ones installed on Windows itself are not used. The app needs Python 3.11 or newer:
    Ubuntu 24.04 has it.
 3. Run the `.exe` from a release. Keep projects in the Linux file system (`\\wsl.localhost\Ubuntu\home\you\code`):
    projects on `C:` work, but are slow. For those, run `git config --global core.autocrlf input` once in WSL: Git for

@@ -119,7 +119,7 @@ function ThemePreview({ t }: { t: Theme }) {
 }
 
 const TOOLS: [keyof Runtime, string, string][] = [
-  ["git", "git", "Needed for every run."], ["claude", "claude", "The Claude Code engine."], ["codex", "codex", "The Codex engine."],
+  ["git", "git", "Needed for every run."], ["claude", "claude", "The Claude Code engine."], ["codex", "codex", "The Codex engine."], ["grok", "grok", "The Grok Build engine."],
   ["gh", "gh", "Pushes and pull requests."]]
 
 function Tools() {
@@ -948,8 +948,8 @@ function ModelSources() {
                 ))}
               </div>
               {!draft.original && <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t("Start from a known service")}>
-                {SOURCE_PRESETS.map(([pid, label, name, kind, url]) => (
-                  <button key={pid} data-preset={pid} onClick={() => setDraft({ ...draft, id: pid.split("-")[0], name, kind, url })}
+                {SOURCE_PRESETS.map(([pid, label, name, kind, url, models = ""]) => (
+                  <button key={pid} data-preset={pid} onClick={() => setDraft({ ...draft, id: pid.split("-")[0], name, kind, url, models })}
                     className="prov-preset rounded-full border px-2.5 py-0.5 text-xs text-muted-foreground hover:text-foreground">{label}</button>
                 ))}
               </div>}

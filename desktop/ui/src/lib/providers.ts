@@ -19,8 +19,17 @@ export const KINDS: [ProviderKind, string, string, string, string][] = [
   ["bedrock", "Amazon Bedrock", "claude-code", "", ""],
   ["vertex", "Google Vertex AI", "claude-code", "", ""],
 ]
-// known services: [id, label, name, kind, base URL]. GitHub Copilot plans have no route: neither CLI can use one.
-export const SOURCE_PRESETS: [string, string, string, ProviderKind, string][] = [
+// known services: [id, label, name, kind, base URL, the model ids their own guides name, one a line]. GitHub Copilot plans have no route: neither CLI can use one.
+export const SOURCE_PRESETS: [string, string, string, ProviderKind, string, string?][] = [
+  ["zai-codex", "Z.ai (Codex)", "Z.ai", "openai", "https://api.z.ai/api/v1", "glm-5.4"],
+  ["zai-claude", "Z.ai (Claude Code)", "Z.ai", "anthropic", "https://api.z.ai/api/anthropic", "glm-5.4[1m]"],
+  ["deepseek-codex", "DeepSeek (Codex)", "DeepSeek", "openai", "https://api.deepseek.com", "deepseek-v4-pro\ndeepseek-flash"],
+  ["deepseek-claude", "DeepSeek (Claude Code)", "DeepSeek", "anthropic", "https://api.deepseek.com/anthropic", "deepseek-v4-pro\ndeepseek-flash"],
+  ["kimi", "Kimi", "Kimi", "anthropic", "https://api.moonshot.ai/anthropic", "kimi-k3[1m]"],
+  ["minimax", "MiniMax", "MiniMax", "anthropic", "https://api.minimax.io/anthropic", "MiniMax-M4[1m]"],
+  ["xai", "xAI", "xAI", "openai", "https://api.x.ai/v1", "grok-4.7"],
+  ["lmstudio-codex", "LM Studio (Codex)", "LM Studio", "openai", "http://localhost:1234/v1"],
+  ["lmstudio-claude", "LM Studio (Claude Code)", "LM Studio", "anthropic", "http://localhost:1234"],
   ["vercel-codex", "Vercel AI Gateway (Codex)", "Vercel AI Gateway", "openai", "https://ai-gateway.vercel.sh/v1"],
   ["vercel-claude", "Vercel AI Gateway (Claude Code)", "Vercel AI Gateway", "anthropic", "https://ai-gateway.vercel.sh"],
 ]

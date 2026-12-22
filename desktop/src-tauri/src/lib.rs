@@ -296,7 +296,7 @@ fn check_runtime() -> Value {
     #[cfg(windows)]
     {
         let mut v = wsl::runtime(wsl::probe());
-        v["min"] = json!({ "claude": diagnostics::MIN_CLAUDE, "codex": diagnostics::MIN_CODEX });
+        v["min"] = json!({ "claude": diagnostics::MIN_CLAUDE, "codex": diagnostics::MIN_CODEX, "grok": diagnostics::MIN_GROK });
         return v;
     }
     #[cfg(not(windows))]
@@ -309,10 +309,10 @@ fn check_runtime_here() -> Value {
         .map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)));
     let (python, ok, message) = python_status(out.as_deref());
     json!({ "python": python, "ok": ok, "message": message,
-            "claude": on_path("claude"), "codex": on_path("codex"), "git": on_path("git"), "gh": on_path("gh"),
+            "claude": on_path("claude"), "codex": on_path("codex"), "grok": on_path("grok"), "git": on_path("git"), "gh": on_path("gh"),
             "sandbox": bwrap_status(),   // Linux only: "" or what to do so bwrap can sandbox the agents
             // constants, not the CLIs' own --version: start-up never waits on them (the setup card checks the versions)
-            "min": { "claude": diagnostics::MIN_CLAUDE, "codex": diagnostics::MIN_CODEX } })
+            "min": { "claude": diagnostics::MIN_CLAUDE, "codex": diagnostics::MIN_CODEX, "grok": diagnostics::MIN_GROK } })
 }
 
 /// Updates work only in a build that carries the updater's public key (see docs/release.md).
@@ -2700,6 +2700,7 @@ fn chat_send_check(id: String, attachments: Vec<String>) -> Result<Option<Value>
     let found = match meta["engine"].as_str().unwrap_or("claude-code") {
         "claude-code" => on_path("claude"),
         "codex" => on_path("codex"),
+        "grok" => on_path("grok"),
         _ => true,
     };
     Ok(send_blocker(&state_dir(), &meta, found, &attachments))
@@ -3383,10 +3384,10 @@ pub(crate) mod tests {
     fn check_runtime_reports_python_and_tools() {
         let r = check_runtime();
         assert_eq!(r["ok"].as_bool(), Some(r["message"] == ""), "{r}");
-        for tool in ["claude", "codex", "git", "gh"] {
+        for tool in ["claude", "codex", "grok", "git", "gh"] {
             assert!(r[tool].is_boolean(), "{r}");
         }
-        assert_eq!(r["min"], json!({"claude": "2.1.86", "codex": "0.147.0"}), "the oldest agent CLIs the engine works with");
+        assert_eq!(r["min"], json!({"claude": "2.1.86", "codex": "0.147.0", "grok": "2.0.25"}), "the oldest agent CLIs the engine works with");
         assert_eq!(r["git"], has("git"), "{r}");
     }
 

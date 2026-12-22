@@ -27,7 +27,7 @@ export function RuntimeGate({ children }: { children: React.ReactNode }) {
         <p className="text-sm font-medium">{rt.title ?? t("Practorum needs Python 3.11 or newer")}</p>
         <p id="runtime-message" className="mt-2 text-sm text-muted-foreground">{rt.message}</p>
         {rt.min && <p id="runtime-mins" className="mt-2 text-xs text-muted-foreground">
-          {t("The agents need claude {claude} or newer, or codex {codex} or newer.", { claude: rt.min.claude, codex: rt.min.codex })}</p>}
+          {t("The agents need claude {claude}, codex {codex} or grok {grok}, or newer.", rt.min)}</p>}
       </div>
       <div className="flex gap-2">
         <Button id="runtime-retry" size="sm" disabled={busy} onClick={check}>{busy ? t("Checking…") : t("Retry")}</Button>

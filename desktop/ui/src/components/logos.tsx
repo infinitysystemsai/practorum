@@ -28,8 +28,8 @@ const MONO = new Set(["github", "notion", "claude-code", "linear", "sentry", "po
 /** A brand mark on a small rounded tile. Falls back to a lucide icon for non-brands. */
 export function Logo({ id, className, tile = true }: { id: string; className?: string; tile?: boolean }) {
   const icon = BRANDS[id]
-  // shortcut: Codex has no mark in simple-icons, so it gets a terminal glyph; swap in an official asset if one is added
-  const Fallback = id === "codex" ? SquareTerminal : id === "filesystem" ? FolderTree : id === "browser" ? Globe : id === "fake" ? FlaskConical : Plug
+  // shortcut: Codex and Grok Build have no mark in simple-icons, so they get a terminal glyph; swap in an official asset if one is added
+  const Fallback = id === "codex" || id === "grok" ? SquareTerminal : id === "filesystem" ? FolderTree : id === "browser" ? Globe : id === "fake" ? FlaskConical : Plug
   const size = tile ? "size-[60%]" : "size-full"
   const mark = icon ? (
     <svg role="img" aria-label={icon.title} viewBox="0 0 24 24" className={size} fill={MONO.has(id) ? "currentColor" : `#${icon.hex}`}>

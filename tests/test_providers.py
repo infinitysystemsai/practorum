@@ -214,7 +214,7 @@ class ProvidersTest(unittest.TestCase):
             self.assertIn("glm-5", argv)
             self.assertEqual(behind(env["ANTHROPIC_BASE_URL"], "authorization", env["ANTHROPIC_AUTH_TOKEN"]), ("gw.example.test:443", KEY))
             self.assertNotIn("_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL", env)
-            self.assertEqual(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "glm-5")
+            self.assertEqual({env[f"ANTHROPIC_DEFAULT_{x}_MODEL"] for x in ("FABLE", "OPUS", "SONNET", "HAIKU")}, {"glm-5"})
             self.assertNotIn("ANTHROPIC_API_KEY", env)
             self.assertNotIn("PRACTORUM_PROVIDER_KEY", env)
 

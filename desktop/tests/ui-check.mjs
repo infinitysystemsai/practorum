@@ -176,7 +176,7 @@ window.__TAURI__ = { opener: { openUrl: async (u) => { window.__opened.push(u); 
       return window.__runtimeChecks > (cfg.runtimeBadChecks || 0)
         ? { python: "3.12.1", ok: true, message: "", claude: true, codex: false, git: true, gh: true }
         : { python: "3.9.6", ok: false, message: "Practorum needs Python 3.11 or newer; this Mac has Python 3.9.6. Install Python 3.11 or newer from python.org or with brew install python, then click Retry.",
-            claude: true, codex: true, git: true, gh: true, min: { claude: "2.1.86", codex: "0.46.0" } };
+            claude: true, codex: true, git: true, gh: true, grok: true, min: { claude: "2.1.86", codex: "0.46.0", grok: "2.0.25" } };
     case "running_work": return cfg.work || { runs: 0, chats: 0 };
     case "check_update": if (args.install) return "0.2.0"; if (cfg.updateError) throw cfg.updateError; return cfg.update || null;
     case "list_files": return cfg.files || ["README.md", "src/app.tsx", "src/lib/util.ts"];
@@ -1946,17 +1946,17 @@ const CHECKS = [
   ` },
   { name: "the model picker searches its models, sets a default for new chats, and lists Codex models", cfg: { codexModels: [["gpt-x", "GPT-X"]] }, body: `
     ${toChat} __q("#chat-model").click(); const search = await __until(() => __q("#model-menu [cmdk-input]"));
-    __set(search, "sonn"); const one = await __until(() => document.querySelectorAll(".model-item").length === 1);
-    const row = __q(".model-item"), named = row.textContent.startsWith("Sonnet 5.5");
+    __set(search, "sonnet 5.6"); const one = await __until(() => document.querySelectorAll(".model-item").length === 1);
+    const row = __q(".model-item"), named = row.textContent.startsWith("Sonnet 5.6");
     row.querySelector(".model-set-default").click(); await __sleep(100);
     const saved = JSON.parse(localStorage.getItem("practorum.settings") || "{}").chat?.["claude-code"]?.model, marked = !!row.querySelector(".model-default");
-    row.click(); const picked = await __until(() => __q("#chat-model").textContent.startsWith("Sonnet 5.5"));
+    row.click(); const picked = await __until(() => __q("#chat-model").textContent.startsWith("Sonnet 5.6"));
     __set(search, "zzz"); const none = await __until(() => !document.querySelector(".model-item"));
     __key(document.activeElement || document.body, "Escape"); await __sleep(150);
     const two = [...document.querySelectorAll("#chatlist .run")].find((r) => r.textContent.includes("chat two")); two.click();
     await __until(() => __q("#chat-title") && __q("#chat-title").textContent === "chat two"); __q("#chat-model").click();
     const gpt = await __until(() => [...document.querySelectorAll(".model-item")].some((r) => r.textContent.startsWith("GPT-X")));
-    return { ok: !!one && named && saved === "claude-sonnet-5-5" && marked && !!picked && !!none && !!gpt && __count("codex_models") === 1,
+    return { ok: !!one && named && saved === "claude-sonnet-5-6" && marked && !!picked && !!none && !!gpt && __count("codex_models") === 1,
              detail: JSON.stringify({ one: !!one, named, saved, marked, picked: !!picked, none: !!none, gpt: !!gpt, asked: __count("codex_models") }) };
   ` },
   { name: "a new claude chat picks an agent profile; codex chats offer none", cfg: { chatCwd: "/demo", axe: true,

@@ -308,6 +308,7 @@ fn report(home_override: Option<String>, logs: &[(String, PathBuf)]) -> Value {
             "python": first_line(&if cfg!(windows) { "python3".into() } else { crate::python().to_string_lossy().into_owned() }, &["--version"]),
             "claude": first_line("claude", &["--version"]),
             "codex": first_line("codex", &["--version"]),
+            "grok": first_line("grok", &["--version"]),
             "gh": first_line("gh", &["--version"]),
             "git": first_line("git", &["--version"]),
         },
@@ -415,6 +416,8 @@ pub(crate) fn older_engine(saved: &Value) -> bool {
 // the other flags the engine passes (--json, --skip-git-repo-check, -s, -c, -m, -i, exec resume/fork) are in its help.
 pub(crate) const MIN_CLAUDE: &str = "2.1.86";
 pub(crate) const MIN_CODEX: &str = "0.147.0";
+// grok: the version practorum/engine/grok.py was tested with; its stream and tool names changed before it
+pub(crate) const MIN_GROK: &str = "2.0.25";
 
 /// The first run of digits and dots in a `--version` line, as numbers.
 fn version_of(line: &str) -> Option<Vec<u64>> {
@@ -429,21 +432,21 @@ fn below(line: &str, min: &str) -> bool {
 
 /// A CLI's version against the minimum the engine needs: {version, min, old}.
 fn cli_version_status(cli: &str, line: Option<String>) -> Value {
-    let min = if cli == "claude" { MIN_CLAUDE } else { MIN_CODEX };
+    let min = match cli { "claude" => MIN_CLAUDE, "grok" => MIN_GROK, _ => MIN_CODEX };
     let version = line.as_deref().and_then(version_of).map(|v| v.iter().map(u64::to_string).collect::<Vec<_>>().join("."));
     json!({ "version": version, "min": min, "old": line.as_deref().is_some_and(|l| below(l, min)) })
 }
 
 /// How to update an agent CLI, from where its program really is: a Homebrew install with brew, an npm install of codex
-/// with npm, claude with its own updater. None: installed some other way (the person updates it as they installed it).
+/// with npm, claude and grok with their own updater. None: installed some other way (the person updates it as they installed it).
 fn update_argv(cli: &str, resolved: &Path) -> Option<Vec<String>> {
     let p = resolved.to_string_lossy();
     let after = |marker: &str| p.split_once(marker).and_then(|(_, rest)| rest.split('/').next()).filter(|s| !s.is_empty()).map(str::to_string);
     let brew = after("/Cellar/").or_else(|| after("/Caskroom/"));
     let v = |a: &[&str]| Some(a.iter().map(|s| s.to_string()).collect());
     match (cli, brew) {
-        ("claude" | "codex", Some(formula)) => v(&["brew", "upgrade", &formula]),
-        ("claude", None) => v(&["claude", "update"]),
+        ("claude" | "codex" | "grok", Some(formula)) => v(&["brew", "upgrade", &formula]),
+        ("claude" | "grok", None) => v(&[cli, "update"]),
         ("codex", None) if p.contains("/node_modules/@openai/codex/") => v(&["npm", "install", "-g", "@openai/codex@latest"]),
         _ => None,
     }
@@ -517,7 +520,7 @@ fn with_version(mut state: Value, cli: &str) -> Value {
     state
 }
 
-/// {gh, claude, codex: {installed, signedIn}}, and each agent CLI's version against its minimum. No account names reach
+/// {gh, claude, codex, grok: {installed, signedIn}}, and each agent CLI's version against its minimum. No account names reach
 /// the window.
 #[tauri::command(async)]
 pub fn setup_status() -> Value {
@@ -528,8 +531,12 @@ pub fn setup_status() -> Value {
         "glab": glab_status(&crate::state_dir()),
         "claude": with_version(state("claude", claude_in), "claude"),
         "codex": with_version(state("codex", exit_ok("codex", &["login", "status"])), "codex"),
+        "grok": with_version(state("grok", exit_ok("sh", &["-c", GROK_IN])), "grok"),
     })
 }
+
+/// grok has no command that says whether it is signed in: its sign-in file has something in it, or a key is set.
+const GROK_IN: &str = r#"[ -n "$XAI_API_KEY$CURSOR_API_KEY" ] || grep -q '"' "${GROK_AUTH_PATH:-${GROK_HOME:-$HOME/.grok}/auth.json}""#;
 
 /// Whether `claude auth status` says signed in (Claude Code's own sign-in; the app keeps none).
 fn claude_signed_in(bin: &str) -> bool {
@@ -704,6 +711,7 @@ mod tests {
         assert_eq!(v("codex", "/Users/me/.npm-global/lib/node_modules/@openai/codex/bin/codex.js").as_deref(), Some("npm install -g @openai/codex@latest"));
         assert_eq!(v("claude", "/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js").as_deref(), Some("claude update"), "claude updates itself");
         assert_eq!(v("claude", "/Users/me/.local/share/claude/versions/2.1.3").as_deref(), Some("claude update"));
+        assert_eq!(v("grok", "/Users/me/.grok/downloads/grok-macos-aarch64").as_deref(), Some("grok update"));
         assert_eq!(v("codex", "/Users/me/bin/codex"), None, "installed some other way: no guess");
         assert_eq!(v("git", "/usr/bin/git"), None, "only the agent CLIs");
     }

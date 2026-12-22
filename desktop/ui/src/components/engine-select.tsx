@@ -15,9 +15,9 @@ import { t } from "@/lib/i18n"
 // engine names are product names; only the reviewer's "None" is a word
 const name = (e: { id: string; name: string }) => (e.id ? e.name : t(e.name))
 
-/** Engine picker with brand marks. `none` adds a "None" choice (for the reviewer). */
-export function EngineSelect({ id, value, onChange, none, className }: { id?: string; value: string; onChange: (v: string) => void; none?: boolean; className?: string }) {
-  const items = [...(none ? [{ id: "", name: "None", note: "no cross-check" }] : []), ...ENGINES]
+/** Engine picker with brand marks. `none` adds a "None" choice (for the reviewer); `lead`: for a track's lead agent, which Grok Build cannot be yet. */
+export function EngineSelect({ id, value, onChange, none, lead, className }: { id?: string; value: string; onChange: (v: string) => void; none?: boolean; lead?: boolean; className?: string }) {
+  const items = [...(none ? [{ id: "", name: "None", note: "no cross-check" }] : []), ...ENGINES.filter((e) => !lead || e.id !== "grok")]
   return (
     <Select items={items.map((e) => ({ value: e.id, label: name(e) }))} value={value} onValueChange={(v) => onChange(String(v ?? ""))}>
       <SelectTrigger id={id} className={cn("w-full", className)}>

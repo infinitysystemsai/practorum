@@ -15,7 +15,7 @@ import { toastError } from "@/lib/errors"
 // diagnostics (src-tauri/src/diagnostics.rs): already redacted, the home folder shown as ~
 type Report = { versions: Record<string, string | null>; paths: Record<string, string>; runtime: Runtime
                 logs: { name: string; path: string }[]; errors: { source: string; line: string }[] }
-const VERSIONS: [string, string][] = [["app", "practorum"], ["system", "System"], ["python", "Python"], ["claude", "claude"], ["codex", "codex"], ["gh", "gh"], ["git", "git"]]
+const VERSIONS: [string, string][] = [["app", "practorum"], ["system", "System"], ["python", "Python"], ["claude", "claude"], ["codex", "codex"], ["grok", "grok"], ["gh", "gh"], ["git", "git"]]
 const PATHS: [string, string][] = [["state", "App data"], ["chats", "Chats"], ["engine", "Engine"]]
 
 /** The report as plain text, for a bug report or a message. */
@@ -134,7 +134,7 @@ export function DiagnosticsSettings({ home }: { home: string }) {
             {VERSIONS.map(([k, n]) => (
               <Row key={k} label={n}><span className="flex items-center gap-2">
                 <span data-version={k} className={r.versions[k] ? "font-mono text-xs text-muted-foreground" : "text-sm text-destructive"}>{r.versions[k] || t("Not found")}</span>
-                {(k === "claude" || k === "codex") && r.versions[k] && <Button id={"diag-update-" + k} size="xs" variant="outline" disabled={!!updating} onClick={() => update(k)}>
+                {["claude", "codex", "grok"].includes(k) && r.versions[k] && <Button id={"diag-update-" + k} size="xs" variant="outline" disabled={!!updating} onClick={() => update(k)}>
                   {updating === k ? t("Updating…") : t("Update")}</Button>}
               </span></Row>
             ))}

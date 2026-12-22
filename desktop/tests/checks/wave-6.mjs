@@ -114,13 +114,13 @@ export default (h) => [
     __q('#prov-source [data-value="env"]').click(); await __until(() => __q("#prov-source-arg"));
     __set(__q("#prov-source-arg"), "MY_KEY"); await __sleep(30);
     __q('#prov-auth [data-value="x-api-key"]').click(); await __until(() => __q('#prov-auth [data-value="x-api-key"]').getAttribute("aria-pressed") === "true");
-    for (const k of ["opus", "haiku"]) { __q('#prov-slots [data-slot="' + k + '"]').click(); await __until(() => __q('#prov-slots [data-slot="' + k + '"]').getAttribute("aria-checked") === "false"); }
+    for (const k of ["fable", "opus", "haiku"]) { __q('#prov-slots [data-slot="' + k + '"]').click(); await __until(() => __q('#prov-slots [data-slot="' + k + '"]').getAttribute("aria-checked") === "false"); }
     const noKeyField = !__q("#prov-key"); await scan("key source");
     __q("#prov-save").click(); await __until(() => __count("save_provider") === 1);
     const p = __calls.find((x) => x.cmd === "save_provider").args.provider;
     return { ok: p.key_source === "env:MY_KEY" && p.auth === "x-api-key" && JSON.stringify(p.slots) === '["sonnet"]' && noKeyField && found.length === 0,
              detail: JSON.stringify({ p, noKeyField, axe: found }) };` },
-  { name: "model source presets: Vercel AI Gateway fills the kind and base URL for Codex and for Claude Code", cfg: { axe: true }, body: `
+  { name: "model source presets: Vercel AI Gateway fills the kind and base URL for Codex and for Claude Code; Kimi also its model", cfg: { axe: true }, body: `
     ${h.axeScan}
     __click('.mtab[data-mode="settings"]'); await __until(() => __q('[data-tab="models"]')); __q('[data-tab="models"]').click();
     await __until(() => __q("#prov-new")); __q("#prov-new").click(); await __until(() => __q('.prov-preset[data-preset="vercel-codex"]'));
@@ -129,7 +129,9 @@ export default (h) => [
     await scan("presets");
     __q('.prov-preset[data-preset="vercel-claude"]').click(); await __until(() => __q("#prov-url").value === "https://ai-gateway.vercel.sh");
     const claude = __q('.prov-kind[data-kind="anthropic"]').getAttribute("aria-pressed") === "true";
-    return { ok: codex && claude && found.length === 0, detail: JSON.stringify({ codex, claude, axe: found }) };` },
+    __q('.prov-preset[data-preset="kimi"]').click(); await __until(() => __q("#prov-url").value === "https://api.moonshot.ai/anthropic");
+    const models = __q("#prov-models").value === "kimi-k3[1m]" && !!__q('[data-slot="fable"]');
+    return { ok: codex && claude && models && found.length === 0, detail: JSON.stringify({ codex, claude, models, axe: found }) };` },
   { name: "chat connectors: a chat turns a connector off for itself from its menu", cfg: { chatCwd: "/demo", axe: true }, body: `
     ${h.axeScan}
     ${h.toChat}

@@ -107,7 +107,23 @@ CODEX = Backend(
     effort_argv=lambda e: ["-c", f"model_reasoning_effort={e}"],
 )
 
-BACKENDS = {b.name: b for b in (CLAUDE_CODE, CODEX)}
+def _grok(name: str, *a):
+    from . import grok   # it builds on this module
+    return getattr(grok, name)(*a)
+
+
+# its flags depend on the level, so practorum/engine/grok.py puts each call together
+GROK = Backend(
+    name="grok",
+    read_argv=lambda m: _grok("argv", m),
+    write_argv=lambda m: _grok("argv", m),
+    stream_argv=lambda m: _grok("argv", m),
+    stream_kind="grok-json",
+    prompt_via="stdin",
+    parse=lambda out: _grok("final", out),
+)
+
+BACKENDS = {b.name: b for b in (CLAUDE_CODE, CODEX, GROK)}
 
 
 _SCAN_MAX = 2_000_000   # characters a reply's failed JSON starts may cost in all; past that the rest is not tried
@@ -529,7 +545,7 @@ _LIMIT = re.compile(r"usage limit|rate.?limit|limit reached|hit your .{0,20}limi
                     re.IGNORECASE)
 
 
-_AUTH = re.compile(r"not logged in|please run /login|\bcodex login\b|invalid api key|authentication_failed|"
+_AUTH = re.compile(r"not logged in|not signed in\.\s+to authenticate|please run /login|\bcodex login\b|invalid api key|authentication_failed|"
                    r"api error:? 401|oauth token (?:has )?expired", re.IGNORECASE)
 
 
@@ -555,6 +571,8 @@ def limit_error(text: str, now: float | None = None) -> UsageLimit | None:
         h = re.search(r"(\d+)\s*(?:h|hours?|hrs?)\b", m.group(1), re.I)
         mi = re.search(r"(\d+)\s*(?:m|mins?|minutes?)\b", m.group(1), re.I)
         reset = now + (int(h.group(1)) * 3600 if h else 0) + (int(mi.group(1)) * 60 if mi else 0)
+    elif m := re.search(r"\bin\s+(\d+)\s*days?\b", text, re.I):
+        reset = now + int(m.group(1)) * 86400
     if reset is None and (m := re.search(r"(?:resets?|at|after)\s+(\d{1,2})(?::(\d{2}))?\s*([ap]\.?m\.?)?", text, re.I)):
         h, mi, ap = int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "").lower()[:1]
         if ap == "p" and h < 12:
@@ -652,10 +670,12 @@ def _save_plan_limits(info) -> None:
 
 def _normalize(kind: str, obj: dict) -> tuple[list[dict], str | None, str | None]:
     """Return (events, session_id, final_text) for one streamed JSON line."""
+    if kind == "grok-json":   # the claude CLI's stream, but for its tools
+        return _normalize("claude-messages", _grok("plain", obj))
     if kind == "claude-json" and obj.get("type") == "rate_limit_event":
         _save_plan_limits(obj.get("rate_limit_info"))
         return [], None, None
-    if kind == "claude-json":
+    if kind in ("claude-json", "claude-messages"):
         sid = obj["session_id"] if obj.get("type") == "system" and obj.get("session_id") else None
         final = obj.get("result") if obj.get("type") == "result" else None
         return _claude_events(obj), sid, final
@@ -672,7 +692,8 @@ def _normalize(kind: str, obj: dict) -> tuple[list[dict], str | None, str | None
 #   (Claude's own auto mode; Codex's sandbox with auto-approval) · high: everything (Codex: as medium) · full: Codex
 #   without its sandbox, a level of its own so that no saved High ever becomes it.
 # the reasoning efforts each CLI takes; any other level is dropped, so the CLI's own default applies
-EFFORTS = {"claude-code": ("low", "medium", "high", "xhigh", "max"), "codex": ("minimal", "low", "medium", "high")}
+EFFORTS = {"claude-code": ("low", "medium", "high", "xhigh", "max"), "codex": ("minimal", "low", "medium", "high"),
+           "grok": ("low", "medium", "high")}
 ANY_EFFORT = ("", *dict.fromkeys(e for levels in EFFORTS.values() for e in levels))   # what a run may be given
 _CLAUDE_CHAT_MODE = {"off": "plan", "low": "acceptEdits", "medium": "auto", "high": "bypassPermissions"}
 
@@ -1139,6 +1160,16 @@ def _checked_params(c: dict, sink, final: bool = False) -> dict:
     return {k: v for k, v in params.items() if k != "fails_before"}
 
 
+def chat_prompt(message: str, autonomy: str, spec: bool) -> str:
+    """The message with what a read-only turn or a planning turn says first."""
+    if autonomy == "off":
+        message = "Answer only; do NOT modify any files.\n\n" + message
+    if spec:
+        message = ("Research and propose a short plan for the task below. Do NOT change any "
+                   "files yet; output the plan as a numbered list and how you will verify it.\n\n" + message)
+    return message
+
+
 class CliAgentEngine:
     def __init__(self, backend: Backend, model: str | None = None,
                  timeout: float = 600.0, label: str | None = None,
@@ -1598,6 +1629,10 @@ class CliAgentEngine:
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"{self.name} gave no answer within {timeout:.0f}s "
                                "and was stopped") from None
+        return self._answer(r, sink, job)
+
+    def _answer(self, r, sink=None, job=None) -> str:
+        """The agent's final text from an unstreamed call that ended; what the call used goes to `sink`."""
         if r.returncode != 0:
             # the limit only from what the CLI says went wrong: its stdout also holds what the agent read and ran
             said = r.stderr.strip()[-600:] or _error_field(r.stdout)
@@ -1867,20 +1902,25 @@ class CliAgentEngine:
         limited = limit_error(err_result) or (limit_error(err_tail[0][-600:]) if proc.returncode != 0 else None)
         if limited:
             raise limited
+        if kind == "grok-json" and proc.returncode == 0 and err_result:   # a refused tool stops it, and it still exits with 0
+            raise RuntimeError(f"{self.name} stopped: {_grok('stopped', {'errors': [err_result]})}")
         if proc.returncode != 0:
             # a stream line is no reason, and may hold what the agent typed or saw
             detail = err_result.strip() or err_tail[0].strip() or str(final or ("" if last.startswith("{") else last)).strip()
             raise RuntimeError(f"{self.name} exited {proc.returncode}: {detail[-240:] or 'it gave no reason'}")
         return (final or "").strip(), sid
 
-    def execute(self, feature: Feature, cwd: str | Path, sink=None, env: dict | None = None) -> str:
-        """Build the feature, streaming the agent's live work to `sink`. It starts in `cwd` and may write in
-        `write_root` (its worktree, when a working folder moved `cwd` into it). `env`: the services' ports."""
+    def _build_prompt(self, feature: Feature, env: dict | None, sandbox: bool) -> str:
         prompt = build_prompt(feature, self.notes, self.parallel) + (_ASK_HINT if self.ask else "")
         if env:
             prompt += ("\nThese services are running for you (their ports): "
                        + ", ".join(f"{k}={v}" for k, v in env.items()) + ".\n")
-        prompt += runsecrets.hint(self.backend.name == "codex") if self.sandbox and sandboxing.kind() else ""
+        return prompt + (runsecrets.hint(self.backend.name == "codex") if sandbox and sandboxing.kind() else "")
+
+    def execute(self, feature: Feature, cwd: str | Path, sink=None, env: dict | None = None) -> str:
+        """Build the feature, streaming the agent's live work to `sink`. It starts in `cwd` and may write in
+        `write_root` (its worktree, when a working folder moved `cwd` into it). `env`: the services' ports."""
+        prompt = self._build_prompt(feature, env, self.sandbox)
         argv = self._argv(self.backend.stream_argv) + self._permission_argv(sink)
         stdin_data = None
         if self.backend.prompt_via == "arg":
@@ -1966,16 +2006,10 @@ class CliAgentEngine:
         nobody goes on with this session, so no file of it is kept.
         """
         self._resumed = bool(resume_id)
-        prompt = message
         raw = raw or message.startswith("/")   # a CLI command (a skill) must stay first; the level still holds
         if self.track:   # an orchestrator only reads and files requests, whatever level the app sent
             autonomy = "off"
-        if autonomy == "off" and not raw:
-            prompt = "Answer only; do NOT modify any files.\n\n" + prompt
-        if spec and not raw:
-            prompt = ("Research and propose a short plan for the task below. Do NOT change any "
-                      "files yet; output the plan as a numbered list and how you will verify it.\n\n"
-                      + prompt)
+        prompt = message if raw else chat_prompt(message, autonomy, spec)
         if self.backend.chat_argv:
             argv = self.backend.chat_argv(self.model, autonomy, spec, resume_id, effort, attachments, fork, resume_at, untrusted, agent,
                                           fallback_for("chat"))

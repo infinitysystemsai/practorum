@@ -284,6 +284,7 @@ def guard_env(repo: str | Path) -> dict[str, str]:
 # what a build or a pull request must not change (as reviews.rs AGENT_CONFIG): an agent CLI loads these, and hooks or
 # connectors in them run commands. The bare folder names: a `.claude` that is itself a link
 AGENT_CONFIG = (":(glob,icase)**/.claude/**", ":(glob,icase)**/.mcp.json", ":(glob,icase)**/.codex/**",
+                ":(glob,icase)**/.grok/**", ":(glob,icase)**/.cursor/**", ":(glob,icase)**/.grok", ":(glob,icase)**/.cursor",
                 ":(glob,icase)**/.agents/**", ":(glob,icase)**/CLAUDE*.md", ":(glob,icase)**/AGENTS*.md",
                 ":(glob,icase)**/.claude", ":(glob,icase)**/.codex", ":(glob,icase)**/.agents")
 
