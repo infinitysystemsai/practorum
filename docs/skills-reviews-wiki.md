@@ -53,7 +53,8 @@ with the same diff view as a run), Checks, a Guided tour and QA. Beside them:
   in `~/.practorum/qa-rec` (its recording, which no other sandboxed command may read or reach), but it runs the
   PR's code without asking per command and can read your files and the network, so run it only for code you would run
   yourself. Without a sandbox it refuses. The report lists steps with pass or fail, and screenshots in order when this
-  Mac has Chrome (else it says there is no recording). Kept per head commit in `~/.practorum/qa/<sha>.json`.
+  Mac has Chrome (else it says there is no recording). With **Testers may use apps** on for the project (Settings → Computer
+  use), on a Mac and not for a fork, it may also use the app it started in its window; the summary says so. Kept per head commit in `~/.practorum/qa/<sha>.json`.
 
 - **Guided tour**: one read-only call to the reviewer engine (Settings or the project's reviewer, else the builder)
   through `python3 -m practorum.review`. It can read the repo, not change it. It is kept per head commit in

@@ -13,7 +13,7 @@ import shlex
 from pathlib import Path
 
 from . import gitutil, procs, runsecrets
-from . import sandbox as sandboxing
+from . import sandbox as sandboxing, tester_apps
 from .contract import Feature, Check, test_files_error
 from .space import ContextSpace
 
@@ -242,15 +242,18 @@ def run_issue_review(engine, feature: Feature, issues: list[str], checkout: str 
 
 
 def run_user_tests(engine, scenarios: list[str], checkout: str | Path, sandbox: bool = False,
-                   sink=None, env: dict | None = None) -> list[dict] | None:
-    """Have the tester try each scenario in the checkout: one {scenario, ok, evidence} each.
+                   sink=None, env: dict | None = None, apps: tester_apps.Apps | None = None) -> list[dict] | None:
+    """Have the tester try each scenario in the checkout: one {scenario, ok, evidence} each, `ok` None with `why` for one that
+    could not be tried in an app.
 
-    `env` holds the running services' ports. None when the engine has no tester (it abstains, like a missing judge).
+    `env` holds the running services' ports; `apps`: it may use apps (practorum/tester_apps.py). None when the engine has no
+    tester (it abstains, like a missing judge).
     """
     tester = getattr(engine, "user_test", None)
     if tester is None:
         return None
-    return tester(list(scenarios), Path(checkout), sink=sink, sandbox=sandbox, env=env or {})
+    return tester_apps.settle(tester(list(scenarios), Path(checkout), sink=sink, sandbox=sandbox, env=env or {},
+                                     **({"apps": apps} if apps else {})), apps)
 
 
 SHOT_TYPES, SHOTS_MAX, SHOT_BYTES = (".png", ".jpg", ".jpeg"), 10, 5_000_000
@@ -265,8 +268,13 @@ def keep_screenshots(checkout: str | Path, evidence: Path) -> list[str]:
     folder = Path(gitutil.real(checkout)) / SHOTS
     if folder.is_symlink() or not folder.is_dir():
         return []
-    kept = []
-    for p in sorted(folder.iterdir()):
+    return list(keep_images(sorted(folder.iterdir()), evidence).values())
+
+
+def keep_images(files: list[Path], evidence: Path) -> dict[Path, str]:
+    """Copy the plain image files of a sane size among `files` into `evidence`, at most SHOTS_MAX: the copy of each."""
+    kept: dict[Path, str] = {}
+    for p in files:
         if len(kept) >= SHOTS_MAX:
             break
         if p.is_symlink() or not p.is_file() or p.suffix.lower() not in SHOT_TYPES or p.stat().st_size > SHOT_BYTES:
@@ -274,7 +282,7 @@ def keep_screenshots(checkout: str | Path, evidence: Path) -> list[str]:
         dest = Path(evidence) / re.sub(r"[^A-Za-z0-9._-]+", "-", p.name)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(p.read_bytes())
-        kept.append(str(dest))
+        kept[p] = str(dest)
     return kept
 
 

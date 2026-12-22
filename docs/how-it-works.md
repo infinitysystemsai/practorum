@@ -47,7 +47,9 @@ step cap offers "Raise the step cap and resume" (`approve --space <run> --budget
   worktree with the tools it has (shell, curl, a headless browser if the repo has one) and answers
   pass or fail with evidence per scenario (`user_test` in the log; shown under the stage and
   listed in the approval). A failure is handled like a failed whole-repo check: one repair, then
-  the run fails. A plan without them runs none.
+  the run fails. A plan without them runs none. With [apps allowed for the project's testers](safety.md#computer-use-off-by-default)
+  the tester may also open the built app in its window. A scenario that needed an act nobody was there to allow is then
+  **Not tried**: it starts no repair and the run goes on, with the reason in the log and the run view.
 - **Handoff notes**: each builder ends with what it left undone and what issues it found. A retry
   is told the previous attempt's notes; `run_done` lists the notes of the landed features, and
   the app shows them under "Left undone" and "Issues found". Issues found are confirmed by the
