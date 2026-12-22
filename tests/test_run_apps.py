@@ -576,6 +576,54 @@ class PictureTest(AppCase):
         self.assertEqual({len(p["note"]) for p in got}, {200})
 
 
+    def opens(self):
+        return tester_apps.opened("run", FakeEngine(), repo=self.repo, worktree=self.repo, outside=False, sandbox=True)
+
+    def folders(self):
+        return sorted(p.name for p in self.state.glob("desk-pictures*"))
+
+    def test_the_folders_of_killed_engines_go(self):
+        self.app()
+        pid, at = os.getpid(), desk_job.proc_started(os.getpid())
+        keep = Path(self.tmp.name) / "keep"
+        keep.mkdir()
+        (keep / "x").write_text("x")
+        live, link, other = f"desk-pictures-{pid}-{at}-live", f"desk-pictures-{pid}-{at + 1}-link", "desk-pictures-of-mine"
+        for name in (live, other, f"desk-pictures-{pid}-{at + 1}-old", "desk-pictures-99999999-5-old"):
+            (self.state / name).mkdir()
+            (self.state / name / "in").symlink_to(keep)
+        (self.state / link).symlink_to(keep)
+        with self.opens() as apps:
+            self.assertTrue(apps.job.ok)
+            mine = [n for n in self.folders() if n not in (live, link, other)]
+            self.assertEqual(len(mine), 1, mine)
+            self.assertTrue(mine[0].startswith(f"desk-pictures-{pid}-{at}-"))
+        self.assertEqual(self.folders(), sorted([live, link, other]))
+        self.assertTrue((keep / "x").exists())
+
+    def test_a_full_disk_takes_the_tools_and_not_the_test(self):
+        self.app()
+        full = OSError(28, "No space left on device")
+        with mock.patch.object(tester_apps.tempfile, "mkdtemp", side_effect=full), self.opens() as apps:
+            self.assertFalse(apps.job.ok)
+            self.assertIn("No space left on device", apps.refused())
+            self.assertEqual(apps.record(None)["apps"], [])
+        self.assertEqual(self.records_, [], "the app was not asked")
+
+    def test_pictures_that_cannot_be_kept_are_said(self):
+        self.app()
+        pic = Path(self.tmp.name) / "1.png"
+        pic.write_bytes(PNG)
+        self.did = {"apps": [{"app": "Built", "own": True, "acts": 1, "skipped": 0, "private": False}], "skips": {}, "pictures": [{"scenario": 1, "path": str(pic), "note": ""}]}
+        with mock.patch.object(validator, "keep_images", side_effect=OSError(28, "No space left on device")):
+            rep = self.run_it(["see a.txt"], lambda p: results({"pass": True}))
+        self.assertEqual(rep.status, "done", rep.reason)
+        one = self.user_tests(rep)[0]
+        self.assertEqual((one["ok"], one["apps"], "pictures" in one), (True, self.did["apps"], False))
+        self.assertIn("No space left on device", one["no_pictures"])
+        self.assertNotIn("fix-all", [f.id for f in self.features(rep.space)])
+
+
 class QaAppsTest(AppCase):
     REPLY = '{"summary":"Tried it","steps":[{"action":"open","expected":"a window","observed":"a window","pass":true}]}'
 

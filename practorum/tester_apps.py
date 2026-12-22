@@ -8,6 +8,7 @@ counts only when the app says so too: it refused the tools, or its own log has t
 from __future__ import annotations
 import json
 import os
+import re
 import shutil
 import tempfile
 from contextlib import contextmanager
@@ -60,7 +61,7 @@ def switch(repo) -> dict | None:
 class Apps:
     """What a tester may do in apps, while its job is open. The app may have refused it (`job.ok`)."""
 
-    def __init__(self, job, pictures: Path):
+    def __init__(self, job, pictures: Path | None):
         self.job, self._pictures, self._did = job, pictures, None
         system = app_system()
         self.no_window = "" if job.start else job.start_why or NO_REASON
@@ -121,7 +122,12 @@ class Apps:
         used: what it showed can be typed into the built one."""
         from .validator import keep_images
         did, out = self.did(), {}
-        kept = keep_images([Path(p["path"]) for p in did["pictures"]], Path(evidence) / "app") if evidence and not private(did["apps"]) else {}
+        kept = {}
+        if evidence and not private(did["apps"]):
+            try:
+                kept = keep_images([Path(p["path"]) for p in did["pictures"]], Path(evidence) / "app")
+            except OSError as e:   # a full disk: the test counts without them
+                out["no_pictures"] = f"The pictures could not be kept: {e.strerror}."
         if why := self.refused():
             out["no_apps"] = why
         if kept:
@@ -164,6 +170,17 @@ def together(first: list[dict], more: list[dict]) -> list[dict]:
     return list(out.values())
 
 
+def _folder() -> Path:
+    """A new folder for the app's pictures, beside the jobs: no sandboxed command may write there, so a leftover of the tester cannot
+    put one in. Its name says whose it is, so what a killed engine left goes here."""
+    state, pid = desk_job.root().parent, os.getpid()
+    for p in state.glob("desk-pictures-*"):
+        m = re.fullmatch(r"desk-pictures-(\d+)-(\d+)-\w+", p.name)
+        if m and not p.is_symlink() and desk_job.proc_started(int(m[1])) != int(m[2]):
+            shutil.rmtree(p, ignore_errors=True)
+    return Path(tempfile.mkdtemp(prefix=f"desk-pictures-{pid}-{desk_job.proc_started(pid) or 0}-", dir=state))
+
+
 @contextmanager
 def opened(kind: str, engine, *, repo, worktree, outside: bool, sandbox: bool, space="", token: str = "", run=None, ports=None) -> Iterator[Apps | None]:
     """The apps for one call of `engine` as the tester, while inside. None: the project's switch is off, so it is called as before.
@@ -173,9 +190,16 @@ def opened(kind: str, engine, *, repo, worktree, outside: bool, sandbox: bool, s
         return
     why = OUTSIDE if outside else engine.no_job() if hasattr(engine, "no_job") else ""
     waits = kind == "run" and hasattr(engine, "job_waits") and engine.job_waits()
-    # beside the jobs, where no sandboxed command may write: a leftover of the tester cannot put a picture there
-    with tempfile.TemporaryDirectory(prefix="desk-pictures-", dir=desk_job.root().parent) as pictures, \
-            desk_job.opened(kind, space=space, repo=repo, worktree=worktree, outside=outside, sandbox=sandbox, token=token, why_not=why,
-                            can_wait=waits, ports=ports) as job:
-        job.run = run
-        yield Apps(job, Path(pictures))
+    pictures = None
+    try:
+        pictures = _folder()
+    except OSError as e:   # a full disk: the test goes on without the tools
+        why = why or f"The folder for pictures could not be made: {e.strerror}."
+    try:
+        with desk_job.opened(kind, space=space, repo=repo, worktree=worktree, outside=outside, sandbox=sandbox, token=token, why_not=why,
+                             can_wait=waits, ports=ports) as job:
+            job.run = run
+            yield Apps(job, pictures)
+    finally:
+        if pictures:
+            shutil.rmtree(pictures, ignore_errors=True)

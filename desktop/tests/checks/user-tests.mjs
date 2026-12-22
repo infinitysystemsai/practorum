@@ -6,7 +6,7 @@ const TEST = { ts: "2026-01-01T00:00:03Z", event: "user_test", milestone: "", ok
   { scenario: "send the note", ok: null, evidence: "the send button was not pressed", why: "Skipped in Mail: Send. Nobody was there to allow it." }],
   apps: [{ app: "Notes Demo", own: true, acts: 4, skipped: 0 }, { app: "Mail", own: false, acts: 1, skipped: 1 }],
   pictures: [{ scenario: 1, path: E + "/app/1.png", note: "the first window" }], screenshots: [E + "/1.png"] };
-const LOCKED = { ts: "2026-01-01T00:00:03Z", event: "user_test", milestone: "", ok: true, by: "claude-code", apps: [], no_apps: "The screen was locked.",
+const LOCKED = { ts: "2026-01-01T00:00:03Z", event: "user_test", milestone: "", ok: true, by: "claude-code", apps: [], no_apps: "The screen was locked.", no_pictures: "The pictures could not be kept: No space left on device.",
   results: [{ scenario: "open the window", ok: null, evidence: "it needs a window", why: "The screen was locked." }] };
 const Q = { id: "q-run", text: "Let the agent press “Send” in “Mail”?", why: "It asks because this may send something.", answers: ["do_it_once", "dont"], mouse: false };
 const FEATURES = [{ id: "f1", description: "Keep notes", status: "validated", checks: [] }];
@@ -34,7 +34,7 @@ export default ({ runA, logTab, desk, axeScan, axeResult }) => {
         { ts: "2026-01-01T00:00:04Z", event: "notice", kind: "user_tests_not_tried", text: "No user test of the plan was tried: The screen was locked." }] }, body: `
       ${runA} await __until(() => __q(".utest")); const text = __q(".user-tests").textContent;
       ${logTab} const term = __q("#term").textContent;
-      return { ok: text.includes("Not tried") && !text.includes("Passed") && __q(".utest-no-apps").textContent.includes("The screen was locked.")
+      return { ok: text.includes("Not tried") && !text.includes("Passed") && __q(".utest-no-apps").textContent.includes("The screen was locked.") && __q(".utest-no-pictures").textContent.includes("No space left")
                  && term.includes("User test not tried") && term.includes("No user test of the plan was tried"), detail: JSON.stringify({ text, term: term.slice(-300) }) };` },
     { name: "a question of the run's tester waits in the run too, and a yes there does it once", cfg: { runStatus: "running", features: FEATURES }, body: `
       ${desk} ${runA} __q('.mtab[data-mode="runs"]').click(); ${row({ waiting: true, question: Q })}
