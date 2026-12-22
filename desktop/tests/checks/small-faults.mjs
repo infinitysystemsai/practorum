@@ -25,4 +25,15 @@ export default (h) => [
     const note = await __until(() => __calls.find((x) => x.cmd === "chat_note"));
     return { ok: state === "Applied" && none && label === "Apply…" && note.args.text === "Settings changed: Text size → Large" && two.querySelector(".setting-state").textContent === "Applied",
              detail: JSON.stringify({ state, none, label, note: note && note.args.text }) };` },
+  { name: "tooltips, the sidebar, the palette and the chat's menu show a shortcut's new key, and no key once it is turned off", cfg: { chatCwd: "/demo", settings: { sidebarHidden: false, shortcutsOff: ["forward"],
+      shortcutKeys: { palette: "meta+alt+k", back: "meta+alt+b", terminal: "meta+alt+j", list: "meta+alt+l", autonomy: "meta+alt+o", spec: "meta+alt+s", stop: "F6", "rail-up": "meta+alt+u" } } }, body: `
+    ${h.toChat} const got = { back: __q("#nav-back").title, forward: __q("#nav-forward").title, terminal: __q("#panel-terminal").title, header: __q("header kbd").textContent,
+      box: document.getElementById(__q("#chat-input").getAttribute("aria-describedby")).textContent.split(". ")[1], rail: __q("#rail-hint").textContent };
+    __set(__q("#chat-input"), "/"); const row = await __until(() => __q('[data-cmd="access"]')); got.access = row.querySelector("[data-slot=command-shortcut]").textContent;
+    __key(document.activeElement, "Escape"); await __until(() => !__q('[data-cmd="access"]'));
+    __q("header kbd").parentElement.click(); got.palette = (await __until(() => __q('[data-cmd="sidebar"]'))).querySelector("[data-slot=command-shortcut]").textContent;
+    const want = { back: "Back (⌘⌥B)", forward: "Forward", terminal: "Terminal (⌘⌥J)", header: "⌘⌥K", box: "Command Option S turns Plan first on or off",
+      rail: "Drag a section, or press Command Option U or Option Shift Down on it, to change the order.", access: "⌘⌥O", palette: "⌘⌥L" };
+    const bad = Object.keys(want).filter((k) => got[k] !== want[k]);
+    return { ok: !bad.length, detail: JSON.stringify(bad.map((k) => [k, got[k]])) };` },
 ];

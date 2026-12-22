@@ -11,6 +11,7 @@ import { snoozeTimes, useOrganize } from "@/lib/organize"
 import { invoke, type InboxItem, type Target } from "@/lib/tauri"
 import { cn } from "@/lib/utils"
 import { locale, t, tn } from "@/lib/i18n"
+import { withKeys } from "@/lib/shortcuts"
 import { MergeCard } from "@/components/merge-card"
 import { SkippedActs } from "@/components/skipped-acts"
 import { DeskCard } from "@/components/desk-view"
@@ -179,8 +180,8 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
     <div id="inbox" className="mx-auto flex max-w-list gap-6 p-6">
     <div className="flex min-w-0 flex-1 flex-col gap-4">
       <PageHeader title={t("Inbox")} className="items-center" actions={<>
-          {shown.some((i) => !i.done && !answerFirst(i)) && <Button id="inbox-all-done" size="xs" variant="ghost" title={t("Mark all shown done (⇧E)")} onClick={() => allDone(shown.filter((i) => !i.done && !answerFirst(i)).map((i) => i.id))}><CheckCheck />{t("Mark all done")}</Button>}
-          <Button id="inbox-info-toggle" size="icon-xs" variant="ghost" aria-label={t("Details")} title={t("Details (I)")} aria-pressed={info} onClick={() => setInfo((v) => !v)}><PanelRight /></Button>
+          {shown.some((i) => !i.done && !answerFirst(i)) && <Button id="inbox-all-done" size="xs" variant="ghost" title={withKeys(t("Mark all shown done"), "inbox-all-done")} onClick={() => allDone(shown.filter((i) => !i.done && !answerFirst(i)).map((i) => i.id))}><CheckCheck />{t("Mark all done")}</Button>}
+          <Button id="inbox-info-toggle" size="icon-xs" variant="ghost" aria-label={t("Details")} title={withKeys(t("Details"), "inbox-info")} aria-pressed={info} onClick={() => setInfo((v) => !v)}><PanelRight /></Button>
         </>}>
         <span className="font-mono text-xs text-muted-foreground">{items.length}</span>
         <div id="inbox-scope" role="group" aria-label={t("Show")} className="ml-2 flex relative isolate rounded-md border p-0.5">
@@ -246,7 +247,7 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
                   {it.acts && <SkippedActs acts={it.acts} />}
                 </div>
                 <div className="-my-0.5 flex shrink-0 items-center gap-1.5">
-                  {it.done ? <Button size="xs" variant="outline" className="inbox-restore" title={t("Restore (E)")} onClick={() => restore(it)}><Undo2 />{t("Restore")}</Button> : <>
+                  {it.done ? <Button size="xs" variant="outline" className="inbox-restore" title={withKeys(t("Restore"), "inbox-done")} onClick={() => restore(it)}><Undo2 />{t("Restore")}</Button> : <>
                   {it.kind === "plan" && <Button size="xs" className="inbox-approve" onClick={() => call("approve_run", { space: it.space, homeOverride: home }, t("Building the plan"))}><Check />{t("Approve plan")}</Button>}
                   {it.kind === "paused" && <Button size="xs" className="inbox-wake" onClick={() => call("wake_run", { space: it.space }, t("Going on now"))}><Play />{t("Resume")}</Button>}
                   {it.kind === "review" && <Button size="xs" className="inbox-fix" title={it.count == null ? t("Start a fix chat for the new comments; you push") : tn(it.count, "Start a fix chat for {n} new comment; you push", "Start a fix chat for {n} new comments; you push")}
@@ -263,7 +264,7 @@ export function InboxView({ items, home, onOpen, onChanged, all, setAll }: {
                       <DropdownMenuItem className="snooze-custom" onClick={() => setCustom({ item: it, value: localInput(times.tomorrow) })}>{t("Pick a time…")}</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
-                  <Button size="icon-xs" variant="ghost" className="inbox-done" aria-label={t("Mark done")} title={t("Mark done (E)")} onClick={() => oneDone(it)}><Check /></Button>
+                  <Button size="icon-xs" variant="ghost" className="inbox-done" aria-label={t("Mark done")} title={withKeys(t("Mark done"), "inbox-done")} onClick={() => oneDone(it)}><Check /></Button>
                   </>}
                   </>}
                 </div>

@@ -609,7 +609,7 @@ function Chats({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void })
             <Input id="set-spec-dir" defaultValue={s.specDir || ""} placeholder="docs/specs" spellCheck={false} className="h-8 w-48 font-mono text-xs"
               onBlur={(e) => set({ specDir: e.target.value.trim() || undefined })} />
           </Row>
-          <Row label="Ask before stopping a turn or a run" hint="Esc or Stop then asks again before the agent is stopped." htmlFor="set-confirm-stop">
+          <Row label="Ask before stopping a turn or a run" hint="Stop, or its key, then asks again before the agent is stopped." htmlFor="set-confirm-stop">
             <Switch id="set-confirm-stop" checked={s.confirmStop !== false} onCheckedChange={(v) => set({ confirmStop: v })} />
           </Row>
           {!WINDOWS && <Row label="Keep loops and goals running when the app is closed" hint="A small helper checks every minute and sends the turns that are due. Off: they wait until the app opens again." htmlFor="set-background-loops">

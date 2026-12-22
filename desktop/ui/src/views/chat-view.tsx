@@ -48,7 +48,7 @@ import { chatDefaults, loadSettings } from "@/lib/settings"
 import { useStickyScroll } from "@/lib/sticky-scroll"
 import { invoke, notify, onEvent, onFileDrop, openUrl, pickFiles, pickFolder, watch, type ChatCommand, type ConnectorsConfig, type ChatData, type ChatMessage, type Skill } from "@/lib/tauri"
 import { forgetChat, openedThisSession, storedKept, useKept } from "@/lib/chat-store"
-import { hits as keyHits, inField, shortcutOn, SHORTCUTS } from "@/lib/shortcuts"
+import { hits as keyHits, inField, keysOf, shortcutOn, SHORTCUTS, withKeys } from "@/lib/shortcuts"
 import { smartKey, vimKey, type Edit } from "@/lib/composer-keys"
 import { didAct, didRecords, takeLessonPreset } from "@/lib/academy"
 import { base, repoOf, shownPath } from "@/lib/format"
@@ -510,7 +510,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
   /** Stop the running turn. With the setting on (the default), the first Esc or click only asks. A plain Stop
    *  also pauses the queue, so nothing starts behind your back. */
   async function stop(sure = false, hold = true) {
-    if (!sure && !stopArmed && loadSettings().confirmStop !== false) { setStopArmed(true); toast(t("Press Esc again or click Stop to stop the agent")); return }
+    if (!sure && !stopArmed && loadSettings().confirmStop !== false) { setStopArmed(true); toast(keysOf("stop") ? t("Press {keys} again or click Stop to stop the agent", { keys: keysOf("stop") }) : t("Click Stop again to stop the agent")); return }
     setStopArmed(false)
     if (hold && queue.length) setHeld(true)
     try { await invoke("stop_chat", { id }) } catch { /* already stopped */ }
@@ -1026,7 +1026,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
                       <CommandItem key={n} value={n} disabled={!!why} data-cmd={n} onMouseDown={(e) => e.preventDefault()}
                         onSelect={() => { setSlash(false); setSq(""); runSlash(n); if (!TOOLS[n]) requestAnimationFrame(() => input.current?.focus()) }}>
                         <span className="font-mono text-xs">/{n}</span><span className="truncate text-muted-foreground">{why || d}</span>
-                        {n === "plan" && <CommandShortcut>⇧Tab</CommandShortcut>}{n === "access" && <CommandShortcut>⌘⇧P</CommandShortcut>}{n === "model" && <CommandShortcut>⌘⇧M</CommandShortcut>}
+                        {n === "plan" && <CommandShortcut>{keysOf("spec")}</CommandShortcut>}{n === "access" && <CommandShortcut>{keysOf("autonomy")}</CommandShortcut>}{n === "model" && <CommandShortcut>{keysOf("model")}</CommandShortcut>}
                       </CommandItem>
                     )
                   })}
@@ -1097,7 +1097,8 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
           <div ref={mirror} aria-hidden hidden={composing} className="composer-mirror pointer-events-none absolute inset-0 overflow-hidden px-2.5 py-2 text-base break-words whitespace-pre-wrap md:text-sm">
             {md ? <span dangerouslySetInnerHTML={{ __html: md(text) + "\n" }} /> : text + "\n"}
           </div>
-          <span id={I("chat-input-keys") || "chat-input-keys-" + id} hidden>{t("Tab changes the reasoning level and Shift+Tab turns Plan first on or off; press Esc first to move focus out of the box with Tab or Shift+Tab.")}</span>
+          <span id={I("chat-input-keys") || "chat-input-keys-" + id} hidden>{[keysOf("reasoning") && t("{keys} changes the reasoning level.", { keys: keysOf("reasoning", true) }), keysOf("spec") && t("{keys} turns Plan first on or off.", { keys: keysOf("spec", true) }),
+            t("To move focus out of the box with Tab or Shift+Tab, press Esc first.")].filter(Boolean).join(" ")}</span>
           <Textarea id={I("chat-input")} ref={input} value={text} spellCheck={false} aria-label={t("Message")} aria-describedby={I("chat-input-keys") || "chat-input-keys-" + id}
             onScroll={(e) => { if (mirror.current) mirror.current.scrollTop = e.currentTarget.scrollTop }}
             onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
@@ -1200,7 +1201,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
               <TooltipTrigger render={
                 <Button id={I("chat-spec")} size="sm" variant={spec ? "secondary" : "ghost"} aria-pressed={spec} onClick={() => setSpec(!spec)}
                   className={cn("text-xs", spec ? "text-brand" : "text-muted-foreground")}><ClipboardList />{t("Plan first")}</Button>} />
-              <TooltipContent>{t("The agent reads and writes a plan; nothing changes until you approve it (⇧Tab)")}</TooltipContent>
+              <TooltipContent>{withKeys(t("The agent reads and writes a plan; nothing changes until you approve it"), "spec")}</TooltipContent>
             </Tooltip>
             <Button id={I("chat-send")} className="ml-auto" size="icon-sm" disabled={!text.trim() || (!!block && block.kind !== "trust")} aria-label={busy ? t("Queue for after this turn") : t("Send")} onClick={() => send()}>
               {st.current.sending ? <Loader2 className="animate-spin" /> : <ArrowUp />}

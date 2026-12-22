@@ -29,7 +29,7 @@ import { TileGrid, type Split } from "@/components/tile-grid"
 import { applyAppearance } from "@/lib/appearance"
 import { base, inDir, isLive, repoOf, runName } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { asTableKey } from "@/lib/shortcuts"
+import { asTableKey, keysOf, withKeys } from "@/lib/shortcuts"
 import { inboxKinds, isDark, loadSettings, mergeChoice, mergeDefault, migrateChatDefault, normalizeTheme, readCache, saveSettings, writeCache, type NotifyKind, type Settings, type Theme } from "@/lib/settings"
 import { invoke, notify, onEvent, watch, type Automation, type AutomationEvent, type ChatSummary, type InboxItem, type LogRecord, type Project, type RunData, type RunSummary,
   type Target } from "@/lib/tauri"
@@ -843,10 +843,10 @@ export default function App() {
   // back, forward and the sidebar button, right of the traffic lights: in the sidebar's top row, or in the header while it is folded
   const hs = hist.current, titleControls = (
     <div className="flex items-center gap-0.5">
-      <Button id="nav-back" size="icon-sm" variant="ghost" aria-label={t("Back")} title={t("Back") + t(" (⌘[)")} disabled={hs.at <= 0} onClick={() => travel(-1)}><ChevronLeft /></Button>
-      <Button id="nav-forward" size="icon-sm" variant="ghost" aria-label={t("Forward")} title={t("Forward") + t(" (⌘])")} disabled={hs.at >= hs.list.length - 1} onClick={() => travel(1)}><ChevronRight /></Button>
+      <Button id="nav-back" size="icon-sm" variant="ghost" aria-label={t("Back")} title={withKeys(t("Back"), "back")} disabled={hs.at <= 0} onClick={() => travel(-1)}><ChevronLeft /></Button>
+      <Button id="nav-forward" size="icon-sm" variant="ghost" aria-label={t("Forward")} title={withKeys(t("Forward"), "forward")} disabled={hs.at >= hs.list.length - 1} onClick={() => travel(1)}><ChevronRight /></Button>
       <Button id="sidebar-fold" size="icon-sm" variant="ghost" onClick={toggleSidebar} aria-expanded={!settings.sidebarHidden}
-        aria-label={settings.sidebarHidden ? t("Show Sidebar") : t("Hide Sidebar")} title={(settings.sidebarHidden ? t("Show Sidebar") : t("Hide Sidebar")) + t(" (⌘\\)")}><PanelLeft /></Button>
+        aria-label={settings.sidebarHidden ? t("Show Sidebar") : t("Hide Sidebar")} title={withKeys(settings.sidebarHidden ? t("Show Sidebar") : t("Hide Sidebar"), "sidebar")}><PanelLeft /></Button>
     </div>
   )
   const themeLabel = dark ? t("Light mode") : t("Dark mode")
@@ -883,7 +883,7 @@ export default function App() {
               <TooltipContent>{themeLabel}</TooltipContent>
             </Tooltip>
             <button onClick={openPalette} className="flex h-7 w-56 shrink-0 items-center gap-2 rounded-md border bg-muted/40 px-2 text-xs text-muted-foreground hover:bg-muted">
-              <Search className="size-3.5" />{t("Search…")}<Kbd className="ml-auto">⌘K</Kbd>
+              <Search className="size-3.5" />{t("Search…")}{keysOf("palette") && <Kbd className="ml-auto">{keysOf("palette")}</Kbd>}
             </button>
             {panelOn && <PanelButtons panels={panels} cwd={panelCwd} owner={!!panelFeed} />}
           </header>

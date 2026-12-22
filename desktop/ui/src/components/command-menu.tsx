@@ -9,6 +9,7 @@ import { base, repoOf, runName } from "@/lib/format"
 import type { Theme } from "@/lib/settings"
 import { didAct } from "@/lib/academy"
 import { t } from "@/lib/i18n"
+import { keysOf } from "@/lib/shortcuts"
 import { cn } from "@/lib/utils"
 import type { Mode } from "@/components/sidebar"
 import { matchSettings, showSetting } from "@/views/settings-search"
@@ -104,16 +105,16 @@ export function CommandMenu({ open, onOpenChange, runs, chats, actions, settings
   type Cmd = { id: string; label: string; icon: typeof Plus; keys?: string; run: () => void; page?: Mode }
   const page = (id: Mode, label: string, icon: typeof Plus, keys?: string): Cmd => ({ id, label, icon, keys, page: id, run: () => actions.go(id) })
   const commands: Cmd[] = [
-    { id: "new-run", label: "New run", icon: Plus, keys: "⌘N", run: actions.newRun },
+    { id: "new-run", label: "New run", icon: Plus, keys: keysOf("new"), run: actions.newRun },
     { id: "new-chat", label: "New chat", icon: MessagesSquare, run: actions.newChat },
     { id: "import-sessions", label: "Import a CLI session…", icon: FolderInput, run: () => dispatchEvent(new Event("practorum:import-sessions")) },   // wave 8
-    ...(actions.stopRun ? [{ id: "stop-run", label: "Stop current run", icon: Square, keys: "Esc", run: actions.stopRun }] : []),
-    page("inbox", "Inbox", Inbox, "⌘I"), page("runs", "Runs", Workflow), page("chat", "Chat", MessagesSquare),
+    ...(actions.stopRun ? [{ id: "stop-run", label: "Stop current run", icon: Square, keys: keysOf("stop"), run: actions.stopRun }] : []),
+    page("inbox", "Inbox", Inbox, keysOf("inbox")), page("runs", "Runs", Workflow), page("chat", "Chat", MessagesSquare),
     page("tracks", "Tracks", Waypoints), page("sessions", "All runs and chats", Rows3), page("reviews", "Reviews", GitPullRequest),
     page("automations", "Automations", Timer), page("stats", "Stats", ChartColumn), page("wiki", "Wiki", BookOpen), page("readiness", "Readiness", ListChecks),
     { id: "connectors", label: "Connectors", icon: Plug, run: actions.connectors },
-    page("settings", "Settings", Settings, "⌘,"),
-    { id: "sidebar", label: "Show or hide the list", icon: PanelLeft, keys: "⌘B", run: actions.toggleSidebar },
+    page("settings", "Settings", Settings, keysOf("settings")),
+    { id: "sidebar", label: "Show or hide the list", icon: PanelLeft, keys: keysOf("list"), run: actions.toggleSidebar },
     { id: "theme-dark", label: "Theme: Dark", icon: Moon, run: () => actions.theme("dark") },
     { id: "theme-light", label: "Theme: Light", icon: Sun, run: () => actions.theme("light") },
     { id: "theme-system", label: "Theme: System", icon: Monitor, run: () => actions.theme("system") },

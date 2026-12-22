@@ -24,6 +24,7 @@ import { invoke, openUrl, pickFiles, type ChatData, type Project } from "@/lib/t
 import { cn } from "@/lib/utils"
 import { SkeletonRows } from "@/components/ui/skeleton"
 import { t, tn } from "@/lib/i18n"
+import { withKeys } from "@/lib/shortcuts"
 import { ChatView } from "@/views/chat-view"
 import { toastError, errorText } from "@/lib/errors"
 import { useConfirm } from "@/components/confirm-dialog"
@@ -419,7 +420,7 @@ function TasksTab({ tasks, onOpen, focus, ws, onComments }: { tasks: Task[]; onO
           onKeyDown={(e) => { if (e.key === "Escape" && q) { e.stopPropagation(); setQ("") } }} />
         <div role="group" aria-label={t("Show tasks as")} className="ml-auto flex gap-1">
           <Button size="xs" variant={view === "list" ? "secondary" : "ghost"} aria-pressed={view === "list"} onClick={() => pick("list")}><List />{t("List")}</Button>
-          <Button size="xs" variant={view === "board" ? "secondary" : "ghost"} aria-pressed={view === "board"} title={t("List or board (⌘B)")} onClick={() => pick("board")}><Columns3 />{t("Board")}</Button>
+          <Button size="xs" variant={view === "board" ? "secondary" : "ghost"} aria-pressed={view === "board"} title={withKeys(t("List or board"), "list")} onClick={() => pick("board")}><Columns3 />{t("Board")}</Button>
         </div>
       </div>
       {!shown.length ? <Empty text={t("No task matches the filter.")} /> : view === "board" ? (
