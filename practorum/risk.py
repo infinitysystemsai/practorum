@@ -152,6 +152,13 @@ def _listed(paths: list[str]) -> str:
     return ", ".join(shown) + (f" and {len(paths) - 3} more" if len(paths) > 3 else "")
 
 
+def changed_tests(repo: str | Path, base: str, commit: str, feature: Feature) -> str:
+    """The tests `base` already had that `commit` changed or deleted, in one line; "" for none. A new test is no change."""
+    named = {f for c in feature.checks for f in c.params.get("fails_before") or []}
+    old = _diff(repo, base, commit, "--name-only", "--no-renames", "--diff-filter=MDT").split("\0")
+    return _listed([p for p in old if p and (_is_test(p) or p in named)])
+
+
 def assess(repo: str | Path, base: str, branch: str, feature: Feature, replanned: bool) -> tuple[str, list[str]]:
     """("low" or "high", one plain line for each reason it is high) of merging `branch` into `base`."""
     files = changes(repo, base, branch)

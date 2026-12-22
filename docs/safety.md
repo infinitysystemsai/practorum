@@ -511,6 +511,9 @@ Wayland desktops without these services, such as Sway, where only the controls c
   outside, or a setup or service that fails is not a proof either. The merge gate does not run it again. The output is kept
   beside the check's as `<check>-before.log`. The limit: a test can also fail on the old code for a simple reason, for
   example because it imports a function the fix added, or needs a package only the build installed. The log shows why.
+- **A changed test is shown.** When a build changes or deletes a test that was there before, the run log gets a `warning` with
+  the names. It stops nothing: a real change often needs its tests changed. What counts as a test is its name or folder
+  (`tests/`, `x.spec.ts`), and the files named in `fails_before`. A new test gives no warning.
 - **What passes is the commit.** A feature's checks and the merge gate run in a fresh checkout of the commit, with the
   worktree setup, and the reviewer reads another one without it. What a build left in its own folder and git ignores (a cached
   file, installed packages, agent settings) counts for nothing. So a project whose tests need installed packages needs a

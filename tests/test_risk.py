@@ -7,7 +7,11 @@ import unittest
 from pathlib import Path
 
 from practorum import risk
-from practorum.contract import Feature
+from practorum.contract import Check, Feature
+from practorum.engine.fake import FakeEngine
+from practorum.space import ContextSpace
+from practorum.tree import SessionTree
+from practorum.worker import run_worker
 from tests.test_hardening import _commit, _git, _init_repo
 
 F = Feature(id="f1", description="a feature")
@@ -150,6 +154,32 @@ class RenameTest(RiskCase):
 
     def test_a_test_moved_to_where_no_test_runs_is_deleted(self):
         self.assertIn("deletes a test", self.move("tests/test_b.py", "old/b.txt")[1][0])
+
+
+class ChangedTestsTest(RiskCase):
+    def test_a_build_that_touches_old_tests_leaves_one_warning_and_still_lands(self):
+        for p in ("tests/test_a.py", "tests/test_b.py", "tests/test_same.py", "checks/login.txt", "app.py"):
+            self.write(p)
+        _commit(self.repo, "old")
+        fails = Check(id="f1-c", kind="tests_pass", params={"command": "true", "fails_before": ["checks/login.txt"]})
+
+        class Builder(FakeEngine):
+            def execute(self, feature, cwd, sink=None):
+                (cwd / "tests/test_a.py").unlink()
+                for p in ("tests/test_b.py", "tests/test_new.py", "checks/login.txt", "app.py"):
+                    (cwd / p).write_text("y\n")
+                return "built"
+
+        space = ContextSpace.create(self.repo / ".practorum" / "r", {})
+        tree = SessionTree(space.root / "tree.json")
+        orch = tree.add(role="orchestrator", title="o")
+        feature = Feature(id="f1", description="a feature", checks=[fails])
+        res = run_worker(feature, repo=self.repo, base="main", space=space, tree=tree, orchestrator_sid=orch,
+                         engine=Builder(), attempt=1)
+        self.assertTrue(res.commit_id)
+        said = [r["text"] for r in space.read_records(res.session_id) if r["event"] == "warning"]
+        self.assertEqual(len(said), 1)
+        self.assertIn("checks/login.txt, tests/test_a.py, tests/test_b.py. ", said[0])
 
 
 class OddNameTest(RiskCase):

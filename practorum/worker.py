@@ -15,7 +15,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import gitutil, procs, secretscan
+from . import gitutil, procs, risk, secretscan
 from . import sandbox as sandboxing
 from .contract import Feature, safe_id
 from .engine.cli_agent import extract_json
@@ -228,7 +228,7 @@ def run_worker(feature: Feature, *, repo: str | Path, base: str,
     # stream the agent's live work into this worker's record log
     def sink(ev: dict) -> None:   # tagged, so the app can show one feature's transcript
         space.append_record(sid, {**ev, "feature": feature.id, "attempt": attempt})
-    pointer = (wt_dir / ".git").read_bytes()
+    pointer, before = (wt_dir / ".git").read_bytes(), gitutil.head(wt_dir)
     start = wt_dir / workdir if workdir else wt_dir
     start.mkdir(parents=True, exist_ok=True)
     with (services(wt_dir, sink) if services else contextlib.nullcontext({})) as env:
@@ -252,6 +252,9 @@ def run_worker(feature: Feature, *, repo: str | Path, base: str,
                                     agent_config=False)
         space.append_record(sid, {"event": "secret_override", "feature": feature.id, "reason": reason, "hits": e.hits})
     feature.commit_id = commit
+    if commit and (tests := risk.changed_tests(wt_dir, before, commit, feature)):
+        sink({"event": "warning", "text": f"this build changed or deleted tests that were there before: {tests}. "
+                                          "Look whether they still check the same"})
 
     space.append_record(sid, {"event": "handoff", "feature": feature.id,
                               "commitId": commit, "successState": "built" if commit else "no-op",
