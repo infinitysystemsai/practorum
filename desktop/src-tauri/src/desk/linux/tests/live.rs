@@ -467,7 +467,9 @@ fn chrome_says_what_it_needs_and_works_with_it() {
     let seen = seen.unwrap();
     println!("  {} controls, left out: {}", seen.controls.len(), seen.left_out);
     assert!(system() != System::X11 || seen.no_picture.is_none(), "{:?}", seen.no_picture);
-    assert!(!format!("{seen:?}").contains(SECRET) && seen.controls.iter().any(|c| c.name == "Password" && c.secure));
+    assert!(!format!("{seen:?}").contains(SECRET), "the password's text is in the look");
+    assert!(seen.controls.iter().any(|c| c.name == "Password" && c.secure), "no secure Password field: {:?}",
+            seen.controls.iter().map(|c| (&c.role, &c.name, c.secure)).collect::<Vec<_>>());
     // the controls never say that its window is not in front; the X server does
     // which window the X server called active, and its process, when this fails: Chrome, the test app or nothing known
     assert_eq!(d.idle_in(&app), None, "in front: {:?}, Chrome {}, the test app {}", d.front_pid(), app.pid, front.pid());
