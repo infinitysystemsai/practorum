@@ -58,7 +58,17 @@ fn the_app_a_run_built_needs_no_list_no_first_yes_and_no_question() {
     assert!(a.ok && a.image.is_some(), "{a:?}");
     assert!(r.tells(&j(), "press", press("300-1")).ok, "a button that sends");
     assert_eq!(r.d.acts(), [(shop(300), Act::Press("300-1".into()), false)]);
-    assert_eq!(*r.w.did.lock().unwrap(), [(j(), "Shop".into(), true, "see", "done"), (j(), "Shop".into(), true, "press", "done")]);
+    assert_eq!(*r.w.did.lock().unwrap(), [(j(), "Shop".into(), true, false, "see", "done"), (j(), "Shop".into(), true, false, "press", "done")]);
+    // it may turn out to be one with the user's data only later, and may stop to be one: a look says it each time
+    for own in [Own::SameIdInstalled, Own::IdNotKnown] {
+        r.runs(&j(), &shop(300), own);
+        r.tells(&j(), "see", json!({"app": "Shop"}));
+        r.tells(&j(), "see", json!({"app": "Shop"}));
+    }
+    assert_eq!(r.w.did.lock().unwrap()[2..], [(j(), "Shop".into(), true, true, "see", "done"), (j(), "Shop".into(), true, false, "see", "done")]);
+    r.runs(&j(), &shop(300), Own::Yes);
+    r.w.did.lock().unwrap().clear();
+    r.tells(&j(), "see", json!({"app": "Shop"}));
     // what the agent says itself adds nothing either: it is its own app
     assert!(r.tells(&j(), "press", json!({"id": "300-1", "effect": "pay"})).ok);
     // `open` would start the one the user has

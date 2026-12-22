@@ -139,8 +139,8 @@ pub trait World: Send + Sync {
         Err("A picture is kept only for a run.".into())
     }
     /// For the record of a run: a look or an act, with nothing in it that an app shows but its name. `act`: "see", or the word
-    /// of `word`. `result`: done, no_visible_change, not_known or refused.
-    fn did(&self, _: &Owner, _app: &str, _own: bool, _act: &'static str, _result: &'static str) {}
+    /// of `word`. `private`: `Own::private`. `result`: done, no_visible_change, not_known or refused.
+    fn did(&self, _: &Owner, _app: &str, _own: bool, _private: bool, _act: &'static str, _result: &'static str) {}
 }
 
 /// A program that is being started.
@@ -158,6 +158,7 @@ pub struct Asked {
     pub what: String,
     pub act: &'static str,
     pub own: bool,
+    pub private: bool,
 }
 
 /// What is known of the skips of a job from an earlier start of this app.
@@ -177,6 +178,8 @@ pub struct Skipped {
     pub app: String,
     /// The app is one that the run built.
     pub own: bool,
+    /// Its window may show data of the user.
+    pub private: bool,
     /// The word of `word`, or "ask_for_mouse".
     pub act: String,
     pub what: String,
@@ -1043,7 +1046,13 @@ impl Desk {
     }
 
     fn is_own(&self, owner: &Owner, app: &AppId) -> bool {
-        self.world.own(owner, app).is_ok_and(|o| o != Own::No)
+        self.whose(owner, app).0
+    }
+
+    /// Whether a run built it, and whether its window may show data of the user: also when nobody knows whose it is.
+    fn whose(&self, owner: &Owner, app: &AppId) -> (bool, bool) {
+        let own = self.world.own(owner, app).unwrap_or_default();
+        (own != Own::No, own.private(self.sys))
     }
 
     /// The world for the gate, read now.
@@ -1461,7 +1470,7 @@ impl Desk {
         let first = {
             let mut st = self.lock();
             let s = st.mine(job)?;
-            let first = !s.seen.iter().any(|l| same(&l.app, app));
+            let first = !s.seen.iter().any(|l| same(&l.app, app) && l.own == own);
             // the driver reads the controls for about a second: a drawing, a map or a slow page changes without them
             if !s.seen.iter().any(|l| same(&l.app, app) && l.shows == shows) {
                 s.vain.retain(|v| !same(&v.app, app));
@@ -1476,7 +1485,7 @@ impl Desk {
             first
         };
         if first {
-            self.world.did(&job.owner, &app.name, own != Own::No, "see", "done");
+            self.world.did(&job.owner, &app.name, own != Own::No, own.private(self.sys), "see", "done");
         }
         self.world.changed();
         let mut text = format!("The window of {}.", quoted(&app.name));
@@ -1751,7 +1760,8 @@ impl Desk {
                 Some(l) => Ok(l.jpeg.clone()),
             }
         };
-        let record = Skipped { n, times, app: clean(&app.name, 100), own: self.is_own(&job.owner, app), act: tool.into(), what: cut(what.clone(), TYPE_MAX), says: cut(says, 150), why: why.into(), picture };
+        let (own, private) = self.whose(&job.owner, app);
+        let record = Skipped { n, times, app: clean(&app.name, 100), own, private, act: tool.into(), what: cut(what.clone(), TYPE_MAX), says: cut(says, 150), why: why.into(), picture };
         self.world.skipped(&job.owner, &record);
         let again = if times >= SAME_MAX { " Do not try this again." } else { "" };
         let text = format!("{SKIPPED}{n}): {}. {said}{again} Go on without it and say so in your report.", cut(what, 300));
@@ -1819,7 +1829,8 @@ impl Desk {
             self.driver.release(&app);
         }
         let act = what.as_ref().map_or("ask_for_mouse", |w| word(&w.0));
-        self.world.waiting(&job.owner, Some(&Asked { app: clean(&app.name, 100), what: cut(kept_what, TYPE_MAX), act, own: self.is_own(&job.owner, &app) }));
+        let (own, private) = self.whose(&job.owner, &app);
+        self.world.waiting(&job.owner, Some(&Asked { app: clean(&app.name, 100), what: cut(kept_what, TYPE_MAX), act, own, private }));
         self.driver.asks();
         self.world.changed();
         Ok(Step::Ask)
@@ -1904,7 +1915,7 @@ impl Desk {
     fn perform(&self, job: &Job, app: AppId, act: &Act, target: &Target, effect: Effect, front_mode: bool) -> Result<Reply, Reply> {
         let (old, began) = (self.driver.front(), self.world.now());
         self.in_time(job)?;
-        let own = self.is_own(&job.owner, &app);
+        let (own, private) = self.whose(&job.owner, &app);
         let result = self.driver.act(&app, act, target, front_mode);
         let app = if app.pid == 0 { self.opened(job, app) } else { app };
         let pushed = if front_mode { None } else { self.put_back(job, &app, old, began) };
@@ -1930,7 +1941,7 @@ impl Desk {
                 _ => {}
             }
         }
-        self.world.did(&job.owner, &app.name, own, word(act), match &result {
+        self.world.did(&job.owner, &app.name, own, private, word(act), match &result {
             Ok(Outcome::Done) => "done",
             Ok(Outcome::NoVisibleChange | Outcome::AlreadyOpen) => "no_visible_change",
             Ok(Outcome::NotKnown | Outcome::NotKnownBecause(_)) | Err(Fail::Partly(..)) => "not_known",

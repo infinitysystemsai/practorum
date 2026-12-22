@@ -600,7 +600,7 @@ impl App {
         let engine = file.as_ref().map(|f| (f.engine_pid, f.engine_started));
         // an answer from an earlier start of this app: the engine read its tool limit then, once, so Wait only if it was Wait then
         let earlier = read_plain(&self.jobs_dir().join(format!("{id}.app.json")), FILE_MAX).filter(|v| v.get("ok").is_some());
-        let waited = earlier.is_none_or(|v| v["wait"] == true);
+        let waited = earlier.as_ref().is_none_or(|v| v["wait"] == true);
         let mut is = match file {
             None => Err(UNREADABLE.into()),
             Some(file) => self.jobs_may().and_then(|()| check(&file, rules, w)).map(|repo| {
@@ -620,6 +620,10 @@ impl App {
         let says = is.as_ref().map(|_| ()).map_err(String::clone);
         jobs.insert(id.into(), Open { n: number(), since: seconds(), next: self.now() + AGAIN, engine, is, task });
         drop(jobs);
+        // before the answer, so an engine that got a yes and finds no log knows that it was lost. `earlier`: then it was there
+        if says.is_ok() && !task && earlier.is_none() {
+            let _ = self.job_log_file(id, true);
+        }
         let says = says.map(|()| self.known(&owner).apps.iter().map(|a| label(&a.0)).collect());
         // a Wait job may hold a tool call open for the user, so the engine gives it the longer tool limit (desk_job.py)
         let waits = lock(&self.jobs).get(id).and_then(|o| o.is.as_ref().ok()).is_some_and(|l| l.waits);
@@ -636,7 +640,7 @@ impl App {
     fn closed_while_asked(&self, id: &str, asked: &Value, quits: bool) {
         let text = |k: &str| asked[k].as_str().unwrap_or("").to_string();
         let n = self.job_skipped(id).last.saturating_add(1);
-        let s = super::session::Skipped { n, times: 1, app: text("app"), own: asked["own"] == true, act: text("act"), what: text("what"), says: String::new(), why: "Practorum was closed".into(), picture: Err("Practorum was closed".into()) };
+        let s = super::session::Skipped { n, times: 1, app: text("app"), own: asked["own"] == true, private: asked["private"] != false, act: text("act"), what: text("what"), says: String::new(), why: "Practorum was closed".into(), picture: Err("Practorum was closed".into()) };
         self.job_skips(id, &s);
         let reply = no(format!("{}{n}): {}. {CLOSED} Go on without it and say so in your report.", super::session::SKIPPED, s.what));
         let owner = Owner::Job(id.into());
@@ -749,7 +753,7 @@ impl App {
         } else {
             // why it wants the mouse says the agent itself, and may hold what a window showed
             let why = if s.act == "ask_for_mouse" { "it asked for the mouse" } else { s.why.as_str() };
-            json!({ "at": seconds(), "kind": "skipped", "n": s.n, "app": s.app, "own": s.own, "act": s.act, "why": why })
+            json!({ "at": seconds(), "kind": "skipped", "n": s.n, "app": s.app, "own": s.own, "private": s.private, "act": s.act, "why": why })
         });
         let Some(of) = self.job_of(id) else { return };
         asked::keep(&self.state, id, of, s);
@@ -786,7 +790,7 @@ impl App {
                 if let Some(at) = started(std::process::id() as i32) {
                     v.insert("app".into(), json!([std::process::id(), at]));
                 }
-                v.insert("asked".into(), json!({ "app": a.app, "what": a.what, "act": a.act, "own": a.own, "rids": rids }));
+                v.insert("asked".into(), json!({ "app": a.app, "what": a.what, "act": a.act, "own": a.own, "private": a.private, "rids": rids }));
             }
             None => _ = wait_ends(v),
         });
@@ -801,14 +805,23 @@ impl App {
         if !self.has_record(id) {
             return;
         }
+        let task = self.job_is_task(id);
+        let Ok(mut f) = self.job_log_file(id, task) else { return };
+        if line["kind"] != "refused" || f.metadata().is_ok_and(|m| m.len() < LOG_MAX) {
+            let written = f.write_all(format!("{line}\n").as_bytes());
+            if written.is_err() && !task {   // a full disk: a log that lacks a line would say that nothing was seen
+                let _ = fs::remove_file(self.jobs_dir().join(format!("{id}.log.jsonl")));
+            }
+        }
+    }
+
+    /// `new`: made when it is not there. The one of a run is made once, so one that was lost stays lost.
+    fn job_log_file(&self, id: &str, new: bool) -> std::io::Result<fs::File> {
         let mut o = fs::OpenOptions::new();
-        crate::no_follow(o.append(true).create(true));
+        crate::no_follow(o.append(true).create(new));
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-        let Ok(mut f) = o.open(self.jobs_dir().join(format!("{id}.log.jsonl"))) else { return };
-        if line["kind"] != "refused" || f.metadata().is_ok_and(|m| m.len() < LOG_MAX) {
-            let _ = f.write_all(format!("{line}\n").as_bytes());
-        }
+        o.open(self.jobs_dir().join(format!("{id}.log.jsonl")))
     }
 }
 

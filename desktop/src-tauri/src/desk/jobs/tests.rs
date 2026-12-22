@@ -618,7 +618,7 @@ fn the_agent_of_a_job_works_in_its_listed_app_and_the_log_tells_it() {
     assert!(text(&a).contains("not on this job's app list"), "{a}");
     assert!(text(&p.done(ID, 4, "eval", json!({}))).contains("no such tool"));
     // it goes into the run's record: nothing that a window shows, and no text of the agent
-    assert_eq!(p.lines(ID), [json!({"kind": "look", "app": "Notes", "own": false}), json!({"kind": "act", "app": "Notes", "own": false, "act": "press", "result": "done"}),
+    assert_eq!(p.lines(ID), [json!({"kind": "look", "app": "Notes", "own": false, "private": true}), json!({"kind": "act", "app": "Notes", "own": false, "private": true, "act": "press", "result": "done"}),
                              json!({"kind": "refused"}), json!({"kind": "refused"})]);
     #[cfg(unix)]
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(p.jobs.join(format!("{ID}.log.jsonl"))).unwrap().permissions()) & 0o777, 0o600);
@@ -639,6 +639,7 @@ fn the_agent_of_a_job_works_in_its_listed_app_and_the_log_tells_it() {
 fn a_flood_of_refusals_does_not_fill_the_disk_nor_hide_an_act() {
     let p = place();
     p.job(ID);
+    p.round();
     p.app.job_log(ID, "refused", &"x".repeat(LOG_MAX as usize));
     p.app.job_log(ID, "refused", "one more");
     p.app.job_log(ID, "act", "Pressed");
@@ -1165,7 +1166,7 @@ fn a_skipped_act_is_kept_for_the_user_until_they_are_done_with_it() {
     let state = &p.app.state;
     let a = skips(&p, ID, 1);
     assert!(a["ok"] == false && text(&a).starts_with("Skipped (s1): Press “Send” in “Notes”."), "{a}");
-    assert_eq!(*p.lines(ID).last().unwrap(), json!({"kind": "skipped", "n": 1, "app": "Notes", "own": false, "act": "press", "why": "this may send, delete or pay for something"}));
+    assert_eq!(*p.lines(ID).last().unwrap(), json!({"kind": "skipped", "n": 1, "app": "Notes", "own": false, "private": true, "act": "press", "why": "this may send, delete or pay for something"}));
     assert_eq!(p.log(ID).iter().filter(|l| l.0 == "refused").count(), 0, "one line for it");
     let asked = p.jobs.join("asked");
     let files = || { let mut f: Vec<String> = fs::read_dir(&asked).into_iter().flatten().map(|f| f.unwrap().file_name().into_string().unwrap()).collect(); f.sort(); f };
@@ -1286,6 +1287,24 @@ fn after_a_restart_no_skipped_act_takes_the_place_of_another() {
     assert!(text(&skips(&p, ID, 9)).starts_with("Skipped (s4)"));
 }
 
+/// The engine tells by the log whether the job may have seen data of the user: "no log" is not "nothing was done".
+#[test]
+fn the_log_of_a_run_is_there_from_its_start_and_a_lost_one_does_not_come_back() {
+    let p = place();
+    p.job(ID);
+    let log = p.jobs.join(format!("{ID}.log.jsonl"));
+    p.round();
+    assert_eq!((p.says(ID)["ok"].clone(), fs::read_to_string(&log).unwrap()), (json!(true), String::new()));
+    p.done(ID, 1, "see", json!({"app": "Notes"}));
+    let p = again(p);
+    assert_eq!(p.lines(ID).len(), 1, "it goes on after a restart");
+    fs::remove_file(&log).unwrap();
+    p.done(ID, 2, "press", json!({"id": "1-1"}));
+    let p = again(p);
+    p.done(ID, 3, "see", json!({"app": "Notes"}));
+    assert!(!log.exists());
+}
+
 #[test]
 fn a_flood_of_refusals_does_not_hide_a_skip_from_the_next_start() {
     let p = place();
@@ -1298,7 +1317,7 @@ fn a_flood_of_refusals_does_not_hide_a_skip_from_the_next_start() {
 }
 
 fn kept(p: &Place, job: &str, n: u8, times: u8, picture: usize) {
-    let s = super::super::session::Skipped { n, times, app: "Mail".into(), own: false, act: "press".into(), what: "Press".into(), says: "".into(), why: "w".into(), picture: Ok(Arc::new(vec![n; picture])) };
+    let s = super::super::session::Skipped { n, times, app: "Mail".into(), own: false, private: true, act: "press".into(), what: "Press".into(), says: "".into(), why: "w".into(), picture: Ok(Arc::new(vec![n; picture])) };
     asked::keep(&p.app.state, job, json!({ "kind": "task", "space": "", "repo": "/r", "title": "a" }), &s);
 }
 

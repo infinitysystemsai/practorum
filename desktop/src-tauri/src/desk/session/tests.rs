@@ -31,7 +31,7 @@ struct Place {
     programs: Mutex<HashMap<i32, (Owner, Result<Own, String>)>>,
     starts: Mutex<Vec<Starting>>,
     /// The owner, the app, own or not, the act and its result.
-    did: Mutex<Vec<(Owner, String, bool, &'static str, &'static str)>>,
+    did: Mutex<Vec<(Owner, String, bool, bool, &'static str, &'static str)>>,
     pictures: Mutex<Vec<(String, u8, String, Vec<u8>)>>,
 }
 
@@ -100,8 +100,8 @@ impl World for Place {
         p.push((app.into(), scenario, note.into(), jpeg.to_vec()));
         Ok(p.len() as u8)
     }
-    fn did(&self, owner: &Owner, app: &str, own: bool, act: &'static str, result: &'static str) {
-        self.did.lock().unwrap().push((owner.clone(), app.into(), own, act, result));
+    fn did(&self, owner: &Owner, app: &str, own: bool, private: bool, act: &'static str, result: &'static str) {
+        self.did.lock().unwrap().push((owner.clone(), app.into(), own, private, act, result));
     }
 }
 
