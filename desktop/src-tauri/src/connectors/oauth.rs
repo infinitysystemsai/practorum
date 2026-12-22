@@ -340,8 +340,7 @@ pub(super) fn clear_refresh_error(path: &Path, kc: &dyn Keychain, name: &str) ->
 
 fn sign_in(path: &Path, kc: &dyn Keychain, name: &str, open: &dyn Fn(&str) -> Result<(), String>,
            cancelled: &dyn Fn() -> bool, wait: Duration, step: &mut &'static str) -> Result<(), String> {
-    let cfg = load(path, kc)?;
-    let server = cfg["mcpServers"].get(name).filter(|s| is_http(s)).ok_or("no such remote connector")?.clone();
+    let server = load(path, kc)?["mcpServers"].get(name).filter(|s| is_http(s)).ok_or("no such remote connector")?.clone();
     let url = https_url(server["url"].as_str().unwrap_or(""), "server URL")?;
     // bound before registration, so the registered redirect URI is exactly the one we listen on
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("could not listen for the browser: {e}"))?;
@@ -370,6 +369,13 @@ fn sign_in(path: &Path, kc: &dyn Keychain, name: &str, open: &dyn Fn(&str) -> Re
         ("client_id", &client_id), ("code_verifier", &verifier), ("resource", &found.resource)])?
         .map_err(|e| format!("the sign-in server refused the code: {e}"))?;
     let details = json!({ "token_endpoint": token_endpoint, "client_id": client_id, "resource": found.resource, "issuer": found.issuer });
+    // the user may have edited or removed the connector while the browser was open: the token is only for the address it was made for
+    let _one = super::file_lock();
+    let mut cfg = load(path, kc)?;
+    let current = cfg["mcpServers"].get_mut(name).filter(|s| is_http(s)).ok_or("the connector was removed during the sign-in")?;
+    if current["url"] != server["url"] {
+        return Err("the connector's address changed during the sign-in; sign in again".into());
+    }
     let [_, _, refresh_acct] = oauth_accounts(name);
     kc.delete(&refresh_acct)?; // a new sign-in must not keep an old refresh token
     store_tokens(kc, name, &reply, details)?;
@@ -772,6 +778,36 @@ mod tests {
         assert!(seen[0].1.contains("not the one Practorum is waiting for"));
         assert!(oauth_accounts("plain").iter().all(|a| kc.get(a).unwrap().is_none()));
         assert_eq!(status_of(&path, &kc, "plain"), "none");
+    }
+
+    #[test]
+    fn an_edit_during_the_sign_in_stays_and_a_moved_or_removed_connector_gets_no_token() {
+        let f = fake();
+        let url = format!("{}/mcp", f.base);
+        let sign_in_while = |name: &str, change: &dyn Fn(&Path, &MemKeychain)| {
+            let (path, kc) = setup(name, &url);
+            let page = browser(vec![|c| c.to_string()], Default::default());
+            let r = connect(&path, &kc, name, &|u| { change(&path, &kc); page(u) }, &|| false, Duration::from_secs(20));
+            let server = load(&path, &kc).unwrap()["mcpServers"].get(name).cloned();
+            (r, server, oauth_accounts(name).iter().filter(|a| kc.get(a).unwrap().is_some()).count())
+        };
+        let (r, server, tokens) = sign_in_while("edited", &|path, kc| {
+            let edit = json!({"type": "http", "url": url, "headers": {"X-Mode": "new"}, "disabled": true});
+            save_server(path, kc, "edited", &edit, Some("edited")).unwrap();
+        });
+        assert_eq!((r, tokens), (Ok(()), 3));
+        assert_eq!(server, Some(json!({"type": "http", "url": url, "headers": {"X-Mode": {"keychain": true}}, "disabled": true, "oauth": true})));
+
+        let moved = "https://other.test/mcp";
+        let (r, server, tokens) = sign_in_while("moved", &|path, kc|
+            save_server(path, kc, "moved", &json!({"type": "http", "url": moved}), Some("moved")).unwrap());
+        assert!(r.unwrap_err().contains("address changed"));
+        let server = server.unwrap();
+        assert_eq!((server["url"].as_str(), server.get("oauth"), tokens), (Some(moved), None, 0));
+
+        let (r, server, tokens) = sign_in_while("removed", &|path, kc| super::super::remove_server(path, kc, "removed").unwrap());
+        assert!(r.unwrap_err().contains("removed"));
+        assert_eq!((server, tokens), (None, 0));
     }
 
     #[test]
