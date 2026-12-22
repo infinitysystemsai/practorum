@@ -112,6 +112,8 @@ impl Built {
         self.p.job(id);
         self.p.file(id, v);
         self.p.round();
+        // for Windows the time of a request is that of its file, which Linux and Windows take from a clock that is up to a tick behind
+        std::thread::sleep(Duration::from_millis(20));
         self.p.says(id)
     }
     /// The request until its answer. The start is in a thread of its own, and the fake clock of nobody runs here.
@@ -175,11 +177,11 @@ fn a_run_starts_what_it_built_uses_it_and_keeps_a_picture_and_the_log_holds_no_t
     assert!(text(&b.answer(ID, 7, "keep_picture", json!({"scenario": 2, "note": "their notes"}))).contains("is not an app that this run built"));
     // practorum/desk_job.py `used` reads these lines (tests/test_desk_job.py has the same)
     assert_eq!(b.p.lines(ID), [
-        json!({"kind": "look", "app": "Shop", "own": true}),
-        json!({"kind": "act", "app": "Shop", "own": true, "act": "press", "result": "done"}),
+        json!({"kind": "look", "app": "Shop", "own": true, "private": false}),
+        json!({"kind": "act", "app": "Shop", "own": true, "private": false, "act": "press", "result": "done"}),
         json!({"kind": "picture", "n": 1, "scenario": 2, "note": "the basket", "app": "Shop"}),
-        json!({"kind": "look", "app": "Notes", "own": false}),
-        json!({"kind": "act", "app": "Notes", "own": false, "act": "press", "result": "done"}),
+        json!({"kind": "look", "app": "Notes", "own": false, "private": true}),
+        json!({"kind": "act", "app": "Notes", "own": false, "private": true, "act": "press", "result": "done"}),
         json!({"kind": "refused"}),
     ]);
     let all: String = fs::read_dir(&b.p.jobs).unwrap().filter_map(|f| fs::read_to_string(f.unwrap().path()).ok()).collect();
@@ -195,7 +197,7 @@ fn the_same_app_of_the_user_keeps_the_question_and_no_picture() {
     assert_eq!(b.starts(ID, 1)["ok"], true);
     assert_eq!(b.answer(ID, 2, "see", json!({"app": "Shop"}))["ok"], true);
     assert!(text(&b.answer(ID, 3, "press", json!({"id": "9-1"}))).starts_with("Skipped (s1)"));
-    assert_eq!(*b.p.lines(ID).last().unwrap(), json!({"kind": "skipped", "n": 1, "app": "Shop", "own": true, "act": "press", "why": "this may send, delete or pay for something"}));
+    assert_eq!(*b.p.lines(ID).last().unwrap(), json!({"kind": "skipped", "n": 1, "app": "Shop", "own": true, "private": true, "act": "press", "why": "this may send, delete or pay for something"}));
     assert_eq!(b.answer(ID, 4, "keep_picture", json!({"scenario": 1, "note": ""}))["ok"], false);
     assert!(!b.p.jobs.join(format!("{ID}.pictures")).exists());
 }

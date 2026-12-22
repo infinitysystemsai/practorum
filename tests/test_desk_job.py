@@ -70,6 +70,10 @@ class OpenTest(JobCase):
         (self.state / "desk-rules.json").write_text("{}")   # rules alone are no reason
         self.app({"ok": True})
         with desk_job.opened("run", **RUN) as job:
+            self.assertEqual((job.ok, job.why), (False, "This project's list of apps for its testers is empty."))
+        with desk_job.opened("qa", **RUN) as job:
+            self.assertEqual((job.ok, job.why), (False, "This project's list of apps for its testers is empty."))
+        with desk_job.opened("task", **RUN) as job:
             self.assertEqual((job.ok, job.why), (False, "Only chats may use apps on this computer."))
         self.assertFalse(self.jobs.exists())
 
@@ -168,13 +172,12 @@ class OpenTest(JobCase):
         """The lines as desk/jobs.rs writes them for a run and a QA pass (its test has the same ones)."""
         self.app({"ok": True, "start": True})
         lines = [
-            {"at": 1, "kind": "look", "app": "Shop", "own": True}, {"at": 2, "kind": "act", "app": "Shop", "own": True, "act": "press", "result": "done"},
-            {"at": 3, "kind": "act", "app": "Notes", "own": False, "act": "type", "result": "no_visible_change"},
-            {"at": 4, "kind": "act", "app": "Shop", "own": True, "act": "press", "result": "refused"}, {"at": 5, "kind": "refused"},
-            {"at": 6, "kind": "skipped", "n": 1, "app": "Notes", "own": False, "act": "press", "why": "“Send” may send something"},
+            {"at": 1, "kind": "look", "app": "Shop", "own": True, "private": False}, {"at": 2, "kind": "act", "app": "Shop", "own": True, "private": False, "act": "press", "result": "done"},
+            {"at": 3, "kind": "act", "app": "Notes", "own": False, "private": True, "act": "type", "result": "no_visible_change"},
+            {"at": 4, "kind": "act", "app": "Shop", "own": True, "private": False, "act": "press", "result": "refused"}, {"at": 5, "kind": "refused"},
+            {"at": 6, "kind": "skipped", "n": 1, "app": "Notes", "own": False, "private": True, "act": "press", "why": "“Send” may send something"},
             {"at": 7, "kind": "picture", "n": 1, "scenario": 2, "note": "the cart", "app": "Shop"},
-            {"at": 8, "kind": "picture", "n": 2, "scenario": 3, "note": "gone", "app": "Shop"},
-            {"kind": "act"}, {"kind": "skipped", "n": "x", "app": [], "act": {}}, {"kind": "picture", "n": "../../x", "scenario": 1}]
+            {"at": 8, "kind": "picture", "n": 2, "scenario": 3, "note": "gone", "app": "Shop"}]
         into = self.tmp / "run" / "evidence"
         with desk_job.opened("run", **RUN) as job:
             (self.jobs / f"{job.id}.log.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
@@ -182,9 +185,10 @@ class OpenTest(JobCase):
             shots.mkdir()
             (shots / "1.jpg").write_bytes(b"\xff\xd8one")
             shot = into / f"desk-{job.id}-1.jpg"
-            want = {"apps": [{"app": "Shop", "own": True, "acts": 1, "skipped": 0}, {"app": "Notes", "own": False, "acts": 1, "skipped": 1}],
+            want = {"apps": [{"app": "Shop", "own": True, "private": False, "acts": 1, "skipped": 0}, {"app": "Notes", "own": False, "private": True, "acts": 1, "skipped": 1}],
                     "skips": {1: {"app": "Notes", "act": "press", "why": "“Send” may send something"}},
-                    "pictures": [{"scenario": 2, "path": str(shot), "note": "the cart"}]}
+                    "pictures": [{"scenario": 2, "path": str(shot), "note": "the cart"}],
+                    "private": True}
             self.assertEqual(desk_job.used(job, into), want)
             mine = self.tmp / "mine"
             mine.write_text("x")
@@ -197,6 +201,33 @@ class OpenTest(JobCase):
         away = self.tmp / "away"
         away.symlink_to(self.tmp)
         self.assertEqual(desk_job.used(job, away)["pictures"], [], "a folder that is a link gets nothing")
+
+    def test_what_may_show_the_users_data_is_known_also_when_the_log_is_not(self, _):
+        look = {"at": 1, "kind": "look", "app": "Shop", "own": True, "private": False}
+        whole = json.dumps(look) + "\n"
+        self.app({"ok": True})
+        bare = {k: v for k, v in look.items() if k != "private"}
+        for log, private in [
+                (whole, False), ("", False), (whole + '{"at": 2, "kind": "refused"}\n', False),
+                (None, True), (whole + whole[:30], True), (whole[:30] + whole, True), (whole + "[]\n", True), (whole + "\n", True),
+                (whole + json.dumps(bare) + "\n", True), (json.dumps(look | {"private": "no"}) + "\n", True), (json.dumps(look | {"private": True}) + "\n" + whole, True),
+                (whole + '{"kind": "act", "private": false}\n', True), (whole + '{"kind": "skipped", "n": "x", "app": [], "private": false}\n', True),
+                (whole + json.dumps(look | {"kind": "other"}) + "\n", True), (whole + '{"kind": "skipped", "n": "x", "app": "Shop", "private": false}\n', True)]:
+            with self.subTest(log=log):
+                with desk_job.opened("run", **RUN) as job:
+                    if log is not None:
+                        (self.jobs / f"{job.id}.log.jsonl").write_text(log)
+                    self.assertIs(desk_job.used(job, self.tmp / "ev")["private"], private)
+                self.assertIs(desk_job.used(job, self.tmp / "ev")["private"], private, "after the end too")
+        with desk_job.opened("run", **RUN) as job:   # a log that is no plain file
+            (self.jobs / f"{job.id}.log.jsonl").mkdir()
+            self.assertIs(desk_job.used(job, self.tmp / "ev")["private"], True)
+
+    def test_a_job_that_got_no_app_saw_nothing(self, _):
+        self.app({"ok": False, "why": "no"})
+        with desk_job.opened("run", **RUN) as job:
+            pass
+        self.assertIs(desk_job.used(job, self.tmp / "ev")["private"], False)
 
     def test_a_picture_that_is_no_small_plain_file_is_left_out(self, _):
         self.app({"ok": True})
@@ -214,7 +245,7 @@ class OpenTest(JobCase):
     def test_a_job_without_the_tools_used_nothing(self, _):
         with desk_job.opened("run", **RUN, why_not="Too old.") as job:
             pass
-        self.assertEqual(desk_job.used(job, self.tmp / "ev"), {"apps": [], "skips": {}, "pictures": []})
+        self.assertEqual(desk_job.used(job, self.tmp / "ev"), {"apps": [], "skips": {}, "pictures": [], "private": False})
         self.assertFalse((self.tmp / "ev").exists())
 
     def test_the_app_says_whether_it_starts_what_was_built(self, _):

@@ -58,7 +58,17 @@ fn the_app_a_run_built_needs_no_list_no_first_yes_and_no_question() {
     assert!(a.ok && a.image.is_some(), "{a:?}");
     assert!(r.tells(&j(), "press", press("300-1")).ok, "a button that sends");
     assert_eq!(r.d.acts(), [(shop(300), Act::Press("300-1".into()), false)]);
-    assert_eq!(*r.w.did.lock().unwrap(), [(j(), "Shop".into(), true, "see", "done"), (j(), "Shop".into(), true, "press", "done")]);
+    assert_eq!(*r.w.did.lock().unwrap(), [(j(), "Shop".into(), true, false, "see", "done"), (j(), "Shop".into(), true, false, "press", "done")]);
+    // it may turn out to be one with the user's data only later, and may stop to be one: a look says it each time
+    for own in [Own::SameIdInstalled, Own::IdNotKnown] {
+        r.runs(&j(), &shop(300), own);
+        r.tells(&j(), "see", json!({"app": "Shop"}));
+        r.tells(&j(), "see", json!({"app": "Shop"}));
+    }
+    assert_eq!(r.w.did.lock().unwrap()[2..], [(j(), "Shop".into(), true, true, "see", "done"), (j(), "Shop".into(), true, false, "see", "done")]);
+    r.runs(&j(), &shop(300), Own::Yes);
+    r.w.did.lock().unwrap().clear();
+    r.tells(&j(), "see", json!({"app": "Shop"}));
     // what the agent says itself adds nothing either: it is its own app
     assert!(r.tells(&j(), "press", json!({"id": "300-1", "effect": "pay"})).ok);
     // `open` would start the one the user has
@@ -309,6 +319,45 @@ fn a_start_that_fails_ends_at_once_or_shows_nothing_says_so() {
 }
 
 #[test]
+fn a_refused_start_takes_no_listed_app_away() {
+    let r = rig_built();
+    r.change_job(&j(), |k| k.apps = listed().apps);
+    let start = || {
+        let (says, answer) = channel();
+        r.w.starts.lock().unwrap().push(Starting { log: "/out/1.log".into(), answer });
+        (r.asks(&j(), "start_built_app", json!({"program": "build/Notes.app", "folder": "", "args": []})), says)
+    };
+    let see = || r.tells(&j(), "see", json!({"app": "Notes"}));
+    let guarded = || see().text.contains("has no window now");
+    let (mut a, says_a) = start();
+    r.desk.step(&mut a);
+    assert!(guarded(), "it may be the one that starts");
+    let (mut b, says_b) = start();
+    r.desk.step(&mut b);
+    says_a.send(Err("It is not in the worktree of this run.".into())).unwrap();
+    assert!(!r.reply(&mut a).ok);
+    assert!(guarded(), "the other one still starts");
+    says_b.send(Err("It is not in the worktree of this run.".into())).unwrap();
+    assert!(!r.reply(&mut b).ok);
+    assert!(see().ok, "nothing of that name was started");
+    // nobody knows whether that one started
+    let (mut a, says) = start();
+    r.desk.step(&mut a);
+    drop(says);
+    assert!(!r.reply(&mut a).ok && guarded());
+    // started once, it is the job's name for good, also after a later start was refused
+    let r = rig_built();
+    r.change_job(&j(), |k| k.apps = listed().apps);
+    for said in [Ok((300, 300)), Err("The disk is full.".to_string())] {
+        let (mut a, says) = r.starts();
+        r.desk.step(&mut a);
+        says.send(said).unwrap();
+        r.reply(&mut a);
+        assert!(r.tells(&j(), "see", json!({"app": "Shop"})).text.contains("has no window now"));
+    }
+}
+
+#[test]
 fn a_start_that_comes_to_the_front_goes_back() {
     let r = rig_built();
     let (mut a, says) = r.starts();
@@ -365,6 +414,14 @@ fn a_picture_is_kept_of_the_built_app_only_and_of_the_newest_look() {
         assert!(r.tells(&j(), "see", json!({"app": "Shop"})).ok);
         assert!(keep(&r).ok, "{own:?}");
         assert_eq!(*r.w.pictures.lock().unwrap(), [("Shop".to_string(), 2, "the basket".to_string(), vec![1, 2, 3])]);
+    }
+    // on Windows it runs with the user's own folders
+    for own in [Own::Yes, Own::IdNotKnown] {
+        let r = rig_built_on(System::Windows);
+        r.runs(&j(), &shop(300), own);
+        assert!(r.tells(&j(), "see", json!({"app": "Shop"})).ok);
+        assert_eq!(keep(&r), no("“Shop” runs with the user's own folders here, so its window may show their data and its picture is not kept. Say in words what you saw."));
+        assert!(r.w.pictures.lock().unwrap().is_empty());
     }
     r.w.pictures.lock().unwrap().clear();
     // the user has an app with its id: the window may show what is theirs

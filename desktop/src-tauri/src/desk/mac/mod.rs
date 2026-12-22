@@ -5,7 +5,7 @@
 // Freefall contributors; the licence text is in THIRD-PARTY-NOTICES.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -225,6 +225,35 @@ fn running(is: impl Fn(&NSRunningApplication) -> bool) -> Vec<AppId> {
 
 fn copies(id: &str) -> Vec<AppId> {
     running(|a| a.bundleIdentifier().is_some_and(|b| ax::string(&b).eq_ignore_ascii_case(id)))
+}
+
+/// The folder of the app that is to open: of one that runs its own. By its id the system would pick the copy with the highest
+/// version, and a run can build one with any id.
+fn folder_of(app: &AppId) -> Result<PathBuf, Fail> {
+    // a program without a folder of its own has the address of its file
+    let path = |u: &NSURL| {
+        let id = ax::string(&*NSBundle::bundleWithURL(u)?.bundleIdentifier()?);
+        id.eq_ignore_ascii_case(&app.id).then(|| u.path().map(|p| PathBuf::from(ax::string(&p)))).flatten()
+    };
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    if app.pid > 0 {
+        return openable(&app.name, &home, ax::running(app.pid).and_then(|a| a.bundleURL()).and_then(|u| path(&u)).into_iter());
+    }
+    let all = NSWorkspace::sharedWorkspace().URLsForApplicationsWithBundleIdentifier(&NSString::from_str(&app.id));
+    openable(&app.name, &home, all.iter().filter_map(|u| path(&u)))
+}
+
+/// Where programs are installed. No sandboxed command can write there (practorum/sandbox.py `profile`, `_KEEP`); the last one but
+/// the user's own is Safari's.
+const INSTALLED: [&str; 4] = ["/Applications", "/System/Applications", "/System/Library/CoreServices", "/System/Volumes/Preboot/Cryptexes/App/System/Applications"];
+
+/// The first of these copies whose real path is in an applications folder. macOS knows apps in temp folders and worktrees too, and
+/// what a run built would run outside its sandbox.
+fn openable(name: &str, home: &Path, all: impl Iterator<Item = PathBuf>) -> Result<PathBuf, Fail> {
+    let own = home.canonicalize().ok().map(|h| h.join("Applications"));
+    let is = |p: &PathBuf| INSTALLED.iter().map(Path::new).chain(own.as_deref()).any(|d| p.starts_with(d)) && !super::built::of_a_run(p);   // a project may lie there
+    all.filter(|p| p.is_absolute()).filter_map(|p| p.canonicalize().ok()).find(is)
+        .ok_or_else(|| Fail::Other(format!("{name} was not opened: only an app in an Applications folder is. Ask the user to open it")))
 }
 
 fn installed(name: &str) -> Option<AppId> {
@@ -1036,11 +1065,13 @@ impl MacDriver {
             let seen = |w: &ax::CgWin| w.pid == app.pid && w.layer == 0 && w.alpha > 0.0 && w.frame[2] > 1.0 && w.frame[3] > 1.0;
             return if ax::windows().iter().any(seen) { Ok(Outcome::AlreadyOpen) } else { Err(Fail::Other(SEVERAL.into())) };
         }
-        let was = Some(app.pid).filter(|pid| *pid > 0).or_else(|| Some(copies(&app.id).first()?.pid)).map(|pid| (pid, count(pid)));
+        let one = Some(app.clone()).filter(|a| a.pid > 0).or_else(|| copies(&app.id).into_iter().next()).unwrap_or(app.clone());
+        let was = Some(one.pid).filter(|pid| *pid > 0).map(|pid| (pid, count(pid)));
         if off() {
             return Err(stopped());
         }
-        run("/usr/bin/open", &["-g", "-b", &app.id], left(PROGRAM), ended).map_err(|e| Fail::Other(e).began(None))?;
+        let folder = folder_of(&one)?;
+        run("/usr/bin/open", &["-g", "-a", &folder.to_string_lossy()], left(PROGRAM), ended).map_err(|e| Fail::Other(e).began(None))?;
         let done = match was {
             None => wait(left(PROGRAM), || off() || !copies(&app.id).is_empty()),
             Some((pid, n)) => wait(left(SETTLE), || off() || count(pid) != n),
@@ -1075,7 +1106,7 @@ fn bring(app: &AppId, ended: &AtomicBool) -> Result<(), Fail> {
     if !alone(app, ax::started(app.pid), &copies(&app.id))? {
         return Err(Fail::Other(format!("{} did not come to the front: {SEVERAL}", app.name)));
     }
-    run("/usr/bin/open", &["-b", &app.id], PROGRAM, ended).map_err(Fail::Other)?;
+    run("/usr/bin/open", &["-a", &folder_of(app)?.to_string_lossy()], PROGRAM, ended).map_err(Fail::Other)?;
     if in_time(2)? { Ok(()) } else { Err(Fail::Other(format!("{} did not come to the front", app.name))) }
 }
 

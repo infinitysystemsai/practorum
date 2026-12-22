@@ -932,7 +932,7 @@ pub fn start_id(place: &str, target: Option<(&str, &str)>) -> Option<String> {
             let (drive, rest) = path.split_at_checked(2)?;
             let disk = drive.ends_with(':') && drive.starts_with(|c: char| c.is_ascii_alphabetic()) && rest.starts_with('\\');
             let file = rest.rsplit('\\').next()?.to_lowercase();
-            (disk && with.trim().is_empty() && file.len() > 4 && file.ends_with(".exe")).then(|| file_id(&rest.to_lowercase()))
+            (disk && !super::super::built::of_a_run(std::path::Path::new(path)) && with.trim().is_empty() && file.len() > 4 && file.ends_with(".exe")).then(|| file_id(&rest.to_lowercase()))
         }
         None => place.split_once('!').map(|p| p.0.to_string()).filter(|family| family.contains('_') && !family.contains(['\\', '/', ':'])),
     }
@@ -1995,6 +1995,10 @@ mod tests {
         assert!(is_named("code", "Visual Studio Code", &of(&format!("C:{code}"), "").unwrap()));
         for (path, with) in [(r"C:\a\calc.exe", "/x"), (r"\\server\a.exe", ""), (r"C:\a\letter.docx", ""), ("ms-settings:", ""), ("https://a.example/a.exe", ""), (r"C:\.exe", ""), ("", "")] {
             assert_eq!(of(path, with), None, "{path} {with}");
+        }
+        // what a run built, and the copy that was started of it
+        for path in [r"C:\Users\me\.practorum\desk-built\00000000000a\1\Code.exe", r"C:\p\repo\.Practorum\run-1\worktrees\t1\Code.exe", r"D:\state\desk-built\x\1\Code.exe"] {
+            assert_eq!(of(path, ""), None, "{path}");
         }
         assert_eq!(start_id("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", None), Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe".into()));
         assert_eq!((start_id("Microsoft.Windows.Explorer", None), start_id("Microsoft.Windows.Explorer", Some(("::{x}", "")))), (Some("explorer.exe".into()), Some("explorer.exe".into())));

@@ -11,6 +11,7 @@ use windows::Win32::UI::Shell::{BHID_EnumItems, IEnumShellItems, IShellItem, ISh
     SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
 
+use super::super::built;
 use super::rules::{start_id, Entry};
 use super::windows::{apart_once, start, CALL};
 
@@ -82,6 +83,18 @@ pub fn all() -> Vec<Entry> {
     all
 }
 
+/// Read again right before it starts, by its real path: a link may lead to what a run built. The Explorer and a package have no file.
+/// No list of folders as on macOS: Windows picks no copy by an id, and the Start menu itself is closed to a sandboxed command.
+fn not_of_a_run(i: &IShellItem, place: &str) -> bool {
+    let target = i.cast::<IShellItem2>().map(|more| text(unsafe { more.GetString(&TARGET) }));
+    match target {
+        _ if place.eq_ignore_ascii_case("Microsoft.Windows.Explorer") => true,
+        Ok(Some(t)) => std::path::Path::new(&t).canonicalize().is_ok_and(|p| !built::of_a_run(&p)),
+        Ok(None) => place.contains('!'),
+        Err(_) => false,
+    }
+}
+
 /// Starts it as the Start menu does, but asks it not to take the front. Windows says no more than that it took it. `go_on`: asked
 /// right before; once the caller gave up on the look for the app it is not asked any more, and nothing starts. Once Windows was
 /// asked, the app may come, so its answer is waited for.
@@ -94,7 +107,7 @@ pub fn open(e: &Entry, go_on: impl FnOnce() -> bool + Send + 'static) -> bool {
     let begun = Instant::now();
     let go = move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);   // what the shell starts may need it
-        let list = each(true, |i| (name(i, SIGDN_PARENTRELATIVEPARSING)? == place).then(|| SHGetIDListFromObject(i).ok()).flatten());
+        let list = each(true, |i| (name(i, SIGDN_PARENTRELATIVEPARSING)? == place && not_of_a_run(i, &place)).then(|| SHGetIDListFromObject(i).ok()).flatten());
         let Some(list) = list.ok().and_then(|l| l.into_iter().next()) else { return false };
         let mut s = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_IDLIST | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC, lpIDList: list.cast(), nShow: SW_SHOWNOACTIVATE.0, ..Default::default() };
         let asked = {

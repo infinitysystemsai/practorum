@@ -498,16 +498,16 @@ impl World for App {
             Owner::Chat(_) => Err("A picture is kept only for a run and a QA pass.".into()),
         }
     }
-    fn did(&self, owner: &Owner, app: &str, own: bool, act: &'static str, result: &'static str) {
+    fn did(&self, owner: &Owner, app: &str, own: bool, private: bool, act: &'static str, result: &'static str) {
         let Owner::Job(id) = owner else { return };
         if self.job_is_task(id) {
             return;
         }
         let app = label(app);
         self.job_writes(id, if act == "see" {
-            json!({ "at": seconds(), "kind": "look", "app": app, "own": own })
+            json!({ "at": seconds(), "kind": "look", "app": app, "own": own, "private": private })
         } else {
-            json!({ "at": seconds(), "kind": "act", "app": app, "own": own, "act": act, "result": result })
+            json!({ "at": seconds(), "kind": "act", "app": app, "own": own, "private": private, "act": act, "result": result })
         });
     }
 }

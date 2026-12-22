@@ -4,10 +4,10 @@ The engine opens a job, waits for the app's answer and closes the job when its a
 `<state>/desk-jobs`, which sandbox.wrap closes to every sandboxed command; only the job's own agent gets its folder back:
 
     <id>.json          the engine: what this job is
-    <id>.app.json      the app: {"ok", "why", "apps", "wait", "start", "start_why"}; while a question waits for the user also
-                       "waiting_since" and "asked", what it is about (`Clock`)
+    <id>.app.json      the app: {"ok", "why", "apps", "wait", "start", "start_why", "app": its process, not on Windows}, and "ok" false
+                       once it quits; while a question waits for the user also "waiting_since" and "asked", what it is about (`Clock`)
     <id>.log.jsonl     the app, for an app task: {"at", "kind": "act" | "refused", "text"} for each act and each refusal. For a
-                       run and a QA pass the lines `used` reads, which hold no text of an app
+                       run and a QA pass the lines `used` reads, which hold no text of an app; it is there from the app's yes on
     <id>.pictures/     the app: <n>.jpg, the pictures a run's tester kept of the apps the run built (`used`)
     <id>/desk/         requests and responses, and in out/ what a started program printed: all that the agent may reach (`Job.reach`)
 
@@ -35,6 +35,7 @@ WAIT_SECONDS = 45000.0   # 12.5 h: the tool limit of a job that may wait for the
 NO_SANDBOX = "Using apps on this computer needs the sandbox."
 NOT_OPEN = "Practorum was not open."
 NOT_WANTED = "Only chats may use apps on this computer."
+NO_APPS = "This project's list of apps for its testers is empty."   # its switch is on, else a run or a QA pass asks for no job
 PICTURES, PICTURE_MAX = 10, 2_000_000   # how many one job keeps, and the bytes of one: the app takes no more either
 
 
@@ -136,7 +137,7 @@ class Job:
         self.start_why = ""             # why not, in words for the user
         self.folder = root() / self.id  # for --dir and `writable`
         self._record = {**record, "id": self.id}
-        self._log: list[dict] | None = None
+        self._log: list[dict | None] | None = None
         self._shots: dict[int, bytes] | None = None
 
     @property
@@ -161,19 +162,23 @@ class Job:
 
     def log(self) -> list[dict]:
         """What the app wrote: each act and each refusal, the oldest first. After the end: what it was then."""
+        return [line for line in self._lines() if line is not None]
+
+    def _lines(self) -> list[dict | None]:
+        """None for what cannot be read: a line (the app may write it now), or the whole log."""
         if self._log is not None:
             return self._log
-        out = []
         try:
             lines = (root() / f"{self.id}.log.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
-            return out
+            return [None]
+        out = []
         for line in lines:
             try:
                 rec = json.loads(line)
-            except ValueError:   # the app writes it now
-                continue
-            out += [rec] if isinstance(rec, dict) else []
+            except ValueError:
+                rec = None
+            out.append(rec if isinstance(rec, dict) else None)
         return out
 
     def pictures(self) -> dict[int, bytes]:
@@ -222,7 +227,7 @@ class Job:
 
     def _close(self) -> None:
         """Nothing of it stays. The app sees that the record is gone."""
-        self._log, self._shots = self.log(), self.pictures()
+        self._log, self._shots = self._lines(), self.pictures()
         for p in [root() / f"{self.id}.json", *root().glob(f"{self.id}*")]:
             if p.is_dir() and not p.is_symlink():   # its agent may have put a link in the folder's place
                 shutil.rmtree(p, ignore_errors=True)
@@ -233,18 +238,24 @@ class Job:
 
 def used(job: Job, into: Path) -> dict:
     """What a run or a QA pass did with apps, from the app's own log, also after the job's end:
-    {"apps": [{"app", "own", "acts", "skipped"}], "skips": {number: {"app", "act", "why"}}, "pictures": [{"scenario", "path", "note"}]}.
-    `own`: the app was built in this run. `number`: the one the agent was told with the skip. The pictures are written into the folder
+    {"apps": [{"app", "own", "private", "acts", "skipped"}], "skips": {number: {"app", "act", "why"}},
+     "pictures": [{"scenario", "path", "note"}], "private": bool}.
+    `own`: the app was built in this run. `private`: its window may have shown data of the user; for the whole job also when the app
+    said yes and its log is not there or not whole. What the tester saw is not to be passed on then. `number`: the one the agent was told with the skip. The pictures are written into the folder
     `into`, which is made when there are any."""
     apps: dict[tuple[str, bool], dict] = {}
     skips, pictures, shots = {}, [], job.pictures()
+    private = job.ok and None in job._lines()
 
     def of(line: dict) -> dict:
         key = (str(line["app"]), line.get("own") is True)
-        return apps.setdefault(key, {"app": key[0], "own": key[1], "acts": 0, "skipped": 0})
+        app = apps.setdefault(key, {"app": key[0], "own": key[1], "private": False, "acts": 0, "skipped": 0})
+        app["private"] |= line.get("private") is not False
+        return app
     for line in job.log():
         kind, n = line.get("kind"), line.get("n")
         if not isinstance(line.get("app"), str):
+            private |= kind != "refused"   # only that one has none
             continue
         if kind == "look":
             of(line)
@@ -256,7 +267,10 @@ def used(job: Job, into: Path) -> dict:
         elif kind == "picture" and type(n) is int and type(line.get("scenario")) is int and n in shots:
             if path := _put(into, f"desk-{job.id}-{n}.jpg", shots[n]):
                 pictures.append({"scenario": line["scenario"], "path": path, "note": str(line.get("note") or "")})
-    return {"apps": list(apps.values()), "skips": skips, "pictures": pictures}
+        else:
+            private |= kind not in ("picture", "refused")
+    return {"apps": list(apps.values()), "skips": skips, "pictures": pictures,
+            "private": private or any(a["private"] for a in apps.values())}
 
 
 def _put(folder: Path, name: str, data: bytes) -> str:
@@ -293,7 +307,7 @@ def opened(kind: str, *, space, repo, worktree="", automation: str | None = None
                "hides": bool(runsecrets.HIDING),   # what such a run built could hand the secret out, so the app starts it only on a plain no
                **({"ports": ports} if ports else {})})
     if why_not or not (sandbox and sandboxing.kind()) or not wanted():
-        job.why = why_not or (NOT_WANTED if sandbox and sandboxing.kind() else NO_SANDBOX)
+        job.why = why_not or (NO_SANDBOX if not (sandbox and sandboxing.kind()) else NOT_WANTED if kind == "task" else NO_APPS)
         yield job
         return
     try:

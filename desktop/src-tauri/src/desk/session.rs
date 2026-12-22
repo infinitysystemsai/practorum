@@ -139,8 +139,8 @@ pub trait World: Send + Sync {
         Err("A picture is kept only for a run.".into())
     }
     /// For the record of a run: a look or an act, with nothing in it that an app shows but its name. `act`: "see", or the word
-    /// of `word`. `result`: done, no_visible_change, not_known or refused.
-    fn did(&self, _: &Owner, _app: &str, _own: bool, _act: &'static str, _result: &'static str) {}
+    /// of `word`. `private`: `Own::private`. `result`: done, no_visible_change, not_known or refused.
+    fn did(&self, _: &Owner, _app: &str, _own: bool, _private: bool, _act: &'static str, _result: &'static str) {}
 }
 
 /// A program that is being started.
@@ -158,6 +158,7 @@ pub struct Asked {
     pub what: String,
     pub act: &'static str,
     pub own: bool,
+    pub private: bool,
 }
 
 /// What is known of the skips of a job from an earlier start of this app.
@@ -177,6 +178,8 @@ pub struct Skipped {
     pub app: String,
     /// The app is one that the run built.
     pub own: bool,
+    /// Its window may show data of the user.
+    pub private: bool,
     /// The word of `word`, or "ask_for_mouse".
     pub act: String,
     pub what: String,
@@ -747,6 +750,8 @@ struct State {
     skips: HashMap<Owner, Skips>,
     /// The names and ids by which a job knew what it started: they never mean an app of the user, also when the program is gone.
     built: HashMap<Owner, HashSet<String>>,
+    /// The names of what is being started: the same holds for them until it is known that nothing started.
+    starting: Vec<(Owner, String)>,
 }
 
 /// What must outlive the session of a job: its skips, how many and each act once with its number.
@@ -848,6 +853,7 @@ impl Desk {
             st.halted.retain(|c, (n, _)| turns.iter().any(|t| (&t.0, t.1) == (c, *n)));
             st.skips.retain(|o, _| turns.iter().any(|t| t.0 == *o));
             st.built.retain(|o, _| turns.iter().any(|t| t.0 == *o));
+            st.starting.retain(|s| turns.iter().any(|t| t.0 == s.0));
             st.line.retain(|l| turns.iter().any(|t| t.0 == l.0));
             if st.sessions.is_empty() {
                 return;
@@ -997,7 +1003,8 @@ impl Desk {
         if let Some(a) = self.built(owner).into_iter().find(|a| [a.name.to_lowercase(), with_pid(a).to_lowercase(), a.id.to_lowercase()].contains(&low)) {
             return Ok(a);
         }
-        if self.lock().built.get(owner).is_some_and(|b| b.contains(&low)) {
+        let started = |st: &State| st.built.get(owner).is_some_and(|b| b.contains(&low)) || st.starting.iter().any(|s| s.0 == *owner && s.1 == low);
+        if started(&self.lock()) {
             return Err(no(format!("{} was started for this job, and it has no window now: it may still be starting, or it ended. Look again in a few seconds; when it ended, start it again with start_built_app.", quoted(name))));
         }
         let id = known.apps.iter().find(|(n, id)| !id.is_empty() && n.to_lowercase() == low).map_or(name, |a| a.1.as_str());
@@ -1043,7 +1050,13 @@ impl Desk {
     }
 
     fn is_own(&self, owner: &Owner, app: &AppId) -> bool {
-        self.world.own(owner, app).is_ok_and(|o| o != Own::No)
+        self.whose(owner, app).0
+    }
+
+    /// Whether a run built it, and whether its window may show data of the user: also when nobody knows whose it is.
+    fn whose(&self, owner: &Owner, app: &AppId) -> (bool, bool) {
+        let own = self.world.own(owner, app).unwrap_or_default();
+        (own != Own::No, own.private(self.sys))
     }
 
     /// The world for the gate, read now.
@@ -1461,7 +1474,7 @@ impl Desk {
         let first = {
             let mut st = self.lock();
             let s = st.mine(job)?;
-            let first = !s.seen.iter().any(|l| same(&l.app, app));
+            let first = !s.seen.iter().any(|l| same(&l.app, app) && l.own == own);
             // the driver reads the controls for about a second: a drawing, a map or a slow page changes without them
             if !s.seen.iter().any(|l| same(&l.app, app) && l.shows == shows) {
                 s.vain.retain(|v| !same(&v.app, app));
@@ -1476,7 +1489,7 @@ impl Desk {
             first
         };
         if first {
-            self.world.did(&job.owner, &app.name, own != Own::No, "see", "done");
+            self.world.did(&job.owner, &app.name, own != Own::No, own.private(self.sys), "see", "done");
         }
         self.world.changed();
         let mut text = format!("The window of {}.", quoted(&app.name));
@@ -1517,6 +1530,7 @@ impl Desk {
     /// Starts it, and waits for its window. The start takes seconds, so another thread does it and nobody else waits meanwhile.
     fn start_built(&self, job: &mut Job, ask: &Ask) -> Result<Step, Reply> {
         let owner = job.owner.clone();
+        let name = built::stem(ask).map(|n| n.to_lowercase());
         let Some(start) = &mut job.start else {
             let none = AppId { name: String::new(), id: String::new(), pid: 0, started: 0 };
             let (known, now) = self.now(job, &none, false);
@@ -1525,16 +1539,14 @@ impl Desk {
             }
             let (before, front, began) = (self.built(&owner), self.driver.front(), self.world.now());
             let starting = self.world.start_built(&owner, ask).map_err(|why| no(format!("Nothing was started. {why}")))?;
-            if let Some(name) = built::stem(ask) {
-                self.lock().built.entry(owner).or_default().insert(name.to_lowercase());
-            }
+            self.lock().starting.extend(name.map(|n| (owner, n)));
             job.start = Some(Start { starting, before, front, began, ran: None });
             return Ok(Step::Wait);
         };
         let now = self.world.now();
         let (pid, until) = match start.ran {
             Some(ran) => ran,
-            None => match start.starting.answer.try_recv() {
+            None => match self.start_said(&owner, name, start.starting.answer.try_recv()) {
                 Err(TryRecvError::Empty) => return Ok(Step::Wait),
                 Err(TryRecvError::Disconnected) => return Err(no("Something went wrong in Practorum. It is not known if the program was started: look with setup.")),
                 Ok(Err(why)) => return Err(no(format!("Nothing was started. {why}"))),
@@ -1558,6 +1570,20 @@ impl Desk {
         Ok(Step::Answer(yes(format!("It runs, but has no window yet. {printed} Ask setup in a while: it names each built app that has a window."))))
     }
 
+    /// The name stays the job's when the program was started, and when nobody knows.
+    fn start_said<T>(&self, owner: &Owner, name: Option<String>, said: Result<Result<T, String>, TryRecvError>) -> Result<Result<T, String>, TryRecvError> {
+        if let (Ok(r), Some(name)) = (&said, name) {
+            let mut st = self.lock();
+            if let Some(i) = st.starting.iter().position(|s| s.0 == *owner && s.1 == name) {
+                st.starting.swap_remove(i);
+            }
+            if r.is_ok() {
+                st.built.entry(owner.clone()).or_default().insert(name);
+            }
+        }
+        said
+    }
+
     /// Only of an app that the run built and that holds nothing of the user: the newest look, not a new one, so the agent has seen
     /// what is kept.
     fn keep_picture(&self, job: &Job, scenario: u8, note: &str) -> Result<Step, Reply> {
@@ -1569,6 +1595,7 @@ impl Desk {
         let (app, own, jpeg, pictured, none) = look.ok_or_else(|| no("There is no picture yet. Look at the app with see first."))?;
         let name = quoted(&app);
         match own {
+            Own::Yes | Own::IdNotKnown if own.private(self.sys) => return Err(no(format!("{name} runs with the user's own folders here, so its window may show their data and its picture is not kept. Say in words what you saw."))),
             Own::Yes | Own::IdNotKnown => {}
             Own::No => return Err(no(format!("{name} is not an app that this run built, so its picture is not kept. Say in words what you saw."))),
             Own::SameIdInstalled => return Err(no(format!("The user has an app with the id of {name}, so its window may show their data and its picture is not kept. Say in words what you saw."))),
@@ -1751,7 +1778,8 @@ impl Desk {
                 Some(l) => Ok(l.jpeg.clone()),
             }
         };
-        let record = Skipped { n, times, app: clean(&app.name, 100), own: self.is_own(&job.owner, app), act: tool.into(), what: cut(what.clone(), TYPE_MAX), says: cut(says, 150), why: why.into(), picture };
+        let (own, private) = self.whose(&job.owner, app);
+        let record = Skipped { n, times, app: clean(&app.name, 100), own, private, act: tool.into(), what: cut(what.clone(), TYPE_MAX), says: cut(says, 150), why: why.into(), picture };
         self.world.skipped(&job.owner, &record);
         let again = if times >= SAME_MAX { " Do not try this again." } else { "" };
         let text = format!("{SKIPPED}{n}): {}. {said}{again} Go on without it and say so in your report.", cut(what, 300));
@@ -1819,7 +1847,8 @@ impl Desk {
             self.driver.release(&app);
         }
         let act = what.as_ref().map_or("ask_for_mouse", |w| word(&w.0));
-        self.world.waiting(&job.owner, Some(&Asked { app: clean(&app.name, 100), what: cut(kept_what, TYPE_MAX), act, own: self.is_own(&job.owner, &app) }));
+        let (own, private) = self.whose(&job.owner, &app);
+        self.world.waiting(&job.owner, Some(&Asked { app: clean(&app.name, 100), what: cut(kept_what, TYPE_MAX), act, own, private }));
         self.driver.asks();
         self.world.changed();
         Ok(Step::Ask)
@@ -1904,7 +1933,7 @@ impl Desk {
     fn perform(&self, job: &Job, app: AppId, act: &Act, target: &Target, effect: Effect, front_mode: bool) -> Result<Reply, Reply> {
         let (old, began) = (self.driver.front(), self.world.now());
         self.in_time(job)?;
-        let own = self.is_own(&job.owner, &app);
+        let (own, private) = self.whose(&job.owner, &app);
         let result = self.driver.act(&app, act, target, front_mode);
         let app = if app.pid == 0 { self.opened(job, app) } else { app };
         let pushed = if front_mode { None } else { self.put_back(job, &app, old, began) };
@@ -1930,7 +1959,7 @@ impl Desk {
                 _ => {}
             }
         }
-        self.world.did(&job.owner, &app.name, own, word(act), match &result {
+        self.world.did(&job.owner, &app.name, own, private, word(act), match &result {
             Ok(Outcome::Done) => "done",
             Ok(Outcome::NoVisibleChange | Outcome::AlreadyOpen) => "no_visible_change",
             Ok(Outcome::NotKnown | Outcome::NotKnownBecause(_)) | Err(Fail::Partly(..)) => "not_known",

@@ -32,6 +32,13 @@ pub enum Own {
     SameIdInstalled,
 }
 
+impl Own {
+    /// Whether its window may show data of the user. A built program on Windows runs with the user's own folders.
+    pub fn private(self, sys: System) -> bool {
+        matches!(self, Own::No | Own::SameIdInstalled) || sys == System::Windows
+    }
+}
+
 /// The ids of a process: the one that counts and all that were seen. An id is the agent's own word in any case, as it wrote the app:
 /// what holds the app is its sandbox. The id only decides whether a risky act asks, so one that is not the same everywhere is none.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,6 +91,15 @@ mod tests {
 
     const WT: &str = "/r/.practorum/run-1/wt";
     const COPIES: &str = "/s/desk-built/job-1";
+
+    #[test]
+    fn what_may_show_the_users_data_is_private() {
+        // on Windows a built program runs with the user's own folders
+        for (own, mac, windows) in [(Own::No, true, true), (Own::SameIdInstalled, true, true), (Own::Yes, false, true), (Own::IdNotKnown, false, true)] {
+            assert_eq!((own.private(System::Mac), own.private(System::Windows)), (mac, windows), "{own:?}");
+        }
+        assert!(Own::default().private(System::Mac), "not known");
+    }
 
     fn proc(program: &str, script: Option<&str>) -> Proc {
         Proc { pid: 7, started: 1, program: Some(program.into()), script: script.map(Into::into), mine: true }
