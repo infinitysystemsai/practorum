@@ -543,13 +543,16 @@ pub fn side_chat(id: String, question: String, engine: String, model: Option<Str
         return Err("no such chat".into());
     }
     let env = crate::engine_env(Some(&dir));
+    // a question in a track's chat is capped like a turn; read before the lock, which it takes itself
+    let meta = read_json(&dir.join("meta.json")).unwrap_or_default();
+    let left = crate::tracks::chat_budget(&state_dir(), &chats_root(), &meta)?;
     let _guard = state_lock();
     if side_busy(&dir) {
         return Err("wait for the answer, or stop it".into());
     }
     let home = crate::engine_home_of(home_override)?;
     let level = side_level(&state_dir(), &dir, &autonomy.unwrap_or_default(), busy(&dir))?;
-    let mut cmd = side_command(&dir, &state_dir(), &home, &engine, model, &level, &attachments.unwrap_or_default(), allow_secrets.as_deref())?;
+    let mut cmd = side_command(&dir, &state_dir(), &home, &engine, model, &level, &attachments.unwrap_or_default(), allow_secrets.as_deref(), left)?;
     fs::write(dir.join("side.level"), &level).map_err(|e| e.to_string())?;
     cmd.arg("--store").arg(chats_root()).arg("--id").arg(&id).arg("--message").arg("-");
     spawn_engine(cmd, &dir, "side.pid", Some(question), env)
@@ -571,7 +574,7 @@ fn side_level(state: &Path, dir: &Path, autonomy: &str, busy: bool) -> Result<St
 /// attachments pass the same guard as the chat's (kinds, sizes, the secret scan) and are copied into the chat first.
 #[allow(clippy::too_many_arguments)]
 fn side_command(dir: &Path, state: &Path, home: &Path, engine: &str, model: Option<String>, autonomy: &str, attachments: &[String],
-                allow_secrets: Option<&str>) -> Result<std::process::Command, String> {
+                allow_secrets: Option<&str>, max_usd: Option<f64>) -> Result<std::process::Command, String> {
     let files = crate::copy_attachments(dir, state, attachments, allow_secrets)?;
     let level = if ["off", "low", "medium", "high", "full"].contains(&autonomy) { autonomy } else { "off" };
     let mut cmd = crate::engine_py(home);
@@ -581,6 +584,9 @@ fn side_command(dir: &Path, state: &Path, home: &Path, engine: &str, model: Opti
     }
     for f in files {
         cmd.arg("--attach").arg(f);
+    }
+    if let Some(left) = max_usd {
+        cmd.arg(format!("--max-usd={left:.4}"));
     }
     Ok(cmd)
 }
@@ -972,17 +978,18 @@ mod tests {
         fs::write(&notes, format!("key {}\n", ["ghp", "_", &"a1B2".repeat(9)].concat())).unwrap();
         fs::write(&pic, b"\x89PNG\r\n\x1a\n").unwrap();
         let args = |c: &std::process::Command| c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
-        let e = side_command(&dir, &state, Path::new("/h"), "claude-code", None, "high", &[s(&pic), s(&notes)], None).unwrap_err();
+        let e = side_command(&dir, &state, Path::new("/h"), "claude-code", None, "high", &[s(&pic), s(&notes)], None, None).unwrap_err();
         assert!(e.starts_with(crate::secretscan::STOP) && e.contains("notes.txt:1"), "{e}");
         assert!(!dir.join("attachments").exists(), "nothing is copied");
-        let c = side_command(&dir, &state, Path::new("/h"), "claude-code", Some("m1".into()), "low", &[s(&pic)], None).unwrap();
+        let c = side_command(&dir, &state, Path::new("/h"), "claude-code", Some("m1".into()), "low", &[s(&pic)], None, Some(0.25)).unwrap();
         let a = args(&c);
         let at = a.iter().position(|x| x == "--attach").unwrap();
         assert_eq!(a[at + 1], s(&dir.join("attachments").join("a_b.png")), "a copy in the chat, with a plain name: {a:?}");
         assert!(a.contains(&"--side".to_string()) && a.contains(&"--model=m1".to_string()) && a.contains(&"--autonomy=low".to_string()));
-        assert!(side_command(&dir, &state, Path::new("/h"), "claude-code", None, "off", &["/no/such.png".into()], None).is_err());
+        assert!(a.contains(&"--max-usd=0.2500".to_string()), "a track's chat asks within its budget: {a:?}");
+        assert!(side_command(&dir, &state, Path::new("/h"), "claude-code", None, "off", &["/no/such.png".into()], None, None).is_err());
         for bad in ["", "max", "high; rm"] {   // the engine's own default is High: never left to it
-            let c = side_command(&dir, &state, Path::new("/h"), "claude-code", None, bad, &[], None).unwrap();
+            let c = side_command(&dir, &state, Path::new("/h"), "claude-code", None, bad, &[], None, None).unwrap();
             assert!(args(&c).contains(&"--autonomy=off".to_string()), "{bad}");
         }
     }

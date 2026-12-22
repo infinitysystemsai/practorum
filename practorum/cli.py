@@ -448,7 +448,7 @@ def _cmd_chat(a: argparse.Namespace) -> int:
     engine = lambda: get_engine(a.engine, model=a.model, mcp_config=(a.mcp_config or None))
     try:
         if a.side:
-            side_question(store, a.id, msg, engine, attachments=a.attach, autonomy=a.autonomy)
+            side_question(store, a.id, msg, engine, attachments=a.attach, autonomy=a.autonomy, max_usd=a.max_usd)
             return 0
         if a.tool:
             new = chat_tool(store, a.id, a.tool, engine, to_engine=a.to_engine, to_model=a.to_model, to_cwd=a.to_cwd,

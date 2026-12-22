@@ -448,11 +448,12 @@ def _point_browser(store: ChatStore, cid: str, engine, spec: bool, autonomy: str
 
 
 def side_question(store: ChatStore, cid: str, question: str, engine, attachments: list[str] = (),
-                  autonomy: str = "off") -> str:
+                  autonomy: str = "off", max_usd: float = 0.0) -> str:
     """Answer a question beside the thread, from a fork of the chat's session (the side chat's own session for a
     follow-up). Its records go to side.jsonl, never into the thread or its session. It acts at `autonomy` (the chat's
     level; an orchestrator's reads only) with the engine's side tools: nothing that asks, reaches other agents or
-    outlives the turn. `attachments`: files the app already checked and copied into the chat."""
+    outlives the turn. `attachments`: files the app already checked and copied into the chat. `max_usd`: the most it may
+    spend, like a turn (0: no cap)."""
     log = store._dir(cid) / "side.jsonl"
 
     def put(rec: dict) -> None:
@@ -474,6 +475,8 @@ def side_question(store: ChatStore, cid: str, question: str, engine, attachments
             engine = engine()
         if hasattr(engine, "side"):
             engine.side = True
+        if hasattr(engine, "max_usd"):
+            engine.max_usd = max_usd if max_usd > 0 else 0.0
         main = meta.get("session_id") or ""
         level = "off" if meta.get("track") else autonomy
         reply, sid = engine.chat(prompt, cwd=meta.get("cwd") or None, sink=put, resume_id=own or main or None,

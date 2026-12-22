@@ -532,6 +532,18 @@ class OrchestratorWiringTest(unittest.TestCase):
                       "--engine", "claude-code", "--max-usd", "0.25"])
         self.assertEqual(tool.call_args.kwargs["max_usd"], 0.25)
 
+    def test_a_side_question_spends_at_most_the_cap_the_app_gives(self):
+        from practorum import chat as chat_mod
+        from practorum import cli
+        eng, seen = self.engine(CLAUDE_CODE)
+        eng.track = None
+        store = chat_mod.ChatStore(tempfile.mkdtemp())
+        cid = store.new("claude-code", cwd=tempfile.mkdtemp())
+        with mock.patch.object(cli, "get_engine", return_value=eng):
+            cli.main(["chat", "--side", "--store", str(store.root), "--id", cid, "--message", "why?",
+                      "--engine", "claude-code", "--max-usd", "0.25"])
+        self.assertEqual(seen[0][seen[0].index("--max-budget-usd") + 1], "0.2500")
+
     def test_the_orchestrator_the_work_it_starts_and_no_other_get_the_shared_folder(self):
         from practorum import chat as chat_mod
         from practorum.worker import track_files
