@@ -25,6 +25,10 @@
   placeholder and puts the real key in on the way to the **Hosts** you name, in one **Header** (`Authorization`, or one such
   as `X-Api-Key`): the agent can use the key but not read it. The value moves to a store of its own
   (`practorum.hidden-secrets`). Which tools work with it is in [safety.md](safety.md).
+- **Computer use** (Settings → Computer use) says which apps agents may use, for chats and for
+  [automations that work in apps](automations.md#a-task-in-your-apps): a list for each, one for each project, or one for everything. **When
+  nobody is there** says what an automation does with an act that needs your yes. When a change gives agents more, a dialog of the system
+  asks you first. What the agent can do on each system, and the risks, are in [safety.md](safety.md#computer-use-off-by-default).
 - **Account** (Settings → Account) is optional: everything on this computer works with no account and no network.
   Sign in with GitHub opens the browser (PKCE: the verifier stays in memory, and a `practorum://auth` link for a
   sign-in the app did not start is ignored); the session goes to the keychain (`practorum.account`). The page shows

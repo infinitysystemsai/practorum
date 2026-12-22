@@ -105,3 +105,21 @@ Commands (`--name` picks the automation):
   Dashboard (when a run published one), History (with links to the runs), Flow and Settings (the edit form). **From template** starts from one of 18 ready briefs
   (dependency updates, fix failing CI, issue triage, release notes and more), kept in
   `practorum/automation_templates.json`.
+
+## A task in your apps
+
+An automation can also do a task in the apps on your computer, instead of a run that builds and checks code. In the form, choose
+**Do a task in apps** under **What it does**, write the task in your own words and add the apps it may use. One agent session does the task
+(`practorum/app_task.py`). There is no plan, build, check or merge, and the agent has no shell and no files: only the tools
+for its apps.
+
+- **Only Claude Code**, and only a trigger with no text from outside: a webhook, GitHub or Slack cannot start it.
+- **The app must be open and the screen unlocked.** Otherwise the task is skipped, with the reason in its history. It is not started later.
+- **When nobody is there** says what happens to an act that needs your yes: skip it and tell you (the default), wait up to 12 hours for
+  your answer in the Inbox, or go ahead with the kinds you tick. The form can keep the choice of Settings → Computer use or
+  have its own. Read [Computer use](safety.md#computer-use-off-by-default) before you tick anything.
+- **You see what it did.** Each time has a report, its acts in words and the skipped parts with their pictures. Skipped parts are
+  also in the Inbox. While it works, its page, its line in the menu bar and the stop keys can stop it.
+- It works for at most 30 minutes; time that it waits for you does not count. The last 30 reports are kept, in
+  `~/.practorum/automations/<name>/tasks/`.
+- An agent's draft of an automation never picks apps or an answer for when nobody is there: you choose both.
