@@ -134,32 +134,13 @@ pub fn answer_merge(space: String, feature: String, commit: String, ok: bool, no
     answer_in(&state_dir(), &space, &feature, &commit, ok, note.as_deref().unwrap_or(""))
 }
 
-#[cfg(all(test, unix))]
-mod tests {
+#[cfg(test)]
+mod waits_tests {   // on every system; the tests below need an engine this system can start, which on Windows lives in WSL
     use super::*;
-    use crate::run_state;
-    use crate::tests::{engine_home, fake_engine, has, run_folder, tmp, wait_for};
-    use std::io::Write as _;
-    use std::process::Command;
 
-    fn ask(feature: &str, commit: &str) -> String {
+    pub(super) fn ask(feature: &str, commit: &str) -> String {
         json!({ "event": "merge_waiting", "feature": feature, "risk": "high", "reasons": ["touches sign-in: a.py"],
                 "files": 2, "lines": 40, "base": "b0", "commit": commit }).to_string()
-    }
-
-    fn add(space: &Path, record: &str) {
-        let file = space.join("sessions").join("orch").join("records.jsonl");
-        writeln!(fs::File::options().append(true).open(file).unwrap(), "{record}").unwrap();
-    }
-
-    /// A live run the app started in a trusted repo: (state folder, its space, the engine).
-    fn own_run(name: &str, records: &[&str]) -> (PathBuf, PathBuf, std::process::Child) {
-        let (state, space, engine) = (tmp(&format!("{name}-state")), run_folder(name, records), fake_engine());
-        fs::write(space.join("run.pid"), engine.id().to_string()).unwrap();
-        fs::write(state.join("own-runs.txt"), format!("{}\n", space.canonicalize().unwrap().display())).unwrap();
-        let repo = space.parent().unwrap().parent().unwrap().to_string_lossy().into_owned();
-        permissions::set_trust_in(&state, &repo, Some(true)).unwrap();
-        (state, space, engine)
     }
 
     #[test]
@@ -180,6 +161,31 @@ mod tests {
         assert_eq!(of(&[&a, ignored, yes]), [""; 0]);
         assert_eq!(of(&[&a, ignored, yes, moved, &a2]), ["a@c2 it asks again"], "the branch moved: the new commit, and why");
         assert_eq!(of(&[r#"{"event":"warning","feature":"a","text":"old"}"#, &a]), ["a@c1 -"], "a warning from before is not about the merge");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::waits_tests::ask;
+    use super::*;
+    use crate::run_state;
+    use crate::tests::{engine_home, fake_engine, has, run_folder, tmp, wait_for};
+    use std::io::Write as _;
+    use std::process::Command;
+
+    fn add(space: &Path, record: &str) {
+        let file = space.join("sessions").join("orch").join("records.jsonl");
+        writeln!(fs::File::options().append(true).open(file).unwrap(), "{record}").unwrap();
+    }
+
+    /// A live run the app started in a trusted repo: (state folder, its space, the engine).
+    fn own_run(name: &str, records: &[&str]) -> (PathBuf, PathBuf, std::process::Child) {
+        let (state, space, engine) = (tmp(&format!("{name}-state")), run_folder(name, records), fake_engine());
+        fs::write(space.join("run.pid"), engine.id().to_string()).unwrap();
+        fs::write(state.join("own-runs.txt"), format!("{}\n", space.canonicalize().unwrap().display())).unwrap();
+        let repo = space.parent().unwrap().parent().unwrap().to_string_lossy().into_owned();
+        permissions::set_trust_in(&state, &repo, Some(true)).unwrap();
+        (state, space, engine)
     }
 
     #[test]

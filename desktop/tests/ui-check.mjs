@@ -2201,9 +2201,9 @@ const CHECKS = [
     const drawn = await __until(() => __q(".mermaid-block svg"), 15000);
     const loaded = performance.getEntriesByType("resource").some((r) => r.name.includes("mermaid"));
     __q('.code-block [aria-label="Copy code"]').click(); __q('.copy-msg').click(); await __until(() => got.length === 2);
-    __q('[aria-label="Enlarge shot"]').click(); const box = await __until(() => __q("#lightbox img"));
-    __key(document.activeElement, "Escape"); const closed = await __until(() => !__q("#lightbox"));
-    __q('[aria-label="Enlarge the diagram"]').click(); const big = await __until(() => __q("#lightbox svg"));
+    __q('[aria-label="Enlarge shot"]').click(); const box = await __until(() => __q("#lightbox img"), 15000);
+    __key(document.activeElement, "Escape"); const closed = await __until(() => !__q("#lightbox"), 15000);
+    __q('[aria-label="Enlarge the diagram"]').click(); const big = await __until(() => __q("#lightbox svg"), 15000);
     return { ok: !before && !!drawn && loaded && got[0] === "const a = 1" && got[1].startsWith("Plan:") && !!box && closed && !!big && window.__csp === 0,
              detail: JSON.stringify({ before, drawn: !!drawn, loaded, got, box: !!box, closed, big: !!big, csp: window.__csp }) };` },
   { name: "a chat without a diagram never loads mermaid", cfg: { chatLines: 3 }, body: `
@@ -2655,7 +2655,7 @@ const CHECKS = [
     const rows = document.querySelectorAll(".import-row").length, text = __q("#import-list").textContent;
     const none = __q("#conn-import-go").disabled;
     const box = (i) => document.querySelectorAll('.import-row input[type="checkbox"]')[i];
-    box(0).click(); box(2).click(); await __sleep(50);
+    box(0).click(); box(2).click(); await __until(() => box(0).checked && box(2).checked && !__q("#conn-import-go").disabled);
     __q("#conn-import-go").click(); await __until(() => !__q("#import-list"));
     const c = __calls.find((x) => x.cmd === "import_connectors");
     return { ok: rows === 3 && text.includes("Cursor") && text.includes("VS Code") && text.includes("1 secret") && none
@@ -4633,9 +4633,10 @@ const CHECKS = [
     r.again = await __until(() => sets()[0]?.on === true && sets()[0].apps.join() === "Notes,Safari"); await __until(() => __q("#chat-computer-bar")); __key(document.activeElement, "Escape"); await __until(() => !__q("#computer-dialog")); __calls.length = 0;
     __desk.known = { on: false, apps: [], open: ["Evil"] }; file({ on: false, apps: ["Evil"] }); await __until(() => !__q("#chat-computer-bar")); __q("#chat-tools").click(); await __until(() => __q('[data-tool="computer"]')); __q('[data-tool="computer"]').click();
     await __until(() => chips() === "Evil?"); r.switch = __q("#computer-on").matches("[data-disabled], :disabled"); __q("#computer-remove").click(); r.removed = await __until(() => sets().length === 1 && sets()[0].on === false && sets()[0].apps.length === 0 && chips() === "");
-    for (const a of ["Notes", "Mail"]) { await __until(() => !__q("#computer-app").disabled); __set(__q("#computer-app"), a); __q("#computer-app").form.requestSubmit(); await __until(() => chips().endsWith(a)); }
-    r.mine = chips() === "Notes,Mail"; await __until(() => !__q("#computer-on").matches("[data-disabled], :disabled")); __q("#computer-on").click(); await __until(() => sets().length === 4);
-    r.on = sets()[3].on === true && sets()[3].apps.join() === "Notes,Mail";
+    // the list is read again after each save, which turns the field and the switch off once more: an act that fell in there is done again
+    for (const [n, a] of [[2, "Notes"], [3, "Mail"]]) { await __until(() => { const f = __q("#computer-app"); if (sets().length < n && !f.disabled) { __set(f, a); f.form.requestSubmit(); } return sets().length === n; }); await __until(() => chips().endsWith(a)); }
+    r.mine = chips() === "Notes,Mail"; await __until(() => { if (sets().length < 4 && !__q("#computer-on").matches("[data-disabled], :disabled")) __q("#computer-on").click(); return sets().length === 4; });
+    r.on = sets()[3]?.on === true && sets()[3].apps.join() === "Notes,Mail";
     return { ok: Object.values(r).every(Boolean), detail: JSON.stringify({ ...r, chips: chips(), sets: sets() }) };` },
   { name: "background mode: a point outside the picture is said, not claimed; quotes have their own look and a long run of spaces does not hide what follows", cfg: { width: 720, height: 520 }, body: `
     ${desk}

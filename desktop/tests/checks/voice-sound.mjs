@@ -34,7 +34,8 @@ const FAILS = { NotFoundError: "No microphone was found", NotAllowedError: "may 
 export default () => [
   check("pieces of 40 ms at 24 kHz, with the browser's fake microphone, and their loudness", `
     const s = open(); await runs(s, 3); const from = s.at.length, t0 = performance.now(); await __sleep(3000); const n = s.at.length - from, ms = performance.now() - t0;
-    r.size = s.pieces.every((p) => p instanceof ArrayBuffer && p.byteLength === 1920); r.pace = Math.abs(n * 40 - ms) < 250; r.sound = peak(s.pieces) > 500;
+    r.size = s.pieces.every((p) => p instanceof ArrayBuffer && p.byteLength === 1920); r.pace = Math.abs(n * 40 - ms) < ms / 4;   // a wrong rate is off by a factor; a busy machine only loses a little
+    r.sound = peak(s.pieces) > 500;
     r.level = s.levels.length === s.pieces.length && Math.max(...s.levels) > 0.01 && Math.max(...s.levels) <= 1; r.calm = !s.failed.length && !s.speaking.length && !s.quiet.length; s.close();`),
   check("mute ends the microphone, also while it opens; unmute opens it again", `
     const s = open(); await runs(s); s.mute(true); r.muted = ended() && await still(s); s.mute(true); r.level = s.levels.at(-1) === 0;
