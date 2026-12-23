@@ -158,7 +158,7 @@ function Updates({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void 
           <Switch id="set-auto-update" checked={s.autoUpdate !== false} onCheckedChange={(v) => set({ autoUpdate: v })} /></Row>}
         <Row label={version ? "Version {v} is available" : "Check for a newer version"} vars={{ v: version }} hint={version ? "The app restarts after it installs." : undefined}>
           {version
-            ? <Button id="update-install" size="sm" disabled={!!bg.busy} onClick={() => installUpdate(version)}>{bg.busy === "installing" ? t("Installing…") : t("Install and restart")}</Button>
+            ? <Button id="update-install" size="sm" disabled={!!bg.busy} onClick={() => installUpdate(version)}>{t("Install and restart")}</Button>
             : <Button id="update-check" variant="outline" size="sm" disabled={state !== "idle"} onClick={check}>{state === "checking" ? t("Checking…") : t("Check for updates")}</Button>}
         </Row>
       </div>

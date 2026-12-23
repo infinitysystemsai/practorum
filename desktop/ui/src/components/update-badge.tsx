@@ -31,7 +31,7 @@ export async function checkUpdate(install = false) {
   put({ busy: "" })
 }
 
-/** Install `version`, with the dialog open: it shows that the install is under way. */
+/** Install `version`; when it fails, the dialog says why. */
 export function installUpdate(version: string) {
   put({ open: true, version }); checkUpdate(true)
 }
@@ -76,14 +76,21 @@ export function UpdateDialog() {
     if (u.open && u.version) invoke<{ runs: number; chats: number; tasks?: number } | null>("running_work").then((w) => setWork(w || { runs: 0, chats: 0 }), () => {})
   }, [u.open, u.version])
   const busy = [work.runs ? tn(work.runs, "{n} run", "{n} runs") : "", work.chats ? tn(work.chats, "{n} chat turn", "{n} chat turns") : ""].filter(Boolean)
-  const installing = u.busy === "installing"
-  const text = u.busy === "checking" ? t("Checking…") : installing ? t("Installing version {v}. The app restarts by itself.", { v: u.version }) : u.error ? u.error
+  const text = u.busy === "checking" ? t("Checking…") : u.error ? u.error
     : u.version ? t("Version {v} is available. The app restarts after it installs.", { v: u.version }) : t("Practorum is up to date")
+  if (u.busy === "installing") return (   // the whole window, until the app restarts: only the moving logo, and no way to work in what the restart ends
+    <Dialog key="installing" open>
+      <DialogContent id="update-installing" showCloseButton={false} data-tauri-drag-region
+        className="top-0 left-0 size-full max-h-none max-w-none translate-x-0 translate-y-0 place-items-center rounded-none bg-background text-foreground ring-0 sm:max-w-none data-open:zoom-in-100">
+        <DialogTitle className="sr-only">{t("Installing version {v}. The app restarts by itself.", { v: u.version })}</DialogTitle>
+        <PractorumMark busy className="pointer-events-none size-36" />
+      </DialogContent>
+    </Dialog>
+  )
   return (
     <Dialog open={u.on && u.open} onOpenChange={(open) => put({ open })}>
       <DialogContent id="update-dialog" className="sm:max-w-sm">
-        <DialogHeader><DialogTitle>{t("Software update")}</DialogTitle><DialogDescription aria-live="polite">{text}</DialogDescription></DialogHeader>
-        {installing && <PractorumMark live className="mark-busy mx-auto my-2 size-20" />}
+        <DialogHeader><DialogTitle>{t("Software update")}</DialogTitle><DialogDescription>{text}</DialogDescription></DialogHeader>
         {!!u.version && !u.error && !!busy.length && <p id="update-work" className="text-sm text-warning">
           {busy.length > 1 ? t("{runs} and {turns} still working.", { runs: busy[0], turns: busy[1] }) : t("{what} still working.", { what: busy[0] })}
           {" "}{t("Installing stops them. You can resume a stopped run after the restart.")}</p>}
@@ -91,7 +98,7 @@ export function UpdateDialog() {
         <DialogFooter>
           <Button variant="outline" onClick={() => put({ open: false })}>{t("Close")}</Button>
           {u.version && <Button id="update-dialog-install" disabled={!!u.busy} onClick={() => checkUpdate(true)}>
-            {installing ? t("Installing…") : t("Install and restart")}</Button>}
+            {t("Install and restart")}</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

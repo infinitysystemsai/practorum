@@ -1,4 +1,3 @@
-import { useId } from "react"
 import { BookOpen, CalendarClock, FileDiff, FlaskConical, GitPullRequest } from "lucide-react"
 import { base } from "@/lib/format"
 import { t } from "@/lib/i18n"
@@ -26,17 +25,19 @@ export const LOGO_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"]
 const WAVE: Record<number, [number, number]> = { [-4]: [11, 0.28], [-3]: [11.6, 0.3], [-2]: [14.9, 0.39], [-1]: [24.3, 0.66], 0: [34.7, 0.96],
   1: [33.3, 0.92], 2: [21.9, 0.6], 3: [13.8, 0.36], 4: [11.4, 0.29] }
 
-/** The app's logo, drawn here so its dots can move: with `live`, a soft pulse runs along the wave. */
-export function PractorumMark({ live, className }: { live?: boolean; className?: string }) {
-  const bg = useId()   // two marks can be on the page: the new-chat screen's and the update dialog's
+/** The app's logo, drawn here so its dots can move: with `live`, a soft pulse runs along the wave. `busy`: only the dots, in
+    the text color, with a stronger wave that does not rest. */
+export function PractorumMark({ live, busy, className }: { live?: boolean; busy?: boolean; className?: string }) {
   return (
-    <svg viewBox="100 100 824 824" aria-hidden className={cn("size-12 drop-shadow-sm", live && "mark-live", className)}>
-      <defs><linearGradient id={bg} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#1C1C1F" /><stop offset="1" stopColor="#050506" /></linearGradient></defs>
-      <rect x="100" y="100" width="824" height="824" rx="185" fill={`url(#${bg})`} />
-      <rect x="100.5" y="100.5" width="823" height="823" rx="184.5" fill="none" stroke="#fff" strokeOpacity=".09" />
+    <svg viewBox="100 100 824 824" aria-hidden className={cn("size-12 drop-shadow-sm", live && "mark-live", busy && "mark-busy drop-shadow-none", className)}>
+      {!busy && <>
+        <defs><linearGradient id="mark-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#1C1C1F" /><stop offset="1" stopColor="#050506" /></linearGradient></defs>
+        <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#mark-bg)" />
+        <rect x="100.5" y="100.5" width="823" height="823" rx="184.5" fill="none" stroke="#fff" strokeOpacity=".09" />
+      </>}
       {Array.from({ length: 25 }, (_, i) => {
         const row = Math.floor(i / 5), col = i % 5, [r, o] = WAVE[4 - col - row]
-        return <circle key={i} cx={316 + col * 98} cy={316 + row * 98} r={r} fill="#F4F4F2" fillOpacity={o} style={{ animationDelay: `${(8 - row - (4 - col)) * 110}ms` }} />
+        return <circle key={i} cx={316 + col * 98} cy={316 + row * 98} r={r} fill={busy ? "currentColor" : "#F4F4F2"} fillOpacity={o} style={{ animationDelay: `${(8 - row - (4 - col)) * 110}ms` }} />
       })}
     </svg>
   )
