@@ -1,3 +1,4 @@
+import { useId } from "react"
 import { BookOpen, CalendarClock, FileDiff, FlaskConical, GitPullRequest } from "lucide-react"
 import { base } from "@/lib/format"
 import { t } from "@/lib/i18n"
@@ -27,10 +28,11 @@ const WAVE: Record<number, [number, number]> = { [-4]: [11, 0.28], [-3]: [11.6, 
 
 /** The app's logo, drawn here so its dots can move: with `live`, a soft pulse runs along the wave. */
 export function PractorumMark({ live, className }: { live?: boolean; className?: string }) {
+  const bg = useId()   // two marks can be on the page: the new-chat screen's and the update dialog's
   return (
     <svg viewBox="100 100 824 824" aria-hidden className={cn("size-12 drop-shadow-sm", live && "mark-live", className)}>
-      <defs><linearGradient id="mark-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#1C1C1F" /><stop offset="1" stopColor="#050506" /></linearGradient></defs>
-      <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#mark-bg)" />
+      <defs><linearGradient id={bg} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#1C1C1F" /><stop offset="1" stopColor="#050506" /></linearGradient></defs>
+      <rect x="100" y="100" width="824" height="824" rx="185" fill={`url(#${bg})`} />
       <rect x="100.5" y="100.5" width="823" height="823" rx="184.5" fill="none" stroke="#fff" strokeOpacity=".09" />
       {Array.from({ length: 25 }, (_, i) => {
         const row = Math.floor(i / 5), col = i % 5, [r, o] = WAVE[4 - col - row]

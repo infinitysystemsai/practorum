@@ -15,6 +15,11 @@ export default (h) => [
     __q("#update-dialog-install").click(); await __until(() => __calls.some((x) => x.cmd === "check_update" && x.args.install));
     const calls = __calls.filter((x) => x.cmd === "check_update").map((x) => x.args.install);
     return { ok: shown && calls.at(-1) === true && calls.filter((x) => !x).length >= 1, detail: "shown=" + shown + " calls=" + JSON.stringify(calls) };` },
+  { name: "while an update installs, the dialog shows the app's logo with its dots moving", cfg: { updater: true, update: "1.2.0", installing: true }, body: `
+    ${menu("check-updates")} (await __until(() => __q("#update-dialog-install"))).click();
+    const mark = await __until(() => __q("#update-dialog .mark-live")), css = getComputedStyle(mark.querySelector("circle"));
+    const text = __q("#update-dialog").textContent, off = __q("#update-dialog-install").disabled;
+    return { ok: css.animationName === "mark-wave" && css.animationDuration === "1.8s" && text.includes("Installing version 1.2.0") && off, detail: JSON.stringify({ a: css.animationName, d: css.animationDuration, text, off }) };` },
   { name: "the update dialog says what installing stops, and nothing when no work runs", cfg: { updater: true, update: "1.2.0", work: { runs: 2, chats: 1 } }, body: `
     ${menu("check-updates")} const line = await __until(() => __q("#update-work"));
     const text = line.textContent; __cfg.work = { runs: 0, chats: 0 };

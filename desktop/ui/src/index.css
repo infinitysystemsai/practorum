@@ -287,6 +287,7 @@ html[data-motion="on"] *, html[data-motion="on"] *::before, html[data-motion="on
 }
 /* the new-chat logo: a soft pulse runs along its dot wave, bottom left to top right, then rests */
 .mark-live circle { transform-box: fill-box; transform-origin: center; animation: mark-wave 4.2s ease-in-out infinite; }
+.mark-live.mark-busy circle { animation-duration: 1.8s; }   /* work under way: no rest between the pulses */
 @keyframes mark-wave { 0%, 30%, 100% { transform: scale(1); } 12% { transform: scale(1.22); } }
 
 @media (prefers-reduced-motion: reduce) {

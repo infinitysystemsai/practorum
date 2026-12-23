@@ -178,7 +178,7 @@ window.__TAURI__ = { opener: { openUrl: async (u) => { window.__opened.push(u); 
         : { python: "3.9.6", ok: false, message: "Practorum needs Python 3.11 or newer; this Mac has Python 3.9.6. Install Python 3.11 or newer from python.org or with brew install python, then click Retry.",
             claude: true, codex: true, git: true, gh: true, grok: true, min: { claude: "2.1.86", codex: "0.46.0", grok: "2.0.25" } };
     case "running_work": return cfg.work || { runs: 0, chats: 0 };
-    case "check_update": if (args.install) return "0.2.0"; if (cfg.updateError) throw cfg.updateError; return cfg.update || null;
+    case "check_update": if (args.install) return cfg.installing ? new Promise(() => {}) : "0.2.0"; if (cfg.updateError) throw cfg.updateError; return cfg.update || null;
     case "list_files": return cfg.files || ["README.md", "src/app.tsx", "src/lib/util.ts"];
     case "read_file": return args.path.endsWith(".md") ? "# Read me\\n\\nSome **bold** text.\\n" : "const a = 1\\nexport default a\\n";
     case "read_image": return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg";
@@ -3614,15 +3614,15 @@ const CHECKS = [
   { name: "Retry keeps the block while Python is still too old", cfg: { runtimeBadChecks: 9 }, body: `
     __q("#runtime-retry").click(); await __until(() => __count("check_runtime") === 2); await __sleep(100);
     return { ok: !!__q("#runtime-block") && __count("list_runs") === 0, detail: "block=" + !!__q("#runtime-block") + " checks=" + __count("check_runtime") };` },
-  { name: "settings list the tools found and check for updates", cfg: { update: "0.2.0" }, body: `
+  { name: "settings list the tools found and check for updates", cfg: { updater: true, settings: { autoUpdate: false }, update: "0.2.0", installing: true }, body: `
     __q('.mtab[data-mode="settings"]').click(); await __until(() => !!__q('[data-tool="codex"]'));
     const state = (t) => (__q('[data-tool="' + t + '"]') || {}).textContent;
     __q("#update-check").click(); await __until(() => !!__q("#update-install"));
-    __q("#update-install").click(); await __sleep(100);
+    __q("#update-install").click(); const mark = await __until(() => !!__q("#update-dialog .mark-live"));
     const calls = __calls.filter((x) => x.cmd === "check_update").map((x) => x.args.install);
     return { ok: state("python3") === "Python 3.12.1" && state("codex") === "Not found" && state("git") === "Found"
-               && JSON.stringify(calls) === "[false,true]",
-             detail: "python3=" + state("python3") + " codex=" + state("codex") + " calls=" + JSON.stringify(calls) };` },
+               && JSON.stringify(calls) === "[false,true]" && mark,
+             detail: "mark=" + mark + " python3=" + state("python3") + " codex=" + state("codex") + " calls=" + JSON.stringify(calls) };` },
   { name: "typing / opens the command menu: arrows move, Enter runs a command, other text is sent as text", cfg: { chatSession: "s1", chatTail: USED }, body: `
     ${toChat} __set(__q("#chat-input"), "/"); await __until(() => __q("#slash-menu"));
     const open = __q("#chat-input").value === "" && !!document.activeElement.closest("#slash-menu");

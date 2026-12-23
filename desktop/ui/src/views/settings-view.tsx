@@ -49,7 +49,7 @@ import { AccountSettings } from "@/views/account-settings"
 import { ComputerSettings } from "@/views/computer-settings"
 import { Worktrees } from "@/views/worktree-settings"
 import { findSetting, SettingsSearch, takeSetting } from "@/views/settings-search"
-import { useUpdate } from "@/components/update-badge"
+import { installUpdate, useUpdate } from "@/components/update-badge"
 import { PageHeader } from "@/components/page-header"
 import { toastError, errorText } from "@/lib/errors"
 
@@ -141,11 +141,11 @@ function Tools() {
 }
 
 function Updates({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void }) {
-  const bg = useUpdate(), [state, setState] = useState<"idle" | "checking" | "installing">("idle"), [available, setAvailable] = useState("")
-  async function check(install: boolean) {
-    setState(install ? "installing" : "checking")
+  const bg = useUpdate(), [state, setState] = useState<"idle" | "checking">("idle"), [available, setAvailable] = useState("")
+  async function check() {
+    setState("checking")
     try {
-      const v = await invoke<string | null>("check_update", { install })
+      const v = await invoke<string | null>("check_update", { install: false })
       if (v) setAvailable(v); else toast.success(t("Practorum is up to date"))
     } catch (e) { toastError(e, t("Could not check for an update")) }
     setState("idle")
@@ -158,8 +158,8 @@ function Updates({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void 
           <Switch id="set-auto-update" checked={s.autoUpdate !== false} onCheckedChange={(v) => set({ autoUpdate: v })} /></Row>}
         <Row label={version ? "Version {v} is available" : "Check for a newer version"} vars={{ v: version }} hint={version ? "The app restarts after it installs." : undefined}>
           {version
-            ? <Button id="update-install" size="sm" disabled={state !== "idle"} onClick={() => check(true)}>{state === "installing" ? t("Installing…") : t("Install and restart")}</Button>
-            : <Button id="update-check" variant="outline" size="sm" disabled={state !== "idle"} onClick={() => check(false)}>{state === "checking" ? t("Checking…") : t("Check for updates")}</Button>}
+            ? <Button id="update-install" size="sm" disabled={!!bg.busy} onClick={() => installUpdate(version)}>{bg.busy === "installing" ? t("Installing…") : t("Install and restart")}</Button>
+            : <Button id="update-check" variant="outline" size="sm" disabled={state !== "idle"} onClick={check}>{state === "checking" ? t("Checking…") : t("Check for updates")}</Button>}
         </Row>
       </div>
     </Section>

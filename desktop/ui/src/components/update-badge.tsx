@@ -2,6 +2,7 @@
 // dialog "Check for Updates…" opens. Nothing here runs or shows while the build has no updater (updater_configured).
 import { useEffect, useState, useSyncExternalStore } from "react"
 import { ArrowUp } from "lucide-react"
+import { PractorumMark } from "@/components/new-chat-hero"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -28,6 +29,11 @@ export async function checkUpdate(install = false) {
   try { put({ version: (await invoke<string | null>("check_update", { install })) || "" }) }
   catch (e) { put({ error: errorText(e) }) }
   put({ busy: "" })
+}
+
+/** Install `version`, with the dialog open: it shows that the install is under way. */
+export function installUpdate(version: string) {
+  put({ open: true, version }); checkUpdate(true)
 }
 
 /** "Check for Updates…": the dialog, with a fresh check. */
@@ -70,12 +76,14 @@ export function UpdateDialog() {
     if (u.open && u.version) invoke<{ runs: number; chats: number; tasks?: number } | null>("running_work").then((w) => setWork(w || { runs: 0, chats: 0 }), () => {})
   }, [u.open, u.version])
   const busy = [work.runs ? tn(work.runs, "{n} run", "{n} runs") : "", work.chats ? tn(work.chats, "{n} chat turn", "{n} chat turns") : ""].filter(Boolean)
-  const text = u.busy === "checking" ? t("Checking…") : u.error ? u.error
+  const installing = u.busy === "installing"
+  const text = u.busy === "checking" ? t("Checking…") : installing ? t("Installing version {v}. The app restarts by itself.", { v: u.version }) : u.error ? u.error
     : u.version ? t("Version {v} is available. The app restarts after it installs.", { v: u.version }) : t("Practorum is up to date")
   return (
     <Dialog open={u.on && u.open} onOpenChange={(open) => put({ open })}>
       <DialogContent id="update-dialog" className="sm:max-w-sm">
-        <DialogHeader><DialogTitle>{t("Software update")}</DialogTitle><DialogDescription>{text}</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>{t("Software update")}</DialogTitle><DialogDescription aria-live="polite">{text}</DialogDescription></DialogHeader>
+        {installing && <PractorumMark live className="mark-busy mx-auto my-2 size-20" />}
         {!!u.version && !u.error && !!busy.length && <p id="update-work" className="text-sm text-warning">
           {busy.length > 1 ? t("{runs} and {turns} still working.", { runs: busy[0], turns: busy[1] }) : t("{what} still working.", { what: busy[0] })}
           {" "}{t("Installing stops them. You can resume a stopped run after the restart.")}</p>}
@@ -83,7 +91,7 @@ export function UpdateDialog() {
         <DialogFooter>
           <Button variant="outline" onClick={() => put({ open: false })}>{t("Close")}</Button>
           {u.version && <Button id="update-dialog-install" disabled={!!u.busy} onClick={() => checkUpdate(true)}>
-            {u.busy === "installing" ? t("Installing…") : t("Install and restart")}</Button>}
+            {installing ? t("Installing…") : t("Install and restart")}</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>
