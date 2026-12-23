@@ -1,7 +1,7 @@
 # winget default locale manifest (template).
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 PackageIdentifier: InfinitySystems.Practorum
-PackageVersion: 0.2.2
+PackageVersion: 0.2.3
 PackageLocale: en-US
 Publisher: Infinity Systems LLC
 PublisherUrl: https://practorum.com
