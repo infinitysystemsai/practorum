@@ -78,12 +78,13 @@ export function UpdateDialog() {
   const busy = [work.runs ? tn(work.runs, "{n} run", "{n} runs") : "", work.chats ? tn(work.chats, "{n} chat turn", "{n} chat turns") : ""].filter(Boolean)
   const text = u.busy === "checking" ? t("Checking…") : u.error ? u.error
     : u.version ? t("Version {v} is available. The app restarts after it installs.", { v: u.version }) : t("Practorum is up to date")
-  if (u.busy === "installing") return (   // the whole window, until the app restarts: only the moving logo, and no way to work in what the restart ends
+  if (u.busy === "installing") return (   // the whole window, until the app restarts: only the moving logo and a line, and no way to work in what the restart ends
     <Dialog key="installing" open>
       <DialogContent id="update-installing" showCloseButton={false} data-tauri-drag-region
-        className="top-0 left-0 size-full max-h-none max-w-none translate-x-0 translate-y-0 place-items-center rounded-none bg-background text-foreground ring-0 sm:max-w-none data-open:zoom-in-100">
-        <DialogTitle className="sr-only">{t("Installing version {v}. The app restarts by itself.", { v: u.version })}</DialogTitle>
-        <PractorumMark busy className="pointer-events-none size-36" />
+        className="top-0 left-0 size-full max-h-none max-w-none translate-x-0 translate-y-0 place-content-center justify-items-center gap-1.5 rounded-none bg-background text-foreground ring-0 sm:max-w-none data-open:zoom-in-100">
+        <PractorumMark busy className="pointer-events-none size-80" />
+        <DialogTitle className="pointer-events-none text-lg">{t("Updating to version {v}", { v: u.version })}</DialogTitle>
+        <DialogDescription className="pointer-events-none">{t("Please wait. Practorum restarts by itself.")}</DialogDescription>
       </DialogContent>
     </Dialog>
   )

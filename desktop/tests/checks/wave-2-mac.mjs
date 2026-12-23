@@ -15,12 +15,12 @@ export default (h) => [
     __q("#update-dialog-install").click(); await __until(() => __calls.some((x) => x.cmd === "check_update" && x.args.install));
     const calls = __calls.filter((x) => x.cmd === "check_update").map((x) => x.args.install);
     return { ok: shown && calls.at(-1) === true && calls.filter((x) => !x).length >= 1, detail: "shown=" + shown + " calls=" + JSON.stringify(calls) };` },
-  { name: "while an update installs, only the moving logo is on the screen, and Escape does not close it", cfg: { updater: true, update: "1.2.0", installing: true }, body: `
+  { name: "while an update installs, only the moving logo and a line to wait are on the screen, and Escape does not close it", cfg: { updater: true, update: "1.2.0", installing: true }, body: `
     ${menu("check-updates")} (await __until(() => __q("#update-dialog-install"))).click();
     const page = await __until(() => __q("#update-installing")), css = getComputedStyle(page.querySelector(".mark-busy circle"));
     await __sleep(300); document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await __sleep(200);
-    const r = page.getBoundingClientRect(), whole = r.width === innerWidth && r.height === innerHeight, alone = !__q("#update-dialog") && !page.querySelector("button");
-    return { ok: css.animationName === "mark-busy" && whole && alone && page.isConnected, detail: JSON.stringify({ a: css.animationName, w: r.width, h: r.height, alone, on: page.isConnected }) };` },
+    const r = page.getBoundingClientRect(), whole = r.width === innerWidth && r.height === innerHeight, alone = !__q("#update-dialog") && !page.querySelector("button"), text = page.textContent;
+    return { ok: css.animationName === "mark-busy" && whole && alone && page.isConnected && text.includes("version 1.2.0") && text.includes("Please wait"), detail: JSON.stringify({ text, a: css.animationName, w: r.width, h: r.height, alone, on: page.isConnected }) };` },
   { name: "an update that fails to install says why in the dialog", cfg: { updater: true, update: "1.2.0", installError: "the download stopped" }, body: `
     ${menu("check-updates")} (await __until(() => __q("#update-dialog-install"))).click();
     const said = await __until(() => (__q("#update-dialog") || {}).textContent?.includes("the download stopped"));
