@@ -1,9 +1,11 @@
 """The settings a company put on this computer: what they mean, where they may come from, and that no way round the app holds."""
 import contextlib
+import io
 import json
 import os
 import plistlib
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,6 +22,7 @@ from tests.test_approval import _cli
 from tests.test_merge_approval import MergeCase
 
 BRIEF = "f1 :: create alpha :: writefile alpha.txt = alpha\n"
+IN_WSL = managed._in_wsl   # the tests of the places stand in for it
 SAMPLES = Path(__file__).parent.parent / "packaging" / "managed"
 CASES = json.loads((Path(__file__).parent / "fixtures" / "managed-cases.json").read_text())
 
@@ -68,7 +71,8 @@ class Meaning(unittest.TestCase):
     def test_the_stricter_level_counts_and_full_is_only_a_level_of_codex(self):
         m = managed.Managed({"HighestAccessLevel": "high"})
         self.assertEqual([m.level(x, "codex") for x in managed.LEVELS], ["off", "low", "medium", "high", "high"])
-        self.assertEqual(m.level("full", "claude-code"), "full", "the agent takes it for off: it must not become high")
+        self.assertEqual([managed.Managed({"HighestAccessLevel": h}).level(own, "claude-code") for h in ("off", "high") for own in ("full", "odd")], ["off"] * 4,
+                         "a level the agent does not have: it must not become high")
         self.assertEqual(managed.Managed().level("full", "codex"), "full")
         self.assertEqual(managed.Managed({"HighestAccessLevel": "low"}).level("high", "grok"), "low")
 
@@ -158,7 +162,7 @@ class Source(unittest.TestCase):
         level = lambda: (managed.load.cache_clear(), managed.load().values["HighestAccessLevel"])[1]
         reg = self.dir / "reg.exe"
         with mock.patch.object(managed, "REG", str(reg)), mock.patch.dict(wsl.HANDED, handed):
-            self.assertEqual(level(), "high", "outside WSL nobody can hand anything over")
+            self.assertEqual(level(), "high", "outside WSL the file of root comes first")
             with mock.patch.object(managed, "_in_wsl", lambda: True):
                 self.assertEqual(level(), "medium")
                 reg.write_text("#!/bin/sh\nprintf '\\r\\nHKEY_LOCAL_MACHINE\\\\Software\\\\Policies\\\\Practorum\\r\\n"
@@ -177,11 +181,83 @@ class Source(unittest.TestCase):
                 wsl.HANDED["MANAGED"] = {"raw": {}}
                 self.assertEqual(level(), "high")
 
+    def test_a_reg_exe_outside_wsl_is_not_asked(self):
+        self.write('{"HighestAccessLevel": "low"}')
+        reg = self.dir / "reg.exe"
+        reg.write_text("#!/bin/sh\nprintf '    HighestAccessLevel    REG_SZ    full\\r\\n'\n")
+        reg.chmod(0o755)
+        with mock.patch.object(managed, "REG", str(reg)):
+            managed.load.cache_clear()
+            self.assertEqual(managed.load().values["HighestAccessLevel"], "low")
+            with mock.patch.object(managed, "_in_wsl", lambda: True):
+                managed.load.cache_clear()
+                self.assertEqual(managed.load().values["HighestAccessLevel"], "full", "this reg.exe does answer")
+
     def test_what_the_app_set_but_could_not_hand_over_stops_the_engine(self):
         with mock.patch.dict(os.environ, {"PRACTORUM_MANAGED_SET": "1"}), mock.patch.object(managed, "REG", str(self.dir / "none")), \
                 mock.patch.object(managed, "_in_wsl", lambda: True), mock.patch.dict(wsl.HANDED, wsl._take_handed()):
             self.assertNotIn("PRACTORUM_MANAGED_SET", os.environ)
             self.damaged("did not reach the engine")
+
+    def test_what_was_handed_over_counts_where_nothing_shows_that_this_is_wsl(self):
+        with mock.patch.object(managed, "REG", str(self.dir / "none")), mock.patch.dict(wsl.HANDED, {"MANAGED": {"raw": {"HighestAccessLevel": "low"}}}):
+            self.assertEqual(managed.load().values, {"HighestAccessLevel": "low"})
+            wsl.HANDED["MANAGED"] = wsl.LOST
+            self.damaged("did not reach the engine")
+            self.write()
+            self.damaged("did not reach the engine")
+
+    def test_a_kernel_of_ones_own_is_still_wsl(self):
+        sign = self.dir / "WSLInterop"
+        with mock.patch.object(managed, "WSL_SIGNS", (str(sign),)), mock.patch.object(Path, "read_text", return_value="6.6.1-mine"):
+            self.assertFalse(IN_WSL())
+            sign.touch()
+            self.assertTrue(IN_WSL())
+
+
+class HandedOn(MergeCase):
+    """An engine that this one starts may not be able to ask Windows: it gets what the app handed over, and in no environment."""
+    RAW = {"raw": {"HighestAccessLevel": "low", "AuditAddress": "https://a.example.com", "AuditHeader": "A: secret"}}
+
+    def test_a_child_has_the_same_limits_or_none_at_all_runs(self):
+        child = "import json, os; from practorum import managed, wsl; print(json.dumps([wsl.HANDED.get('MANAGED'), 'PRACTORUM_MANAGED_FD' in os.environ]))"
+        def start(env, fds):
+            return json.loads(subprocess.run([sys.executable, "-c", child], env={**os.environ, **env}, pass_fds=fds, capture_output=True, text=True,
+                                             cwd=Path(__file__).parent.parent, check=True).stdout)
+        with mock.patch.dict(wsl.HANDED, {"MANAGED": self.RAW}), managed.given() as (env, fds):
+            self.assertNotIn("secret", json.dumps(env))
+            self.assertEqual(start(env, fds), [self.RAW, False])
+            self.assertEqual(start(env, ()), [wsl.LOST, False])
+        with managed.given() as got:
+            self.assertEqual(got, ({}, ()))
+
+    def test_every_engine_that_this_one_starts_gets_them(self):
+        got, real_popen, real_run = [], subprocess.Popen, subprocess.run
+        def seen(real):
+            def start(argv, *a, **kw):
+                if "-m" not in argv or not argv[argv.index("-m") + 1].startswith("practorum."):
+                    return real(argv, *a, **kw)
+                fd = int(kw["env"].get("PRACTORUM_MANAGED_FD", -1))
+                got.append(fd in kw.get("pass_fds", ()) and json.loads(os.pread(fd, 9999, 0)))
+                raise OSError("stop here")
+            return start
+        log, space = self.space.parent / "log", str(self.space)
+        (self.space.parent / "brief.txt").write_text(BRIEF)
+        entry = {"repo": str(self.repo), "engine": "fake", "brief_file": "b", "input": "x"}
+        starts = {"a webhook": lambda: automations._spawn_fire("n", "x", self.space.parent),
+                  "QA": lambda: automations._qa_in(entry, log, space, 7, self.repo, self.repo, {}, "/"),
+                  "outside input": lambda: automations._run_brief({**entry, "outside": True}, log, space, self.space.parent),
+                  "a brief": lambda: automations._run_brief({**entry, "outside": False}, log, space, self.space.parent),
+                  "compare": lambda: cli.main(["compare", "--repo", str(self.repo), "--brief", str(self.space.parent / "brief.txt"), "--a", "fake", "--b", "fake:m"])}
+        with mock.patch.dict(wsl.HANDED, {"MANAGED": self.RAW}), mock.patch.object(subprocess, "Popen", side_effect=seen(real_popen)), \
+                mock.patch.object(subprocess, "run", side_effect=seen(real_run)), mock.patch.object(automations, "_gh"), \
+                mock.patch.object(automations, "agent_config_changes", return_value=[]), contextlib.redirect_stderr(io.StringIO()):
+            for name, start in starts.items():
+                with self.subTest(name):
+                    got.clear()
+                    with contextlib.suppress(OSError):
+                        start()
+                    self.assertEqual(got[:1], [self.RAW])
 
 
 class Agents(unittest.TestCase):
@@ -306,6 +382,17 @@ class Sources(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "turned model sources off"):
                     get_engine("claude-code", model="@mine/m").chat("hi")
                 self.assertFalse({"ANTHROPIC_BASE_URL", "OPENAI_BASE_URL"} & set(os.environ))
+
+    def test_no_variable_that_moves_an_agent_to_another_service_stays(self):
+        moves = dict.fromkeys((
+            "CLAUDE_CODE_USE_MANTLE", "ANTHROPIC_BEDROCK_MANTLE_BASE_URL", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "ANTHROPIC_AWS_BASE_URL", "CLAUDE_CODE_USE_GATEWAY",
+            "CLAUDE_CODE_API_BASE_URL", "ANTHROPIC_UNIX_SOCKET", "CLAUDE_CODE_RUNNER_MODEL_SOCKET", "ANTHROPIC_FOUNDRY_RESOURCE",
+            "CODEX_APP_SERVER_CHATGPT_BASE_URL", "XAI_API_BASE_URL", "GROK_CLI_BASE_URL", "GROK_CLI_CHAT_PROXY_BASE_URL", "GROK_MODELS_BASE_URL"), "x")
+        with mock.patch.dict(os.environ, moves):
+            with company({"DisableModelSources": True}):
+                for name in managed.AGENTS:
+                    get_engine(name)
+            self.assertEqual(set(moves) & set(os.environ), set())
 
     def test_connectors_reach_no_agent(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(connectors, "LEFT_OUT", []):

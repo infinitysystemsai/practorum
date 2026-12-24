@@ -32,9 +32,10 @@ export default (h) => [
     __click("#audit-stop"); await __until(() => __q("#audit-confirm")); r.asks = __count("audit_remove") === 0; __click("#audit-confirm-yes");
     r.stopped = !!await __until(() => __count("audit_remove") === 1 && !__q("#audit-state"));
     return { ok: Object.values(r).every(Boolean), detail: JSON.stringify(r) };` },
-  { name: "audit export: an admin has it, a member and a team without it do not even ask the server", cfg: { account: as("bob", "admin", HAS), audit: NONE, noDownload: true }, body: `
+  { name: "audit export: an admin sees and downloads but does not set the address, a member and a team without it do not even ask the server", cfg: { account: as("bob", "admin", HAS), audit: { ...NONE, address: "https://logs.acme.com/in", waiting: 2 }, noDownload: true }, body: `
     ${TO_ACCOUNT} const r = {};
     await __until(() => __q("#audit-jsonl")); __click("#audit-jsonl"); r.says = !!await __until(() => text("#audit-problem").includes("Could not reach Practorum"));
+    r.reads = text("#audit-owner").includes("They go to https://logs.acme.com/in. Only the team's owner") && text("#audit-state").includes("2 lines wait") && !__q("#audit-address") && !__q("#audit-save") && !__q("#audit-stop");
     const n = __count("audit_get");
     for (const [k, a] of Object.entries({ member: ${JSON.stringify(as("cid", "member", HAS))}, plan: ${JSON.stringify(as("ann", "owner", ["roles"]))} })) {
       __cfg.account = a; __click('[data-tab="general"]'); await __until(() => __q("#set-budget-usd")); __click('[data-tab="account"]'); await __until(() => __q("#telemetry-on"));

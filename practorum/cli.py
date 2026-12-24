@@ -176,9 +176,9 @@ def _cmd_compare(a: argparse.Namespace) -> int:
             if fds:
                 env["PRACTORUM_PROVIDERS_FD"] = str(fds[0])
             try:
-                with open(out / "engine.log", "ab") as log:
-                    kids.append(subprocess.Popen(argv, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
-                                                 start_new_session=True, pass_fds=fds))
+                with open(out / "engine.log", "ab") as log, managed.given() as (managed_env, more):
+                    kids.append(subprocess.Popen(argv, cwd=root, env=env | managed_env, stdout=log, stderr=subprocess.STDOUT,
+                                                 start_new_session=True, pass_fds=(*fds, *more)))
             finally:
                 for fd in fds:
                     os.close(fd)

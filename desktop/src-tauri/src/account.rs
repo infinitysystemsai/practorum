@@ -390,6 +390,17 @@ fn take_answer(pending: &mut Option<(String, Instant)>, link: &str, now: Instant
     Some(Ok((code, verifier)))
 }
 
+/// The token of an account that may be used here, from the server's `answer`. Without an answer nothing says whose the account is: where
+/// the company asks for its own sign-in, that failure is the reason, not the account.
+fn own_token(answer: Result<Value, (u16, String)>) -> Result<Value, String> {
+    let (token, failed) = match answer {
+        Ok(mut t) => (t["token"].take(), None),
+        Err((_, message)) => (Value::Null, Some(message)),
+    };
+    crate::managed::account_fits(company_domain(&token).as_deref()).map_err(|no| failed.unwrap_or(no))?;
+    Ok(token)
+}
+
 fn finish_sign_in(base: &str, code: &str, verifier: &str) -> Result<(), String> {
     if api_base()? != base {
         return Err("Your organization changed the server meanwhile. Sign in again.".into());
@@ -397,11 +408,9 @@ fn finish_sign_in(base: &str, code: &str, verifier: &str) -> Result<(), String> 
     let r = call(base, "POST", "/v1/auth/exchange", None, Some(&json!({ "code": code, "verifier": verifier }))).map_err(|(_, m)| m)?;
     let session = r["session"].as_str().filter(|s| token_like(s)).ok_or("The server sent no session.")?;
     // the signed answer says whose account it is, before this computer keeps anything of it
-    let token = call(base, "POST", "/v1/entitlements/token", Some(session), None).map(|mut t| t["token"].take()).unwrap_or_default();
-    if let Err(no) = crate::managed::account_fits(company_domain(&token).as_deref()) {
+    let token = own_token(call(base, "POST", "/v1/entitlements/token", Some(session), None)).inspect_err(|_| {
         let _ = call(base, "POST", "/v1/auth/logout", Some(session), None);
-        return Err(no);
-    }
+    })?;
     set_session(base, Some(session))?;
     keep_cache(base, json!({ "me": { "account": r["account"] }, "token": token }))?;
     let _ = refresh();   // offline now: the plan shows after the next refresh
@@ -592,6 +601,14 @@ pub(crate) mod tests {
         assert!(account_sign_in().unwrap_err().contains("only its own sign-in") && finish_sign_in(c, "c", "v").is_err());
         assert!(start_company_sign_in("eve@example.org").unwrap_err().contains("your example.com account"), "asks no server");
         let of = |domain: &str, exp: u64| json!({ "token": token(&kp, &json!({ "sub": "u1", "domain": domain, "exp": exp })) });
+        let lost = || Err((0, "Could not reach Practorum: timed out".to_string()));
+        assert_eq!(own_token(lost()), Err("Could not reach Practorum: timed out".into()), "the network's fault, not the account's");
+        assert!(own_token(Ok(of("example.org", now() + 60))).unwrap_err().contains("only its own sign-in"));
+        assert!(own_token(Ok(json!({}))).unwrap_err().contains("only its own sign-in"));
+        assert!(own_token(Ok(of("example.com", now() + 60))).unwrap().is_string());
+        company(with(false));
+        assert_eq!(own_token(lost()), Ok(Value::Null), "offline now: the sign-in goes on");
+        company(with(true));
         keep_cache(c, of("example.com", now() + 60)).unwrap();
         assert!(session().is_some());
         keep_cache(c, of("example.com", 1)).unwrap();
