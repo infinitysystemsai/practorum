@@ -1,6 +1,7 @@
 import { QaVideo, type QaVideoData } from "@/components/qa-video"
 import { SegPill } from "@/components/ui/seg-pill"
 import { AutomationFiles } from "@/components/automation-files"
+import { TeamNote } from "@/components/team-note"
 import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AppWindow, ArrowDown, ArrowUp, AtSign, Cloud, Hammer, ChevronRight, Maximize2, CalendarClock, Repeat, Square, CopyPlus, Eye, GitCommitHorizontal, GitPullRequest, HeartPulse, History, KeyRound, LayoutTemplate, Link2, MessageSquareText, MoreHorizontal, Pause, Pencil, Play, Plus, Timer, Trash2, Wand2, Webhook, Workflow } from "lucide-react"
 import { toast } from "sonner"
@@ -564,6 +565,7 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
             <SelectContent>{mergeChoices(mergeDflt).map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
           </Select>
           <p id="auto-merge-ask-why" className="text-xs text-muted-foreground">{t(MERGE_ASK_WHY[mergePick || mergeDflt])}{ws ? " " + t("When its track is stricter, its track decides.") : ""}</p>
+          <TeamNote k="merge_approval" />
         </div></>}
         {err && <p id="auto-err" className="text-sm text-destructive">{err}</p>}
       </div>
@@ -613,6 +615,8 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
   const visible = list.filter((a) => inState(a, state) && (kindF === "all" || a.kind === kindF)
     && (!needle || [a.name, a.brief, a.description].some((x) => x?.toLowerCase().includes(needle))))
   const [draft, setDraft] = useState<Draft>({}), [picking, setPicking] = useState(false)
+  const [shared, setShared] = useState<Template[]>([])   // those of the team that the user accepted
+  useEffect(() => { if (picking) invoke<Template[] | null>("team_templates").then((l) => setShared(l || []), () => setShared([])) }, [picking])
   const [detail, setDetail] = useState<{ name: string; tab: string; page?: boolean } | null>(null)   // page: open as a full page
   const [hist, setHist] = useState<AutomationEvent[]>([]), [histErr, setHistErr] = useState("")
   // proposed edits shown in the Config tab (from Review and improve, or a chat), until saved or closed
@@ -1007,12 +1011,12 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
             <DialogDescription>{t("A starting point you can change before saving. Each asks before building until you turn that off.")}</DialogDescription>
           </DialogHeader>
           <div className="grid max-h-[60vh] grid-cols-2 gap-2 overflow-y-auto">
-            {(TEMPLATES as Template[]).map((tpl) => {
+            {[...shared, ...(TEMPLATES as Template[])].map((tpl) => {
               const Icon = kindOf(tpl.kind)?.icon ?? Timer
               return (
-                <button key={tpl.id} data-id={tpl.id} className="tpl flex items-start gap-3 rounded-lg border p-3 text-left hover:bg-muted/50" onClick={() => newFrom(tpl)}>
+                <button key={(shared.includes(tpl) ? "team-" : "") + tpl.id} data-id={tpl.id} className="tpl flex items-start gap-3 rounded-lg border p-3 text-left hover:bg-muted/50" onClick={() => newFrom(tpl)}>
                   <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                  <span className="flex min-w-0 flex-col gap-0.5"><span className="text-sm font-medium">{t(tpl.name)}</span>
+                  <span className="flex min-w-0 flex-col gap-0.5"><span className="text-sm font-medium">{t(tpl.name)}{shared.includes(tpl) && <span className="font-normal text-muted-foreground"> · {t("from your team")}</span>}</span>
                     <span className="text-xs text-muted-foreground">{t(tpl.summary)}</span>
                     <span className="text-xs text-muted-foreground/80">{when({ name: tpl.id, kind: tpl.kind, schedule: tpl.schedule, event: tpl.trigger?.event as Automation["event"], label: tpl.trigger?.label, after: t("another automation"), on: tpl.trigger?.on as Automation["on"] })}</span></span>
                 </button>

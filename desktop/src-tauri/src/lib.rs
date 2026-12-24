@@ -132,6 +132,7 @@ mod artifacts;
 mod account;
 mod relay;
 mod triggers;
+mod team;
 mod telemetry;
 // end of paid features
 
@@ -189,6 +190,7 @@ fn pick_home(setting: Option<String>, env: Option<PathBuf>, bundled: Option<Path
 }
 
 /// A source checkout: the repo a dev build runs from, else ~/Projects/practorum.
+#[cfg(not(test))]
 fn checkout_home() -> PathBuf {
     if let Ok(mut exe) = std::env::current_exe() {
         for _ in 0..6 {
@@ -204,6 +206,11 @@ fn checkout_home() -> PathBuf {
         "{}/Projects/practorum",
         std::env::var("HOME").unwrap_or_default()
     ))
+}
+
+#[cfg(test)]   // the engine next to this source, not the one of another checkout
+fn checkout_home() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 /// What `python3 --version` printed (None: it did not run) -> (version, ok, message for the person).
@@ -3253,6 +3260,9 @@ pub fn run() {
             account::account_sign_out, account::account_checkout, account::account_portal, account::account_members, account::account_sign_out_phones,
             telemetry::telemetry_get, telemetry::telemetry_set,
             triggers::save_cloud_automation, triggers::cloud_trigger_status, triggers::cloud_trigger_secret,
+            team::team_invite, team::team_answer, team::team_remove, team::team_set_role,
+            team::team_rules, team::team_rules_save, team::team_accept, team::team_rules_forget,
+            team::team_library, team::team_library_set, team::team_library_use, team::team_library_diff, team::team_library_accept, team::team_templates,
             // end of paid features
         ])
         .build(context())

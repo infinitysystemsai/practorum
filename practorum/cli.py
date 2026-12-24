@@ -699,6 +699,8 @@ def _cmd_verify(a: argparse.Namespace) -> int:
         print(line)
     for line in got["notes"] + ([] if repo else ["not compared with a repo: name it with --repo"]):
         print(f"note: {line}")
+    if got["rules"]:
+        print(f"rules of the team: {', '.join(got['rules'])}")
     if got["key"]:
         own = got["key"] == evidence.fingerprint(evidence.own_key())
         print(f"key: {got['key']}" + (f" ({sandbox.merge_key_dir() / 'key.pub'})" if own else ""))

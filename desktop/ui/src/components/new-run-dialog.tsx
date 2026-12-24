@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { ArrowDownToLine, ChevronRight, Loader2, Play, Save } from "lucide-react"
 import { toast } from "sonner"
+import { TeamNote } from "@/components/team-note"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -155,6 +156,9 @@ export function NewRunDialog({ open, onOpenChange, onComputerSettings, repo, set
             </Select>
           </div>
           <p id="run-merge-ask-why" className="text-xs text-muted-foreground">{t(MERGE_ASK_WHY[mergeAsk] || "")}</p>
+          <TeamNote k="merge_approval" />
+          <TeamNote k="budget_usd" />
+          <TeamNote k="other_vendor" />
         </div>
         <Collapsible>
           <CollapsibleTrigger render={<Button id="run-advanced" variant="ghost" size="xs" className="-ml-2 [&[data-panel-open]>svg]:rotate-90" />}>

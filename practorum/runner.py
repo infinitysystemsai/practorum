@@ -29,7 +29,7 @@ from . import connectors, gateway, gitutil, procs, runsecrets
 from . import readiness as ready
 from . import risk, tester_apps
 from . import sandbox as sandboxing
-from . import services
+from . import services, team, team_library
 from .budget import Budget, BudgetExceeded
 from .contract import Contract, Feature, Check, safe_id
 from .engine import UsageLimit
@@ -260,7 +260,8 @@ class Practorum:
                  merge_approval: str = "off"):
         self.config = config or {}               # saved with the run, so `approve` can continue it
         self.approve_plan = approve_plan         # the run was started to stop at its plan: nothing builds unapproved
-        self.merge_approval = merge_approval     # wait for the user's yes before a merge: off | high (risk) | always
+        self.team = team.load(repo)              # the rules of the user's team, if there is one: the stricter one counts
+        self.merge_approval = team.stricter(merge_approval, self.team.merge_approval)   # wait for the user's yes before a merge: off | high (risk) | always
         self.skip_user_tests = skip_user_tests   # the plan's user tests are not tried (a notice says so)
         self.worktree_profile = worktree_profile  # the worktree setup profile ("" the repo's default)
         self.require_e2e = require_e2e           # a plan needs a user test or a whole-repo check
@@ -279,6 +280,10 @@ class Practorum:
             self.planner_engine.require_e2e = require_e2e
         self.space_root = Path(space_root)
         self.budget = budget or Budget()
+        cap = self.team.budget_usd
+        self._team_cap = cap > 0 and (not self.budget.max_usd or cap < self.budget.max_usd)
+        if self._team_cap:
+            self.budget.max_usd = cap
         self.max_attempts = max_attempts
         self.max_parallel = max(1, max_parallel)
         if hasattr(engine, "parallel"):   # builders are told how many share the Mac
@@ -348,6 +353,7 @@ class Practorum:
             runsecrets.tell(lambda rec: space.append_record(orch, rec), bool(self.sandbox and sandboxing.kind()))
             for text in connectors.LEFT_OUT:
                 space.append_record(orch, {"event": "warning", "text": text})
+            self._team_rules(space, orch)
             why = gitutil.blocker(self.repo)
             if why:
                 raise RunFailed(f"{why}, then start again")
@@ -370,7 +376,8 @@ class Practorum:
         except RunFailed as e:
             reason, feature = e.reason, e.feature
         except BudgetExceeded as e:   # a resume counts the cost and the steps so far again, but starts a new time budget
-            reason = (f"{e}: raise --budget-usd, then resume" if "cost" in str(e) else
+            reason = (f"{e}: this is the most your team lets a run cost" if "cost" in str(e) and self._team_cap else
+                      f"{e}: raise --budget-usd, then resume" if "cost" in str(e) else
                       f"{e}: the steps used so far still count, so raise the step cap (--budget-steps), then resume"
                       if "step" in str(e) else
                       f"{e}: resume to go on with a new time budget, or raise --budget-seconds")
@@ -409,6 +416,30 @@ class Practorum:
                       features=self._summ(contract) if contract else [],
                       failed_feature=feature, reason=reason,
                       budget_remaining=self.budget.remaining())
+
+    def _team_rules(self, space, orch: str) -> None:
+        """Before anything is planned or built: the team's rules are there, fit this run, and hold no command the user has not
+        seen. What applies goes into the log."""
+        rules = self.team
+        if rules.problem:
+            raise RunFailed(rules.problem)
+        if rules.waiting:
+            raise RunFailed("your team added a check that would run on this computer, and you have not accepted it yet: "
+                            f"{', '.join(f'`{c}`' for c in rules.waiting)}. Look at it in Settings › Account, then start again")
+        shell = next((c for c in rules.commands if shell_syntax(c)), None)
+        if shell:
+            raise RunFailed(f"the team's check `{shell}` needs a shell, and check commands run without one: ask the team's "
+                            "owner to change it")
+        if rules.other_vendor and (why := team.vendor_problem(self.engine, self.validator_engine)):
+            raise RunFailed(why)
+        for text in filter(None, (rules.text(), rules.note)):
+            space.append_record(orch, {"event": "notice", "kind": "team_rules", "text": text})
+
+    @staticmethod
+    def _planned(features, final_checks=()) -> None:
+        """Only the runner marks a check as the team's: a plan that says so of its own gets no say in what was accepted."""
+        for c in [*(c for f in features for c in f.checks), *final_checks]:
+            c.params.pop("team", None)
 
     def _discard(self, space, contract: Contract | None) -> None:
         """Remove the run's work checkouts and branches, but those of a merge that waits for the user: a resume asks again."""
@@ -486,6 +517,7 @@ class Practorum:
             except Exception as e:
                 raise RunFailed(f"planning error: {e}")
         _normalize_ids(contract)
+        self._planned(contract.features, contract.final_checks)
         if keep_brief is not None:
             contract.brief = keep_brief   # a revision keeps the user's own brief, not the revision request
         contract.clarifications = (clarified or []) + _clarifications(asked)
@@ -507,10 +539,13 @@ class Practorum:
             raise RunFailed(f"nothing to resume: {space.documents / 'features.json'} is missing "
                             "or unreadable (the run never finished planning); start a new run")
         self._contract = contract
+        for f in contract.features:   # the team's checks of an earlier start: today's come with the next build
+            f.checks = [c for c in f.checks if not c.params.get("team") or c.params.get("command") in self.team.commands]
         self._require_e2e(contract)   # a plan kept from before the rule was checked first
         records = space.all_records()
         if self.approve_plan or any(r.get("event") == "plan_ready" for r in records):
             ever, self._approved = _approved(records)
+            self._approved |= set(self.team.commands)   # the user accepted each of them by itself
             if not ever or set(_commands(contract.features, contract.final_checks)) - self._approved:
                 # never shown, or a command in it never was: it waits for the user's go-ahead first
                 raise AwaitingApproval(_commands(contract.features, contract.final_checks), contract.user_tests)
@@ -541,6 +576,11 @@ class Practorum:
         branch, wt = work_names(space, f.id, f.attempts)
         if not rec or not (wt / ".git").is_file():
             return "its finished work is no longer there"
+        passed = {c.params.get("command") for c in f.checks if c.kind == "tests_pass" and c.status == "pass"
+                  and (c.params.get("team") or not self.workdir)}
+        by_other = any(c.kind == "judge" and c.status == "pass" and (m := c.params.get("makers")) and all(m) and m[0] != m[1] for c in f.checks)
+        if set(self.team.commands) - passed or (self.team.other_vendor and not by_other):
+            return "your team's rules changed meanwhile, and it has not passed them"
         try:   # back to what the user was shown: a run that ended after a yes may have moved it up already
             gitutil._git(wt, *gitutil.NO_HOOKS, "reset", "--hard", rec["commit"])
             on = gitutil._git(self.repo, "rev-parse", f"refs/heads/{branch}")
@@ -689,7 +729,7 @@ class Practorum:
                                 space, self.repo, f, before=before, branch=branch, landed=landed,
                                 commands_approved=self._approved is not None and set(_commands([f])) <= self._approved,
                                 builder=self.engine, reviewer=self.validator_engine,
-                                approved_by_user=True if answered else None)
+                                approved_by_user=True if answered else None, rules=self.team)
                             gitutil.discard_work(self.repo, worktree, branch)
                         failed = failed or self._milestone_check(space, orch, contract, f.milestone,
                                                                  done_ids, remaining)
@@ -954,6 +994,7 @@ class Practorum:
                 return None, _line(e)
         if not 1 <= len(new) <= 3:
             return None, f"the planner gave {len(new)} features, not 1 to 3"
+        self._planned(new)
         _normalize_ids(Contract("", new), taken={g.id for g in contract.features if g is not f})
         try:
             self._require_checks(new)
@@ -1076,6 +1117,11 @@ class Practorum:
         try:
             # the repo's services run while the agent builds too (on their own ports), and stop before the commit
             build_logs = _evidence(space, f"{feature.id}-a{attempt}-build") if services.load(self.repo) else None
+            feature.checks = self.team.checks(feature.id, feature.checks, bool(self.workdir))   # before the build, so that the builder knows them
+            skill = feature.spec.get("skill")
+            if isinstance(skill, dict) and not team_library.usable(skill):   # the builder's prompt leaves it out too
+                space.append_record(orch, {"event": "warning", "feature": feature.id, "text":
+                                           f"{feature.id} is built without your team's skill {skill['name']}: its copy here is no longer what you accepted"})
             res = run_worker(feature, repo=self.repo, base=base, space=space, tree=tree,
                              orchestrator_sid=orch, engine=self.engine,
                              attempt=attempt, author=self.author,
@@ -1119,7 +1165,8 @@ class Practorum:
                     jok, note = run_judge(self.validator_engine, feature, self._at(wt),
                                           sink=lambda ev: space.append_record(res.session_id, {**ev, "feature": feature.id}))
                     feature.checks.append(Check(id=f"{feature.id}-judge", kind="judge",
-                                                params={"by": self.validator_engine.name},
+                                                params={"by": self.validator_engine.name,
+                                                        "makers": [team.maker(self.engine), team.maker(self.validator_engine)]},
                                                 status="pass" if jok else "fail", detail=note))
                     space.append_record(res.session_id, {"event": "judge", "feature": feature.id,
                                                          "by": self.validator_engine.name,

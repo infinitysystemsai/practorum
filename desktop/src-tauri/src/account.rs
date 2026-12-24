@@ -38,7 +38,7 @@ pub fn api_base() -> String {
     v.trim().trim_end_matches('/').to_string()
 }
 
-fn public_key() -> Vec<u8> {
+pub(crate) fn public_key() -> Vec<u8> {
     // a debug build may test against a local server, which signs with its own key
     let dev = if cfg!(debug_assertions) { std::env::var("PRACTORUM_ENTITLEMENT_KEY").unwrap_or_default() } else { String::new() };
     b64url_decode(if dev.is_empty() { ENTITLEMENT_KEY } else { dev.trim() }).unwrap_or_default()
@@ -57,7 +57,7 @@ fn kc() -> &'static dyn Keychain {
     }
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -110,8 +110,14 @@ fn start_url(base: &str, challenge: &str) -> Result<String, String> {
     Ok(u.into())
 }
 
-/// The payload of an entitlement token signed with `key`, while it has not expired; None for any other token.
+/// The payload of an entitlement token signed with `key`, while it has not expired; None for any other token. One of
+/// another type names it in `typ` (team.rs), and never passes here.
 fn verify(token: &str, key: &[u8], now: u64) -> Option<Value> {
+    signed_payload(token, key).filter(|p| p["exp"].as_u64().is_some_and(|e| e > now) && p["ent"].is_array() && p["typ"].is_null())
+}
+
+/// What the server signed in this token, whatever its type and age.
+pub(crate) fn signed_payload(token: &str, key: &[u8]) -> Option<Value> {
     let (input, sig) = token.rsplit_once('.')?;
     let (head, body) = input.split_once('.')?;
     let header: Value = serde_json::from_slice(&b64url_decode(head)?).ok()?;
@@ -120,8 +126,7 @@ fn verify(token: &str, key: &[u8], now: u64) -> Option<Value> {
     }
     let key = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key);
     key.verify(input.as_bytes(), &b64url_decode(sig)?).ok()?;
-    let payload: Value = serde_json::from_slice(&b64url_decode(body)?).ok()?;
-    (payload["exp"].as_u64()? > now && payload["ent"].is_array()).then_some(payload)
+    serde_json::from_slice(&b64url_decode(body)?).ok()
 }
 
 // ---------- the session and the cache ----------
@@ -161,8 +166,15 @@ fn forget() {
     let _ = std::fs::remove_file(cache_file());
 }
 
+/// The team has no rules for this account (any more).
+pub(crate) fn no_team_rules() -> Result<(), String> {
+    let mut c = cache();
+    c["teamRules"] = json!(false);
+    crate::permissions::write_json(&cache_file(), &c)
+}
+
 /// The verified token payload of the signed-in account.
-fn entitlement() -> Option<Value> {
+pub(crate) fn entitlement() -> Option<Value> {
     session()?;
     verify(cache()["token"].as_str()?, &public_key(), now())
 }
@@ -182,6 +194,7 @@ fn status() -> Value {
         "signingIn": pending_active(),
         "login": me["account"]["login"],
         "org": me["org"],
+        "invites": me["invites"],
         "plan": ent.as_ref().and_then(|p| p["plan"].as_str()).unwrap_or("free"),
         "entitlements": ent.as_ref().map_or(json!([]), |p| p["ent"].clone()),
         "relay": crate::relay::state(),
@@ -194,6 +207,11 @@ fn status() -> Value {
 /// One call to the server: its JSON answer (null for none), else (HTTP status, the server's message); status 0 when
 /// it could not be reached.
 pub(crate) fn call(method: &str, path: &str, session: Option<&str>, body: Option<&Value>) -> Result<Value, (u16, String)> {
+    call_why(method, path, session, body).map_err(|(status, _, msg)| (status, msg))
+}
+
+/// `call` whose error also has the server's own code for it (`no_org`); "" when the answer is not one of the server.
+pub(crate) fn call_why(method: &str, path: &str, session: Option<&str>, body: Option<&Value>) -> Result<Value, (u16, String, String)> {
     let auth = session.map(|s| format!("Bearer {s}"));
     let text = body.map(Value::to_string);
     let mut headers = vec![("Accept", "application/json")];
@@ -205,12 +223,12 @@ pub(crate) fn call(method: &str, path: &str, session: Option<&str>, body: Option
     }
     let url = format!("{}{path}", api_base());
     let (status, _, reply) = crate::connectors::curl(method, &url, &headers, text.as_deref(), Instant::now() + TIMEOUT)
-        .map_err(|e| (0, format!("Could not reach Practorum: {e}")))?;
+        .map_err(|e| (0, String::new(), format!("Could not reach Practorum: {e}")))?;
     if (200..300).contains(&status) {
         return Ok(serde_json::from_str(&reply).unwrap_or(Value::Null));
     }
     let v: Value = serde_json::from_str(&reply).unwrap_or_default();
-    Err((status, v["error"]["message"].as_str().map_or_else(|| format!("Practorum answered HTTP {status}."), String::from)))
+    Err((status, v["error"]["code"].as_str().unwrap_or_default().into(), v["error"]["message"].as_str().map_or_else(|| format!("Practorum answered HTTP {status}."), String::from)))
 }
 
 /// A call with the session; a session the server no longer knows signs this app out.
@@ -231,7 +249,11 @@ fn refresh() -> Result<Value, String> {
     let mut c = cache();
     c["me"] = me;
     c["token"] = token["token"].clone();
+    // before the rules are asked for: rules that could not be fetched are missing, not "none" (practorum/team.py)
+    c["teamRules"] = json!(verify(c["token"].as_str().unwrap_or(""), &public_key(), now())
+        .is_some_and(|p| p["ent"].as_array().is_some_and(|a| a.iter().any(|f| f == "team_policies"))));
     crate::permissions::write_json(&cache_file(), &c)?;
+    let _ = crate::team::refresh();   // not reached: the ones that are here count until they are too old
     Ok(status())
 }
 
@@ -240,6 +262,7 @@ pub fn start() {
     std::thread::spawn(|| loop {
         if session().is_some() {
             let _ = refresh();
+            crate::team::fetch_library();
         }
         std::thread::sleep(Duration::from_secs(6 * 3600));
     });
@@ -344,6 +367,7 @@ pub fn account_sign_out() -> Value {
         std::thread::spawn(move || { let _ = call("POST", "/v1/auth/logout", Some(&s), None); });
     }
     forget();
+    crate::team::forget();   // a session that only ended keeps the rules: the user did not leave the team
     status()
 }
 
@@ -375,9 +399,17 @@ pub fn account_members() -> Result<Value, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair as _};
+
+    pub(crate) fn is_plan(token: &str, key: &[u8]) -> bool {
+        verify(token, key, now()).is_some()
+    }
+
+    pub(crate) fn token(kp: &Ed25519KeyPair, payload: &Value) -> String {
+        signed(kp, &json!({ "alg": "EdDSA", "typ": "JWT" }), payload)
+    }
 
     fn enc(v: &Value) -> String {
         b64url(v.to_string().as_bytes())
@@ -388,7 +420,7 @@ mod tests {
         format!("{input}.{}", b64url(kp.sign(input.as_bytes()).as_ref()))
     }
 
-    fn keypair() -> Ed25519KeyPair {
+    pub(crate) fn keypair() -> Ed25519KeyPair {
         let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
         Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap()
     }

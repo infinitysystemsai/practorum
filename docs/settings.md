@@ -46,6 +46,7 @@
   must run and be online. A push names the run, encrypted so that the push service cannot read it; an email names no run.
   With `cloud_triggers` too, the events of cloud triggers (`docs/automations.md`) come over the same WebSocket, only to the
   computer that made the trigger: it is known by a random ID in `~/.practorum/computer-id`.
+  What a team has here: [Teams](teams.md).
   **Usage data**, off unless turned on, sends once a week exactly `{install_id, os, app_version, week, runs,
   green_merges}`; the page shows the report as it would go out. For a local server: `PRACTORUM_API=http://localhost:8787`
   and, in a debug build, `PRACTORUM_ENTITLEMENT_KEY=<its public key>`.

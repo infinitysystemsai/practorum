@@ -906,7 +906,8 @@ def build_prompt(feature: Feature, notes: str = "", parallel: int = 1) -> str:
         ("Already true before you start:", feature.preconditions),
         ("Observable when you are done:", feature.expected)) if xs)
     skill = feature.spec.get("skill") if isinstance(feature.spec.get("skill"), dict) else None
-    if skill:
+    from ..team_library import usable
+    if skill and usable(skill):
         detail += f"Use the skill `{skill['name']}` for this feature (its instructions: {skill['path']}).\n"
     if feature.spec.get("instructions"):
         detail += f"Instructions for this feature:\n{feature.spec['instructions']}\n"

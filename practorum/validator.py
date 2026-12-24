@@ -196,6 +196,8 @@ def run_check(checkout: str | Path, c: Check, sandbox: bool = False, env: dict |
         return False, f"unknown check kind {c.kind}"
     try:
         if c.kind == "tests_pass":
+            if c.params.get("team") and root:   # the team's check is for the repo, whatever folder in it the run works in
+                checkout = root
             log = evidence_file(evidence, c) if evidence else None
             if log:
                 c.log = str(log)
