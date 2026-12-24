@@ -68,7 +68,7 @@ export function SyncSettings({ entitled }: { entitled: boolean }) {
             <span key={c.id} className="flex items-center gap-2">{c.name}<span>· {OS[c.os] || c.os}{!c.me && " · " + t("last seen {when}", { when: age(c.seen / 1000) })}</span>{c.me && <Badge variant="outline">{t("This computer")}</Badge>}</span>))}</span>}>
             <div className="flex flex-col gap-2">
               <Button id="sync-add" size="sm" variant="outline" disabled={!!busy} onClick={() => act("pair", async () => setStep({ is: "pair", view: await invoke<Pair>("sync_pair", { new: false, name: "" }) }))}>{t("Add a computer…")}</Button>
-              {others.length > 0 && <Button id="sync-remove" size="sm" variant="outline" disabled={!!busy} onClick={() => ask({ title: t("Remove a lost computer?"), confirm: t("Make a new key"),
+              {(others.length > 0 || s.problem) && <Button id="sync-remove" size="sm" variant="outline" disabled={!!busy} onClick={() => ask({ title: t("Remove a lost computer?"), confirm: t("Make a new key"),
                 description: t("This makes a new key and a new recovery code, signs out all your other computers and sends everything again. The lost computer keeps what it already has, but gets nothing new. Add the computers you still have again afterwards. If the lost computer is signed in to GitHub, end that session on github.com too."),
                 run: () => code("sync_remove", "Every other computer is signed out") })}>{t("Remove a lost computer…")}</Button>}
             </div>
@@ -134,7 +134,7 @@ function SyncDialog({ step, setStep, onDone }: { step: Step | null; setStep: (s:
   })
   const title = is === "code" ? "Keep your recovery code" : is === "start" ? "Turn on sync" : "Add a computer"
   const about = is === "code" ? "Write it down or keep it in a password manager. It is shown only now. Without it and without a computer that syncs, nobody can open your data, and we cannot help."
-    : is === "start" ? "Your other computers show runs from here under this name." : is === "join" ? "Your account has synced data. To open it, this computer needs the key from a computer that syncs, or your recovery code."
+    : is === "start" ? "Your other computers show runs from here under this name." : is === "join" ? "Your account has synced data. To open it, this computer needs the key from a computer that syncs, or your recovery code. It takes over the synced settings."
     : view?.new ? "On a computer that syncs, open Settings, Account, and choose Add a computer." : "On the new computer, sign in, open Settings, Account, turn on Sync, and choose Use another computer."
   const nameField = <div className="flex flex-col gap-1.5"><Label htmlFor="sync-name">{t("Name of this computer")}</Label>
     <Input id="sync-name" value={name} maxLength={60} placeholder={t("Work laptop")} onChange={(e) => setName(e.target.value)} /></div>

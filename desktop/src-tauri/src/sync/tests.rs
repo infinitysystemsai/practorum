@@ -15,6 +15,7 @@ struct Data {
     calls: usize,
     offline: bool,
     full: bool,
+    no_head: bool,   // the network goes away before a new head
 }
 
 #[derive(Default)]
@@ -31,7 +32,7 @@ impl Net for Mem {
         let d = &mut *self.d();
         d.calls += 1;
         let no = |status, code: &str| Err(fault(status, code, code.to_string()));
-        if d.offline { return no(0, "") }
+        if d.offline || (d.no_head && path == "/v1/sync/head") { return no(0, "") }
         let b = body.cloned().unwrap_or_default();
         let s = |k: &str| b[k].as_str().unwrap_or("").to_string();
         if ["/v1/sync/head", "/v1/sync/recovery"].contains(&path) || method == "PUT" {
@@ -346,7 +347,7 @@ fn a_server_that_swaps_or_changes_items_or_gives_an_old_state_is_found_out() {
         f(&mut net.d());
         let got = b.at(&net).round();
         assert!(matches!(got, Err(Fault::Is("changed" | "old"))), "{what}: {got:?}");
-        assert!(!b.at(&net).status()["problem"].as_str().unwrap().is_empty());
+        assert!(!b.at(&net).overview()["problem"].as_str().unwrap().is_empty());
         assert!(!b.claude.join("skills/aaaa").exists() || !b.claude.join("skills/bbbb").exists(), "{what}");
         for s in ["aaaa", "bbbb"] { let _ = fs::remove_dir_all(b.claude.join("skills").join(s)); }
         let calls = net.d().calls;
@@ -430,6 +431,10 @@ fn a_new_key_whose_answer_was_lost_is_taken_up_by_the_next_round() {
     sync(&a, &net);
     assert_eq!(a.at(&net).load().vault, v.id);
     assert_eq!(opened(&a, &net).0.skills.len(), 1);
+    // the user presses the button again: it has happened, nothing starts over
+    let n = a.at(&net).load().n;
+    a.at(&net).begin(&Waiting { what: What::Remove, vault: v, code: [3; 20] }).unwrap();
+    assert!(n > 0 && a.at(&net).load().n == n && !a.at(&net).load().reseed);
 }
 
 #[test]
@@ -485,13 +490,47 @@ fn a_full_account_and_no_network_lose_nothing() {
 }
 
 #[test]
+fn a_change_whose_commit_did_not_get_through_goes_up_the_next_time() {
+    let (a, b, net, _) = two();
+    skill(&a.claude, "hunt", "one");
+    sync(&a, &net);
+    std::thread::sleep(Duration::from_millis(5));
+    skill(&a.claude, "hunt", "two");
+    a.run("run-20261224-100000", "Login");
+    net.d().no_head = true;
+    assert_eq!(a.at(&net).round(), Err(Fault::Offline));
+    net.d().no_head = false;
+    sync(&a, &net);
+    sync(&b, &net);
+    assert!(b.skill_text("hunt").contains("two") && b.at(&net).rows().len() == 1);
+}
+
+#[test]
+fn many_runs_of_a_found_computer_go_into_the_new_vault_over_several_rounds() {
+    let (a, b, net, _) = two();
+    for i in 0..PER_ROUND + 5 { b.run(&format!("run-20261224-{i:06}"), "x"); }
+    sync(&b, &net);
+    sync(&a, &net);
+    let p = Waiting { what: What::Remove, vault: Vault::new().unwrap(), code: [3; 20] };
+    a.at(&net).begin(&p).unwrap();
+    assert!(a.at(&net).round().unwrap(), "more to do");
+    assert_eq!((net.seen().items.len(), a.at(&net).rows().len()), (PER_ROUND, PER_ROUND + 5), "nothing is dropped here in the middle");
+    net.d().full = true;
+    assert_eq!(a.at(&net).round(), Err(Fault::Is("full")));
+    assert_eq!(a.at(&net).rows().len(), PER_ROUND + 5);
+    net.d().full = false;
+    sync(&a, &net);
+    assert_eq!(opened(&a, &net).0.runs.len(), PER_ROUND + 5);
+}
+
+#[test]
 fn off_forgets_the_key_and_the_others_runs_and_another_account_sees_nothing() {
     let (a, b, net, _) = two();
     a.run("run-20261224-100000", "Login");
     sync(&a, &net);
     sync(&b, &net);
     let other = Here { account: "someone else".into(), ..b.at(&net) };
-    assert!(other.on().is_none() && other.rows().is_empty() && other.status()["on"] == false && other.shown(&json!({ "theme": "dark" })).unwrap().is_empty());
+    assert!(other.on().is_none() && other.rows().is_empty() && other.overview()["on"] == false && other.shown(&json!({ "theme": "dark" })).unwrap().is_empty());
     let calls = net.d().calls;
     assert!(!other.round().unwrap() && net.seen().calls == calls);
     b.at(&net).forget().unwrap();

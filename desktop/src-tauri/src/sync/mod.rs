@@ -456,7 +456,7 @@ impl Here<'_> {
         let (mut add, mut left, mut bad) = (Vec::new(), Vec::new(), None);
         self.settings(st, &mut head)?;
         self.skills(v, st, &mut head, &mut add, &mut left, &mut bad)?;
-        let mut more = self.other_runs(v, st, &mut head, &mut add, &mut bad)?;
+        let (mut more, lacks) = self.other_runs(v, st, &mut head, &mut add, &mut bad)?;
         let marks = self.own_runs(v, st, &mut head, &mut add, &mut left, &mut more, &mut bad)?;
         st.left = left;
         let me = head.computers.entry(st.me.clone()).or_default();
@@ -476,7 +476,7 @@ impl Here<'_> {
             self.commit(v, st, head, &add, &drop)?;
         }
         st.runs = marks;
-        st.reseed = false;
+        st.reseed = lacks;
         self.save(st)?;
         match bad { Some(f) => Err(f), None => Ok(more) }
     }
@@ -595,7 +595,8 @@ impl Here<'_> {
         }
         for (name, s) in &found {
             let m = st.skills.get(name).cloned().unwrap_or_default();
-            if m.mark == s.mark && !m.gone && head.skills.contains_key(name) {
+            // not changed here, and the head has this version or a later one (else a commit did not get through)
+            if m.mark == s.mark && !m.gone && head.skills.get(name).is_some_and(|h| (h.t, &h.by) >= (m.t, &m.by)) {
                 continue;
             }
             let packed = match items::pack_skill(&root, name) {
@@ -678,21 +679,26 @@ impl Here<'_> {
         crate::read_json(&self.dir().join("index.json")).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
     }
 
-    /// The runs of the other computers: brought here, or taken away when they are gone there.
-    fn other_runs(&self, v: &Vault, st: &mut State, head: &mut Head, add: &mut Vec<String>, bad: &mut Option<Fault>) -> Result<bool, Fault> {
+    /// The runs of the other computers: brought here, or taken away when they are gone there. Returns whether there are more to
+    /// bring, and whether a new vault still lacks some that only this computer has.
+    fn other_runs(&self, v: &Vault, st: &mut State, head: &mut Head, add: &mut Vec<String>, bad: &mut Option<Fault>) -> Result<(bool, bool), Fault> {
         let mut have = self.index();
         let was = have.clone();
         let (mut got, mut more) = (0, false);
-        let mut done = Ok(());
+        let (mut done, mut lacks, mut sent) = (Ok(()), false, 0);
         if st.reseed {   // the new vault is empty: what this computer has goes up again
             for (key, (t, _)) in &have {
                 if head.runs.contains_key(key) { continue }
+                if sent == PER_ROUND {
+                    (more, lacks) = (true, true);
+                    break;
+                }
                 let (Some((by, _)), Ok(plain)) = (run_key(key), fs::read(self.run_file(key))) else { continue };
                 match self.send(v, "run", key, *t, by, &plain, add) {
-                    Ok(e) => head.runs.insert(key.clone(), e),
-                    Err(Fault::Is("full")) => { *bad = Some(Fault::Is("full")); break; }
+                    Ok(e) => { head.runs.insert(key.clone(), e); sent += 1; }
+                    Err(Fault::Is("full")) => { (*bad, lacks) = (Some(Fault::Is("full")), true); break; }
                     Err(f) => return Err(f),
-                };
+                }
             }
         }
         for (key, e) in head.runs.iter().filter(|(k, _)| !k.starts_with(&st.me)) {
@@ -718,7 +724,7 @@ impl Here<'_> {
             got += 1;
         }
         have.retain(|key, _| {
-            let stays = head.runs.contains_key(key);
+            let stays = lacks || head.runs.contains_key(key);
             if !stays && run_key(key).is_some() {
                 let _ = fs::remove_file(self.run_file(key));
             }
@@ -730,7 +736,7 @@ impl Here<'_> {
         if got > 0 {
             st.say("runs", &got.to_string(), "");
         }
-        done.map(|_| more)
+        done.map(|_| (more, lacks))
     }
 
     /// The runs of this computer that ended or wait; one that works goes up when it stops. Returns their marks, to be kept
@@ -867,14 +873,14 @@ impl Here<'_> {
         Ok(self.take_part(&v, name, n, h)?)
     }
 
-    fn status(&self) -> Value {
+    fn overview(&self) -> Value {
         let st = self.load();
         if !st.on || st.account != self.account {
-            return json!({ "on": false, "waiting": lock(&WAITING).is_some() });
+            return json!({ "on": false });
         }
         let head: Head = crate::read_json(&self.dir().join("head.json")).and_then(|v| serde_json::from_value(v["head"].clone()).ok()).unwrap_or_default();
         let computers: Vec<Value> = head.computers.iter().map(|(id, c)| json!({ "id": id, "name": c.name, "os": c.os, "seen": c.seen, "me": *id == st.me })).collect();
-        json!({ "on": true, "waiting": lock(&WAITING).is_some(), "name": st.name, "last": st.last, "problem": problem(&st.problem), "left": st.left, "log": st.log, "computers": computers,
+        json!({ "on": true, "name": st.name, "last": st.last, "problem": problem(&st.problem), "left": st.left, "log": st.log, "computers": computers,
                 "settings": head.settings.len(), "skills": head.skills.values().filter(|e| !e.gone).count(), "runs": head.runs.len() })
     }
 
@@ -1014,7 +1020,7 @@ fn need_name(name: &str) -> Result<String, String> {
 
 #[tauri::command(async)]
 pub fn sync_status() -> Value {
-    here().status()
+    here().overview()
 }
 
 /// Whether the account has synced data already: then this computer is added, else it is the first.
@@ -1158,7 +1164,7 @@ pub fn sync_now() -> Result<Value, String> {
     if h.round().unwrap_or(false) {
         wake(5);
     }
-    Ok(h.status())
+    Ok(h.overview())
 }
 
 /// Off here. The others go on; without the plan and without a network too.
