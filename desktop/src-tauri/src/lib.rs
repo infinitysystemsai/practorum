@@ -131,6 +131,7 @@ mod artifacts;
 // paid features: its own modules
 mod account;
 mod relay;
+mod triggers;
 mod telemetry;
 // end of paid features
 
@@ -2160,9 +2161,10 @@ pub(crate) fn automations(state: &Path) -> serde_json::Map<String, Value> {
 
 /// The `automation install` settings `create_automation` passes from `extra` (each as `--<key>=<value>`, empty
 /// included: an empty model, effort, folder or description removes it).
-const AUTOMATION_EXTRA: [&str; 19] = ["schedule", "branch", "filter-path", "filter-op", "filter-value", "per-hour",
+const AUTOMATION_EXTRA: [&str; 22] = ["schedule", "branch", "filter-path", "filter-op", "filter-value", "per-hour",
                                       "model", "effort", "cwd", "description", "visualization", "memory", "evolve", "action", "channels",
-                                      "track", "emoji", "merge-approval", "does"];   // wave 4: track; wave 14: emoji; app tasks: does
+                                      "track", "emoji", "merge-approval", "does",   // wave 4: track; wave 14: emoji; app tasks: does
+                                      "cloud-trigger", "cloud-source", "cloud-address"];   // triggers.rs
 
 /// Create, or replace (edit) by name. The schedule is for `cron`: `at` + `days`, or `every_minutes`
 /// (also a `github` poll interval), or `extra.schedule` (a cron expression or plain words).
@@ -2188,10 +2190,10 @@ fn create_automation(kind: String, repo: String, brief: String, name: String, en
     install_automation(kind, repo, brief, name, engine, at, days, every_minutes, ask, after, on, body, event, label, extra, home_override)
 }
 
-/// An automation that does a task in the user's apps, as create_automation takes it.
+/// An automation that does a task in the user's apps, or one that a cloud event starts (triggers.rs), as create_automation takes it.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct AppTask {
+pub(crate) struct AppTask {
     kind: String,
     repo: String,
     brief: String,
@@ -2216,7 +2218,7 @@ struct TaskRules {
 /// The settings an app task is saved with. Text from outside never starts one, and only Claude Code does one: Codex also starts
 /// the MCP servers of its own settings, outside the gate (practorum/app_task.py `CLAUDE_ONLY`).
 fn app_task_extra(kind: &str, engine: &str, extra: Option<std::collections::BTreeMap<String, String>>) -> Result<std::collections::BTreeMap<String, String>, String> {
-    if matches!(kind, "webhook" | "github" | "slack") {
+    if matches!(kind, "webhook" | "github" | "slack" | "cloud") {
         return Err("an app task never starts from outside text (a webhook, GitHub, Slack or a cloud event): pick a schedule, a folder that changes, a commit or another automation".into());
     }
     if engine != "claude-code" {
@@ -2270,6 +2272,7 @@ fn install_automation(kind: String, repo: String, brief: String, name: String, e
                       extra: Option<std::collections::BTreeMap<String, String>>,
                       home_override: Option<String>) -> Result<String, String> {
     let home = engine_home_of(home_override)?;
+    let trigger = triggers::of(&name);
     let mut cmd = practorum_py(&home);
     cmd.arg("automation").arg("install")
         .arg(format!("--kind={kind}"))
@@ -2304,6 +2307,7 @@ fn install_automation(kind: String, repo: String, brief: String, name: String, e
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
+    triggers::drop_unused(trigger, &name);
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
@@ -2412,14 +2416,17 @@ fn ci_workflow(repo: String, template: String, engine: String, command: Option<S
 #[tauri::command(async)]
 fn delete_automation(name: String, home_override: Option<String>) -> Result<String, String> {
     let home = engine_home_of(home_override)?;
-    desk::rules::remove_automation(&name, || {
+    let trigger = triggers::of(&name);
+    let removed = desk::rules::remove_automation(&name, || {
         let out = practorum_py(&home).arg("automation").arg("remove").arg(format!("--name={name}"))
             .no_grants().output().map_err(|e| format!("could not remove automation: {e}"))?;
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    })
+    })?;
+    triggers::drop_unused(trigger, &name);
+    Ok(removed)
 }
 
 /// At the start: the rules of automations removed outside the app go. Not when the list cannot be read (WSL not up, none made).
@@ -3241,6 +3248,7 @@ pub fn run() {
             account::account_status, account::account_refresh, account::account_sign_in, account::account_cancel_sign_in,
             account::account_sign_out, account::account_checkout, account::account_portal, account::account_members, account::account_sign_out_phones,
             telemetry::telemetry_get, telemetry::telemetry_set,
+            triggers::save_cloud_automation, triggers::cloud_trigger_status, triggers::cloud_trigger_secret,
             // end of paid features
         ])
         .build(context())
@@ -4524,7 +4532,7 @@ pub(crate) mod tests {
         let made = create_automation("cron".into(), "".into(), "b".into(), "n".into(), "fake".into(), None, None, None, None, None, None, None, None, None,
                                      extra("app-task"), None);
         assert!(made.unwrap_err().contains("save_app_task"));
-        for kind in ["webhook", "github", "slack"] {
+        for kind in ["webhook", "github", "slack", "cloud"] {
             assert!(app_task_extra(kind, "claude-code", None).unwrap_err().contains("outside text"), "{kind}");
         }
         for kind in ["cron", "watch", "git-hook", "after"] {

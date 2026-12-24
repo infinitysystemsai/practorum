@@ -100,7 +100,7 @@ fn challenge(verifier: &str) -> String {
 }
 
 /// A session token or one-time code as the server makes them (43 base64url characters).
-fn token_like(s: &str) -> bool {
+pub(crate) fn token_like(s: &str) -> bool {
     s.len() == 43 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
@@ -214,7 +214,7 @@ pub(crate) fn call(method: &str, path: &str, session: Option<&str>, body: Option
 }
 
 /// A call with the session; a session the server no longer knows signs this app out.
-fn authed(method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+pub(crate) fn authed(method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
     let s = session().ok_or("Sign in first.")?;
     call(method, path, Some(&s), body).map_err(|(code, msg)| {
         if code == 401 {
