@@ -190,8 +190,10 @@ impl Pairing {
         if !self.right(typed)? {
             return Ok(Typed::Again);
         }
-        let boxed = seal(&self.agreed.as_ref().unwrap().key, &["practorum-sync/1", &self.vault, "pair"], vault.carry(n, h).as_bytes())?;
-        self.post(net, "key", &boxed)?;
+        if self.boxed.is_none() {   // the same one when it is sent again: the answer to the first may be lost, and a new one is out of turn
+            self.boxed = Some(seal(&self.agreed.as_ref().unwrap().key, &["practorum-sync/1", &self.vault, "pair"], vault.carry(n, h).as_bytes())?);
+        }
+        self.post(net, "key", self.boxed.as_ref().unwrap())?;
         self.sent = true;
         Ok(Typed::Sent)
     }

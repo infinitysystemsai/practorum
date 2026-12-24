@@ -55,7 +55,7 @@
   one, only that it is not older than the code; so it shows the date of the data it got. Never synced: secrets, sign-ins, permissions and trust, the sandbox, merge approval, limits, computer use, connectors, model
   sources, services, hooks, automations, chats, skills whose header has more than simple lines without a say in what may run, and anything that names a folder. The newest change of each setting and skill wins; a
   skill that was replaced or removed stays in `<state>/sync/kept`. Runs of other computers are single files in `<state>/sync/runs`,
-  to read only. **Remove a lost computer** makes a new key and sends everything again. How it works and what a lying server could still do:
+  to read only. Signing out stops it, and leaves the key and the copies here: **Turn off** first if they must go. **Remove a lost computer** makes a new key and sends everything again. How it works and what a lying server could still do:
   the top of `desktop/src-tauri/src/sync/mod.rs`.
   **Usage data**, off unless turned on, sends once a week exactly `{install_id, os, app_version, week, runs,
   green_merges}`; the page shows the report as it would go out. For a local server: `PRACTORUM_API=http://localhost:8787`

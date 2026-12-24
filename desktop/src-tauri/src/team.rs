@@ -80,8 +80,8 @@ fn keep(answer: &Value, key: &[u8], account: &str) -> Result<(), String> {
         }
     }
     write_json(&rules_file(), &json!({ "token": token }))?;
-    let from = crate::read_json(&library_dir().join("library.json")).map(|v| v["address"].clone()).unwrap_or_default();
-    if from != p["library"] {
+    // no library.json: nothing was taken yet, and a first fetch may be at work in there
+    if crate::read_json(&library_dir().join("library.json")).is_some_and(|v| v["address"] != p["library"]) {
         drop_library();   // the team names another repo, or none: what agents had from the old one goes
     }
     Ok(())
@@ -101,8 +101,12 @@ fn says_none(code: &str) -> bool {
 pub(crate) fn refresh() -> Result<(), String> {
     let ent = entitlement().ok_or("The server sent no plan.")?;
     let has = |f: &str| ent["ent"].as_array().is_some_and(|a| a.iter().any(|x| x == f));
-    let got = if has("team_policies") || has("shared_library") { send("GET", "/v1/team/rules", session().as_deref(), None, TIMEOUT) }
+    let began = session();
+    let got = if has("team_policies") || has("shared_library") { send("GET", "/v1/team/rules", began.as_deref(), None, TIMEOUT) }
         else { Err((403, "entitlement_required".into(), String::new())) };
+    if session() != began {
+        return Err("The account changed meanwhile.".into());   // signed out: the rules went, and must not come back
+    }
     match got {
         Ok(answer) => keep(&answer, &public_key(), ent["sub"].as_str().unwrap_or_default()),
         Err((_, code, _)) if says_none(&code) => {

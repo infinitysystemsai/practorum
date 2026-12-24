@@ -61,6 +61,7 @@ impl Net for Mem {
             ("POST", "/v1/sync/pair") => {
                 let slot = s("slot");
                 if slot == "commit" { d.pair = Default::default(); d.pair.insert("id".into(), json!(s("id"))); }
+                else if d.pair.get(&slot) == Some(&json!(s("value"))) { return Ok(json!({})) }
                 else if d.pair["id"] != s("id") || d.pair.contains_key(&slot) { return no(409, "out_of_turn") }
                 d.pair.insert(slot, json!(s("value")));
                 json!({})
@@ -641,13 +642,25 @@ fn another_app_on_the_same_state_folder_waits_and_is_no_copied_computer() {
     let other = fs::File::create(a.state.join("sync/round.lock")).unwrap();
     other.lock().unwrap();
     assert_eq!(a.at(&net).round(), Err(Fault::Is("busy")));
-    drop(other);
+    other.unlock().unwrap();
     for _ in 0..5 {
         a.at(&net).shown(&json!({ "theme": "dark" })).unwrap();
         std::thread::scope(|s| for _ in 0..4 { s.spawn(|| a.at(&net).round()); });
     }
     sync(&a, &net);
     assert_eq!(a.at(&net).load().me, me);
+}
+
+#[test]
+fn the_lock_goes_although_a_program_that_was_just_started_still_has_the_file() {
+    let file = std::env::temp_dir().join(format!("sync-lock-{}", std::process::id()));
+    let one = Alone::take(&file).unwrap().unwrap();
+    let inherited = one.0.try_clone().unwrap();
+    assert!(Alone::take(&file).unwrap().is_none());
+    drop(one);
+    assert!(Alone::take(&file).unwrap().is_some());
+    drop(inherited);
+    fs::remove_file(file).unwrap();
 }
 
 #[test]
@@ -811,6 +824,25 @@ fn a_computer_is_added_with_two_codes() {
     assert!(got == v && n == 7 && h == "hh");
     let raw = Value::Object(net.d().pair.clone()).to_string();
     assert!(!raw.contains(v.to_text().split_once('.').unwrap().1) && !raw.contains(&first));
+}
+
+#[test]
+fn a_key_whose_answer_got_lost_is_sent_again() {
+    /// The server takes the call, and its answer does not arrive.
+    struct Lost<'a>(&'a Mem);
+    impl Net for Lost<'_> {
+        fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, Fault> {
+            self.0.call(method, path, body).and_then(|_| Err(fault(0, "", String::new())))
+        }
+    }
+    let (net, v) = (Mem::default(), Vault::new().unwrap());
+    let (mut new, mut old) = meet(&net, &net, &v.id, &|| {});
+    let first = code(&new);
+    assert!(old.give(&Lost(&net), &first, &v, 7, "hh").is_err());
+    assert!(net.seen().pair.contains_key("key"));
+    assert_eq!(old.give(&net, &first, &v, 7, "hh").unwrap(), pair::Typed::Sent);
+    new.step(&net).unwrap();
+    assert!(new.take(&code(&old)).unwrap().unwrap().0 == v);
 }
 
 #[test]

@@ -103,6 +103,23 @@ trait Net: Send + Sync {
 /// waits for does not.
 struct Server(Duration);
 
+/// The one that works, over all processes, until it is dropped. Closing the file is not enough: a program that the app starts at
+/// that moment has the open file too until it runs, and keeps the lock that long.
+struct Alone(fs::File);
+
+impl Alone {
+    fn take(file: &Path) -> Result<Option<Alone>, String> {
+        let one = fs::OpenOptions::new().create(true).truncate(false).write(true).open(file).map_err(|e| e.to_string())?;
+        Ok(one.try_lock().is_ok().then_some(Alone(one)))
+    }
+}
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 static SERVER: Server = Server(Duration::from_secs(120));
 static PAIR_SERVER: Server = Server(Duration::from_secs(10));
 
@@ -435,8 +452,7 @@ impl Here<'_> {
     /// would each find the other's mark in the head and take it for a copied computer.
     fn round(&self) -> Result<bool, Fault> {
         if self.on().is_none() { return Ok(false) }
-        let one = fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.dir().join("round.lock")).map_err(|e| e.to_string())?;
-        if one.try_lock().is_err() { return Err(Fault::Is("busy")) }
+        let Some(_one) = Alone::take(&self.dir().join("round.lock"))? else { return Err(Fault::Is("busy")) };
         let Some(mut st) = self.on() else { return Ok(false) };
         let done = self.try_round(&mut st);
         let word = done.as_ref().err().map(Fault::word).unwrap_or_default();

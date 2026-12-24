@@ -35,6 +35,8 @@ An automation runs a saved brief by itself. It has a name and one trigger:
   filter and runs an hour (what they stop is a skip in the history). Each event counts once: the same signed body
   again (GitHub's **Redeliver** too) starts nothing for 7 days, unless the first was dropped before it came here. One that comes while a run
   of the automation works or has just ended is held and tried again, since the service does not send it twice.
+  A new computer made from a copy of the old one's disk takes over its triggers: events go to the one that connected last, and
+  removing the automation on either ends the address for both. To use both computers, make the automation again on the new one.
   The signing secret is on our server (encrypted) and at the service, never in `automations.json`, a log or a run. It is
   shown once; **Rotate secret** replaces it. Linear and Slack make their own, which you paste in. Without the entitlement
   the automation stays and its overview says why it does not run. Deleting it deletes its address and what waits for it.

@@ -257,8 +257,12 @@ pub(crate) fn authed(method: &str, path: &str, body: Option<&Value>) -> Result<V
 
 /// The account, its org and a fresh entitlement token, kept for offline use.
 fn refresh() -> Result<Value, String> {
+    let began = session();
     let me = authed("GET", "/v1/me", None)?;
     let token = authed("POST", "/v1/entitlements/token", None)?;
+    if session() != began {
+        return Err("The account changed meanwhile.".into());   // signed out: nothing of it may come back
+    }
     let mut c = cache();
     c["me"] = me;
     c["token"] = token["token"].clone();
