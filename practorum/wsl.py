@@ -24,7 +24,7 @@ _DRIVE = re.compile(r"([A-Za-z]):[\\/](.*)", re.S)
 _WSL_SHARE = re.compile(r"\\\\wsl(?:\$|\.localhost)\\[^\\]+(\\.*)?", re.I | re.S)
 _OPTION = re.compile(r"(--[\w-]+=)(.*)", re.S)
 MARK = "PRACTORUM_WINDOWS"   # set while a Windows app's engine runs
-HANDED: dict[str, dict] = {}   # "PROVIDERS" and "RUN_SECRETS": taken by providers.py and runsecrets.py
+HANDED: dict[str, dict] = {}   # "PROVIDERS" and "RUN_SECRETS": taken by providers.py and runsecrets.py; "MANAGED": read by managed.py
 LOGIN_WAIT = 4   # seconds a login shell gets to print its PATH, as the app gives one on macOS and Linux
 
 
@@ -82,7 +82,7 @@ def _login_path() -> str | None:
 def _take_handed() -> dict[str, dict]:
     """What the app's one-time files hold. No program started later finds the files, or their names in its environment."""
     got = {}
-    for what in ("PROVIDERS", "RUN_SECRETS", "INTAKE"):
+    for what in ("PROVIDERS", "RUN_SECRETS", "INTAKE", "MANAGED"):
         if path := os.environ.pop(f"PRACTORUM_{what}_FILE", ""):
             with contextlib.suppress(OSError, ValueError):
                 try:

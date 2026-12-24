@@ -31,7 +31,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import runsecrets
+from . import managed, runsecrets
 from .engine.cli_agent import _MSG
 from .wsl import MARK, app_system, from_wsl, to_wsl
 
@@ -282,6 +282,7 @@ def chat_turn(store: ChatStore, cid: str, message: str, engine, spec: bool = Fal
         meta = store.meta(cid)
         if meta.get("track"):   # an orchestrator reads only, whatever level the app sent (no computer use either)
             autonomy = "off"
+        autonomy = managed.load().level(autonomy, getattr(engine, "name", ""))
         if not meta.get("session_id") and not message.startswith("/"):   # a new session learns once how to show a card
             # (a CLI command must stay first, so it gets no note)
             prompt = CARD_NOTE + prompt

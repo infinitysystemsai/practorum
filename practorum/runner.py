@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import connectors, gateway, gitutil, procs, runsecrets
+from . import connectors, gateway, gitutil, managed, procs, runsecrets
 from . import readiness as ready
 from . import risk, tester_apps
 from . import sandbox as sandboxing
@@ -271,7 +271,7 @@ class Practorum:
         self.proceed = proceed                   # "Build anyway": this resume passes a gate that blocked
         self.block_notes = block_notes           # the run ends only once the user acknowledged each left-undone note
         self.workdir = workdir.strip("/")        # the run's working folder in the repo ("" = the repo root)
-        self.sandbox = sandbox                   # builds, setup and check commands may write only in their worktree
+        self.sandbox = sandbox or managed.load().boxed   # builds, setup and check commands may write only in their worktree
         self.repo = Path(repo)
         self.engine = engine                     # worker (builder) engine
         self.validator_engine = validator_engine  # judge engine; ideally a different model
@@ -418,11 +418,13 @@ class Practorum:
                       budget_remaining=self.budget.remaining())
 
     def _team_rules(self, space, orch: str) -> None:
-        """Before anything is planned or built: the team's rules are there, fit this run, and hold no command the user has not
-        seen. What applies goes into the log."""
+        """Before anything is planned or built: the settings of this computer allow a run, and the team's rules are there, fit this run,
+        and hold no command the user has not seen. What applies goes into the log."""
         rules = self.team
         if rules.problem:
             raise RunFailed(rules.problem)
+        if why := managed.load().write(bool(self.sandbox and sandboxing.kind())):
+            raise RunFailed(why)
         if rules.waiting:
             raise RunFailed("your team added a check that would run on this computer, and you have not accepted it yet: "
                             f"{', '.join(f'`{c}`' for c in rules.waiting)}. Look at it in Settings › Account, then start again")

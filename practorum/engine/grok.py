@@ -19,7 +19,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .. import connectors, gitutil, permissions as perms, runsecrets, sandbox as sandboxing
+from .. import connectors, gitutil, managed, permissions as perms, runsecrets, sandbox as sandboxing
 from . import cli_agent as cli
 
 READ_TOOLS = ("read_file", "grep", "list_dir")
@@ -279,6 +279,8 @@ class GrokEngine(cli.CliAgentEngine):
             raise RuntimeError(self.no_job())
         if untrusted:
             raise ValueError(UNTRUSTED)
+        if write:
+            managed.check_write(True)   # _confined refuses without a sandbox
         level, timeout = "high" if write else "off", timeout or self.timeout
         roots = (writable or [gitutil.real(cwd)]) if write else []
         prompt += runsecrets.hint(False) if write else ""
@@ -290,6 +292,7 @@ class GrokEngine(cli.CliAgentEngine):
         return self._answer(r, sink)
 
     def execute(self, feature, cwd, sink=None, env: dict | None = None) -> str:
+        managed.check_write(True)
         prompt = self._build_prompt(feature, env, True)
         root = gitutil.real(self.write_root or cwd)
         with self._confined(self._args(*_flags("high")), "high", [root]) as (args, own):
@@ -303,6 +306,7 @@ class GrokEngine(cli.CliAgentEngine):
             raise ValueError(UNTRUSTED)
         if self.track:
             raise ValueError("Grok Build cannot lead a track yet: choose Claude Code or Codex for its lead agent")
+        autonomy = managed.load().level(autonomy, "grok")
         level = cli.chat_level(autonomy, spec, False)
         prompt = message if raw or message.startswith("/") else cli.chat_prompt(message, autonomy, spec)
         me = effort if effort in cli.EFFORTS["grok"] else ""

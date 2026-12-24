@@ -66,7 +66,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import app_task, codehost, connectors, risk, runsecrets
+from . import app_task, codehost, connectors, managed, risk, runsecrets
 from . import schedule as sched
 from .wsl import MARK, from_wsl
 from .gitutil import AGENT_CONFIG   # what a pull request must not change before an agent starts in its checkout
@@ -471,6 +471,8 @@ def install_automation(kind, repo, brief, engine, name, *, schedule=None, trigge
     if kind not in KINDS:
         raise ValueError(f"unknown automation kind: {kind} (use one of {KINDS})")
     _check_name(name)
+    if why := managed.load().agent(engine):   # each fire asks again
+        raise ValueError(why)
     if kind == "cron":
         schedule = make_schedule(**(schedule or {}))
     elif kind in ("github", "slack"):

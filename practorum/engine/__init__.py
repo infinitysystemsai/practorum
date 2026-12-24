@@ -12,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Protocol
 
+from .. import managed
 from ..contract import Contract, Feature
 
 
@@ -58,6 +59,7 @@ def get_engine(name: str, model: str | None = None, mcp_config: str | None = Non
         return FakeEngine(**kwargs)
     from .cli_agent import CliAgentEngine, BACKENDS
     if name in BACKENDS:
+        managed.check_agent(name)
         from .grok import GrokEngine
         return (GrokEngine if name == "grok" else CliAgentEngine)(BACKENDS[name], model=(model or None),
                               mcp_config=(mcp_config or None), effort=effort or "", **kwargs)

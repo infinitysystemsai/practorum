@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .. import connectors, desk_job, gateway, gitutil, permissions as perms, prices, procs, providers, runsecrets, sandbox as sandboxing, skills as skill_list
+from .. import connectors, desk_job, gateway, gitutil, managed, permissions as perms, prices, procs, providers, runsecrets, sandbox as sandboxing, skills as skill_list
 from ..contract import Contract, Feature, Check, test_files_error
 from ..wsl import app_system
 from . import UsageLimit
@@ -1197,6 +1197,10 @@ class CliAgentEngine:
             model = codex_retired().get(model, model)
         self._source = model                # "@<id>/<model>" of a model source, as cli_config takes it
         self.model, p_argv, p_env, self._provider_error = model, [], {}, ""
+        if mcp_config and managed.load().values.get("DisableConnectors"):
+            mcp_config = None
+            if managed.NO_CONNECTORS not in connectors.LEFT_OUT:
+                connectors.LEFT_OUT.append(managed.NO_CONNECTORS)
         try:
             if mcp_config:
                 mcp_config = connectors.hide_keys(mcp_config)   # now: before any command of the run could read them
@@ -1556,7 +1560,7 @@ class CliAgentEngine:
             extra = extra + ([a for d in self.read_dirs for a in ("--add-dir", d)] if self.track else [
                 f"--allowedTools={t}(/{d}/**)" for d in self.read_dirs for t in ("Read", "Grep", "Glob")]) + [
                 f"--disallowedTools={t}(/{d}/**)" for d in self.read_dirs for t in ("Edit", "Write", "MultiEdit", "NotebookEdit")]
-            extra += ["--strict-mcp-config"] if self.outside else []   # codex exec cancels the calls of the user's own servers
+            extra += ["--strict-mcp-config"] if self.outside or managed.load().values.get("DisableConnectors") else []   # codex exec cancels the calls of the user's own servers
         if not extra:
             return argv
         if self.backend.prompt_via == "arg":
@@ -1594,6 +1598,8 @@ class CliAgentEngine:
             self = copy.copy(self)   # the run's builders may work with the same engine meanwhile, and they never get the tools
             self.computer = {"dir": str(job.folder), "system": app_system(), "job": job}
             writable = [*writable, job.reach()]
+        if write:
+            managed.check_write(self.backend.name == "codex" or bool(writable and sandboxing.kind()))
         argv = self._argv(self.backend.write_argv if write else self.backend.read_argv)
         if only_tools:   # an allow list: a tool a new CLI adds is not in it; only Claude Code gets a job (no_job)
             argv[1:1] = ["--tools=ToolSearch", "--disable-slash-commands"]   # ToolSearch loads the MCP tools
@@ -1921,6 +1927,7 @@ class CliAgentEngine:
     def execute(self, feature: Feature, cwd: str | Path, sink=None, env: dict | None = None) -> str:
         """Build the feature, streaming the agent's live work to `sink`. It starts in `cwd` and may write in
         `write_root` (its worktree, when a working folder moved `cwd` into it). `env`: the services' ports."""
+        managed.check_write(bool(self.build_sandbox()))
         prompt = self._build_prompt(feature, env, self.sandbox)
         argv = self._argv(self.backend.stream_argv) + self._permission_argv(sink)
         stdin_data = None
@@ -2010,6 +2017,7 @@ class CliAgentEngine:
         raw = raw or message.startswith("/")   # a CLI command (a skill) must stay first; the level still holds
         if self.track:   # an orchestrator only reads and files requests, whatever level the app sent
             autonomy = "off"
+        autonomy = managed.load().level(autonomy, self.backend.name)
         prompt = message if raw else chat_prompt(message, autonomy, spec)
         if self.backend.chat_argv:
             argv = self.backend.chat_argv(self.model, autonomy, spec, resume_id, effort, attachments, fork, resume_at, untrusted, agent,

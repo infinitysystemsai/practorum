@@ -12,7 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from . import providers  # noqa: F401  first: takes the model sources' keys out of this process's environment
-from . import risk, runsecrets
+from . import managed, risk, runsecrets
 from .budget import Budget
 from .engine import get_engine
 from .engine.cli_agent import ANY_EFFORT
@@ -628,7 +628,7 @@ def _readiness_report(a: argparse.Namespace) -> int:
     scored = []
     with tempfile.TemporaryDirectory(prefix="practorum-ready-") as tmp:
         checks = readiness.check(repo, Path(tmp) / "wt", f"practorum-work/readiness-{os.getpid()}", commands,
-                                 [engine, validator], not a.no_sandbox, build_step=False,   # on demand: no repo scripts
+                                 [engine, validator], not a.no_sandbox or managed.load().boxed, build_step=False,   # on demand: no repo scripts
                                  custom_commands=cmds if a.run_criteria else (), scored=scored)
     ran = {id(c): r for c, r in scored}
     crit = readiness.gate_criteria(checks) + readiness.criteria(repo) + readiness.custom_files(repo, items) + [

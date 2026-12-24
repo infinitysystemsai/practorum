@@ -34,7 +34,7 @@ import re
 import shlex
 import subprocess
 
-from . import gateway, runsecrets
+from . import gateway, managed, runsecrets
 from .wsl import HANDED
 
 KEY_VAR = "PRACTORUM_PROVIDER_KEY"
@@ -135,6 +135,8 @@ def cli_config(backend: str, model: str | None) -> tuple[str | None, list[str], 
     """
     if not model or not model.startswith("@"):
         return model, [], {}
+    if managed.load().values.get("DisableModelSources"):
+        raise ValueError("your organization turned model sources off on this computer: choose a model of the agent itself")
     pid, _, name = model[1:].partition("/")
     p = PROVIDERS.get(pid)
     if not isinstance(p, dict) or not name:
