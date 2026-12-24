@@ -80,6 +80,17 @@ pub fn sso_remove() -> Result<(), String> {
     authed("DELETE", "/v1/org/sso", None).map(|_| ())
 }
 
+/// Turns SCIM on, or makes a new token in place of the old one: {address, token}. The token is only in this answer, and is not kept here.
+#[tauri::command(async)]
+pub fn scim_token() -> Result<Value, String> {
+    authed("POST", "/v1/org/scim", None)
+}
+
+#[tauri::command(async)]
+pub fn scim_off() -> Result<(), String> {
+    authed("DELETE", "/v1/org/scim", None).map(|_| ())
+}
+
 #[tauri::command(async)]
 pub fn team_set_role(id: u64, role: String) -> Result<(), String> {
     authed("PATCH", &format!("/v1/org/members/{id}"), Some(&json!({ "role": role }))).map(|_| ())

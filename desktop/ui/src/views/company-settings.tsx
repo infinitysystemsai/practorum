@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { errorText, toastError } from "@/lib/errors"
+import { clock } from "@/lib/format"
 import { t } from "@/lib/i18n"
 import { invoke } from "@/lib/tauri"
 import { Row, Section } from "@/views/settings-view"
@@ -35,7 +36,8 @@ export function CompanySignIn({ onStarted }: { onStarted: () => void }) {
 
 // practorum-cloud's sso.ts; the client secret never comes back
 type Sso = { plan: boolean; redirect_uri: string; domain: string; record: { name: string; value: string } | null; proven: boolean
-  issuer: string; client_id: string; has_secret: boolean; company_only: boolean; tried: { at: number; ok: boolean; note: string } | null }
+  issuer: string; client_id: string; has_secret: boolean; company_only: boolean; tried: { at: number; ok: boolean; note: string } | null
+  scim?: { address: string; last_at: number | null; refused: { at: number; note: string } | null } | null }
 
 function Copied({ id, label, text }: { id: string; label: string; text: string }) {
   return (
@@ -54,6 +56,31 @@ function Step({ n, title, done, children }: { n: number; title: string; done: bo
   )
 }
 
+/** SCIM: the provider adds and removes the members by itself (practorum-cloud's scim.ts). The token shows once, right after it was made. */
+function Scim({ s, busy, act, ask, onChange }: { s: Sso; busy: boolean; act: (cmd: string) => Promise<unknown>; ask: (q: { title: string; description: string; confirm: string; run: () => unknown }) => void; onChange: () => void }) {
+  const [token, setToken] = useState(""), on = s.scim
+  const make = async () => { const made = await act("scim_token"); if (made) { setToken((made as { token: string }).token); onChange() } }
+  const start = () => ask(on ? { title: t("Make a new token?"), confirm: t("Make a new token"), run: make, description: t("The token of now stops at once. Your provider adds and removes nobody until you give it the new one.") }
+    : { title: t("Let your provider add and remove people?"), confirm: t("Turn on"), run: make,
+      description: t("From now on only people whom your provider sends can sign in with the company. Who is signed in now stays for up to 30 days. Members from GitHub are not touched, and you keep GitHub as your way in.") })
+  const end = () => ask({ title: t("Turn this off?"), confirm: t("Turn off"), run: async () => { if (await act("scim_off")) { setToken(""); onChange() } },
+    description: t("Your provider adds and removes nobody any more: whoever it lets sign in takes a free seat again, and you remove people here by hand. Who is in the team stays, and who was removed stays out until you let them in.") })
+  return (
+    <>
+      <p className="text-xs text-muted-foreground">{t("With SCIM your provider adds people before their first sign-in, and ends their access at once when they leave the company. The documentation has the steps for Okta and Microsoft Entra ID (docs/enterprise.md).")}</p>
+      {on && <Copied id="scim-address" label="Address" text={on.address} />}
+      {on && token && <div id="scim-new" className="flex flex-col gap-1.5"><Copied id="scim-token" label="Token" text={token} />
+        <p role="status" className="text-xs">{t("Copy the token into your provider now. It is not shown again.")}</p></div>}
+      {on && <p id="scim-last" className="text-xs text-muted-foreground">{on.last_at ? t("Your provider last called {time}.", { time: clock(on.last_at) }) : t("Your provider has not called yet.")}</p>}
+      {on?.refused && <p id="scim-refused" className="text-xs text-destructive">{t("Last refusal, {time}:", { time: clock(on.refused.at) })} {on.refused.note}</p>}
+      <div className="flex gap-2">
+        {s.plan && <Button id="scim-token-new" size="sm" variant="outline" disabled={busy || !s.proven} onClick={start}>{on ? t("New token…") : t("Turn on…")}</Button>}
+        {on && <Button id="scim-off" size="sm" variant="ghost" disabled={busy} onClick={end}>{t("Turn off…")}</Button>}
+      </div>
+    </>
+  )
+}
+
 /** Settings → Account, for the owner of a team whose plan has it, or that still has it set after the plan lost it. */
 export function CompanySettings({ onChange }: { onChange: () => void }) {
   const [s, setS] = useState<Sso | null>(null), [busy, setBusy] = useState(false), [why, setWhy] = useState("")
@@ -68,10 +95,11 @@ export function CompanySettings({ onChange }: { onChange: () => void }) {
   async function act(cmd: string, args?: Record<string, unknown>, done?: string) {
     setBusy(true); setWhy("")
     try {
-      const now = await invoke<Sso | null>(cmd, args)
-      if (now) setS(now)
+      const now = await invoke<object | null>(cmd, args)
+      if (now && "plan" in now) setS(now as Sso)
+      else if (cmd.startsWith("scim_")) load()
       if (done) toast.success(done)
-      return true
+      return now || true
     } catch (e) { setWhy(errorText(e)); return false } finally { setBusy(false) }
   }
   const issuer = form.issuer ?? s.issuer, client = form.client_id ?? s.client_id, moved = issuer.trim() !== s.issuer || client.trim() !== s.client_id
@@ -81,11 +109,12 @@ export function CompanySettings({ onChange }: { onChange: () => void }) {
   }
   /** Asks first when people may be signed in through the settings as they are. */
   const warned = (run: () => Promise<void>) => s.proven && s.issuer ? ask({ title: t("Change the company sign-in?"), confirm: t("Change"), run,
-    description: t("Everybody who signed in with the company is signed out and gives their seat back. They sign in again once the new settings work. Admins among them must be made admins again.") }) : run()
+    description: t("Everybody who signed in with the company is signed out and gives their seat back. They sign in again once the new settings work. Admins among them must be made admins again.") + (s.scim ? " " + t("SCIM is turned off, and needs a new token for the new provider.") : "") }) : run()
   const remove = () => ask({ title: t("Remove company sign-in?"), confirm: t("Remove"),
     description: t("Everybody who signed in with the company is signed out and gives their seat back. Members from GitHub count again. The domain is free for another team."),
     run: async () => { if (await act("sso_remove")) { setS(null); load(); onChange() } } })
   const setOnly = async (on: boolean) => { if (await act("sso_save", { change: { company_only: on } })) onChange() }
+  const scim = <Scim s={s} busy={busy} act={act} ask={ask} onChange={onChange} />
   const only = (
     <Row label="Only company sign-in" htmlFor="sso-only" hint={s.plan ? "Members from GitHub get nothing of the team until they sign in with the company, and nobody is invited by GitHub name. You, the owner, keep GitHub as the way in when your company's page does not work."
       : "Still on: members from GitHub get nothing of the team. Turn it off to let them back in."}>
@@ -100,7 +129,7 @@ export function CompanySettings({ onChange }: { onChange: () => void }) {
       action={s.domain ? <Button id="sso-remove" size="sm" variant="ghost" disabled={busy} onClick={remove}>{t("Remove…")}</Button> : undefined}>
       {why && <p role="alert" id="sso-error" className="text-sm text-destructive">{why}</p>}
       {!s.plan && <p id="sso-ended" className="text-sm">{t("Your plan does not have company sign-in any more. Nobody can sign in this way, and who did keeps their account and gets nothing of the team.")}</p>}
-      {!s.plan ? <div className="rounded-lg border bg-card">{only}</div> : (
+      {!s.plan ? <div className="rounded-lg border bg-card">{only}{s.scim && <div id="scim" className="flex flex-col gap-3 border-t px-4 py-3.5">{scim}</div>}</div> : (
         <ol id="sso" className="flex flex-col rounded-lg border bg-card">
           <Step n={1} title="Prove your company's domain" done={s.proven}>
             <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); warned(saveDomain) }}>
@@ -130,6 +159,7 @@ export function CompanySettings({ onChange }: { onChange: () => void }) {
             {s.tried && <p id="sso-tried" role="status" className={"text-xs " + (s.tried.ok ? "" : "text-destructive")}>{s.tried.ok ? t("It works: your provider named {email}.", { email: s.tried.note }) : t("It did not work.") + " " + s.tried.note}</p>}
             <Button id="sso-try" className="self-start" size="sm" variant="outline" disabled={busy} onClick={() => act("sso_try")}>{t("Try it")}</Button>
           </Step>}
+          {!!s.issuer && <Step n={4} title="Let your provider add and remove people (optional)" done={!!s.scim?.last_at}>{scim}</Step>}
           {!!s.issuer && <li>{only}</li>}
         </ol>
       )}

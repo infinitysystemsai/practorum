@@ -3269,7 +3269,7 @@ pub fn run() {
             telemetry::telemetry_get, telemetry::telemetry_set,
             triggers::save_cloud_automation, triggers::cloud_trigger_status, triggers::cloud_trigger_secret,
             team::team_invite, team::team_answer, team::team_remove, team::team_set_role, team::team_let_in,
-            team::sso_get, team::sso_save, team::sso_check_domain, team::sso_try, team::sso_remove,
+            team::sso_get, team::sso_save, team::sso_check_domain, team::sso_try, team::sso_remove, team::scim_token, team::scim_off,
             team::team_rules, team::team_rules_save, team::team_accept, team::team_rules_forget,
             team::team_library, team::team_library_set, team::team_library_use, team::team_library_diff, team::team_library_accept, team::team_templates,
             // end of paid features

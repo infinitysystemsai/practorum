@@ -362,6 +362,7 @@ fn refusal(code: &str) -> &'static str {
     match code {
         "seat_limit" => "Your company's team has no free seat. Ask its owner to add one.",
         "sso_removed" => "You were removed from your company's team. Ask its owner or an admin to let you in again.",
+        "scim_missing" => "Your company has not given you access to Practorum, or has ended it. Ask your IT, or the owner of its Practorum team.",
         "sso_email" => "Your company's sign-in page gave no email address of the company for you. Ask the owner of its Practorum team.",
         "sso_ended" => "Your company's plan does not have company sign-in any more. Ask the owner of its Practorum team.",
         "sso_failed" => "Your company's sign-in did not work. The owner of its Practorum team can see why with Try it, in Settings → Account.",
@@ -712,7 +713,7 @@ pub(crate) mod tests {
         assert!(matches!(take_answer(&mut denied, "practorum://auth?error=access_denied", t0), Some(Err(_))));
         assert!(denied.is_none());
         // the server's code picks the text; a text in the link is never shown
-        for (code, says) in [("seat_limit", "no free seat"), ("sso_removed", "removed"), ("sso_email", "no email"), ("sso_ended", "any more"), ("sso_failed", "Try it"), ("%3Cb%3E", "cancelled")] {
+        for (code, says) in [("seat_limit", "no free seat"), ("sso_removed", "removed"), ("scim_missing", "not given you access"), ("sso_email", "no email"), ("sso_ended", "any more"), ("sso_failed", "Try it"), ("%3Cb%3E", "cancelled")] {
             let mut p = Some(("v".repeat(43), t0));
             let Some(Err(e)) = take_answer(&mut p, &format!("practorum://auth?error={code}"), t0) else { panic!("{code}") };
             assert!(e.contains(says) && !e.contains('<'), "{code}: {e}");
