@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import connectors, gateway, gitutil, managed, procs, runsecrets
+from . import audit, connectors, gateway, gitutil, managed, procs, runsecrets
 from . import readiness as ready
 from . import risk, tester_apps
 from . import sandbox as sandboxing
@@ -70,6 +70,13 @@ class RunFailed(Exception):
     def __init__(self, reason: str, feature: str | None = None):
         super().__init__(reason)
         self.reason, self.feature = reason, feature
+
+
+class RuleStop(RunFailed):
+    """A rule of the team, or a setting of the user's organization, does not let the run go on (`rule`: which, for the audit line)."""
+    def __init__(self, rule: str, reason: str):
+        super().__init__(reason)
+        self.rule = rule
 
 
 def _line(text) -> str:
@@ -249,6 +256,8 @@ def _normalize_ids(contract: Contract, taken: set[str] | None = None) -> None:
 
 
 class Practorum:
+    origin = "terminal"   # where the user's answer to a plan came from, for the audit lines: app | phone | terminal
+
     def __init__(self, repo: str | Path, engine, *, space_root: str | Path,
                  validator_engine=None, planner_engine=None, budget: Budget | None = None,
                  max_attempts: int = 3, max_parallel: int = 4,
@@ -331,6 +340,8 @@ class Practorum:
         self._replanned = set()
         self._approved = None
         self._asks = {}
+        self._ended = "failed"   # why the run did not finish, one word for the audit line
+        audit.line("run.started", audit.repo_name(self.repo), **self._facts(space), again=title != "planner")
         orch = "orchestrator"   # used only when the session tree itself cannot be written
         reason = feature = waiting = None
         acking = False
@@ -375,17 +386,24 @@ class Practorum:
             acking = True
         except RunFailed as e:
             reason, feature = e.reason, e.feature
+            if isinstance(e, RuleStop):
+                self._ended = "rule"
+                self._stopped(space, e.rule)
         except BudgetExceeded as e:   # a resume counts the cost and the steps so far again, but starts a new time budget
+            self._ended = "budget"
+            if "cost" in str(e) and self._team_cap:
+                self._stopped(space, "budget_usd")
             reason = (f"{e}: this is the most your team lets a run cost" if "cost" in str(e) and self._team_cap else
                       f"{e}: raise --budget-usd, then resume" if "cost" in str(e) else
                       f"{e}: the steps used so far still count, so raise the step cap (--budget-steps), then resume"
                       if "step" in str(e) else
                       f"{e}: resume to go on with a new time budget, or raise --budget-seconds")
         except gitutil.GitError as e:
-            reason = str(e) if isinstance(e, gitutil.Moved) else f"git error: {e}"
+            reason, self._ended = str(e) if isinstance(e, gitutil.Moved) else f"git error: {e}", "git"
         except KeyboardInterrupt:
-            reason = "interrupted"
+            reason = self._ended = "interrupted"
         except Exception as e:
+            self._ended = "error"
             reason = f"unexpected error: {type(e).__name__}: {e}"
         reason = _line(reason) if reason is not None else None
         contract = self._contract
@@ -412,28 +430,46 @@ class Practorum:
             pass   # nowhere left to write; the report still carries the reason
         status = ("awaiting_approval" if waiting is not None else "awaiting_ack" if acking
                   else "done" if reason is None else "failed")
+        audit.line("run.ended", audit.repo_name(self.repo), {"done": "ok", "failed": "failed"}.get(status, "waiting"), run=audit.run_name(space.root),
+                   **({"why": self._ended} if status == "failed" else {}), usd=round(self.budget.used_usd, 2))
         return Report(status, str(space.root),
                       features=self._summ(contract) if contract else [],
                       failed_feature=feature, reason=reason,
                       budget_remaining=self.budget.remaining())
+
+    def _facts(self, space) -> dict:
+        """What the audit line of a start says about the run: how it is set up, nothing of what it is about."""
+        def agent(e) -> dict | None:
+            return {"agent": e.name, "vendor": team.maker(e)} if e else None
+        return {"run": audit.run_name(space.root), "builder": agent(self.engine), "reviewer": agent(self.validator_engine),
+                "sandbox": bool(self.sandbox and sandboxing.kind()), "merge_approval": self.merge_approval,
+                "automation": bool(self.config.get("automation")), "team_rules": self.team.version}
+
+    def _stopped(self, space, rule: str) -> None:
+        """An audit line: a rule stopped this run, or a change in it. Never which command or change."""
+        audit.line("rule.stopped", rule, "refused", run=audit.run_name(space.root), repo=audit.repo_name(self.repo),
+                   team=self.team.org, team_rules=self.team.version)
+
+    def _team_check_failed(self, f: Feature) -> bool:
+        return any(c.status == "fail" and c.params.get("command") in self.team.commands for c in f.checks if c.kind == "tests_pass")
 
     def _team_rules(self, space, orch: str) -> None:
         """Before anything is planned or built: the settings of this computer allow a run, and the team's rules are there, fit this run,
         and hold no command the user has not seen. What applies goes into the log."""
         rules = self.team
         if rules.problem:
-            raise RunFailed(rules.problem)
+            raise RuleStop("team_rules", rules.problem)
         if why := managed.load().write(bool(self.sandbox and sandboxing.kind())):
-            raise RunFailed(why)
+            raise RuleStop("HighestAccessLevel", why)
         if rules.waiting:
-            raise RunFailed("your team added a check that would run on this computer, and you have not accepted it yet: "
-                            f"{', '.join(f'`{c}`' for c in rules.waiting)}. Look at it in Settings › Account, then start again")
+            raise RuleStop("checks", "your team added a check that would run on this computer, and you have not accepted it yet: "
+                           f"{', '.join(f'`{c}`' for c in rules.waiting)}. Look at it in Settings › Account, then start again")
         shell = next((c for c in rules.commands if shell_syntax(c)), None)
         if shell:
-            raise RunFailed(f"the team's check `{shell}` needs a shell, and check commands run without one: ask the team's "
-                            "owner to change it")
+            raise RuleStop("checks", f"the team's check `{shell}` needs a shell, and check commands run without one: ask the team's "
+                           "owner to change it")
         if rules.other_vendor and (why := team.vendor_problem(self.engine, self.validator_engine)):
-            raise RunFailed(why)
+            raise RuleStop("other_vendor", why)
         for text in filter(None, (rules.text(), rules.note)):
             space.append_record(orch, {"event": "notice", "kind": "team_rules", "text": text})
 
@@ -488,6 +524,7 @@ class Practorum:
         except (OSError, ValueError, KeyError, TypeError):
             raise RunFailed("nothing to revise: the run has no plan yet")
         space.append_record(orch, {"event": "plan_revise", "feedback": _line(feedback)})
+        audit.line("plan.rejected", audit.repo_name(self.repo), run=audit.run_name(space.root), **{"from": self.origin}, changes_asked=True)
         shown = "\n".join(f"- {f.id}: {f.description} (checks: "
                           + ", ".join(f"{c.kind} {json.dumps(c.params)}" for c in f.checks if c.kind != "judge") + ")"
                           for f in old.features)
@@ -551,6 +588,8 @@ class Practorum:
             if not ever or set(_commands(contract.features, contract.final_checks)) - self._approved:
                 # never shown, or a command in it never was: it waits for the user's go-ahead first
                 raise AwaitingApproval(_commands(contract.features, contract.final_checks), contract.user_tests)
+        if _waiting(records):   # this start is the user's yes to the plan
+            audit.line("plan.approved", audit.repo_name(self.repo), run=audit.run_name(space.root), **{"from": self.origin})
         done_ids = {f.id for f in contract.features if f.status == "validated"}
         skipped = {f.id for f in contract.features if f.status == "skipped"}   # the user's choice stands
         asks = {r["feature"]: r for r in records if r.get("event") == "merge_waiting"}   # the newest of each
@@ -604,6 +643,10 @@ class Practorum:
             elif got:
                 note = got.get("note", "").strip()
                 space.append_record(orch, {"event": "merge_answer", "feature": fid, "ok": got["ok"], "note": note})
+                ask["from"] = got.get("from") if got.get("from") in ("app", "phone") else "terminal"
+                if not got["ok"]:
+                    audit.line("merge.rejected", audit.repo_name(self.repo), "refused", run=audit.run_name(space.root),
+                               commit=ask["commit"], **{"from": ask["from"]})
                 out.append((remaining[fid], got["ok"], "" if got["ok"] else
                             "the user looked at the change and sent it back" + (f": {note}" if note else "")))
         return out
@@ -702,6 +745,7 @@ class Practorum:
                 branch, worktree = work_names(space, f.id, f.attempts)
                 conflict = False
                 answered = f.id in self._asks   # the user said yes (ok) or no to this merge
+                answer_from = self._asks.get(f.id, {}).get("from", "")
                 if (space.root / "skip" / f.id).exists():   # skipped while it built: its work is dropped, never merged
                     self._limited.pop(f.id, None)
                     gitutil.discard_work(self.repo, worktree, branch)
@@ -727,11 +771,13 @@ class Practorum:
                                                        "commitId": f.commit_id,
                                                        "head": gitutil.head(self.repo)})   # what the run's diff ends at
                         finally:
-                            record_merge(
+                            signed = record_merge(
                                 space, self.repo, f, before=before, branch=branch, landed=landed,
                                 commands_approved=self._approved is not None and set(_commands([f])) <= self._approved,
                                 builder=self.engine, reviewer=self.validator_engine,
                                 approved_by_user=True if answered else None, rules=self.team)
+                            with gitutil._stop_waits():
+                                self._tell_merge(space, contract, f, answer_from, signed)
                             gitutil.discard_work(self.repo, worktree, branch)
                         failed = failed or self._milestone_check(space, orch, contract, f.milestone,
                                                                  done_ids, remaining)
@@ -788,6 +834,22 @@ class Practorum:
                 self._wait_out(space, orch, hit)
         if self.block_notes and any(n["kind"] == "left_undone" and not n["acked"] for n in _notes(contract, space)):
             raise AwaitingAck()   # like a plan that waits: the app acknowledges each note, then resumes the run
+
+    def _tell_merge(self, space, contract, f: Feature, answer_from: str, signed: dict | None) -> None:
+        """The audit line of a merge. A part of the plan is only its number and a check only its kind: their names come from the brief."""
+        if not audit.on():
+            return
+        judge = next((c for c in f.checks if c.kind == "judge"), None)
+        checks = [{"kind": c.kind, "team": c.params.get("command") in self.team.commands, "result": "ok" if c.status == "pass" else "failed"}
+                  for c in f.checks if c.kind != "judge"]
+        audit.line("merge", audit.repo_name(self.repo), run=audit.run_name(space.root), part=contract.features.index(f) + 1, commit=f.commit_id,
+                   head=gitutil.run(self.repo, "rev-parse", "HEAD").stdout.strip(), checks=checks[:50], checks_count=len(checks),
+                   builder=self._facts(space)["builder"],
+                   reviewer={"agent": judge.params.get("by", ""), "vendor": (judge.params.get("makers") or ["", ""])[1],
+                             "result": "ok" if judge.status == "pass" else "failed"} if judge else None,
+                   approved=bool(answer_from), approved_from=answer_from,
+                   commands_approved=self._approved is not None and set(_commands([f])) <= self._approved,
+                   team=self.team.org, team_rules=self.team.version, record=audit.signed(signed))
 
     def _skip(self, space, orch, contract, remaining, done_ids) -> None:
         """Skip the features the user marked (a file `skip/<id>` in the run folder), and those that wait on them.
@@ -1156,6 +1218,8 @@ class Practorum:
                         c.status, c.log = "fail", str(log) if log.exists() else c.log
                         break
                 if not passed:
+                    if self._team_check_failed(feature):
+                        self._stopped(space, "checks")
                     return feature, False, _line("checks failed: " + "; ".join(
                         f"{c.id} ({c.detail})" for c in feature.checks if c.status == "fail"))
             stage = "judge" if self.validator_engine is not None else "issue review"
@@ -1223,6 +1287,8 @@ class Practorum:
                         raise
                     bad = [str(e)]
             if bad:
+                if self._team_check_failed(f):
+                    self._stopped(space, "checks")
                 return False, _line("merge gate: checks failed on the merged result: " + "; ".join(bad))
             if self.merge_approval == "off" or gitutil.head(self.repo) == now:
                 break
@@ -1292,12 +1358,14 @@ class Practorum:
                  "attempts": f.attempts} for f in contract.features]
 
 
-def reject_plan(space_dir: str | Path) -> str | None:
-    """End a run that waits for approval. Returns one error line when it is not waiting."""
+def reject_plan(space_dir: str | Path, origin: str = "terminal") -> str | None:
+    """End a run that waits for approval; `origin`: see Practorum. Returns one error line when it is not waiting."""
     space = ContextSpace(space_dir)
     if not _waiting(space.all_records()):
         return f"{space.root} is not waiting for approval: there is no plan to reject"
     orch = SessionTree(space.root / "tree.json").add(role="orchestrator", title="planner (rejected)")
     space.append_record(orch, {"event": "run_failed", "feature": None,
                                "reason": "plan rejected: nothing was built"})
+    repo = (space.meta() or {}).get("repo")
+    audit.line("plan.rejected", audit.repo_name(repo) if repo else "", run=audit.run_name(space.root), **{"from": origin}, changes_asked=False)
     return None

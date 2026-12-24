@@ -12,7 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from . import providers  # noqa: F401  first: takes the model sources' keys out of this process's environment
-from . import managed, risk, runsecrets
+from . import audit, managed, risk, runsecrets
 from .budget import Budget
 from .engine import get_engine
 from .engine.cli_agent import ANY_EFFORT
@@ -358,12 +358,13 @@ def _cmd_approve(a: argparse.Namespace) -> int:
     from .runner import reject_plan
     space = Path(a.space)
     if a.reject:
-        err = reject_plan(space)
+        err = reject_plan(space, a.origin)
         print(err or "rejected", file=sys.stderr if err else sys.stdout)
         return 2 if err else 0
     practorum = _saved_practorum(space, "approve", a.mcp_config, proceed=a.proceed, steps=a.budget_steps)
     if practorum is None:
         return 2
+    practorum.origin = a.origin
     report = practorum.resume(space)
     print(runsecrets.mask(json.dumps(asdict(report), indent=2)))
     return 0 if report.status in ("done", "awaiting_ack") else 1
@@ -401,7 +402,7 @@ def _cmd_merge(a: argparse.Namespace) -> int:
             print(f"{a.feature} already has an answer", file=sys.stderr)
             return 2
     file.parent.mkdir(parents=True, exist_ok=True)
-    write_atomic(file, json.dumps({"ok": not a.reject, "note": a.note, "commit": rec["commit"]}))
+    write_atomic(file, json.dumps({"ok": not a.reject, "note": a.note, "commit": rec["commit"], "from": "terminal"}))
     print(f"{'no' if a.reject else 'yes'} to {a.feature} at {rec['commit'][:12]}"
           + ("" if _alive(space / "run.pid") else "; the run is not working now: resume it to go on"))
     return 0
@@ -417,6 +418,7 @@ def _cmd_revise(a: argparse.Namespace) -> int:
     practorum = _saved_practorum(space, "revise", a.mcp_config)
     if practorum is None:
         return 2
+    practorum.origin = a.origin
     report = practorum.revise(space, feedback)
     print(runsecrets.mask(json.dumps(asdict(report), indent=2)))
     return 0 if report.status == "awaiting_approval" else 1
@@ -810,6 +812,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--budget-steps", type=int, default=None,
                     help="a new step cap for the run, saved in it (the steps it used so far still count)")
     ap.add_argument("--mcp-config", default=None, help="MCP connectors JSON file (default: the one the run started with)")
+    ap.add_argument("--from", dest="origin", choices=("app", "phone", "terminal"), default="terminal", help=argparse.SUPPRESS)
     ap.set_defaults(fn=_cmd_approve)
 
     mg = sub.add_parser("merge", help="show the merges that wait for your yes, or answer one")
@@ -823,6 +826,7 @@ def main(argv: list[str] | None = None) -> int:
     rv.add_argument("--space", required=True, help="the run dir that waits for approval")
     rv.add_argument("--feedback", required=True, help="file with the requested changes, or - for stdin")
     rv.add_argument("--mcp-config", default=None, help="MCP connectors JSON file (default: the one the run started with)")
+    rv.add_argument("--from", dest="origin", choices=("app", "phone", "terminal"), default="terminal", help=argparse.SUPPRESS)
     rv.set_defaults(fn=_cmd_revise)
 
     rs = sub.add_parser("resume", help="continue a stopped run (keeps validated features)")
@@ -976,6 +980,8 @@ def main(argv: list[str] | None = None) -> int:
     vf.set_defaults(fn=_cmd_verify)
 
     a = p.parse_args(argv)
+    with contextlib.suppress(Exception):   # audit lines that wait since a break go now, in a process of their own
+        audit.start()
     kind, repo = _secret_scope(a)
     if kind:
         runsecrets.apply(kind, repo)
