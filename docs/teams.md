@@ -18,6 +18,8 @@ else: no plan, no rules, no team. The list shows it as **Not accepted yet**. It 
 the name later sees no invite. A person who was removed loses the Team plan at the server at once. Their app
 notices at its next refresh: at launch, every 6 hours, and when Settings → Account opens.
 
+With the Enterprise plan people can also sign in with their work email, and the list then names them by it: [Company sign-in](enterprise.md#company-sign-in-sso).
+
 **Joining** means that the team's rules count for the runs on your computer, and that the people in the team see your GitHub user name. Only one
 team counts at a time: while you are in a team, or your own team has seats, you cannot join another. Leave that one first, or end the plan of
 your own. The team needs a free seat for you: without one, ask its owner to add one. When a team that you joined has no seat for you any more,
