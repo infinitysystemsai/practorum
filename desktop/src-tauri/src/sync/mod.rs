@@ -414,7 +414,7 @@ impl Here<'_> {
                     st.last = now_ms();
                 }
                 if !word.is_empty() && !["offline", "busy"].contains(&word.as_str()) && kept.problem != word {
-                    st.say("problem", &word, "");
+                    st.say("problem", &problem(&word), "");
                 }
                 st.problem = word;
                 let _ = self.save(&st);
@@ -1159,17 +1159,6 @@ pub fn sync_now() -> Result<Value, String> {
         wake(5);
     }
     Ok(h.status())
-}
-
-#[tauri::command(async)]
-pub fn sync_rename(name: String) -> Result<(), String> {
-    let (h, name) = (allowed()?, need_name(&name)?);
-    let _held = take_over();
-    let mut st = h.on().ok_or("Sync is off.")?;
-    st.name = name;
-    h.save(&st)?;
-    wake(0);
-    Ok(())
 }
 
 /// Off here. The others go on; without the plan and without a network too.

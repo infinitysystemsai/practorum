@@ -41,6 +41,15 @@
   answer from a phone or the web (`app.practorum.com`: approve, change or reject; merge or send back) through the same commands as its
   own buttons. The server keeps no run: a phone that connects gets the active ones from the app. A yes counts only for the plan or
   commit that the phone showed. **Sign out phones** ends every phone's session at once.
+  With the `sync` entitlement the page has **Sync**, off until you turn it on: your settings, the skills in `~/.claude/skills` and your
+  newest 200 runs of each computer (plan, log, checks, costs) on all your computers. Each piece is locked on the computer
+  with a key that is only in your keychains (`practorum.sync`) and, locked by it, behind your recovery code; the server sees how many
+  pieces there are, their rough sizes and when they change. A second computer gets the key by two 6-digit codes that you type, or by the recovery
+  code. Never synced: secrets, sign-ins, permissions and trust, the sandbox, merge approval, limits, computer use, connectors, model
+  sources, services, hooks, automations, chats, skills that say which tools may run, and anything that names a folder. The newest change of each setting and skill wins; a
+  skill that was replaced or removed stays in `<state>/sync/kept`. Runs of other computers are single files in `<state>/sync/runs`,
+  to read only. **Remove a lost computer** makes a new key and sends everything again. How it works and what a lying server could still do:
+  the top of `desktop/src-tauri/src/sync/mod.rs`.
   **Usage data**, off unless turned on, sends once a week exactly `{install_id, os, app_version, week, runs,
   green_merges}`; the page shows the report as it would go out. For a local server: `PRACTORUM_API=http://localhost:8787`
   and, in a debug build, `PRACTORUM_ENTITLEMENT_KEY=<its public key>`.

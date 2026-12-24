@@ -3243,7 +3243,7 @@ pub fn run() {
             account::account_status, account::account_refresh, account::account_sign_in, account::account_cancel_sign_in,
             account::account_sign_out, account::account_checkout, account::account_portal, account::account_members, account::account_sign_out_phones,
             sync::sync_status, sync::sync_look, sync::sync_begin, sync::sync_new_code, sync::sync_remove, sync::sync_code_kept, sync::sync_code_cancel,
-            sync::sync_join, sync::sync_pair, sync::sync_pair_look, sync::sync_pair_code, sync::sync_pair_cancel, sync::sync_now, sync::sync_rename,
+            sync::sync_join, sync::sync_pair, sync::sync_pair_look, sync::sync_pair_code, sync::sync_pair_cancel, sync::sync_now,
             sync::sync_off, sync::sync_delete, sync::sync_settings, sync::sync_runs, sync::sync_run,
             telemetry::telemetry_get, telemetry::telemetry_set,
             // end of paid features

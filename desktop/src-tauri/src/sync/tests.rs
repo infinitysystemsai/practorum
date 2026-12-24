@@ -269,6 +269,7 @@ fn nothing_that_decides_what_may_run_or_that_is_secret_is_ever_sent() {
     ui.retain(|k, _| !items::SETTINGS.iter().any(|(s, _)| s == k));
     assert!(ui.len() > 20 && ui.contains_key("sandbox") && ui.contains_key("allowNotes"));
     ui.insert("theme".into(), json!("dark"));
+    ui.insert("notifySound".into(), json!("/Users/ann/CANARY.wav"));   // a setting that syncs, with a value that must not
     a.at(&net).shown(&Value::Object(ui)).unwrap();
     sync(&a, &net);
     let (head, all) = opened(&a, &net);

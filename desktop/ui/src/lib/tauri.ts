@@ -263,7 +263,8 @@ export type InboxItem = { id: string; kind: "plan" | "merge" | "paused" | "faile
                           question?: { id: string; text: string; options: string[]; permission: boolean; in_chat?: boolean } }
 // list_sessions: one row of the All runs and chats page (updated in unix ms; costUsd null when nothing was priced)
 export type SessionRow = { kind: "run" | "chat"; id: string; title: string; status: string; project: string; engine: string
-                           updated: number; costUsd: number | null; features?: number; done?: number }   // a run's features, and those merged
+                           updated: number; costUsd: number | null; features?: number; done?: number   // a run's features, and those merged
+                           computer?: string }   // a run of the user's other computer (sync), to read only: its id is no folder
 // organize.json: pins, archived runs, sections, saved views and inbox snoozes (keys are "run:<space>" / "chat:<id>")
 export type SavedView = { name: string; mode: "runs" | "chat"; filter: string; q: string; project: string; icon?: string; color?: string
   sort?: ListLook["sort"]; since?: ListLook["since"]; pr?: ListLook["pr"]; hide?: string[] }

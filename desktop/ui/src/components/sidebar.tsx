@@ -13,6 +13,7 @@ import { StatusDot, statusText } from "@/components/status"
 import { UpdateButton } from "@/components/update-badge"
 import { HelpMenu } from "@/components/help-menu"
 import { BulkBar, offerUndo } from "@/components/bulk-bar"
+import { SyncedRuns } from "@/components/synced-run"
 import { DeleteRunDialog } from "@/components/delete-run"
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import { locale, t } from "@/lib/i18n"
@@ -800,6 +801,7 @@ export function ListPanel({ mode, repo, onPickRepo, runs, chats, currentRun, cur
           </div>
         ))}
       </div>
+      {!isChat && filter === "all" && !picking && <SyncedRuns repo={repo} q={q} />}
       <DeleteRunDialog space={deleting?.space ?? null} name={deleting?.name || ""} onClose={() => setDeleting(null)} />
       <ConfirmDialog id="archive-confirm" open={!!archAsk} onCancel={() => setArchAsk(null)} onConfirm={() => archAsk && toggleArchive(archAsk, true)}
         title={t("Archive {name}?", { name: base(archAsk || "") })} confirm={t("Archive")}
