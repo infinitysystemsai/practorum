@@ -283,6 +283,8 @@ class ApprovalStaysTest(RepoCase):
     def test_a_rejected_plan_is_shown_again_when_the_run_is_resumed(self):
         self.practorum().run("brief", approve=True)
         self.assertIsNone(reject_plan(self.space))
+        reason = ContextSpace(self.space).all_records()[-1]["reason"]
+        self.assertTrue(reason.startswith("plan rejected"), "relay.rs knows a rejected plan by these words")
         rep = self.practorum().resume(self.space)
         self.assertEqual(rep.status, "awaiting_approval")
         self.assertFalse(self.marker.exists())

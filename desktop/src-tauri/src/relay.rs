@@ -34,6 +34,9 @@ const PER_POLL: usize = 5;
 const ANSWER_TTL: i64 = 30;
 /// What the phone shows of one question, in UTF-16 units; the server takes 8192.
 const SHOWN_MAX: usize = 7800;
+/// The ends of runs that go out again after a new connection, in case the last one was dead already: this many, this long (seconds).
+const ENDS_MAX: usize = 100;
+const ENDS_KEPT: i64 = 24 * 3600;
 const ACTIVE: [&str; 5] = ["running", "paused", "awaiting", "merge_waiting", "acknowledge"];
 
 pub fn state() -> &'static str {
@@ -175,6 +178,11 @@ fn merge_summary(title: &str, m: &Value) -> String {
                  line(m["description"].as_str().filter(|d| !d.is_empty()).or(m["feature"].as_str()).unwrap_or(""), 300))
 }
 
+/// A plan that the user rejected ends its run as failed, but is no failure (runner.py, reject_plan).
+fn plan_rejected(r: &Run) -> bool {
+    r.status == "failed" && crate::with_log(Path::new(&r.space), |_, log| crate::run_error(Path::new(&r.space), log, "failed")).starts_with("plan rejected")
+}
+
 /// What the relay was asked about, by the id it answers with.
 #[derive(Clone, Debug, PartialEq)]
 enum Asked {
@@ -189,6 +197,7 @@ struct Seen {
     asked: HashMap<String, Asked>,
     sent: HashSet<String>,   // the questions of `asked` that a phone was sent since the last `resend`
     closed: Vec<String>,   // questions that wait no more, for the next messages
+    ends: Vec<(String, String, i64)>,   // the ends that were sent since the app started: run, status, when
 }
 
 impl Seen {
@@ -201,10 +210,35 @@ impl Seen {
         self.sent.clear();
     }
 
-    /// A new connection: as after `resend`, but nothing that was asked on the last one can be answered.
-    fn connected(&mut self) {
-        *self = Seen { runs: std::mem::take(&mut self.runs), ..Seen::default() };
+    /// A new connection: as after `resend`, but nothing that was asked on the last one can be answered. Nobody can say what
+    /// still arrived on the last one, so the ends of the last day go out again too, with their age: the server tells each once.
+    fn connected(&mut self, now: i64) {
+        *self = Seen { runs: std::mem::take(&mut self.runs), ends: std::mem::take(&mut self.ends), ..Seen::default() };
         self.send_again();
+        self.ends.retain(|(_, _, at)| now - at < ENDS_KEPT);
+        for (id, ..) in &self.ends {
+            self.runs.entry(id.clone()).or_default();
+        }
+    }
+
+    /// The message for a run's state, `known` before or active now.
+    fn update(&mut self, r: &Run, now: i64) -> Value {
+        let mut m = json!({ "type": "run.update", "run_id": r.id, "state": if plan_rejected(r) { "rejected" } else { &r.status }, "title": r.title });
+        match self.ends.iter().position(|(id, ..)| *id == r.id) {
+            Some(i) if self.ends[i].1 == r.status => {
+                m["ago"] = json!((now - self.ends[i].2).max(1));
+                return m;
+            }
+            Some(i) => { self.ends.remove(i); }
+            None => {}
+        }
+        if matches!(r.status.as_str(), "done" | "failed") {
+            self.ends.push((r.id.clone(), r.status.clone(), now));
+            if self.ends.len() > ENDS_MAX {
+                self.ends.remove(0);
+            }
+        }
+        m
     }
 
     fn waits_for(&self, id: &str) -> bool {
@@ -239,7 +273,8 @@ fn changes(seen: &mut Seen, now: &[Run], plan: impl Fn(&str, &str) -> (String, S
         let known = seen.runs.get(&r.id);
         if !known.is_some_and(|(s, t)| *s == r.status && *t == r.title) {
             if known.is_some() || ACTIVE.contains(&r.status.as_str()) {
-                out.push(json!({ "type": "run.update", "run_id": r.id, "state": r.status, "title": r.title }));
+                let update = seen.update(r, clock());
+                out.push(update);
                 if r.status == "awaiting" {
                     let (id, text) = plan(&r.id, &r.space);
                     if !seen.waits_for(&id) {
@@ -323,7 +358,7 @@ fn apply(about: Asked, d: Decision) -> Result<(), String> {
 
 fn serve(mut ws: WebSocket<Box<dyn Stream>>, session: &str, seen: &mut Seen) -> Result<(), String> {
     STATE.store(2, Ordering::Relaxed);
-    seen.connected();
+    seen.connected(clock());
     let mut ahead = None;   // the server's clock less ours; without its `hello` no answer counts
     let (mut polled, mut pinged) = (None::<Instant>, Instant::now());
     let (began, wall) = (Instant::now(), clock());
@@ -464,17 +499,52 @@ mod tests {
     }
 
     #[test]
-    fn a_run_that_ended_while_the_line_was_down_is_told_once() {
+    fn a_run_that_ended_while_the_line_was_down_is_told_and_told_ends_go_again_with_their_age() {
         let mut seen = Seen::default();
         let sum = |run: &str, _: &str| (format!("{run}:1"), "a plan".to_string());
-        let states = |out: Vec<Value>| out.iter().filter_map(|m| m["state"].as_str().map(String::from)).collect::<Vec<_>>();
+        // (run, state, whether it says that it was sent before)
+        let ends = |out: Vec<Value>| out.iter().filter(|m| m["type"] == "run.update")
+            .map(|m| format!("{} {}{}", m["run_id"].as_str().unwrap(), m["state"].as_str().unwrap(), if m["ago"].is_null() { "" } else { " again" })).collect::<Vec<_>>();
         changes(&mut seen, &[run("a", "running"), run("b", "done"), run("c", "awaiting")], sum);
-        seen.connected();
+        seen.connected(clock());
         assert!(seen.asked.is_empty(), "a new connection takes no answer to an old question");
         seen.send_again();   // a phone connects before the first poll
-        assert_eq!(states(changes(&mut seen, &[run("a", "done"), run("b", "done"), run("c", "awaiting")], sum)), ["done", "awaiting"]);
-        seen.connected();
-        assert_eq!(states(changes(&mut seen, &[run("a", "done"), run("b", "done"), run("c", "awaiting")], sum)), ["awaiting"], "an end that was told is not repeated");
+        let now = [run("a", "done"), run("b", "done"), run("c", "awaiting")];
+        assert_eq!(ends(changes(&mut seen, &now, sum)), ["a done", "c awaiting"]);
+        // it may have gone into a dead line: again after a new connection, but not when only a phone connects
+        seen.send_again();
+        assert_eq!(ends(changes(&mut seen, &now, sum)), ["c awaiting"]);
+        for _ in 0..2 {
+            seen.connected(clock());
+            assert_eq!(ends(changes(&mut seen, &now, sum)), ["a done again", "c awaiting"], "never b, which ended before the app started");
+        }
+        // it runs again and ends again: that end is new
+        assert_eq!(ends(changes(&mut seen, &[run("a", "running")], sum)), ["a running"]);
+        assert_eq!(ends(changes(&mut seen, &[run("a", "done")], sum)), ["a done"]);
+        seen.connected(clock() + ENDS_KEPT);
+        assert!(ends(changes(&mut seen, &[run("a", "done")], sum)).is_empty(), "a day old");
+        // bounded
+        for i in 0..3 * ENDS_MAX {
+            changes(&mut seen, &[run(&format!("n{i}"), "running")], sum);
+            changes(&mut seen, &[run(&format!("n{i}"), "failed")], sum);
+        }
+        assert!(seen.ends.len() == ENDS_MAX && seen.ends[0].0 == format!("n{}", 2 * ENDS_MAX));
+    }
+
+    #[test]
+    fn a_plan_that_the_user_rejected_is_not_told_as_a_failure() {
+        let dir = std::env::temp_dir().join(format!("relay-rejected-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sessions/orch")).unwrap();
+        let state = |reason: &str| {
+            std::fs::write(dir.join("sessions/orch/records.jsonl"), json!({ "ts": "1", "event": "run_failed", "reason": reason }).to_string() + "\n").unwrap();
+            let r = |status: &str| Run { space: dir.to_str().unwrap().into(), ..run("a", status) };
+            let mut seen = Seen::default();
+            changes(&mut seen, &[r("running")], |_, _| Default::default());
+            changes(&mut seen, &[r("failed")], |_, _| Default::default())[0]["state"].as_str().unwrap().to_string()
+        };
+        assert_eq!(state("plan rejected: nothing was built"), "rejected");   // the words of runner.py
+        assert_eq!(state("budget spent"), "failed");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
