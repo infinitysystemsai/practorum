@@ -223,6 +223,7 @@ export type Automation = { name: string; kind: string; repo?: string; engine?: s
                            after?: string; on?: "any" | "done" | "failed"   // a chained automation
                            body?: boolean; url?: string           // a webhook: append the body; its local URL
                            filter?: { path: string; op: "equals" | "contains" | "matches"; value: string }; per_hour?: number   // webhook
+                           trigger?: string; source?: CloudSource; address?: string   // a cloud trigger: the server's id, the service, its address
                            event?: string; label?: string; branch?: string; action?: "build" | "qa"   // a github automation
                            channels?: string[]; emoji?: string   // a slack automation: the channel ids it watches, and the reaction it runs on (else mentions)
                            model?: string; effort?: string; cwd?: string; description?: string   // run options
@@ -237,6 +238,10 @@ export type Automation = { name: string; kind: string; repo?: string; engine?: s
                            stats?: { runs: number; done: number; failed: number; awaiting: number; noop: number; last: string | null
                                      did_work?: number; no_op?: number
                                      last_event?: Pick<AutomationEvent, "outcome" | "status" | "result"> | null } }   // the newest event, for Last result
+// triggers.rs cloud_trigger_status: what the server says about each trigger (null without the plan, or when it did not answer)
+export type CloudSource = "github" | "linear" | "slack" | "other"
+export type CloudStatus = { entitled: boolean; relay: "off" | "connecting" | "connected"; error: string | null
+                            triggers: { id: string; ready: boolean; last_event_at: number | null; waiting: number; lost: number }[] | null }
 export type AutomationEvent = { ts: string; outcome: "ran" | "skipped" | "error" | "resumed"; space?: string; status?: string; why?: string
                                 error?: string; via?: string; result?: "did_work" | "no_op" | "failed"; ms?: number; overridden?: boolean
                                 does?: "app-task"; skipped?: number; report?: string }   // an app task's: the parts it skipped, its report file
