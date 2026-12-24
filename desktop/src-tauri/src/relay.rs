@@ -1,7 +1,7 @@
 // The relay (Pro and Team): while the signed-in account is entitled to `relay`, one WebSocket to
 // `<api>/v1/relay?client=desktop` tells the user's phone or browser how runs move (`run.update`) and asks it about plans
 // and merges that wait (`approval.request`, kind "plan" or "merge"). An `approval.answer` from there goes through the same
-// commands as the app's own buttons (approve_run; revise_run with a note; reject_run; answer_merge, where a no sends the
+// commands as the app's own buttons (approve_from; revise_from with a note; reject_from; merges::answer_in, where a no sends the
 // change back), and only for a plan or a merge this app asked about. Signed out, or without the entitlement, nothing connects. A dropped connection comes back after 1 s, 2 s, 4 s … up to 60 s.
 //
 // A run's id on the relay is a hash of its folder, so no path or repo name leaves the machine; its title (the brief's
@@ -353,12 +353,12 @@ fn parse_answer(text: &str, now: i64, asked: &mut HashMap<String, Asked>) -> Opt
 /// The same commands the app's Approve, Request changes and Reject buttons call, and Merge and Send back.
 fn apply(about: Asked, d: Decision) -> Result<(), String> {
     match (about, d) {
-        (Asked::Plan(space), Decision::Approve) => crate::approve_run(space, None),
-        (Asked::Plan(space), Decision::Revise(note)) => crate::revise_run(space, note, None),
-        (Asked::Plan(space), Decision::Reject) => crate::reject_run(space, None).map(|_| ()),
+        (Asked::Plan(space), Decision::Approve) => crate::approve_from(space, None, "phone"),
+        (Asked::Plan(space), Decision::Revise(note)) => crate::revise_from(space, note, None, "phone"),
+        (Asked::Plan(space), Decision::Reject) => crate::reject_from(space, None, "phone").map(|_| ()),
         (Asked::Merge { space, feature, commit }, d) => {
             let ok = d == Decision::Approve;
-            crate::merges::answer_merge(space, feature, commit, ok, if let Decision::Revise(note) = d { Some(note) } else { None })
+            crate::merges::answer_in(&crate::state_dir(), &space, &feature, &commit, ok, if let Decision::Revise(note) = &d { note } else { "" }, "phone")
         }
     }
 }

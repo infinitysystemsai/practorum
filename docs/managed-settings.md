@@ -19,7 +19,7 @@ stricter, that one counts.
 | `HighestAccessLevel` | `off`, `low`, `medium`, `high` or `full` | The most an agent may do by itself. See [below](#the-highest-access-level). |
 | `DisableModelSources` | true or false | Nobody adds or uses a [model source](settings.md#model-sources) of their own. The variables that point Claude Code or Codex at another service are taken out too. |
 | `DisableConnectors` | true or false | Nobody adds or uses a [connector](connectors.md) of their own, and Claude Code gets no MCP server from its own settings or from the repo either. |
-| `AuditAddress` | `https://audit.example.com/practorum` | Where the app sends its audit lines. This version checks and shows the address; it sends nothing yet. |
+| `AuditAddress` | `https://audit.example.com/practorum` | Where this computer sends a line about each run, plan, merge and access level: [Audit export](audit.md#lines-of-the-computers). A port may be in it. |
 | `AuditHeader` | `Name: value` | One header to send with them, for signing in there. Needs `AuditAddress`. |
 | `DisableUpdates` | true or false | The app never looks for a newer version of itself and never installs one. You install the updates. |
 
@@ -27,7 +27,7 @@ A key that you leave out limits nothing. Samples with every key are in [packagin
 macOS, an ADMX with its ADML for Windows, and a `managed.json` for Linux.
 
 `AuditHeader` holds a secret that every user of the computer can read, because the app runs as that user. Give it a token that can only write.
-The app never shows its value, and a bug report has only the names of the keys.
+In the [sandbox](safety.md#sandbox) an agent cannot read it. The app never shows its value, and a bug report has only the names of the keys.
 
 As soon as one key is set, two more things hold: the variables for testers (`PRACTORUM_API` and the like) do not count, and neither does
 an engine location that somebody chose under Settings → Advanced. The app uses the engine that came with it.

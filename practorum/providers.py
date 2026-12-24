@@ -136,6 +136,8 @@ def cli_config(backend: str, model: str | None) -> tuple[str | None, list[str], 
     if not model or not model.startswith("@"):
         return model, [], {}
     if managed.load().values.get("DisableModelSources"):
+        from . import audit   # here: it imports this module
+        audit.stopped("DisableModelSources", agent=backend)
         raise ValueError("your organization turned model sources off on this computer: choose a model of the agent itself")
     pid, _, name = model[1:].partition("/")
     p = PROVIDERS.get(pid)

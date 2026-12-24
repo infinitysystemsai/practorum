@@ -31,7 +31,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import managed, runsecrets
+from . import audit, managed, runsecrets, team
 from .engine.cli_agent import _MSG
 from .wsl import MARK, app_system, from_wsl, to_wsl
 
@@ -282,7 +282,8 @@ def chat_turn(store: ChatStore, cid: str, message: str, engine, spec: bool = Fal
         meta = store.meta(cid)
         if meta.get("track"):   # an orchestrator reads only, whatever level the app sent (no computer use either)
             autonomy = "off"
-        autonomy = managed.load().level(autonomy, getattr(engine, "name", ""))
+        asked, autonomy = autonomy, managed.load().level(autonomy, getattr(engine, "name", ""))
+        _tell_level(store, cid, engine, asked, autonomy)
         if not meta.get("session_id") and not message.startswith("/"):   # a new session learns once how to show a card
             # (a CLI command must stay first, so it gets no note)
             prompt = CARD_NOTE + prompt
@@ -330,6 +331,19 @@ def chat_turn(store: ChatStore, cid: str, message: str, engine, spec: bool = Fal
         store.set_tail(cid, "")
         # `at`: the claude message this turn ended on, where a rewind to the next message resumes
         store.append(cid, {"event": "turn_done", **({"at": at} if at else {})})
+
+
+def _tell_level(store: ChatStore, cid: str, engine, asked: str, level: str) -> None:
+    """An audit line for the access level of the agent in a chat: with its first turn, and when it changed."""
+    if not audit.on():
+        return
+    now = f"{engine.name} {asked} {level}"
+    if store.meta(cid).get("audit_level") == now:
+        return
+    store.set_meta(cid, audit_level=now)
+    audit.line("agent.level", engine.name, vendor=team.maker(engine), level=level)
+    if level != asked:
+        audit.line("rule.stopped", "HighestAccessLevel", "refused", agent=engine.name, asked=asked, highest=level)
 
 
 def _error(store: ChatStore, cid: str, e: Exception) -> None:
@@ -480,6 +494,7 @@ def side_question(store: ChatStore, cid: str, question: str, engine, attachments
             engine.max_usd = max_usd if max_usd > 0 else 0.0
         main = meta.get("session_id") or ""
         level = "off" if meta.get("track") else autonomy
+        _tell_level(store, cid, engine, level, managed.load().level(level, getattr(engine, "name", "")))
         reply, sid = engine.chat(prompt, cwd=meta.get("cwd") or None, sink=put, resume_id=own or main or None,
                                  fork=bool(main) and not own, autonomy=level, untrusted=bool(meta.get("untrusted")),
                                  attachments=attachments)

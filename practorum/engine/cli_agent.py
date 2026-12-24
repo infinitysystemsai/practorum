@@ -1201,6 +1201,8 @@ class CliAgentEngine:
             mcp_config = None
             if managed.NO_CONNECTORS not in connectors.LEFT_OUT:
                 connectors.LEFT_OUT.append(managed.NO_CONNECTORS)
+                from .. import audit   # here: it imports this module
+                audit.stopped("DisableConnectors", agent=backend.name)
         try:
             if mcp_config:
                 mcp_config = connectors.hide_keys(mcp_config)   # now: before any command of the run could read them

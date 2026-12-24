@@ -151,10 +151,10 @@ def entitled() -> str:
 
 
 def record_merge(space: ContextSpace, repo: Path, feature: Feature, *, before: str, branch: str, commands_approved: bool,
-                 landed: list[Feature], builder, reviewer, approved_by_user: bool | None = None, rules=None) -> None:
+                 landed: list[Feature], builder, reviewer, approved_by_user: bool | None = None, rules=None) -> dict | None:
     """Sign a record of the merge that just landed `feature`, while its work `branch` is still there. `landed`: the
     features merged before it, whose checks the merge gate ran again. `approved_by_user`: True when the user said yes to
-    this merge, None when nobody was asked. `rules`: the team's that applied (team.Team). Never raises: what goes wrong is a warning in the feature's session. A stop waits until the line is whole."""
+    this merge, None when nobody was asked. `rules`: the team's that applied (team.Team). Gives the line, None when there is none. Never raises: what goes wrong is a warning in the feature's session. A stop waits until the line is whole."""
     def warn(text: str, once: bool = False) -> None:
         if once and any(r.get("event") == "warning" and str(r.get("text")).endswith(text) for r in space.all_records()):
             return
@@ -171,6 +171,7 @@ def record_merge(space: ContextSpace, repo: Path, feature: Feature, *, before: s
                     "team_rules": {"org": rules.org, "version": rules.version, "sha256": rules.sha256} if rules and rules.org else None})
                 if why:
                     warn(why, once=True)
+                return _lines(_bytes(space.root / "merges.jsonl"))[-1][0]
             elif plan == "expired":
                 warn(OFF, once=True)
         except Exception as e:
@@ -178,6 +179,7 @@ def record_merge(space: ContextSpace, repo: Path, feature: Feature, *, before: s
                 warn(str(e))
             except Exception:
                 pass   # the run's own next record meets the same disk or budget
+    return None
 
 
 def replanned(space: ContextSpace, f: Feature) -> bool:

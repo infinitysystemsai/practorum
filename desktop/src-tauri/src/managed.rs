@@ -331,7 +331,6 @@ pub(crate) fn account_fits(domain: Option<&str>) -> Result<(), String> {
 
 /// Where the company wants the audit lines, and the header (`Name: value`, a secret) to send with them. Err: it wants them, and
 /// the address or the header is wrong.
-#[allow(dead_code)]   // the audit export asks for it
 pub(crate) fn audit() -> Result<Option<(String, Option<String>)>, String> {
     let m = load();
     let header = m.sure("AuditHeader")?.map(String::from);

@@ -7,6 +7,7 @@ import { Switch } from "@/components/ui/switch"
 import { locale, t } from "@/lib/i18n"
 import { useManaged } from "@/lib/managed"
 import { invoke, onEvent, type Runtime } from "@/lib/tauri"
+import { OwnAuditLines } from "@/views/audit-export"
 import { Row, Section } from "@/views/settings-view"
 import { takeNetworkCheck } from "@/components/help-menu"
 import { slowest } from "@/lib/slow-ui"
@@ -171,6 +172,7 @@ export function DiagnosticsSettings({ home }: { home: string }) {
         </>}
       </Section>
       <ManagedSettings />
+      <OwnAuditLines />
       <NetworkCheck />
       <Section title="Slow UI" description="The longest moments this window was busy since it opened, and the view it was on. Kept on this Mac only.">
         {(() => { const l = slowest(); return l.length ? (

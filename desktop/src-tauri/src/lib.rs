@@ -72,6 +72,7 @@ mod open_in;
 mod ports;
 // end of wave 3
 // wave 4: its own modules
+mod audit;
 mod awake;
 mod chat_compact;
 mod doc_comments;
@@ -1243,8 +1244,9 @@ fn begin_run(
     launch_run(cmd, &repo, &brief)
 }
 
-/// Build a plan that waits for approval: mark it approved and start the builder in the run folder.
-fn approve(home: &Path, space: &Path) -> Result<(), String> {
+/// Build a plan that waits for approval: mark it approved and start the builder in the run folder. `from`: where the user
+/// answered (app or phone), for the audit lines.
+fn approve(home: &Path, space: &Path, from: &str) -> Result<(), String> {
     let env = engine_env(None);
     let _guard = state_lock();
     if run_state_unlocked(space, engine_alive) != "awaiting" {
@@ -1252,13 +1254,13 @@ fn approve(home: &Path, space: &Path) -> Result<(), String> {
     }
     fs::write(space.join("run.approved"), "1").map_err(|e| e.to_string())?;
     let mut cmd = engine_py(home);
-    cmd.arg("approve").arg(format!("--space={}", space.display()));
+    cmd.arg("approve").arg(format!("--space={}", space.display())).arg(format!("--from={from}"));
     spawn_engine(cmd, space, "run.pid", None, env)
 }
 
 /// Reject a waiting plan: the engine records the end of the run; nothing is built.
-fn reject(home: &Path, space: &Path) -> Result<String, String> {
-    let out = practorum_py(home).arg("approve").arg(format!("--space={}", space.display())).arg("--reject")
+fn reject(home: &Path, space: &Path, from: &str) -> Result<String, String> {
+    let out = practorum_py(home).arg("approve").arg(format!("--space={}", space.display())).arg("--reject").arg(format!("--from={from}"))
         .no_grants().output().map_err(|e| format!("could not reject the plan: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
@@ -1268,19 +1270,27 @@ fn reject(home: &Path, space: &Path) -> Result<String, String> {
 
 #[tauri::command(async)]
 fn approve_run(space: String, home_override: Option<String>) -> Result<(), String> {
+    approve_from(space, home_override, "app")
+}
+
+fn approve_from(space: String, home_override: Option<String>, from: &str) -> Result<(), String> {
     own_run_in(&state_dir(), &space)?;
     let home = engine_home_of(home_override)?;
-    approve(&home, Path::new(&space))
+    approve(&home, Path::new(&space), from)
 }
 
 #[tauri::command(async)]
 fn reject_run(space: String, home_override: Option<String>) -> Result<String, String> {
+    reject_from(space, home_override, "app")
+}
+
+fn reject_from(space: String, home_override: Option<String>, from: &str) -> Result<String, String> {
     if !valid_space(&space) {
         return Err("bad run space".into());
     }
     permissions::known(&space)?;
     let home = engine_home_of(home_override)?;
-    reject(&home, Path::new(&space))
+    reject(&home, Path::new(&space), from)
 }
 
 /// Continue a stopped or failed run (or one that waits for notes to be acknowledged) with the settings saved
@@ -1365,7 +1375,7 @@ fn ack_note(space: String, key: String, home_override: Option<String>) -> Result
 }
 
 /// Plan again for a plan that waits, with the changes the user asked for. The new plan waits again.
-fn revise(home: &Path, space: &Path, feedback: &str) -> Result<(), String> {
+fn revise(home: &Path, space: &Path, feedback: &str, from: &str) -> Result<(), String> {
     let env = engine_env(None);
     let _guard = state_lock();
     if run_state_unlocked(space, engine_alive) != "awaiting" {
@@ -1375,15 +1385,19 @@ fn revise(home: &Path, space: &Path, feedback: &str) -> Result<(), String> {
         return Err("say what to change".into());
     }
     let mut cmd = engine_py(home);
-    cmd.arg("revise").arg(format!("--space={}", space.display())).arg("--feedback=-");
+    cmd.arg("revise").arg(format!("--space={}", space.display())).arg("--feedback=-").arg(format!("--from={from}"));
     spawn_engine(cmd, space, "run.pid", Some(feedback.to_string()), env)
 }
 
 #[tauri::command(async)]
 fn revise_run(space: String, feedback: String, home_override: Option<String>) -> Result<(), String> {
+    revise_from(space, feedback, home_override, "app")
+}
+
+fn revise_from(space: String, feedback: String, home_override: Option<String>, from: &str) -> Result<(), String> {
     own_run_in(&state_dir(), &space)?;
     let home = engine_home_of(home_override)?;
-    revise(&home, Path::new(&space), &feedback)
+    revise(&home, Path::new(&space), &feedback, from)
 }
 
 /// The subcommand of git arguments: the first after any `-c key=value`.
@@ -3104,6 +3118,7 @@ pub fn run() {
             shell::listen_links(app);
             account::start();   // the plan of a signed-in account; nothing local waits for it
             relay::start();
+            audit::start();   // only where an organization wants this computer's lines
             sync::start(app.handle().clone());
             telemetry::start();
             if updater_configured(app.config()) {
@@ -3270,6 +3285,7 @@ pub fn run() {
             triggers::save_cloud_automation, triggers::cloud_trigger_status, triggers::cloud_trigger_secret,
             team::team_invite, team::team_answer, team::team_remove, team::team_set_role, team::team_let_in,
             team::sso_get, team::sso_save, team::sso_check_domain, team::sso_try, team::sso_remove, team::scim_token, team::scim_off,
+            audit::audit_get, audit::audit_save, audit::audit_remove, audit::audit_download, audit::audit_status,
             team::team_rules, team::team_rules_save, team::team_accept, team::team_rules_forget,
             team::team_library, team::team_library_set, team::team_library_use, team::team_library_diff, team::team_library_accept, team::team_templates,
             // end of paid features
@@ -4925,8 +4941,8 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
             return;
         }
         let (home, repo, dir) = waiting_run("revise-run");
-        assert!(revise(&home, &dir, "  ").is_err(), "no feedback, no new plan");
-        revise(&home, &dir, "only :: just one file :: writefile only.txt = only\ntest :: see only.txt").unwrap();
+        assert!(revise(&home, &dir, "  ", "app").is_err(), "no feedback, no new plan");
+        revise(&home, &dir, "only :: just one file :: writefile only.txt = only\ntest :: see only.txt", "app").unwrap();
         // the new plan is in once a second plan_ready follows the revision record
         let replanned = || {
             let log = read_log(&dir);
@@ -5015,13 +5031,13 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
             return;
         }
         let (home, repo, dir) = waiting_run("approve-run");
-        approve(&home, &dir).unwrap();
+        approve(&home, &dir, "app").unwrap();
         assert_ne!(run_state(&dir), "awaiting", "after approval the UI must follow the builder");
         let mut status = "";
         wait_for(30, || { status = run_state(&dir); status == "done" || status == "failed" });
         assert_eq!(status, "done", "{}", why(&dir));
         assert!(repo.join("one.txt").is_file() && repo.join("two.txt").is_file());
-        assert!(approve(&home, &dir).is_err(), "a finished run cannot be approved again");
+        assert!(approve(&home, &dir, "app").is_err(), "a finished run cannot be approved again");
     }
 
     #[test]
@@ -5054,12 +5070,12 @@ print(json.dumps([sys.argv[1:], sys.stdin.read()]))
             return;
         }
         let (home, repo, dir) = waiting_run("reject-run");
-        reject(&home, &dir).unwrap();
+        reject(&home, &dir, "phone").unwrap();
         let run = read_run(dir.to_string_lossy().into(), None, None).unwrap();
         assert_eq!(run["status"], "failed");
         assert!(run["error"].as_str().unwrap().contains("rejected"));
         assert!(!repo.join("one.txt").exists());
-        assert!(reject(&home, &dir).is_err(), "nothing left to reject");
+        assert!(reject(&home, &dir, "app").is_err(), "nothing left to reject");
     }
 
     #[test]

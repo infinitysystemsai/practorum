@@ -847,6 +847,8 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
             # cfprefsd writes for the program into the real ~/Library/Preferences, past the file rules: another app's settings
             # (a Terminal start command) would run later, outside. No build tool needs it: a program still reads back what it set
             + '(deny user-preference-write)\n'
+            # and it would read out the organization's settings, whose file is closed (wrap)
+            + f'(deny user-preference-read (preference-domain "{managed.MAC.stem}"))\n'
             # launchd would run a job it is given outside the sandbox (macOS 27 refuses a sandboxed process already)
             + '(deny job-creation)\n' + _LATER
             + "(deny network-outbound" + "".join(f' (remote ip "localhost:{p}")' for p in PREVIEW_PORTS) + ")\n"
@@ -872,6 +874,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     source: without `signin` it still reads its settings and skills in its own folder.
     `mark`: `argv` is a program that a run built (desk_start.py). macOS passes the sandbox on to all that it starts, and nobody can
     leave it, so the mark in it tells whose a process is."""
+    from .worker import state_dir
     k, net = kind(), settings()
     if mark:
         mark_names(mark)
@@ -899,11 +902,13 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     protect += [h for f in net["writable"] for h in _outside_hooks(f) + _bare_inside(f) if not any(_within(h, o) for o in own)]
     roots = list(dict.fromkeys(folders))
     merge_key = os.path.realpath(merge_key_dir())
-    closed = [merge_key, os.path.realpath(connectors.hidden_dir())]   # the keys of merge records and of hidden run secrets
+    # the keys of merge records and of hidden run secrets, and the audit lines that wait
+    closed = [merge_key, os.path.realpath(connectors.hidden_dir()), os.path.realpath(state_dir() / "audit")]
     terminals = _shut(_terminals() + (_containers(Path.home()) if k == "sandbox-exec" and (runsecrets.HIDING or not net.get("docker")) else []), roots)
     # a later command is given these folders again, by their paths: none may move one, or a folder above it, and leave a link there
     above = [d for h in [*roots, *protect, *closed, *terminals, *net["hidden"]] for d in _on_the_way(h, roots, prefixes)]
-    hide = _hidden(Path.home()) + net["hidden"] + closed
+    # the settings of the user's organization hold the secret header of the audit lines. macOS keeps them there once more, all in one file
+    hide = _hidden(Path.home()) + net["hidden"] + closed + [os.path.realpath(managed.MAC.parent if k == "sandbox-exec" else managed.LINUX)]
     private = _private_roots()
     keychains = _real(Path.home() / "Library/Keychains")
     hide += [] if signin or not os.path.isdir(keychains) else [keychains]

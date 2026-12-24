@@ -292,7 +292,7 @@ fn recent_errors(logs: &[(String, PathBuf)], home: &str, max: usize) -> Vec<Valu
     out
 }
 
-fn home() -> String {
+pub(crate) fn home() -> String {
     std::env::var("HOME").unwrap_or_default()
 }
 

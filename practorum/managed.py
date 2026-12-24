@@ -256,6 +256,8 @@ ENDPOINTS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_VERT
 def check_agent(name: str) -> None:
     """Called before an engine is made: ValueError for an agent that is not allowed."""
     if why := load().agent(name):
+        from . import audit   # here: it imports this module
+        audit.stopped("AllowedAgents", agent=name)
         raise ValueError(why)
     if load().values.get("DisableModelSources"):
         for k in ENDPOINTS:
@@ -264,4 +266,6 @@ def check_agent(name: str) -> None:
 
 def check_write(sandboxed: bool) -> None:
     if why := load().write(sandboxed):
+        from . import audit
+        audit.stopped("HighestAccessLevel", highest=load().values.get("HighestAccessLevel", ""))
         raise RuntimeError(why)
