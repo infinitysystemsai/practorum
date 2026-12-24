@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions" revision="1.0" schemaVersion="1.0">
+  <displayName>Practorum</displayName>
+  <description>Settings of Practorum that a company sets on its computers</description>
+  <resources>
+    <stringTable>
+      <string id="Practorum">Practorum</string>
+      <string id="Any">Windows 10 and later</string>
+      <string id="Server">Your own server</string>
+      <string id="Server_Help">The address of your own Practorum server, and the public key of what it signs. Set both. The address is an https address without a path, like https://practorum.example.com. Without this setting the app uses the server of Practorum.</string>
+      <string id="CompanySignIn">Sign-in of the company</string>
+      <string id="CompanySignIn_Help">The domain of your company, like example.com. With Required on, the app takes only an account that signed in with that domain.</string>
+      <string id="Agents">Allowed agents</string>
+      <string id="Agents_Help">The agents that people may use, one on each line: claude-code, codex, grok. Anything else in the list is an error, and is not allowed.</string>
+      <string id="AccessLevel">Highest access level</string>
+      <string id="AccessLevel_Help">The most that an agent may do by itself. People may choose a lower level. Below High, the agents of a run always work in the sandbox; below Medium there are no runs, only chats.</string>
+      <string id="DisableModelSources">Turn off own model sources</string>
+      <string id="DisableModelSources_Help">Enabled: nobody can add or use a model source with a key of their own. The agents use only the account they are signed in with.</string>
+      <string id="DisableConnectors">Turn off own connectors</string>
+      <string id="DisableConnectors_Help">Enabled: nobody can add or use a connector (an MCP server) of their own.</string>
+      <string id="Audit">Audit address</string>
+      <string id="Audit_Help">Where the app sends its audit lines: an https address, and one header as Name: value for signing in there. Everybody who uses the computer can read the header, so give it a token that can only write.</string>
+      <string id="DisableUpdates">Turn off updates by the app</string>
+      <string id="DisableUpdates_Help">Enabled: the app never looks for a newer version and never installs one. You install the updates.</string>
+      <string id="Level_off">Off: read only</string>
+      <string id="Level_low">Low: edits files, asks for most commands</string>
+      <string id="Level_medium">Medium: safe commands, always in a sandbox where files change without a question</string>
+      <string id="Level_high">High: any command</string>
+      <string id="Level_full">Full: any command, and Codex without its sandbox</string>
+    </stringTable>
+    <presentationTable>
+      <presentation id="Server">
+        <textBox refId="ServerAddress"><label>Address</label></textBox>
+        <textBox refId="ServerKey"><label>Public key (43 characters)</label></textBox>
+      </presentation>
+      <presentation id="CompanySignIn">
+        <textBox refId="CompanyDomain"><label>Domain</label></textBox>
+        <checkBox refId="RequireCompanySignIn">Required</checkBox>
+      </presentation>
+      <presentation id="Agents">
+        <multiTextBox refId="AllowedAgents">Agents, one on each line</multiTextBox>
+      </presentation>
+      <presentation id="AccessLevel">
+        <dropdownList refId="HighestAccessLevel" noSort="true" defaultItem="2">Level</dropdownList>
+      </presentation>
+      <presentation id="Audit">
+        <textBox refId="AuditAddress"><label>Address</label></textBox>
+        <textBox refId="AuditHeader"><label>Header (Name: value)</label></textBox>
+      </presentation>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>

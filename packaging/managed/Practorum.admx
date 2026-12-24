@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What each setting does: docs/managed-settings.md. The names of the values are the keys there. -->
+<policyDefinitions xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions" revision="1.0" schemaVersion="1.0">
+  <policyNamespaces>
+    <target prefix="practorum" namespace="Practorum.Policies" />
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0" />
+  <supportedOn>
+    <definitions><definition name="Any" displayName="$(string.Any)" /></definitions>
+  </supportedOn>
+  <categories>
+    <category name="Practorum" displayName="$(string.Practorum)" />
+  </categories>
+  <policies>
+    <policy name="Server" class="Machine" displayName="$(string.Server)" explainText="$(string.Server_Help)" key="Software\Policies\Practorum" presentation="$(presentation.Server)">
+      <parentCategory ref="Practorum" />
+      <supportedOn ref="Any" />
+      <elements>
+        <text id="ServerAddress" valueName="ServerAddress" required="true" />
+        <text id="ServerKey" valueName="ServerKey" required="true" />
+      </elements>
+    </policy>
+    <policy name="CompanySignIn" class="Machine" displayName="$(string.CompanySignIn)" explainText="$(string.CompanySignIn_Help)" key="Software\Policies\Practorum" presentation="$(presentation.CompanySignIn)">
+      <parentCategory ref="Practorum" />
+      <supportedOn ref="Any" />
+      <elements>
+        <text id="CompanyDomain" valueName="CompanyDomain" required="true" />
+        <boolean id="RequireCompanySignIn" valueName="RequireCompanySignIn">
+          <trueValue><decimal value="1" /></trueValue>
+          <falseValue><decimal value="0" /></falseValue>
+        </boolean>
+      </elements>
+    </policy>
+    <policy name="Agents" class="Machine" displayName="$(string.Agents)" explainText="$(string.Agents_Help)" key="Software\Policies\Practorum" presentation="$(presentation.Agents)">
+      <parentCategory ref="Practorum" />
+      <supportedOn ref="Any" />
+      <elements>
+        <multiText id="AllowedAgents" valueName="AllowedAgents" required="true" />
+      </elements>
+    </policy>
+    <policy name="AccessLevel" class="Machine" displayName="$(string.AccessLevel)" explainText="$(string.AccessLevel_Help)" key="Software\Policies\Practorum" presentation="$(presentation.AccessLevel)">
+      <parentCategory ref="Practorum" />
+      <supportedOn ref="Any" />
+      <elements>
+        <enum id="HighestAccessLevel" valueName="HighestAccessLevel" required="true">
+          <item displayName="$(string.Level_off)"><value><string>off</string></value></item>
+          <item displayName="$(string.Level_low)"><value><string>low</string></value></item>
+          <item displayName="$(string.Level_medium)"><value><string>medium</string></value></item>
+          <item displayName="$(string.Level_high)"><value><string>high</string></value></item>
+          <item displayName="$(string.Level_full)"><value><string>full</string></value></item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="DisableModelSources" class="Machine" displayName="$(string.DisableModelSources)" explainText="$(string.DisableModelSources_Help)" key="Software\Policies\Practorum" valueName="DisableModelSources">
+      <parentCategory ref="Practorum" />
+      <supportedOn ref="Any" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="DisableConnectors" class="Machine" displayName="$(string.DisableConnectors)" explainText="$(string.DisableConnectors_Help)" key="Software\Policies\Practorum" valueName="DisableConnectors">
+      <parentCategory ref="Practorum" />
+      <supportedOn ref="Any" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="Audit" class="Machine" displayName="$(string.Audit)" explainText="$(string.Audit_Help)" key="Software\Policies\Practorum" presentation="$(presentation.Audit)">
+      <parentCategory ref="Practorum" />
+      <supportedOn ref="Any" />
+      <elements>
+        <text id="AuditAddress" valueName="AuditAddress" required="true" />
+        <text id="AuditHeader" valueName="AuditHeader" maxLength="4096" />
+      </elements>
+    </policy>
+    <policy name="DisableUpdates" class="Machine" displayName="$(string.DisableUpdates)" explainText="$(string.DisableUpdates_Help)" key="Software\Policies\Practorum" valueName="DisableUpdates">
+      <parentCategory ref="Practorum" />
+      <supportedOn ref="Any" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+  </policies>
+</policyDefinitions>

@@ -1,0 +1,13 @@
+{
+  "ServerAddress": "https://practorum.example.com",
+  "ServerKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "CompanyDomain": "example.com",
+  "RequireCompanySignIn": true,
+  "AllowedAgents": ["claude-code", "codex"],
+  "HighestAccessLevel": "medium",
+  "DisableModelSources": true,
+  "DisableConnectors": true,
+  "AuditAddress": "https://audit.example.com/practorum",
+  "AuditHeader": "Authorization: Bearer a-token-that-may-only-write",
+  "DisableUpdates": true
+}

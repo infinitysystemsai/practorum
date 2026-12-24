@@ -7,9 +7,10 @@ cases that both must pass.
 Where they come from: a place only an administrator can write. Nothing in the environment, the home folder, the app's state or a
 repo is asked, so none of it can add to them, replace them or switch them off.
 
-- macOS: `/Library/Managed Preferences/[<user>/]dev.practorum.desktop.plist`. The system writes what a configuration profile
-  forces there, and only that: `defaults write` goes elsewhere. The files are read and not asked for through the preferences
-  service, because a program in a sandbox may not reach that service and would then be told that nothing is forced.
+- macOS: `/Library/Managed Preferences/dev.practorum.desktop.plist`. The system writes what a configuration profile of the
+  computer forces there, and only that: `defaults write` goes elsewhere. A profile of one user (a folder with their name beside
+  it) does not count, because people may install such a profile themselves. The file is read and not asked for through the
+  preferences service: a program in a sandbox may not reach that service, and would then be told that nothing is forced.
 - Linux: `/etc/practorum/managed.json`.
 - WSL: the policies of Windows, asked for with reg.exe. Without it, what the Windows app handed over (wsl.py), then the file
   of Linux.
@@ -23,7 +24,6 @@ import functools
 import json
 import os
 import plistlib
-import pwd
 import re
 import stat
 import subprocess
@@ -37,8 +37,7 @@ LEVELS = ("off", "low", "medium", "high", "full")
 AGENTS = ("claude-code", "codex", "grok")
 MAX = 64 * 1024
 ROOT = 0   # who must own the files (a test's are its own)
-MAC, LINUX = Path("/Library/Managed Preferences"), Path("/etc/practorum/managed.json")
-APP = "dev.practorum.desktop.plist"
+MAC, LINUX = Path("/Library/Managed Preferences/dev.practorum.desktop.plist"), Path("/etc/practorum/managed.json")
 REG = "/mnt/c/Windows/System32/reg.exe"   # shortcut: the default mount root, as in wsl.to_wsl
 
 # what counts while a value is wrong; a key that is not in the source at all is not limited
@@ -234,12 +233,7 @@ def _windows() -> dict | None:
 
 def _raw() -> dict:
     if sys.platform == "darwin":
-        try:
-            user = pwd.getpwuid(os.getuid()).pw_name
-        except KeyError:
-            raise Damaged("this computer has no name for the user who runs the app") from None
-        both = [_table(p, plistlib.loads) or {} for p in (MAC / APP, MAC / user / APP)]
-        return {**both[0], **both[1]}   # as macOS does: the user's profile before the computer's
+        return {k: v for k, v in (_table(MAC, plistlib.loads) or {}).items() if not k.startswith("Payload")}   # the profile's own keys
     return (_windows() if _in_wsl() else None) or _table(LINUX, lambda b: json.loads(b.decode("utf-8"))) or {}
 
 

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- A sample with every key: take out the ones you do not want, and give the profile your own identifiers and UUIDs (uuidgen).
+     docs/managed-settings.md says what each key does. PayloadScope must stay System: a profile of one user does not count. -->
+<plist version="1.0">
+<dict>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadVersion</key><integer>1</integer>
+  <key>PayloadIdentifier</key><string>com.example.practorum</string>
+  <key>PayloadUUID</key><string>5D1B0F3C-7C7B-4B0E-9C52-2B7B1A0C6E01</string>
+  <key>PayloadDisplayName</key><string>Practorum</string>
+  <key>PayloadOrganization</key><string>Example</string>
+  <key>PayloadScope</key><string>System</string>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadType</key><string>dev.practorum.desktop</string>
+      <key>PayloadVersion</key><integer>1</integer>
+      <key>PayloadIdentifier</key><string>com.example.practorum.settings</string>
+      <key>PayloadUUID</key><string>5D1B0F3C-7C7B-4B0E-9C52-2B7B1A0C6E02</string>
+      <key>PayloadDisplayName</key><string>Practorum settings</string>
+
+      <key>ServerAddress</key><string>https://practorum.example.com</string>
+      <key>ServerKey</key><string>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</string>
+      <key>CompanyDomain</key><string>example.com</string>
+      <key>RequireCompanySignIn</key><true/>
+      <key>AllowedAgents</key><array><string>claude-code</string><string>codex</string></array>
+      <key>HighestAccessLevel</key><string>medium</string>
+      <key>DisableModelSources</key><true/>
+      <key>DisableConnectors</key><true/>
+      <key>AuditAddress</key><string>https://audit.example.com/practorum</string>
+      <key>AuditHeader</key><string>Authorization: Bearer a-token-that-may-only-write</string>
+      <key>DisableUpdates</key><true/>
+    </dict>
+  </array>
+</dict>
+</plist>

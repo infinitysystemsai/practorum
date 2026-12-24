@@ -1,5 +1,7 @@
 # Settings and model sources
 
+A setting with **Set by your organization** is one that your company set on this computer: [Managed settings](managed-settings.md).
+
 ## Settings and help
 
 - **Ask me before a merge** (Settings → General → Safety, off at first): when a run waits for your yes before it merges a

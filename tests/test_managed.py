@@ -3,11 +3,13 @@ import contextlib
 import json
 import os
 import plistlib
+import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from xml.etree import ElementTree
 
 from practorum import automations, chat, cli, connectors, managed, providers, sandbox, wsl
 from practorum.engine import get_engine
@@ -18,6 +20,7 @@ from tests.test_approval import _cli
 from tests.test_merge_approval import MergeCase
 
 BRIEF = "f1 :: create alpha :: writefile alpha.txt = alpha\n"
+SAMPLES = Path(__file__).parent.parent / "packaging" / "managed"
 CASES = json.loads((Path(__file__).parent / "fixtures" / "managed-cases.json").read_text())
 
 
@@ -46,6 +49,22 @@ class Meaning(unittest.TestCase):
         got = managed.parse({k: {"no": "value"} for k in managed.CLOSED})
         self.assertEqual((got["values"], set(got["problems"])), (managed.CLOSED, set(managed.CLOSED)))
 
+    def test_the_samples_for_administrators_are_right_and_have_every_key(self):
+        for raw in (json.loads((SAMPLES / "managed.json").read_text()), plistlib.loads((SAMPLES / "practorum.mobileconfig").read_bytes())["PayloadContent"][0]):
+            m = managed.parse({k: v for k, v in raw.items() if not k.startswith("Payload")})
+            self.assertEqual((set(m["values"]), m["problems"], m["unknown"]), (set(managed.CLOSED), {}, []))
+        ns = {"p": "http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions"}
+        admx, adml = (ElementTree.parse(SAMPLES / f).getroot() for f in ("Practorum.admx", "en-US/Practorum.adml"))
+        policies = admx.findall(".//p:policy", ns)
+        self.assertEqual({p.get(k) for p in policies for k in ("key", "class")}, {r"Software\Policies\Practorum", "Machine"})
+        named = [e.get("valueName") for p in policies for e in p.iter() if e.get("valueName")]
+        self.assertEqual(sorted(named), sorted(managed.CLOSED))
+        for kind in ("string", "presentation"):   # every text and form that the ADMX names is in the ADML
+            asked = set(re.findall(rf"\$\({kind}\.(\w+)\)", (SAMPLES / "Practorum.admx").read_text()))
+            self.assertEqual(asked, {e.get("id") for e in adml.findall(f".//p:{kind}", ns)})
+        fields = {e.get("id") for e in admx.findall(".//p:elements/*", ns)}
+        self.assertEqual(fields, {e.get("refId") for e in adml.iter() if e.get("refId")})
+
     def test_the_stricter_level_counts_and_full_is_only_a_level_of_codex(self):
         m = managed.Managed({"HighestAccessLevel": "high"})
         self.assertEqual([m.level(x, "codex") for x in managed.LEVELS], ["off", "low", "medium", "high", "high"])
@@ -64,7 +83,7 @@ class Source(unittest.TestCase):
         self.dir.mkdir(mode=0o755)
         self.file = self.dir / "managed.json"
         for p in (mock.patch.object(managed, "ROOT", os.getuid()), mock.patch.object(managed, "LINUX", self.file),
-                  mock.patch.object(managed, "MAC", self.dir), mock.patch.object(sys, "platform", "linux"),
+                  mock.patch.object(managed, "MAC", self.dir / managed.MAC.name), mock.patch.object(sys, "platform", "linux"),
                   mock.patch.object(managed, "_in_wsl", lambda: False)):
             p.start()
             self.addCleanup(p.stop)
@@ -120,15 +139,17 @@ class Source(unittest.TestCase):
         self.write(mode=0o200)
         self.damaged("cannot be read")
 
-    def test_mac_takes_the_profile_of_the_user_before_the_one_of_the_computer(self):
+    def test_mac_takes_the_profile_of_the_computer_and_none_of_a_user(self):
         import pwd
         mine = self.dir / pwd.getpwuid(os.getuid()).pw_name
         mine.mkdir(mode=0o755)
-        (self.dir / managed.APP).write_bytes(plistlib.dumps({"HighestAccessLevel": "high", "DisableUpdates": True}))
-        (mine / managed.APP).write_bytes(plistlib.dumps({"HighestAccessLevel": "medium"}, fmt=plistlib.FMT_BINARY))
-        with mock.patch.object(sys, "platform", "darwin"), mock.patch.dict(os.environ, {"USER": "somebody", "HOME": "/nowhere", "LOGNAME": "x"}):
-            self.assertEqual(managed.load().values, {"HighestAccessLevel": "medium", "DisableUpdates": True})
-            (mine / managed.APP).write_bytes(b"no plist")
+        (mine / managed.MAC.name).write_bytes(plistlib.dumps({"HighestAccessLevel": "full"}))
+        with mock.patch.object(sys, "platform", "darwin"):
+            self.assertEqual(managed.load().values, {})
+            managed.MAC.write_bytes(plistlib.dumps({"HighestAccessLevel": "medium", "DisableUpdates": True, "PayloadUUID": "x"}, fmt=plistlib.FMT_BINARY))
+            managed.load.cache_clear()
+            self.assertEqual((managed.load().values, managed.load().unknown), ({"HighestAccessLevel": "medium", "DisableUpdates": True}, []))
+            managed.MAC.write_bytes(b"no plist")
             self.damaged("is damaged")
 
     def test_wsl_asks_windows_then_the_app_then_the_file(self):

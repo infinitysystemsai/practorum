@@ -1,5 +1,7 @@
 # Command line
 
+`prac` keeps to the settings that a company put on the computer, as the app does: [Managed settings](managed-settings.md).
+
 Running Practorum from a terminal, chats with loops, projects and the Inbox.
 
 ## Run it

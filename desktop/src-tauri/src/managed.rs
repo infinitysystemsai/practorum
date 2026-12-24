@@ -5,10 +5,10 @@
 //
 // Where they come from: a place only an administrator can write. No variable, no file of the user and no setting of the app adds
 // to them, replaces them or switches them off.
-// - macOS: /Library/Managed Preferences/[<user>/]dev.practorum.desktop.plist, where the system writes what a configuration
-//   profile forces, and nothing else: `defaults write` goes to the user's own Library. The files are read and not asked for with
-//   CFPreferencesAppValueIsForced, so that the app and the engine do the same: a program in a sandbox may not reach the
-//   preferences service, and would then be told that nothing is forced.
+// - macOS: /Library/Managed Preferences/dev.practorum.desktop.plist, where the system writes what a configuration profile of the
+//   computer forces, and nothing else: `defaults write` goes to the user's own Library. The file is read and not asked for with
+//   CFPreferencesAppValueIsForced: that call also counts a profile of one user, which people may install themselves, and a
+//   program in a sandbox (the engine) may not reach the preferences service, and would then be told that nothing is forced.
 // - Windows: HKLM\Software\Policies\Practorum, never HKCU. wsl.rs hands them to the engine.
 // - Linux: /etc/practorum/managed.json.
 //
@@ -180,7 +180,7 @@ fn source() -> Result<Map<String, Value>, String> {
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
 fn system() -> Result<Map<String, Value>, String> {
-    mac(std::path::Path::new("/Library/Managed Preferences"), &user_name().ok_or("this computer has no name for the user who runs the app")?, 0)
+    mac(std::path::Path::new("/Library/Managed Preferences/dev.practorum.desktop.plist"), 0)
 }
 
 #[cfg(target_os = "linux")]
@@ -189,14 +189,10 @@ fn system() -> Result<Map<String, Value>, String> {
     Ok(table(std::path::Path::new("/etc/practorum/managed.json"), 0, |b| serde_json::from_slice(b).ok())?.unwrap_or_default())
 }
 
-/// As macOS does: the profile of the user before the one of the computer.
 #[cfg(target_os = "macos")]
-fn mac(top: &std::path::Path, user: &str, owner: u32) -> Result<Map<String, Value>, String> {
-    const APP: &str = "dev.practorum.desktop.plist";
-    let read = |b: &[u8]| plist::from_bytes::<plist::Value>(b).ok().map(plain);
-    let mut all = table(&top.join(APP), owner, read)?.unwrap_or_default();
-    all.extend(table(&top.join(user).join(APP), owner, read)?.unwrap_or_default());
-    Ok(all)
+fn mac(path: &std::path::Path, owner: u32) -> Result<Map<String, Value>, String> {
+    let all = table(path, owner, |b| plist::from_bytes::<plist::Value>(b).ok().map(plain))?.unwrap_or_default();
+    Ok(all.into_iter().filter(|(k, _)| !k.starts_with("Payload")).collect())   // the profile's own keys
 }
 
 /// A property list's value as JSON; a date or bytes, which no setting has, as null.
@@ -210,18 +206,6 @@ fn plain(v: plist::Value) -> Value {
         plist::Value::Integer(n) => n.as_signed().map_or(Value::Null, Value::from),
         plist::Value::Real(n) => json!(n),
         _ => Value::Null,
-    }
-}
-
-/// The name of the user who runs the app, from the system and not from a variable.
-#[cfg(target_os = "macos")]
-fn user_name() -> Option<String> {
-    let (mut found, mut buf) = (std::ptr::null_mut(), vec![0 as libc::c_char; 16 * 1024]);
-    // SAFETY: the buffer outlives `pw`, whose texts point into it, and `found` is null when there is no such user
-    unsafe {
-        let mut pw: libc::passwd = std::mem::zeroed();
-        libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut found);
-        (!found.is_null()).then(|| std::ffi::CStr::from_ptr(pw.pw_name).to_string_lossy().into_owned())
     }
 }
 
@@ -544,22 +528,18 @@ pub(crate) mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn the_profile_of_the_user_comes_before_the_one_of_the_computer() {
+    fn a_profile_of_the_computer_as_json() {
         use std::os::unix::fs::PermissionsExt as _;
         let (me, top) = (unsafe { libc::getuid() }, crate::tests::tmp("managed-mac"));
-        std::fs::set_permissions(&top, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let write = |f: std::path::PathBuf, keys: &str| {
-            std::fs::write(&f, format!(r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>{keys}</dict></plist>"#)).unwrap();
-            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
-        };
-        write(top.join("dev.practorum.desktop.plist"), "<key>HighestAccessLevel</key><string>high</string><key>DisableUpdates</key><true/><key>When</key><date>2027-01-01T00:00:00Z</date>");
-        std::fs::create_dir(top.join("sam")).unwrap();
-        std::fs::set_permissions(top.join("sam"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        write(top.join("sam/dev.practorum.desktop.plist"), "<key>HighestAccessLevel</key><string>low</string><key>AllowedAgents</key><array><string>codex</string></array>");
-        assert_eq!(Value::Object(mac(&top, "sam", me).unwrap()),
-                   json!({ "HighestAccessLevel": "low", "DisableUpdates": true, "AllowedAgents": ["codex"], "When": null }));
-        assert_eq!(mac(&top, "alex", me).unwrap()["HighestAccessLevel"], "high");
-        assert!(mac(&top, "sam", me + 1).is_err());
-        assert!(user_name().is_some_and(|n| !n.is_empty()));
+        let file = top.join("dev.practorum.desktop.plist");
+        std::fs::write(&file, r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>HighestAccessLevel</key><string>high</string>
+            <key>DisableUpdates</key><true/><key>AllowedAgents</key><array><string>codex</string></array><key>PayloadUUID</key><string>x</string>
+            <key>DisableConnectors</key><integer>1</integer><key>When</key><date>2027-01-01T00:00:00Z</date></dict></plist>"#).unwrap();
+        for (p, mode) in [(&top, 0o755), (&file, 0o644)] {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        assert_eq!(Value::Object(mac(&file, me).unwrap()),
+                   json!({ "HighestAccessLevel": "high", "DisableUpdates": true, "AllowedAgents": ["codex"], "DisableConnectors": 1, "When": null }));
+        assert!(mac(&file, me + 1).is_err());
     }
 }

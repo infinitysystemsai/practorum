@@ -120,6 +120,7 @@ python3 -m practorum.cli run --repo /path/to/a/git/repo --brief brief.txt \
 | [Desktop app](docs/desktop-app.md) | Every screen, and how to build the app |
 | [Command line](docs/command-line.md) | Every command and option |
 | [Settings and model sources](docs/settings.md) | Settings, API keys, cloud providers |
+| [Managed settings](docs/managed-settings.md) | What a company can set and lock on its computers |
 | [Tracks](docs/tracks.md) | Long goals with a lead agent |
 | [Automations](docs/automations.md) | Triggers, schedules, webhooks |
 | [Connectors and issue links](docs/integrations.md) | MCP servers, and issues that become briefs |

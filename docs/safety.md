@@ -2,6 +2,8 @@
 
 How Practorum keeps agents in bounds: the approval step, the sandbox, agent questions, trusted folders, computer use and run guards.
 
+A company can lock the agents, the highest access level, connectors and more on its computers: [Managed settings](managed-settings.md).
+
 ## Safety: read this first
 
 What protects you is the **approval step** and, after it, a **sandbox** for file writes:

@@ -25,6 +25,8 @@ joining another ends your place in it. To get out later, choose **Leave**.
 
 ## Rules for runs
 
+What a company sets on its computers counts too, whichever is stricter, and needs no plan: [Managed settings](managed-settings.md).
+
 An owner or admin sets them, and they count for every run of every member: from the app, the terminal, a track or an automation, new or
 resumed.
 
