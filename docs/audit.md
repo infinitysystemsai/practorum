@@ -38,7 +38,7 @@ One line is one JSON object, sent by itself in a `POST` with `Content-Type: appl
 
 | `what` | When | `on` | `details` |
 |---|---|---|---|
-| `sign_in` | Somebody signed in. `refused`: a [company sign-in](enterprise.md) was refused | | `with` (`github`, `company`), `client`; refused: `why`, sometimes `note` |
+| `sign_in` | Somebody signed in. `refused`: a [company sign-in](enterprise.md) was refused | | `with` (`github`, `company`, on [your own server](self-hosting.md) also `owner_code`), `client`; refused: `why`, sometimes `note` |
 | `member.invited`, `member.declined` | An invite, and a no to it | the GitHub name | |
 | `member.joined`, `member.left` | Somebody came in, or went by themselves | the member | |
 | `member.removed` | The owner or an admin took a member, or an invite (`invite`), away | the member | `invite` |

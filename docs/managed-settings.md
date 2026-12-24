@@ -11,7 +11,7 @@ stricter, that one counts.
 
 | Key | Value | What it does |
 |---|---|---|
-| `ServerAddress` | `https://practorum.example.com` (no path) | The app uses this server instead of Practorum's for the account, sync, the relay and cloud triggers. Needs `ServerKey`. |
+| `ServerAddress` | `https://practorum.example.com` (no path) | The app uses this server ([your own](self-hosting.md)) instead of Practorum's for the account, sync, the relay and cloud triggers. Needs `ServerKey`. |
 | `ServerKey` | 43 characters (Ed25519, base64url) | The public key of what that server signs: plans and team rules. Needs `ServerAddress`. |
 | `CompanyDomain` | `example.com` | The domain of your company, for the company sign-in. |
 | `RequireCompanySignIn` | true or false | The app takes only an account that signed in with `CompanyDomain`. Needs that key. An account from before no longer counts. |
