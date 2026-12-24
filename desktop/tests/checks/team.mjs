@@ -5,7 +5,14 @@ export const stub = `
     case "team_remove": cfg.members.members = cfg.members.members.filter((m) => m.login !== args.login);
       if (args.login === cfg.account.login) cfg.account = { ...cfg.account, org: null, plan: "free", entitlements: [] }; return null;
     case "team_set_role": cfg.members.members = cfg.members.members.map((m) => m.login === args.login ? { ...m, role: args.role } : m); return null;
+    case "team_rules": return cfg.teamRules || { state: "none" };
+    case "team_rules_save": if (args.base !== cfg.teamRules.version) throw "Somebody else changed the team's rules. Look at them again, then save.";
+      { const { checks, ...rules } = args.rules; cfg.teamRules = { ...cfg.teamRules, version: args.base + 1, rules, checks: checks.map((c) => ({ folder: null, accepted: false, ...c })) }; } return cfg.teamRules;
+    case "team_accept": cfg.teamRules = { ...cfg.teamRules, checks: cfg.teamRules.checks.map((c) => c.command === args.command ? { ...c, accepted: true } : c) }; return cfg.teamRules;
+    case "team_rules_forget": cfg.teamRules = null; return { state: "none" };
 `;
+export const rules = (over = {}) => ({ state: "ok", org: "o", name: "Acme", version: 3, exp: 2e9, hash: "ab12cd34ef56ab12cd34", library: "",
+  rules: { budget_usd: 5, merge_approval: "always", other_vendor: true }, checks: [{ repo: "", command: "npm test", folder: null, accepted: false }], ...over });
 
 export const TO_ACCOUNT = `__click('.mtab[data-mode="settings"]'); await __until(() => __q('[data-tab="account"]'));
   __click('[data-tab="account"]'); await __until(() => __q("#account") && __q("#telemetry-on"));
@@ -17,6 +24,40 @@ const members = () => ({ seats: 4, members: [{ login: "ann", role: "owner", join
 const ROW = `const row = (l, s) => __q('#account-members [data-login="' + l + '"] ' + s);`;
 
 export default () => [
+  { name: "team: an admin changes the rules, adds a check and removes it", cfg: { account: as("bob", "admin", ROLES), members: members(), teamRules: rules() }, body: `
+    ${TO_ACCOUNT}
+    await __until(() => __q("#team-rules"));
+    __click('#team-merge [data-value="high"]'); const merge = await __until(() => __q('#team-merge [data-value="high"][aria-pressed="true"]')) && last("team_rules_save").base === 3
+      && last("team_rules_save").rules.other_vendor === true && last("team_rules_save").rules.checks.length === 1;
+    __set(__q("#team-check"), " make lint "); await __sleep(20); __click("#team-check-add");
+    const added = await __until(() => __q('#team-checks [data-command="make lint"]')) && last("team_rules_save").base === 4 && __q("#team-check").value === "";
+    __q('#team-checks [data-command="npm test"] .team-check-remove').click();
+    const gone = await __until(() => !__q('#team-checks [data-command="npm test"]')) && text("#team-rules-hash").startsWith("Version 6");
+    return { ok: merge && added && gone, detail: JSON.stringify({ merge, added, gone }) };` },
+
+  { name: "team: a member sees the rules, changes none, and accepts a new check", cfg: { account: as("cid", "member", ROLES), members: members(), teamRules: rules() }, body: `
+    ${TO_ACCOUNT}
+    await __until(() => __q("#team-rules"));
+    const only = text("#team-merge") === "Always" && text("#team-vendor") === "On" && text("#team-budget") === "$5" && !__q("#team-check") && !__q(".team-check-remove") && !__q("#team-rules button, #team-rules input");
+    __q('#team-checks [data-command="npm test"] .team-accept').click();
+    const yes = await __until(() => text('#team-checks [data-command="npm test"]').includes("Accepted")) && last("team_accept").repo === "";
+    return { ok: only && yes, detail: JSON.stringify({ only, yes }) };` },
+
+  { name: "team: rules that are too old, or that a signed-out app still has, are said", cfg: { account: as("cid", "member", ROLES), members: members(), teamRules: rules({ state: "expired" }) }, body: `
+    ${TO_ACCOUNT}
+    const old = await __until(() => text("#account ~ *, main").includes("more than 14 days old") || document.body.textContent.includes("more than 14 days old"));
+    __cfg.account = null; __click('[data-tab="general"]'); await __sleep(50); __click('[data-tab="account"]');
+    await __until(() => __q("#team-rules-forget")); __click("#team-rules-forget");
+    const gone = await __until(() => !__q("#team-rules-left"));
+    return { ok: old && gone && __count("team_rules_forget") === 1, detail: JSON.stringify({ old, gone }) };` },
+
+  { name: "team: a setting that the team has a rule for says so, and nothing without a team", cfg: { teamRules: rules() }, body: `
+    __click('.mtab[data-mode="settings"]'); await __until(() => __q('[data-tab="general"]')); __click('[data-tab="general"]');
+    const says = await __until(() => text('[data-team-rule="merge_approval"]').includes("Acme: ask before every merge")) && text('[data-team-rule="budget_usd"]').includes("at most $5");
+    function text(s) { return (__q(s) || {}).textContent || ""; }
+    __cfg.teamRules = null; __click('[data-tab="account"]'); await __until(() => __q("#telemetry-on")); __click('[data-tab="general"]'); await __until(() => __q("#set-budget-usd")); await __sleep(50);
+    return { ok: says && !__q("[data-team-rule]") && !__q("#team-rules"), detail: String(says) };` },
+
   { name: "team: the owner invites, makes an admin and removes a person after a question", cfg: { account: as("ann", "owner", ROLES), members: members() }, body: `
     ${TO_ACCOUNT} ${ROW}
     await __until(() => __q("#team-invite"));

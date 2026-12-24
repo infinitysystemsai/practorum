@@ -7,6 +7,7 @@ import { t } from "@/lib/i18n"
 import { invoke, onEvent } from "@/lib/tauri"
 import { errorText, toastError } from "@/lib/errors"
 import { Row, Section, Seg } from "@/views/settings-view"
+import { TeamRules } from "@/views/team-rules"
 import { TeamMembers } from "@/views/team-settings"
 
 // account.rs: the plan and entitlements come from the server's signed token, checked in the core
@@ -119,6 +120,7 @@ export function AccountSettings() {
       {a?.signedIn && a.org && (a.org.role === "owner" || a.entitlements.includes("roles")) && (
         <TeamMembers org={a.org} login={a.login || ""} roles={a.entitlements.includes("roles")} onLeft={load} />
       )}
+      {a && <TeamRules signedIn={a.signedIn} loaded={a} manages={a.entitlements.includes("team_policies") && !!a.org && a.org.role !== "member"} />}
 
       <UsageData />
     </div>

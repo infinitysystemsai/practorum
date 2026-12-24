@@ -610,7 +610,8 @@ Wayland desktops without these services, such as Sway, where only the controls c
 
 `run --merge-approval` says when a feature that passed its checks waits for your yes before it is merged: `off` (the
 default), `always`, or `high`, only when the change is risky. In the app it is **Ask me before a merge** (Off, Risky
-changes, Always): the default in Settings → General, and a choice of its own for each run, track and automation. What
+changes, Always): the default in Settings → General, and a choice of its own for each run, track and automation. A team
+can ask for more, and then the stricter one counts ([Teams](teams.md#rules-for-runs)). What
 waits shows as a card in the run and in the Inbox, with the reasons, the size, the change itself and the checks, and
 **Merge** and **Send back**. `prac merge --space <run>` shows it in a terminal
 (see [Command line](command-line.md#ask-before-merge)). A **yes** merges it. A **no** builds it again: the builder is told

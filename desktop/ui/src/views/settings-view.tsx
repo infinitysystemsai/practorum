@@ -45,6 +45,7 @@ import { DiagnosticsSettings } from "@/views/diagnostics-view"
 import { DiffSettings } from "@/views/diff-settings"
 import { PluginsSettings } from "@/views/plugins-settings"
 import { SecretsSettings } from "@/views/secrets-settings"
+import { TeamNote } from "@/components/team-note"
 import { AccountSettings } from "@/views/account-settings"
 import { ComputerSettings } from "@/views/computer-settings"
 import { Worktrees } from "@/views/worktree-settings"
@@ -188,6 +189,7 @@ function General({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void 
           <Row label="Ask me before a merge" hint={MERGE_ASK_WHY[mergeChoice(s.mergeApproval) ?? "off"]}>
             <Source k="mergeApproval"><Seg id="set-merge-approval" label="Ask me before a merge" value={mergeChoice(s.mergeApproval) ?? "off"} options={MERGE_ASK} onChange={(v) => set({ mergeApproval: v })} /></Source>
           </Row>
+          <TeamNote k="merge_approval" className="border-b px-4 py-2" />
           <Row label="Sandbox the build agent and the checks" hint="They may write only in the feature's worktree, temp folders and tool caches. Applies to new runs." htmlFor="set-sandbox">
             <Switch id="set-sandbox" checked={s.sandbox !== false} onCheckedChange={(v) => set({ sandbox: v })} />
           </Row>
@@ -222,6 +224,7 @@ function General({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void 
             <Source k="budgetUsd"><Input id="set-budget-usd" type="number" min={0} step={0.5} defaultValue={s.budgetUsd || ""} placeholder={t("No cap")} className="h-8 w-28 text-right font-mono text-xs"
               onBlur={(e) => { const v = Number(e.target.value); set({ budgetUsd: v > 0 ? v : undefined }) }} /></Source>
           </Row>
+          <TeamNote k="budget_usd" className="border-b px-4 py-2" />
           <Row label="Stop a build with no output for (minutes)" hint="It counts as a failed attempt. 0 never stops it." htmlFor="set-idle">
             <Source k="idleMinutes"><Input id="set-idle" type="number" min={0} step={1} defaultValue={s.idleMinutes ?? 10} className="h-8 w-28 text-right font-mono text-xs"
               onBlur={(e) => { const v = Number(e.target.value); set({ idleMinutes: e.target.value.trim() === "" || !(v >= 0) ? undefined : v }) }} /></Source>
@@ -262,6 +265,7 @@ function Engines({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void 
           <Row label="Reviewer" hint="Can fail a feature, never pass one." htmlFor="set-validator">
             <Source k="validator"><div className="w-56"><EngineSelect id="set-validator" value={validator} onChange={(v) => set({ validator: v, validatorModel: "" })} none /></div></Source>
           </Row>
+          <TeamNote k="other_vendor" className="border-b px-4 py-2" />
         </div>
       </Section>
       <Section title="Run defaults" description="Model and reasoning effort for each step of a run. A new run can change them under Advanced.">

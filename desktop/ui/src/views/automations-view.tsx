@@ -1,6 +1,7 @@
 import { QaVideo, type QaVideoData } from "@/components/qa-video"
 import { SegPill } from "@/components/ui/seg-pill"
 import { AutomationFiles } from "@/components/automation-files"
+import { TeamNote } from "@/components/team-note"
 import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AppWindow, ArrowDown, ArrowUp, AtSign, Hammer, ChevronRight, Maximize2, CalendarClock, Copy, Repeat, Square, CopyPlus, Eye, GitCommitHorizontal, GitPullRequest, HeartPulse, History, KeyRound, LayoutTemplate, Link2, MessageSquareText, MoreHorizontal, Pause, Pencil, Play, Plus, Timer, Trash2, Wand2, Webhook, Workflow } from "lucide-react"
 import { toast } from "sonner"
@@ -547,6 +548,7 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
             <SelectContent>{mergeChoices(mergeDflt).map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
           </Select>
           <p id="auto-merge-ask-why" className="text-xs text-muted-foreground">{t(MERGE_ASK_WHY[mergePick || mergeDflt])}{ws ? " " + t("When its track is stricter, its track decides.") : ""}</p>
+          <TeamNote k="merge_approval" />
         </div></>}
         {err && <p id="auto-err" className="text-sm text-destructive">{err}</p>}
       </div>
