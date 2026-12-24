@@ -35,10 +35,14 @@ pub(crate) const TIMEOUT: Duration = Duration::from_secs(20);
 /// The server: the company's own (managed.rs), else `PRACTORUM_API` (local testing, e.g. http://localhost:8787), else `API`.
 /// Err: the company set one and it is wrong; then no server is asked at all. A variable counts only where no company set anything.
 pub fn api_base() -> Result<String, String> {
+    base_with(std::env::var("PRACTORUM_API").ok())
+}
+
+fn base_with(own: Option<String>) -> Result<String, String> {
     if let Some((address, _)) = crate::managed::server()? {
         return Ok(address);
     }
-    let own = std::env::var("PRACTORUM_API").ok().filter(|s| !s.trim().is_empty() && !crate::managed::on());
+    let own = own.filter(|s| !s.trim().is_empty() && !crate::managed::on());
     Ok(own.unwrap_or_else(|| API.into()).trim().trim_end_matches('/').to_string())
 }
 
@@ -487,8 +491,12 @@ pub(crate) mod tests {
         let (a, b) = ("https://a.example.com", "https://b.example.com");
         let rules = crate::state_dir().join("team-rules.json");
 
+        let own = || Some("https://own.example.com/".to_string());
+        assert_eq!(base_with(own()).as_deref(), Ok("https://own.example.com"));
+        company(json!({ "DisableUpdates": true }));
+        assert_eq!(base_with(own()).as_deref(), Ok(API), "no variable moves the server where a company set anything");
         company(server("a.example.com", &kp));
-        assert_eq!((api_base().as_deref(), public_key()), (Ok(a), kp.public_key().as_ref().to_vec()));
+        assert_eq!((base_with(own()).as_deref(), public_key()), (Ok(a), kp.public_key().as_ref().to_vec()));
         set_session(a, Some(&"s".repeat(43))).unwrap();
         let plan = token(&kp, &json!({ "sub": "u1", "plan": "enterprise", "ent": ["relay"], "exp": now() + 60 }));
         keep_cache(a, json!({ "me": { "account": { "id": "u1" } }, "token": plan })).unwrap();
