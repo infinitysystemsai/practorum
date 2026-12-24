@@ -175,7 +175,8 @@ fn a_change_on_one_computer_arrives_on_the_other_and_nothing_can_be_read_on_the_
     let run = b.at(&net).run(rows[0]["id"].as_str().unwrap()).unwrap();
     assert!(run["log"].as_array().unwrap().len() == 2 && run["brief"].as_str().unwrap().contains("SECRETWORD"));
     let raw = { let d = net.d(); format!("{}{}{:?}{:?}", d.head, d.recovery, d.items, d.pair) };
-    for word in ["SECRETWORD", "hunt", "Ann", "Desk", "Shop", "run-", "theme"] {
+    // no short bare word: random base64 has those now and then
+    for word in ["SECRETWORD", "\"hunt", "Ann's", "Desk PC", "\"Shop", "run-2026", "\"theme"] {
         assert!(!raw.contains(word), "{word} can be read on the server");
     }
     assert!(b.at(&net).load().log.iter().any(|e| e["what"] == "skill_new" && e["name"] == "hunt" && e["from"] == "Ann's Mac"), "a new skill is said");
@@ -631,6 +632,22 @@ fn a_false_other_vault_does_not_touch_the_key() {
     assert!(a.at(&net).vault("").unwrap().unwrap() == old && a.at(&net).load().vault == old.id);
     net.d().vault = real;
     sync(&a, &net);
+}
+
+#[test]
+fn another_app_on_the_same_state_folder_waits_and_is_no_copied_computer() {
+    let (a, _, net, _) = two();
+    let me = a.at(&net).load().me;
+    let other = fs::File::create(a.state.join("sync/round.lock")).unwrap();
+    other.lock().unwrap();
+    assert_eq!(a.at(&net).round(), Err(Fault::Is("busy")));
+    drop(other);
+    for _ in 0..5 {
+        a.at(&net).shown(&json!({ "theme": "dark" })).unwrap();
+        std::thread::scope(|s| for _ in 0..4 { s.spawn(|| a.at(&net).round()); });
+    }
+    sync(&a, &net);
+    assert_eq!(a.at(&net).load().me, me);
 }
 
 #[test]

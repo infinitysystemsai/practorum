@@ -431,8 +431,12 @@ impl Here<'_> {
 
     // ---------- a round ----------
 
-    /// One round: true when there is more to do at once.
+    /// One round: true when there is more to do at once. One at a time across processes too: two apps on this state folder
+    /// would each find the other's mark in the head and take it for a copied computer.
     fn round(&self) -> Result<bool, Fault> {
+        if self.on().is_none() { return Ok(false) }
+        let one = fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.dir().join("round.lock")).map_err(|e| e.to_string())?;
+        if one.try_lock().is_err() { return Err(Fault::Is("busy")) }
         let Some(mut st) = self.on() else { return Ok(false) };
         let done = self.try_round(&mut st);
         let word = done.as_ref().err().map(Fault::word).unwrap_or_default();
