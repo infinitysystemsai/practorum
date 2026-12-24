@@ -1,6 +1,7 @@
 # Enterprise
 
-Also: [Managed settings](managed-settings.md) for the company's computers, and the [Audit export](audit.md).
+Also: [Managed settings](managed-settings.md) for the company's computers, the [Audit export](audit.md), and
+[your own server](self-hosting.md) for a company that keeps everything in its network.
 
 ## Company sign-in (SSO)
 
@@ -25,7 +26,7 @@ Okta, Microsoft Entra ID, Google Workspace, Auth0, Keycloak and OneLogin speak. 
 ### Set it up
 
 Only the team's owner sees this, in Settings → Account → **Company sign-in**. The owner always signs in with GitHub: this is the way in when the
-company's page does not work.
+company's page does not work. (On [your own server](self-hosting.md#first-sign-in) it is a code instead, and step 1 needs no DNS record.)
 
 1. **Prove the domain.** Enter the part of your work emails after the @. Add the TXT record that the page shows (`_practorum.<domain>`) to your
    DNS, then choose **Check the record**. Until then the domain does nothing, also for others who enter it. One domain belongs to one team, and
@@ -79,7 +80,7 @@ Practorum takes only accounts of your Workspace domain: a private Google account
 
 It keeps, for each person, the provider's address, their id there, their email and when they came. It asks your provider for its public
 description and keys at each sign-in and keeps no token of it. It contacts only https addresses with public names and follows no redirect, so
-a provider inside your network cannot be reached. ID tokens must be signed with RS256 or ES256.
+a provider inside your network cannot be reached; [your own server](self-hosting.md#hosts-inside-your-network) can. ID tokens must be signed with RS256 or ES256.
 
 Whoever types a domain can learn whether it has company sign-in, since the next step depends on it.
 

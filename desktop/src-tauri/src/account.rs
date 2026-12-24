@@ -253,7 +253,17 @@ fn status() -> Value {
         "entitlements": ent.as_ref().map_or(json!([]), |p| p["ent"].clone()),
         "relay": crate::relay::state(),
         "paidOpen": me["paid_plans"] == true,
+        "ownServer": own_server(crate::managed::server().is_ok_and(|s| s.is_some()), &me),
     })
+}
+
+/// null on the hosted server. A company's own (docs/self-hosting.md) has no billing: what it says of itself, `{phone, github, licence}`,
+/// and before the sign-in, when only the managed setting tells of it, `{}`.
+fn own_server(managed: bool, me: &Value) -> Value {
+    match &me["self_hosted"] {
+        Value::Null if managed => json!({}),
+        said => said.clone(),
+    }
 }
 
 // ---------- the server ----------
@@ -618,6 +628,37 @@ pub(crate) mod tests {
         keep_cache(c, json!({ "domain": "example.com", "me": { "account": { "company": true } } })).unwrap();
         assert_eq!(session(), None, "what the user writes in the file is no proof");
         forget(c);
+    }
+
+    #[test]
+    fn a_companys_own_server_is_told_apart_from_the_hosted_one() {
+        let said = json!({ "phone": "https://prac.acme.com", "github": false });
+        assert_eq!(own_server(false, &json!({ "account": {} })), Value::Null);
+        assert_eq!(own_server(true, &Value::Null), json!({}), "before the sign-in only the managed setting tells of it");
+        assert_eq!(own_server(true, &json!({ "self_hosted": said })), said);
+    }
+
+    /// The core against the image of a company's own server (practorum-cloud, host/). PRACTORUM_API: its address; PRACTORUM_ENTITLEMENT_KEY:
+    /// what `practorum public-key` says; PRACTORUM_OWN_TRY: a session of its owner.
+    #[test]
+    #[ignore = "needs a local server"]
+    fn the_core_and_a_companys_own_server() {
+        let _files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+        let base = api_base().unwrap();
+        set_session(&base, Some(&std::env::var("PRACTORUM_OWN_TRY").unwrap())).unwrap();
+        let s = refresh().unwrap();
+        assert_eq!((&s["plan"], &s["org"]["role"], &s["paidOpen"]), (&json!("enterprise"), &json!("owner"), &json!(false)), "{s}");
+        assert_eq!(s["ownServer"]["licence"]["ok"], true, "{s}");
+        assert!(entitled("relay") && entitled("sso"), "its token is signed with its own key");
+        assert!(crate::team::refresh().is_ok());
+        crate::relay::start();
+        let until = Instant::now() + Duration::from_secs(20);
+        while crate::relay::state() != "connected" {
+            assert!(Instant::now() < until, "the relay does not connect");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(account_portal().unwrap_err().contains("no billing"));
+        forget(&base);
     }
 
     pub(crate) fn is_plan(token: &str, key: &[u8]) -> bool {
