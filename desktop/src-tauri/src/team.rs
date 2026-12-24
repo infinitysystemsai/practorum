@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 
-use crate::account::{authed, call_why, entitlement, now, public_key, session, signed_payload};
+use crate::account::{authed, entitlement, now, public_key, send, session, signed_payload, TIMEOUT};
 use crate::permissions::write_json;
 
 /// A GitHub login, which has only letters, digits and hyphens.
@@ -101,7 +101,7 @@ fn says_none(code: &str) -> bool {
 pub(crate) fn refresh() -> Result<(), String> {
     let ent = entitlement().ok_or("The server sent no plan.")?;
     let has = |f: &str| ent["ent"].as_array().is_some_and(|a| a.iter().any(|x| x == f));
-    let got = if has("team_policies") || has("shared_library") { call_why("GET", "/v1/team/rules", session().as_deref(), None) }
+    let got = if has("team_policies") || has("shared_library") { send("GET", "/v1/team/rules", session().as_deref(), None, TIMEOUT) }
         else { Err((403, "entitlement_required".into(), String::new())) };
     match got {
         Ok(answer) => keep(&answer, &public_key(), ent["sub"].as_str().unwrap_or_default()),

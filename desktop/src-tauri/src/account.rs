@@ -30,7 +30,7 @@ const SERVICE: &str = "practorum.account";
 const SESSION: &str = "session";
 /// The server keeps a sign-in's state this long.
 const SIGN_IN_TTL: Duration = Duration::from_secs(600);
-const TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The server: `PRACTORUM_API` (local testing, e.g. http://localhost:8787), else `API`.
 pub fn api_base() -> String {
@@ -207,11 +207,11 @@ fn status() -> Value {
 /// One call to the server: its JSON answer (null for none), else (HTTP status, the server's message); status 0 when
 /// it could not be reached.
 pub(crate) fn call(method: &str, path: &str, session: Option<&str>, body: Option<&Value>) -> Result<Value, (u16, String)> {
-    call_why(method, path, session, body).map_err(|(status, _, msg)| (status, msg))
+    send(method, path, session, body, TIMEOUT).map_err(|(status, _, message)| (status, message))
 }
 
-/// `call` whose error also has the server's own code for it (`no_org`); "" when the answer is not one of the server.
-pub(crate) fn call_why(method: &str, path: &str, session: Option<&str>, body: Option<&Value>) -> Result<Value, (u16, String, String)> {
+/// As `call`, with the server's code for the error between the two.
+pub(crate) fn send(method: &str, path: &str, session: Option<&str>, body: Option<&Value>, timeout: Duration) -> Result<Value, (u16, String, String)> {
     let auth = session.map(|s| format!("Bearer {s}"));
     let text = body.map(Value::to_string);
     let mut headers = vec![("Accept", "application/json")];
@@ -222,13 +222,26 @@ pub(crate) fn call_why(method: &str, path: &str, session: Option<&str>, body: Op
         headers.push(("Content-Type", "application/json"));
     }
     let url = format!("{}{path}", api_base());
-    let (status, _, reply) = crate::connectors::curl(method, &url, &headers, text.as_deref(), Instant::now() + TIMEOUT)
+    let (status, _, reply) = crate::connectors::curl(method, &url, &headers, text.as_deref(), Instant::now() + timeout)
         .map_err(|e| (0, String::new(), format!("Could not reach Practorum: {e}")))?;
     if (200..300).contains(&status) {
         return Ok(serde_json::from_str(&reply).unwrap_or(Value::Null));
     }
     let v: Value = serde_json::from_str(&reply).unwrap_or_default();
-    Err((status, v["error"]["code"].as_str().unwrap_or_default().into(), v["error"]["message"].as_str().map_or_else(|| format!("Practorum answered HTTP {status}."), String::from)))
+    Err((status, v["error"]["code"].as_str().unwrap_or("").into(),
+         v["error"]["message"].as_str().map_or_else(|| format!("Practorum answered HTTP {status}."), String::from)))
+}
+
+/// The account that is signed in.
+pub(crate) fn id() -> Option<String> {
+    session()?;
+    cache()["me"]["account"]["id"].as_str().map(String::from)
+}
+
+/// A call of sync (sync/mod.rs), which says how long it may take.
+pub(crate) fn sync_call(method: &str, path: &str, body: Option<&Value>, timeout: Duration) -> Result<Value, (u16, String, String)> {
+    let s = session().ok_or((401, String::new(), "Sign in first.".to_string()))?;
+    send(method, path, Some(&s), body, timeout).inspect_err(|(status, ..)| if *status == 401 { forget() })
 }
 
 /// A call with the session; a session the server no longer knows signs this app out.

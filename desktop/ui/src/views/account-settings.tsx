@@ -9,6 +9,7 @@ import { errorText, toastError } from "@/lib/errors"
 import { Row, Section, Seg } from "@/views/settings-view"
 import { TeamRules } from "@/views/team-rules"
 import { TeamInvites, TeamMembers } from "@/views/team-settings"
+import { SyncSettings } from "@/views/sync-settings"
 
 // account.rs: the plan and entitlements come from the server's signed token, checked in the core
 type Org = { id: string; name: string; role: "owner" | "admin" | "member"; seats: number }
@@ -99,6 +100,8 @@ export function AccountSettings() {
           )}
         </div>
       </Section>
+
+      {a?.signedIn && <SyncSettings entitled={a.entitlements.includes("sync")} />}
 
       {a?.signedIn && a.paidOpen && plan === "free" && (
         <Section title="Upgrade" action={<Seg id="account-interval" label="Billing period" value={period}

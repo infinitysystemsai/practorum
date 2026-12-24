@@ -41,6 +41,8 @@ import { InboxView } from "@/views/inbox-view"
 import { ReadinessView } from "@/views/readiness-view"
 import { PrTile, prOfTile, prTileId, ReviewsView, type PrRow } from "@/views/reviews-view"
 import { SessionsView } from "@/views/sessions-view"
+import { SyncedRunSheet } from "@/components/synced-run"
+import { openSynced, useSettingsSync } from "@/lib/sync"
 import { useAutoFix } from "@/views/pr-panels"
 import { RunView } from "@/views/run-view"
 import { SETTINGS_TABS, SettingsView } from "@/views/settings-view"
@@ -92,6 +94,7 @@ export default function App() {
   })
   const settingsRef = useRef(settings); settingsRef.current = settings
   const update = useCallback((p: Partial<Settings>) => setSettings((s) => { const n = { ...s, ...p }; saveSettings(n); return n }), [])
+  useSettingsSync(settings, update)
   const [lessonsOpen, setLessonsOpen] = useState(false), [setupOpen, setSetupOpen] = useState(false)
   const home = settings.practorumHome || ""
   // the core keeps the location the user confirmed (a new one is asked about natively); after a No, Settings shows
@@ -945,7 +948,7 @@ export default function App() {
             {mode === "inbox" && <>
               {!settings.setupDismissed && <div className="mx-auto max-w-list px-6 pt-6 empty:hidden"><SetupChecklist place="inbox" role={settings.role} onRole={(role) => update({ role })} projects={projects.length} onAddProject={() => { setMode("runs"); browse() }} onDismiss={() => update({ setupDismissed: true })} onConnect={openConnectors} /></div>}
               <InboxView items={inbox} home={home} onOpen={openItem} onChanged={() => Promise.all([loadInbox(), loadRuns()])} all={inboxAll} setAll={setInboxAll} /></>}
-            {mode === "sessions" && <SessionsView onOpen={(r) => openItem(r.kind === "run" ? { space: r.id } : { chat: r.id })} />}
+            {mode === "sessions" && <SessionsView onOpen={(r) => r.computer ? openSynced(r.id) : openItem(r.kind === "run" ? { space: r.id } : { chat: r.id })} />}
             {mode === "reviews" && <ReviewsView repo={repo} repoSwitcher={settings.sidebarHidden && switcher} reviewer={reviewer} home={home} onFix={fixInChat} onAsk={askInChat} request={prRequest}
               onTile={(r, n) => { if (addTile(prTileId(r, n))) setMode("chat") }} />}
             {mode === "readiness" && <ReadinessView repo={repo} name={project?.name || base(repo)} engine={runSettings.engine || "claude-code"}
@@ -976,6 +979,7 @@ export default function App() {
       }} />
       <ShortcutsDialog open={keysOpen} onOpenChange={setKeysOpen} off={settings.shortcutsOff} />
       <ImportSessions home={home} />
+      <SyncedRunSheet />
       <NavMode on={nav} setOn={setNav} />
       <Lessons open={lessonsOpen} onOpenChange={setLessonsOpen} />
       <Dialog open={setupOpen} onOpenChange={setSetupOpen}>

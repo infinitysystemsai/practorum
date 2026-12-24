@@ -779,7 +779,9 @@ fn sessions_in(state: &Path, chats: &Path) -> Vec<Value> {
 
 #[tauri::command(async)]
 pub fn list_sessions() -> Vec<Value> {
-    sessions_in(&state_dir(), &chats_root())
+    let mut rows = sessions_in(&state_dir(), &chats_root());
+    rows.extend(crate::sync::sessions());   // the runs of the user's other computers, to look at only
+    rows
 }
 
 #[cfg(test)]

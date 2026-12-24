@@ -48,7 +48,7 @@ export function SessionsView({ onOpen }: { onOpen: (row: SessionRow) => void }) 
     }), [rows, dq, pick, sort])
   const [limit, setLimit] = useState(PAGE)   // rows drawn; Show more adds a page
   const pickedSet = new Set(picked)
-  const shownKeys = list.slice(0, limit).map(keyOf), all = shownKeys.length > 0 && shownKeys.every((k) => pickedSet.has(k))
+  const shownKeys = list.slice(0, limit).filter((r) => !r.computer).map(keyOf), all = shownKeys.length > 0 && shownKeys.every((k) => pickedSet.has(k))
   const togglePick = (k: string) => setPicked((p) => (p.includes(k) ? p.filter((x) => x !== k) : [...p, k]))
   const by = (k: Key) => setSort((s) => ({ key: k, desc: s.key === k ? !s.desc : k === "updated" || k === "costUsd" || k === "progress" }))
   return (
@@ -92,12 +92,13 @@ export function SessionsView({ onOpen }: { onOpen: (row: SessionRow) => void }) 
             <tbody>
               {list.slice(0, limit).map((r) => (
                 <tr key={r.kind + r.id} data-id={r.id} data-kind={r.kind} className="session-row border-t hover:bg-muted/30">
-                  <td className="pl-3"><input type="checkbox" className="session-pick accent-brand" aria-label={t("Select {name}", { name: r.title })}
-                    checked={pickedSet.has(keyOf(r))} onChange={() => togglePick(keyOf(r))} /></td>
+                  <td className="pl-3">{!r.computer && <input type="checkbox" className="session-pick accent-brand" aria-label={t("Select {name}", { name: r.title })}
+                    checked={pickedSet.has(keyOf(r))} onChange={() => togglePick(keyOf(r))} />}</td>
                   <td className="max-w-64 px-3 py-1.5">
                     <button className="session-open flex w-full items-center gap-2 truncate text-left hover:underline" onClick={() => onOpen(r)} title={r.id}>
                       {r.kind === "run" ? <Workflow className="size-3.5 shrink-0 text-muted-foreground" /> : <MessagesSquare className="size-3.5 shrink-0 text-muted-foreground" />}
                       <span className="truncate">{r.title}</span>
+                      {r.computer && <span className="session-computer shrink-0 rounded border px-1 text-meta text-muted-foreground" title={t("From {computer}. Read only.", { computer: r.computer })}>{r.computer}</span>}
                     </button>
                   </td>
                   <td className="px-3 text-muted-foreground">{shown("kind", r.kind)}</td>

@@ -47,6 +47,16 @@
   With `cloud_triggers` too, the events of cloud triggers (`docs/automations.md`) come over the same WebSocket, only to the
   computer that made the trigger: it is known by a random ID in `~/.practorum/computer-id`.
   What a team has here: [Teams](teams.md).
+  With the `sync` entitlement the page has **Sync**, off until you turn it on: your settings, the skills in `~/.claude/skills` and your
+  newest 200 runs of each computer (plan, log, checks, costs) on all your computers. Each piece is locked on the computer
+  with a key that is only in your keychains (`practorum.sync`) and, locked by it, behind your recovery code; the server sees how many
+  pieces there are, their rough sizes and when they change. A second computer gets the key by two 6-digit codes that you type, or by the recovery
+  code. With the codes it knows the newest state from the other computer. With the recovery code it cannot tell whether the server gave it an older
+  one, only that it is not older than the code; so it shows the date of the data it got. Never synced: secrets, sign-ins, permissions and trust, the sandbox, merge approval, limits, computer use, connectors, model
+  sources, services, hooks, automations, chats, skills whose header has more than simple lines without a say in what may run, and anything that names a folder. The newest change of each setting and skill wins; a
+  skill that was replaced or removed stays in `<state>/sync/kept`. Runs of other computers are single files in `<state>/sync/runs`,
+  to read only. **Remove a lost computer** makes a new key and sends everything again. How it works and what a lying server could still do:
+  the top of `desktop/src-tauri/src/sync/mod.rs`.
   **Usage data**, off unless turned on, sends once a week exactly `{install_id, os, app_version, week, runs,
   green_merges}`; the page shows the report as it would go out. For a local server: `PRACTORUM_API=http://localhost:8787`
   and, in a debug build, `PRACTORUM_ENTITLEMENT_KEY=<its public key>`.
