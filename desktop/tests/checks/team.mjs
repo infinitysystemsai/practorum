@@ -2,6 +2,8 @@
 export const stub = `
     case "team_invite": if (args.login === "ghost") throw "No GitHub user has that login.";
       cfg.members.members.push({ login: args.login.toLowerCase(), role: "member", joined: false }); return null;
+    case "team_answer": if (cfg.inviteFails) throw "This invite is no longer open.";
+      cfg.account = { ...cfg.account, invites: cfg.account.invites.filter((i) => i.org !== args.org), ...(args.join ? { org: { id: args.org, name: "Acme", role: "member", seats: 4 }, plan: "team" } : {}) }; return null;
     case "team_remove": cfg.members.members = cfg.members.members.filter((m) => m.login !== args.login);
       if (args.login === cfg.account.login) cfg.account = { ...cfg.account, org: null, plan: "free", entitlements: [] }; return null;
     case "team_set_role": cfg.members.members = cfg.members.members.map((m) => m.login === args.login ? { ...m, role: args.role } : m); return null;
@@ -33,7 +35,27 @@ const ROW = `const row = (l, s) => __q('#account-members [data-login="' + l + '"
 const SHARED = [{ path: "skills/lint", kind: "skill", name: "lint", status: "new", hash: "x", about: "How we lint", own: true },
   { path: "skills/bad", kind: "skill", name: "bad", status: "left_out", own: false, problem: "it holds a link or a submodule" }];
 
+const INVITES = [{ org: "org_a", name: "Acme", by: "ann" }, { org: "org_b", name: "Other", by: "eve" }];
+const guest = (over = {}) => ({ ...as("dee", "member", []), org: null, plan: "free", invites: INVITES, ...over });
+
 export default () => [
+  { name: "team: an invite shows without a plan, says what joining means, and Join or Decline answers it", cfg: { account: guest() }, body: `
+    ${TO_ACCOUNT}
+    await __until(() => __q("#team-invites")); const row = (o, s) => __q('#team-invites [data-org="' + o + '"] ' + s);
+    const says = text("#team-invites").includes("@ann invites you to the team Acme") && document.body.textContent.includes("the team's rules count for the runs on this computer") && __count("team_answer") === 0;
+    row("org_b", ".team-decline").click(); const no = await __until(() => !row("org_b", ".team-join")) && last("team_answer").join === false && last("team_answer").org === "org_b";
+    await __until(() => !row("org_a", ".team-join").disabled); row("org_a", ".team-join").click();
+    const yes = await __until(() => !__q("#team-invites")) && last("team_answer").join === true && last("team_answer").org === "org_a";
+    return { ok: says && no && yes, detail: JSON.stringify({ says, no, yes }) };` },
+
+  { name: "team: somebody in a team is told that only one counts and cannot join; a closed invite says so; none, no section", cfg: { account: guest({ org: as("dee", "member", []).org, invites: [INVITES[1]] }) }, body: `
+    ${TO_ACCOUNT}
+    await __until(() => __q("#team-invites"));
+    const told = text("#team-invites").includes("You are in the team Acme") && __q(".team-join").disabled && !__q(".team-decline").disabled;
+    __cfg.inviteFails = true; __q(".team-decline").click(); const why = await __until(() => document.body.textContent.includes("This invite is no longer open."));
+    __cfg.account = { ...__cfg.account, invites: null }; __click('[data-tab="general"]'); await __until(() => __q("#set-budget-usd")); __click('[data-tab="account"]'); await __until(() => __q("#telemetry-on"));
+    return { ok: told && why && !__q("#team-invites"), detail: JSON.stringify({ told, why }) };` },
+
   { name: "team: an admin changes the rules, adds a check and removes it", cfg: { account: as("bob", "admin", ROLES), members: members(), teamRules: rules() }, body: `
     ${TO_ACCOUNT}
     await __until(() => __q("#team-rules"));
@@ -98,7 +120,7 @@ export default () => [
     ${TO_ACCOUNT} ${ROW}
     await __until(() => __q("#team-invite"));
     __set(__q("#team-invite"), "@Dee"); await __sleep(20); __click("#team-invite-go");
-    const invited = await __until(() => row("dee", ".font-mono")) && last("team_invite").login === "Dee" && text("#account-seats") === "4 of 4 seats used";
+    const invited = await __until(() => row("dee", ".font-mono")) && text('#account-members [data-login="dee"]').includes("Not accepted yet") && last("team_invite").login === "Dee" && text("#account-seats") === "4 of 4 seats used";
     __click('#team-role-cid [data-value="admin"]'); const role = await __until(() => row("cid", '[data-value="admin"][aria-pressed="true"]')) && last("team_set_role").role === "admin";
     row("bob", ".team-remove").click(); await __until(() => __q("#team-remove-yes"));
     const asked = __count("team_remove") === 0 && text("#team-remove").includes("@bob");

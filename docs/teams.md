@@ -12,11 +12,15 @@ What the Team plan adds, all in **Settings → Account**. None of it shows witho
 | Change roles, pay, change the number of seats | yes | no | no |
 | Leave the team | no | yes | yes |
 
-An invite sends no message. It counts once that person signs in to the app with that GitHub account, and it follows the account, not the
-name: somebody who takes over the name later gets nothing. A person who was removed loses the Team plan at the server at once. Their app
+An invite sends no message: tell the person to sign in to the app with that GitHub account. They then see it in Settings → Account, also without
+a plan, with the team's name and who invites them, and choose **Join** or **Decline**. Until they join, the invite holds a seat and does nothing
+else: no plan, no rules, no team. The list shows it as **Not accepted yet**. It follows the GitHub account, not the name: somebody who takes over
+the name later sees no invite. A person who was removed loses the Team plan at the server at once. Their app
 notices at its next refresh: at launch, every 6 hours, and when Settings → Account opens.
 
-Nobody has to accept an invite. If you are in a team that you do not want, choose **Leave**.
+**Joining** means that the team's rules count for the runs on your computer, and that the people in the team see your GitHub user name. Only one
+team counts at a time: while you are in a team, or your own team has seats, you cannot join another. Leave that one first, or end the plan of
+your own. When a team that you joined has no seat for you any more, joining another ends your place in it. To get out later, choose **Leave**.
 
 ## Rules for runs
 

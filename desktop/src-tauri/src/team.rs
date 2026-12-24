@@ -21,6 +21,18 @@ fn member_path(login: &str) -> Result<String, String> {
     if ok { Ok(format!("/v1/org/members/{login}")) } else { Err("That is not a GitHub user name.".into()) }
 }
 
+/// The address of one's own invite to a team, by the team's id as `/v1/me` gave it.
+fn invite_path(org: &str) -> Result<String, String> {
+    let ok = (1..=64).contains(&org.len()) && org.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if ok { Ok(format!("/v1/invites/{org}")) } else { Err("That is not an invite.".into()) }
+}
+
+/// The user's answer to an invite. Only a yes makes them a member; the plan and the rules come with the next refresh.
+#[tauri::command(async)]
+pub fn team_answer(org: String, join: bool) -> Result<(), String> {
+    authed(if join { "POST" } else { "DELETE" }, &invite_path(&org)?, None).map(|_| ())
+}
+
 #[tauri::command(async)]
 pub fn team_invite(login: String) -> Result<(), String> {
     let path = member_path(&login)?;
@@ -357,6 +369,10 @@ mod tests {
         assert_eq!(member_path(" @Ann-1 ").unwrap(), "/v1/org/members/Ann-1");
         for bad in ["", "-a", "a/b", "../me", "a b", "a%2f", "a?x", &"a".repeat(40)] {
             assert!(member_path(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(invite_path("org_a1-B").unwrap(), "/v1/invites/org_a1-B");
+        for bad in ["", "a/b", "..", "a%2f", "a?x", &"a".repeat(65)] {
+            assert!(invite_path(bad).is_err(), "{bad:?}");
         }
     }
 

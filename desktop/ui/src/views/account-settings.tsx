@@ -8,12 +8,13 @@ import { invoke, onEvent } from "@/lib/tauri"
 import { errorText, toastError } from "@/lib/errors"
 import { Row, Section, Seg } from "@/views/settings-view"
 import { TeamRules } from "@/views/team-rules"
-import { TeamMembers } from "@/views/team-settings"
+import { TeamInvites, TeamMembers } from "@/views/team-settings"
 
 // account.rs: the plan and entitlements come from the server's signed token, checked in the core
 type Org = { id: string; name: string; role: "owner" | "admin" | "member"; seats: number }
-export type Account = { signedIn: boolean; signingIn: boolean; login: string | null; org: Org | null
+export type Account = { signedIn: boolean; signingIn: boolean; login: string | null; org: Org | null; invites?: Invite[] | null
   plan: "free" | "pro" | "team" | "enterprise"; entitlements: string[]; relay: "off" | "connecting" | "connected"; paidOpen: boolean }
+export type Invite = { org: string; name: string; by: string }
 type Telemetry = { on: boolean; report: Record<string, string | number> }
 
 const PLAN_NAMES: Record<Account["plan"], string> = { free: "Free", pro: "Pro", team: "Team", enterprise: "Enterprise" }
@@ -116,6 +117,8 @@ export function AccountSettings() {
           <p className="text-xs text-muted-foreground">{t("Checkout opens in your browser. The first 14 days are free.")}</p>
         </Section>
       )}
+
+      {a?.signedIn && !!a.invites?.length && <TeamInvites invites={a.invites} org={a.org} onAnswer={load} />}
 
       {a?.signedIn && a.org && (a.org.role === "owner" || a.entitlements.includes("roles")) && (
         <TeamMembers org={a.org} login={a.login || ""} roles={a.entitlements.includes("roles")} onLeft={load} />

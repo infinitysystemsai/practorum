@@ -61,7 +61,7 @@ export default () => [
     ${TO_ACCOUNT}
     const plan = text("#account-plan") === "Team" && text("#account-relay") === "Connected" && !__q("#account-upgrade-pro");
     const seats = await __until(() => __q("#account-members")) && document.querySelectorAll("#account-members li").length === 2
-      && text("#account-members").includes("Invited") && text("#account-seats") === "2 of 3 seats used";
+      && text("#account-members").includes("Not accepted yet") && text("#account-seats") === "2 of 3 seats used";
     __click("#account-sign-out-phones"); const phones = await __until(() => __count("account_sign_out_phones") === 1) && !!__q("#account-sign-out");
     __click("#account-portal"); const portal = await __until(() => __count("account_portal") === 1);
     __click("#account-sign-out"); const out = await __until(() => __q("#account-sign-in")) && !__q("#account-members") && text("#account-plan") === "Free";

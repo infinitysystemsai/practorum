@@ -9,10 +9,41 @@ import { toastError } from "@/lib/errors"
 import { t, tn } from "@/lib/i18n"
 import { invoke } from "@/lib/tauri"
 import { Section, Seg } from "@/views/settings-view"
-import type { Account } from "@/views/account-settings"
+import type { Account, Invite } from "@/views/account-settings"
 
 type Member = { login: string; role: "owner" | "admin" | "member"; joined: boolean }
 type Members = { seats: number; members: Member[] }
+
+/** Settings → Account: the user's own open invites, also without any plan. Only one team counts, so somebody in a team with seats
+ *  leaves it first; the server says the same. */
+export function TeamInvites({ invites, org, onAnswer }: { invites: Invite[]; org: Account["org"]; onAnswer: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false), taken = !!org && org.seats > 0
+  async function answer(i: Invite, join: boolean) {
+    setBusy(true)
+    try {
+      await invoke("team_answer", { org: i.org, join })
+      toast.success(join ? t("You are in the team {team}", { team: i.name }) : t("Invite declined"))
+    } catch (e) { toastError(e, join ? t("Could not join the team") : t("Could not decline the invite")) }
+    await onAnswer()
+    setBusy(false)
+  }
+  return (
+    <Section title="Team invite" description="If you join, the team's rules count for the runs on this computer, and the people in the team see your GitHub user name. Only one team counts at a time.">
+      <ul id="team-invites" className="flex flex-col rounded-lg border bg-card" aria-label={t("Team invite")}>
+        {invites.map((i) => (
+          <li key={i.org} data-org={i.org} className="flex min-h-11 items-center gap-2 border-b px-4 py-2 text-sm last:border-0">
+            <span className="flex min-w-0 flex-1 flex-col"><span>{t("@{by} invites you to the team {team}", { by: i.by, team: i.name })}</span>
+              {taken && <span className="text-xs text-muted-foreground">{org!.role === "owner"
+                ? t("Your own team {team} is the one that counts. To join this one, end the plan of yours first.", { team: org!.name })
+                : t("You are in the team {team}. To join this one, leave that one first.", { team: org!.name })}</span>}</span>
+            <Button className="team-join" size="sm" disabled={busy || taken} aria-label={t("Join {team}", { team: i.name })} onClick={() => answer(i, true)}>{t("Join")}</Button>
+            <Button className="team-decline" size="sm" variant="ghost" disabled={busy} aria-label={t("Decline {team}", { team: i.name })} onClick={() => answer(i, false)}>{t("Decline")}</Button>
+          </li>
+        ))}
+      </ul>
+    </Section>
+  )
+}
 
 /** Settings → Account: who is in the team. Owner and admins invite and remove, the owner makes admins (team.rs; the server
  *  checks each of these again), and anybody but the owner can leave. `roles`: the plan has them; without, only the list. */
@@ -31,7 +62,7 @@ export function TeamMembers({ org, login, roles, onLeft }: { org: NonNullable<Ac
   }
   async function invite() {
     const name = who.trim().replace(/^@/, "")
-    if (name && await act("team_invite", { login: name }, t("@{name} is in the team", { name }), t("Could not invite them"))) setWho("")
+    if (name && await act("team_invite", { login: name }, t("@{name} is invited", { name }), t("Could not invite them"))) setWho("")
   }
   const remove = (m: Member) => ask({
     title: t("Remove @{name} from the team?", { name: m.login }), confirm: t("Remove"),
@@ -52,7 +83,7 @@ export function TeamMembers({ org, login, roles, onLeft }: { org: NonNullable<Ac
         {list.members.map((m) => (
           <li key={m.login} data-login={m.login} className="flex min-h-11 items-center gap-2 border-b px-4 py-2 text-sm last:border-0">
             <span className="flex-1 font-mono">@{m.login}</span>
-            {!m.joined && <Badge variant="ghost">{t("Invited")}</Badge>}
+            {!m.joined && <Badge variant="ghost">{t("Not accepted yet")}</Badge>}
             {m.role === "owner" && <Badge variant="outline">{t("Owner")}</Badge>}
             {m.role !== "owner" && owner && (
               <Seg id={"team-role-" + m.login} label={t("Role of @{name}", { name: m.login })} value={m.role} options={[["member", "Member"], ["admin", "Admin"]]}
@@ -73,7 +104,7 @@ export function TeamMembers({ org, login, roles, onLeft }: { org: NonNullable<Ac
           <Button id="team-invite-go" type="submit" size="sm" variant="outline" disabled={busy || !who.trim()}><UserPlus />{t("Invite")}</Button>
         </form>
       )}
-      {manages && <p className="text-xs text-muted-foreground">{t("Practorum sends no message: tell them to sign in with GitHub in the app. An admin invites and removes members; only the owner changes roles and pays.")}</p>}
+      {manages && <p className="text-xs text-muted-foreground">{t("Practorum sends no message: tell them to sign in with GitHub in the app and to choose Join in Settings → Account. An admin invites and removes members; only the owner changes roles and pays.")}</p>}
       {dialog}
     </Section>
   )

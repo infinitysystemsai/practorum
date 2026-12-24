@@ -3248,7 +3248,7 @@ pub fn run() {
             account::account_status, account::account_refresh, account::account_sign_in, account::account_cancel_sign_in,
             account::account_sign_out, account::account_checkout, account::account_portal, account::account_members, account::account_sign_out_phones,
             telemetry::telemetry_get, telemetry::telemetry_set,
-            team::team_invite, team::team_remove, team::team_set_role,
+            team::team_invite, team::team_answer, team::team_remove, team::team_set_role,
             team::team_rules, team::team_rules_save, team::team_accept, team::team_rules_forget,
             team::team_library, team::team_library_set, team::team_library_use, team::team_library_diff, team::team_library_accept, team::team_templates,
             // end of paid features
