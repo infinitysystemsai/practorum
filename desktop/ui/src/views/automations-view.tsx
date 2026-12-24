@@ -1,6 +1,7 @@
 import { QaVideo, type QaVideoData } from "@/components/qa-video"
 import { SegPill } from "@/components/ui/seg-pill"
 import { AutomationFiles } from "@/components/automation-files"
+import { ManagedNote } from "@/components/managed-note"
 import { TeamNote } from "@/components/team-note"
 import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AppWindow, ArrowDown, ArrowUp, AtSign, Cloud, Hammer, ChevronRight, Maximize2, CalendarClock, Repeat, Square, CopyPlus, Eye, GitCommitHorizontal, GitPullRequest, HeartPulse, History, KeyRound, LayoutTemplate, Link2, MessageSquareText, MoreHorizontal, Pause, Pencil, Play, Plus, Timer, Trash2, Wand2, Webhook, Workflow } from "lucide-react"
@@ -24,6 +25,7 @@ import { EffortSelect, ModelSelect } from "@/components/engine-select"
 import { age, base, duration, repoOf } from "@/lib/format"
 import { MERGE_ASK_WHY, mergeChoice, mergeChoices, mergeDefault } from "@/lib/settings"
 import { ENGINES, engineName } from "@/lib/engines"
+import { agentAllowed } from "@/lib/managed"
 import { didAct } from "@/lib/academy"
 import { invoke, type Automation, type AutomationEvent, type CloudSource, type CloudStatus, type DeskApp, type DeskChange, type DeskNobody, type Project, type SkippedAct } from "@/lib/tauri"
 import { locale, t, tn } from "@/lib/i18n"
@@ -511,8 +513,9 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
           <Label htmlFor="auto-engine">{t("Engine")}</Label>
           <Select items={ENGINES.map((e) => ({ value: e.id, label: e.name }))} value={eng} onValueChange={(v) => setEng(String(v))}>
             <SelectTrigger id="auto-engine" className="w-full"><SelectValue /></SelectTrigger>
-            <SelectContent>{ENGINES.map((e) => <SelectItem key={e.id} value={e.id} disabled={task && e.id !== "claude-code"}><Logo id={e.id} tile={false} className="size-3.5" />{e.name}</SelectItem>)}</SelectContent>
+            <SelectContent>{ENGINES.map((e) => <SelectItem key={e.id} value={e.id} disabled={(task && e.id !== "claude-code") || !agentAllowed(e.id)}><Logo id={e.id} tile={false} className="size-3.5" />{e.name}</SelectItem>)}</SelectContent>
           </Select>
+          <ManagedNote k="AllowedAgents" />
           {task && <p id="auto-engine-why" className="text-xs text-muted-foreground">{t("App tasks need Claude Code for now.")}</p>}
         </div>
         {!task && <div className="flex flex-col gap-1.5"><Label htmlFor="auto-track">{t("Track")}</Label>

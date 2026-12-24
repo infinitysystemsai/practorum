@@ -23,6 +23,7 @@ import { SetupChecklist } from "@/components/setup-checklist"
 import type { HelpTopic } from "@/components/help-menu"
 import { didAct } from "@/lib/academy"
 import { t, tn } from "@/lib/i18n"
+import { agentAllowed, agentFor, useManaged } from "@/lib/managed"
 import { PANEL_IDS, PanelArea, PanelButtons, panelReady, usePanels } from "@/components/side-panels"
 import { ListPanel, ProjectSwitcher, Sidebar, type Mode, type Recent, type Track } from "@/components/sidebar"
 import { TileGrid, type Split } from "@/components/tile-grid"
@@ -259,7 +260,12 @@ export default function App() {
     catch (e) { toastError(e, t("Could not save it")) }
   }, [])
   // a project's saved defaults win over the app's
-  const runSettings = useMemo(() => ({ ...settings, ...(project?.defaults || {}) }), [settings, project])
+  const managed = useManaged()
+  const runSettings = useMemo(() => {
+    const s = { ...settings, ...(project?.defaults || {}) }
+    const own = s.engine || "claude-code", engine = agentFor(own)   // an agent that the user's company does not allow is not proposed
+    return { ...s, engine, ...(engine !== own && { model: "", planModel: "" }), validator: agentAllowed(s.validator || "") ? s.validator : "" }
+  }, [settings, project, managed])
   const runSettingsRef = useRef(runSettings); runSettingsRef.current = runSettings
   // the project menu (it has Add project) is in the open sidebar: a folded one opens first
   const browse = () => {

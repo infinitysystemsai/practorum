@@ -40,11 +40,13 @@ import { TrackDefaults } from "@/components/track-defaults"
 import { Permissions, Services } from "@/views/run-settings"
 import { didAct } from "@/lib/academy"
 import { t, tn } from "@/lib/i18n"
+import { agentFor, isManaged, tooHigh, useManaged } from "@/lib/managed"
 import { AppearanceExtra, FontPick } from "@/views/appearance-extra"
 import { DiagnosticsSettings } from "@/views/diagnostics-view"
 import { DiffSettings } from "@/views/diff-settings"
 import { PluginsSettings } from "@/views/plugins-settings"
 import { SecretsSettings } from "@/views/secrets-settings"
+import { ManagedNote } from "@/components/managed-note"
 import { TeamNote } from "@/components/team-note"
 import { AccountSettings } from "@/views/account-settings"
 import { ComputerSettings } from "@/views/computer-settings"
@@ -152,6 +154,9 @@ function Updates({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void 
     setState("idle")
   }
   const version = available || bg.version
+  useManaged()
+  if (isManaged("DisableUpdates")) return <Section title="Updates"><div className="rounded-lg border bg-card">
+    <Row label="Check for a newer version"><ManagedNote k="DisableUpdates" /></Row></div></Section>
   return (
     <Section title="Updates">
       <div className="rounded-lg border bg-card">
@@ -179,6 +184,8 @@ function KeepAwake({ s, set }: { s: Settings; set: (p: Partial<Settings>) => voi
 }
 
 function General({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void }) {
+  useManaged()
+  const boxed = tooHigh("high")   // then the sandbox is the limit, and the engine never leaves it out
   return (
     <div className="flex flex-col gap-10">
       <Section title="Safety" description="What happens between planning and building.">
@@ -191,8 +198,9 @@ function General({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void 
           </Row>
           <TeamNote k="merge_approval" className="border-b px-4 py-2" />
           <Row label="Sandbox the build agent and the checks" hint="They may write only in the feature's worktree, temp folders and tool caches. Applies to new runs." htmlFor="set-sandbox">
-            <Switch id="set-sandbox" checked={s.sandbox !== false} onCheckedChange={(v) => set({ sandbox: v })} />
+            <Switch id="set-sandbox" checked={boxed || s.sandbox !== false} disabled={boxed} onCheckedChange={(v) => set({ sandbox: v })} />
           </Row>
+          {boxed && <ManagedNote k="HighestAccessLevel" className="border-b px-4 py-2" />}
           <Row label="Check readiness before building" hint="Tools, a clean checkout, the worktree setup, the repo's build, its services and the plan's test commands, after you approve. Block stops the run when one fails; Warn only shows it.">
             <Seg id="set-readiness" label="Readiness gate" value={s.readiness || "block"} options={[["block", "Block"], ["warn", "Warn"], ["off", "Off"]]}
               onChange={(v) => set({ readiness: v })} />
@@ -247,7 +255,8 @@ function General({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void 
 }
 
 function Engines({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void }) {
-  const engine = s.engine || "claude-code", validator = s.validator || ""
+  useManaged()
+  const engine = agentFor(s.engine || "claude-code"), validator = s.validator || ""
   type Key = "model" | "planModel" | "validatorModel" | "effort" | "planEffort" | "validatorEffort"
   const pair = (id: string, eng: string, model: Key, effort: Key) => (
     <Source k={[model, effort]}><div className="grid w-96 shrink-0 grid-cols-2 gap-2">
@@ -266,6 +275,7 @@ function Engines({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void 
             <Source k="validator"><div className="w-56"><EngineSelect id="set-validator" value={validator} onChange={(v) => set({ validator: v, validatorModel: "" })} none /></div></Source>
           </Row>
           <TeamNote k="other_vendor" className="border-b px-4 py-2" />
+          <ManagedNote k="AllowedAgents" className="border-b px-4 py-2" />
         </div>
       </Section>
       <Section title="Run defaults" description="Model and reasoning effort for each step of a run. A new run can change them under Advanced.">
@@ -301,6 +311,8 @@ function Connectors({ adding, setAdding }: { adding: boolean; setAdding: (a: boo
   const [tests, setTests] = useState<Record<string, ConnectorTest | "running">>({}), [detail, setDetail] = useState<string | null>(null)
   const [found, setFound] = useState<ImportSource[] | null>(null), [picked, setPicked] = useState<Set<string>>(new Set())
   const [askRemove, removeDialog] = useConfirm("conn-remove")
+  useManaged()
+  const off = isManaged("DisableConnectors")   // the core refuses them too; one that is there can still be removed
   const load = useCallback(async () => {
     try { const c = await invoke<ConnectorsConfig>("read_connectors"); setCfg(c && c.mcpServers ? c : { mcpServers: {} }) }
     catch (e) { toast.error(t("Could not read connectors: {error}", { error: errorText(e) })) }
@@ -360,11 +372,12 @@ function Connectors({ adding, setAdding }: { adding: boolean; setAdding: (a: boo
   return (
     <Section title="Connectors"
       action={<div className="flex gap-2">
-        <Button id="conn-import" variant="outline" size="sm" onClick={scan}><Download />{t("Import from other apps")}</Button>
-        <Button id="conn-browse" variant="outline" size="sm" onClick={() => setBrowsing(true)}><LayoutGrid />{t("Find a connector")}</Button>
-        <Button id="conn-new" size="sm" onClick={() => setAdding(true)}><Plus />{t("Add connector")}</Button>
+        <Button id="conn-import" variant="outline" size="sm" disabled={off} onClick={scan}><Download />{t("Import from other apps")}</Button>
+        <Button id="conn-browse" variant="outline" size="sm" disabled={off} onClick={() => setBrowsing(true)}><LayoutGrid />{t("Find a connector")}</Button>
+        <Button id="conn-new" size="sm" disabled={off} onClick={() => setAdding(true)}><Plus />{t("Add connector")}</Button>
       </div>}>
       {removeDialog}
+      <ManagedNote k="DisableConnectors" />
       <div id="conn-list" className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {names.length === 0 && (
           <div className="col-span-full flex flex-col items-center gap-2 rounded-lg border border-dashed px-6 py-12 text-center">
@@ -384,12 +397,12 @@ function Connectors({ adding, setAdding }: { adding: boolean; setAdding: (a: boo
                     onClick={() => setDetail(n)}>{prettyName(n, s)}</button>
                   <span className="text-xs text-muted-foreground">{n}{count ? " · " + tn(count, "{n} secret", "{n} secrets") : ""}{s.disabled ? " · " + t("off") : ""}</span>
                 </div>
-                <Switch className="conn-switch" aria-label={t("Use {name}", { name: n })} checked={!s.disabled}
+                <Switch className="conn-switch" aria-label={t("Use {name}", { name: n })} checked={!off && !s.disabled} disabled={off}
                   onCheckedChange={(v) => call("set_connector_enabled", { name: n, enabled: v }, v ? t("{name} is on", { name: n }) : t("{name} is off", { name: n }))} />
                 <DropdownMenu>
                   <DropdownMenuTrigger render={<Button variant="ghost" size="icon-xs" aria-label={t("Actions for {name}", { name: n })}><MoreHorizontal /></Button>} />
                   <DropdownMenuContent align="end" className="w-40">
-                    <DropdownMenuItem onClick={() => edit(n)}><Pencil />{t("Edit")}</DropdownMenuItem>
+                    <DropdownMenuItem disabled={off} onClick={() => edit(n)}><Pencil />{t("Edit")}</DropdownMenuItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem variant="destructive" onClick={() => askRemove({ title: t("Remove {name}?", { name: n }), confirm: t("Remove"),
                       description: t("Its settings go, and so do the secrets and sign-in tokens it keeps in the Keychain. This cannot be undone."), run: () => call("remove_connector", { name: n }, t("Connector removed")) })}><Trash2 />{t("Remove")}</DropdownMenuItem>
@@ -398,12 +411,12 @@ function Connectors({ adding, setAdding }: { adding: boolean; setAdding: (a: boo
               </div>
               <code className="ar truncate rounded-md bg-muted/60 px-2 py-1.5 font-mono text-meta text-muted-foreground" title={line}>{line}</code>
               <ReviewBanner server={s} onReview={() => setDetail(n)} />
-              {!!s.type && <ConnectorAuth name={n} server={s} onChange={() => { load(); if (s.auth !== "connected") test(n) }}
+              {!off && !!s.type && <ConnectorAuth name={n} server={s} onChange={() => { load(); if (s.auth !== "connected") test(n) }}
                 prompt={typeof tests[n] === "object" && (tests[n] as ConnectorTest).error.startsWith("HTTP 401")} />}
               <div className="flex min-w-0 items-center justify-between gap-3">
                 <TestResult r={tests[n]} />
                 {toolsOf(s, tests[n]).length > 0 && <Button variant="ghost" size="xs" className="conn-tools ml-auto shrink-0" onClick={() => setDetail(n)}>{t("Tools")}</Button>}
-                <Button variant="outline" size="xs" className="conn-test shrink-0" disabled={tests[n] === "running"} onClick={() => test(n)}>{t("Test")}</Button>
+                <Button variant="outline" size="xs" className="conn-test shrink-0" disabled={off || tests[n] === "running"} onClick={() => test(n)}>{t("Test")}</Button>
               </div>
             </div>
           )
@@ -572,6 +585,7 @@ function ClaudeSignin() {
 function Chats({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void }) {
   const put = (engine: string, p: Partial<ChatDefaults>) => set({ chat: { ...s.chat, [engine]: { ...s.chat?.[engine], ...p } } })
   const [pickAccess, fullDialog] = useAccessPick("full-access")
+  useManaged()
   // the size a plain chat is compacted at before its next turn, per engine; kept by the core for the engine (05-061)
   const [sizes, setSizes] = useState<Record<string, number> | null>(null)
   useEffect(() => { invoke<Record<string, number>>("chat_compact").then((v) => setSizes(v || {}), () => setSizes({})) }, [])
@@ -586,6 +600,7 @@ function Chats({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void })
       {fullDialog}
       <Section title="Defaults for new chats" description="Where a chat starts when you open it. The composer can change them for each message.">
         <div className="rounded-lg border bg-card">
+          <ManagedNote k="HighestAccessLevel" className="border-b px-4 py-2" />
           {ENGINES.filter((e) => e.id !== "fake").map((e) => {
             const d = { autonomy: chatDefaults(e.id).autonomy, ...s.chat?.[e.id] }   // the level new chats really start at
             return (
@@ -593,7 +608,7 @@ function Chats({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void })
                 <div className="grid w-[28rem] min-w-52 grid-cols-2 gap-2" data-engine={e.id}>
                   <ModelSelect id={`chat-${e.id}-model`} engine={e.id} value={d.model || ""} onChange={(v) => put(e.id, { model: v })} />
                   <EffortSelect id={`chat-${e.id}-effort`} engine={e.id} value={d.effort || ""} onChange={(v) => put(e.id, { effort: v })} />
-                  <Pick id={`chat-${e.id}-auto`} className="w-full" label={t("What the agent may do")} value={accessLevel(d.autonomy, e.id)} options={tr(accessLevels(e.id).map(([v, name]) => [v, name]))} onChange={(v) => pickAccess(v, e.id, (autonomy) => put(e.id, { autonomy }))} />
+                  <Pick id={`chat-${e.id}-auto`} className="w-full" label={t("What the agent may do")} value={accessLevel(d.autonomy, e.id)} options={tr(accessLevels(e.id).filter(([v]) => !tooHigh(v)).map(([v, name]) => [v, name]))} onChange={(v) => pickAccess(v, e.id, (autonomy) => put(e.id, { autonomy }))} />
                   <ModelSelect id={`chat-${e.id}-spec`} label={t("Model for plans")} engine={e.id} value={d.specModel || ""} onChange={(v) => put(e.id, { specModel: v })} />
                   {sizes && (
                     <label className="col-span-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground" title={t("Before its next message, a chat that used more context than this is compacted. Empty: only when the CLI does it.")}>{t("Compact at")}
@@ -846,6 +861,8 @@ function SourceTest({ r }: { r?: ProviderTest | "running" }) {
 function ModelSources() {
   const list = useProviders()
   const [askRemove, removeDialog] = useConfirm("prov-remove")
+  useManaged()
+  const off = isManaged("DisableModelSources")   // as with the connectors
   const [draft, setDraft] = useState<SourceDraft | null>(null)
   const [tests, setTests] = useState<Record<string, ProviderTest | "running">>({})
   async function save() {
@@ -888,8 +905,9 @@ function ModelSources() {
   const info = draft ? kindInfo(draft.kind) : null
   return (
     <Section title="Model sources"
-      action={<Button id="prov-new" size="sm" onClick={() => setDraft(newSource("openrouter"))}><Plus />{t("Add model source")}</Button>}>
+      action={<Button id="prov-new" size="sm" disabled={off} onClick={() => setDraft(newSource("openrouter"))}><Plus />{t("Add model source")}</Button>}>
       {removeDialog}
+      <ManagedNote k="DisableModelSources" />
       <div id="prov-list" className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {list.length === 0 && (
           <div className="col-span-full flex flex-col items-center gap-2 rounded-lg border border-dashed px-6 py-12 text-center">
@@ -908,7 +926,7 @@ function ModelSources() {
               <DropdownMenu>
                 <DropdownMenuTrigger render={<Button variant="ghost" size="icon-xs" aria-label={t("Actions for {name}", { name: p.name })}><MoreHorizontal /></Button>} />
                 <DropdownMenuContent align="end" className="w-40">
-                  <DropdownMenuItem onClick={() => setDraft({ original: p.id, id: p.id, name: p.name, kind: p.kind, url: p.base_url, models: p.models.join("\n"), key: p.key ? null : "", k: keyFields(p), cloud: fromProvider(p, newSource(p.kind)).cloud })}><Pencil />{t("Edit")}</DropdownMenuItem>
+                  <DropdownMenuItem disabled={off} onClick={() => setDraft({ original: p.id, id: p.id, name: p.name, kind: p.kind, url: p.base_url, models: p.models.join("\n"), key: p.key ? null : "", k: keyFields(p), cloud: fromProvider(p, newSource(p.kind)).cloud })}><Pencil />{t("Edit")}</DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem variant="destructive" onClick={() => askRemove({ title: t("Remove {name}?", { name: p.name }), confirm: t("Remove"),
                     description: t("Its models leave every model picker, and its key is deleted from the Keychain. This cannot be undone."), run: () => remove(p.id) })}><Trash2 />{t("Remove")}</DropdownMenuItem>
@@ -918,7 +936,7 @@ function ModelSources() {
             <code className="truncate rounded-md bg-muted/60 px-2 py-1.5 font-mono text-meta text-muted-foreground" title={p.base_url}>{p.base_url}</code>
             <div className="flex min-w-0 items-center justify-between gap-3">
               <SourceTest r={tests[p.id]} />
-              <Button variant="outline" size="xs" className="prov-test shrink-0" disabled={tests[p.id] === "running"} onClick={() => test(p.id)}>{t("Test")}</Button>
+              <Button variant="outline" size="xs" className="prov-test shrink-0" disabled={off || tests[p.id] === "running"} onClick={() => test(p.id)}>{t("Test")}</Button>
             </div>
           </div>
         ))}
@@ -1005,13 +1023,15 @@ function ModelSources() {
 }
 
 function Advanced({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void }) {
+  const any = Object.keys(useManaged().values)[0]   // then only the engine that came with the app keeps to them
   return (
     <Section title="Advanced">
       <div className="rounded-lg border bg-card">
         <Row label="Engine location" hint="PRACTORUM_HOME. Applies to new runs." htmlFor="set-home">
-          <Input id="set-home" key={s.practorumHome || ""} defaultValue={s.practorumHome || ""} onBlur={(e) => set({ practorumHome: e.target.value.trim() })}
+          <Input id="set-home" key={s.practorumHome || ""} defaultValue={any ? "" : s.practorumHome || ""} disabled={!!any} onBlur={(e) => set({ practorumHome: e.target.value.trim() })}
             placeholder={t("where the Practorum engine lives")} className="h-8 w-72 font-mono text-xs" spellCheck={false} />
         </Row>
+        {any && <p data-managed="engine" className="px-4 py-2 text-xs text-muted-foreground">{t("Set by your organization")}</p>}
       </div>
     </Section>
   )

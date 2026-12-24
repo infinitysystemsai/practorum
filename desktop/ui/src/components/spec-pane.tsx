@@ -9,7 +9,7 @@ import { FindBar, usePaneFind } from "@/components/find-bar"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { DocReview, type Note } from "@/components/doc-review"
 import { Markdown } from "@/components/markdown"
-import { AccessItem, accessLevels, useAccessPick } from "@/components/access"
+import { AccessItem, accessLevel, accessLevels, useAccessPick } from "@/components/access"
 import { t, tn } from "@/lib/i18n"
 import { specDir } from "@/lib/settings"
 import { invoke } from "@/lib/tauri"
@@ -81,7 +81,7 @@ export function SpecPane({ open, onOpenChange, spec, cwd, doc, onComments, onApp
   doc: string   // where its comment threads are kept: chat:<id>
   onComments: (notes: Note[]) => Promise<boolean>; onApprove: (where: "here" | "new", autonomy: string, edited?: string) => void
 }) {
-  const [level, setLevel] = useState("medium"), [where, setWhere] = useState("here")
+  const [own, setLevel] = useState("medium"), level = accessLevel(own, engine), [where, setWhere] = useState("here")
   const [pickLevel, fullDialog] = useAccessPick("plan-full-access")
   const levels = accessLevels(engine).filter(([v]) => v !== "off")
   const [path, setPath] = useState(""), [saving, setSaving] = useState(false)

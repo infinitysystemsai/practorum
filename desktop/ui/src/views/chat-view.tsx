@@ -42,6 +42,7 @@ import { CardChat } from "@/components/rich-card"
 import { LoopBar, LoopDialog, parseGoal, parseLoop, type LoopPlan } from "@/components/chat-loop"
 import { AddSkillSheet, parseSkill } from "@/views/skills-view"
 import { useDictation } from "@/lib/dictation"
+import { tooHigh, useManaged } from "@/lib/managed"
 import { AccessItem, AccessLabel, accessLevel, accessLevels, accessName, useAccessPick } from "@/components/access"
 import { effortLevels, engineName, INSTALL_URL, retired, startLevel, useModels } from "@/lib/engines"
 import { chatDefaults, loadSettings } from "@/lib/settings"
@@ -178,6 +179,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
     const calls = (msgs as AgentRecord[]).filter((m) => m.event === "tool_call" && ["edit", "run"].includes(kindOf(m))), ids = new Set(calls.map((m) => m.id).filter(Boolean))
     return calls.length + (msgs as AgentRecord[]).filter((m) => m.event === "tool_result" && ids.has(m.id)).length
   }, [msgs])
+  useManaged()
   const engine = data?.meta?.engine || "claude-code"
   const models = useModels(engine)
   if (st.current.engine !== engine && data) {  // the chat starts from the Settings defaults of its engine (a model of another engine must not be sent)
@@ -662,7 +664,7 @@ export function ChatView({ id, visible, title, home, onListChanged, onDeleted, a
   const [pickAccess, fullDialog] = useAccessPick("full-access")
   function cycleAuto() {
     if (orchestrator) { toast(t(ORCH_READ_ONLY)); return }
-    const next = NEXT_AUTO[engine === "codex" && auto === "medium" ? "high" : auto] || "off"   // on Codex the keys never turn on Full access
+    const up = NEXT_AUTO[engine === "codex" && auto === "medium" ? "high" : auto] || "off", next = tooHigh(up) ? "off" : up   // on Codex the keys never turn on Full access
     setAuto(next); toast(accessName(next, engine))
   }
   // ---------- loops: the core sends the prompt on its interval, through the normal turn with this chat's settings ----------

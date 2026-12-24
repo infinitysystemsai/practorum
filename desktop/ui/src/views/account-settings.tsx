@@ -4,9 +4,11 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { t } from "@/lib/i18n"
+import { isManaged, useManaged } from "@/lib/managed"
 import { invoke, onEvent } from "@/lib/tauri"
 import { errorText, toastError } from "@/lib/errors"
 import { Row, Section, Seg } from "@/views/settings-view"
+import { ManagedNote } from "@/components/managed-note"
 import { TeamRules } from "@/views/team-rules"
 import { TeamInvites, TeamMembers } from "@/views/team-settings"
 import { SyncSettings } from "@/views/sync-settings"
@@ -62,13 +64,18 @@ export function AccountSettings() {
     setBusy("")
   }
 
+  const { values } = useManaged(), companyOnly = isManaged("RequireCompanySignIn")   // the core refuses the sign-in with GitHub then
   const plan = a?.signedIn ? a.plan : "free"
   return (
     <div className="flex flex-col gap-10">
       <Section title="Account" description="Practorum works fully without an account. An account adds Pro or Team on top.">
         {err && <p role="alert" id="account-error" className="text-sm text-muted-foreground">{t("Could not reach Practorum. Showing the last known plan.")} ({err})</p>}
         <div id="account" className="rounded-lg border bg-card" data-plan={plan}>
-          {!a?.signedIn && !a?.signingIn && (
+          <ManagedNote k="RequireCompanySignIn" className="border-b px-4 py-2" />
+          {!a?.signedIn && !a?.signingIn && companyOnly && (
+            <Row label="Not signed in" hint={values.CompanyDomain ? "Sign in here only with your {domain} account." : undefined} vars={{ domain: String(values.CompanyDomain) }}>{null}</Row>
+          )}
+          {!a?.signedIn && !a?.signingIn && !companyOnly && (
             <Row label="Not signed in" hint="Sign in with your GitHub account to upgrade or use your plan on this computer.">
               <Button id="account-sign-in" size="sm" disabled={busy === "sign-in"} onClick={signIn}>{t("Sign in with GitHub")}</Button>
             </Row>

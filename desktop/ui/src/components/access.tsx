@@ -2,6 +2,7 @@ import { Eye, LockOpen, PencilLine, ShieldCheck } from "lucide-react"
 import { useConfirm } from "@/components/confirm-dialog"
 import { SelectItem } from "@/components/ui/select"
 import { t } from "@/lib/i18n"
+import { tooHigh } from "@/lib/managed"
 import { cn } from "@/lib/utils"
 
 type Level = [value: string, name: string, what: string]
@@ -16,8 +17,11 @@ const GROK: Level[] = [["high", "Sandbox, no review", "Runs any command, in the 
   ["low", "Edit files", "Edits files, but runs no commands"], ["off", "Read only", "Changes nothing"]]
 /** What an agent may do in a chat, for this engine. */
 export const accessLevels = (engine: string) => (engine === "codex" ? CODEX : engine === "grok" ? GROK : CLAUDE)
-/** The level a saved value means for this engine. */
-export const accessLevel = (v: string, engine: string) => (engine === "codex" && v === "high" ? "medium" : v)
+/** The level a saved value means for this engine, at most the highest one of the user's company. */
+export const accessLevel = (v: string, engine: string) => {
+  const own = engine === "codex" && v === "high" ? "medium" : v
+  return tooHigh(own) ? accessLevels(engine).find(([x]) => !tooHigh(x))?.[0] ?? "off" : own
+}
 const find = (v: string, engine: string) => accessLevels(engine).find(([x]) => x === accessLevel(v, engine))
 export const accessName = (v: string, engine: string) => t(find(v, engine)?.[1] || v)
 const ICON: Record<string, typeof Eye> = { full: LockOpen, high: LockOpen, medium: ShieldCheck, low: PencilLine, off: Eye }
@@ -39,11 +43,11 @@ export function AccessLabel({ level, engine }: { level: string; engine: string }
 
 /** One level in a select list: its name, and under it what the agent may then do. */
 export function AccessItem({ level, engine }: { level: string; engine: string }) {
-  const Icon = ICON[level] || Eye
+  const Icon = ICON[level] || Eye, [, name, what] = accessLevels(engine).find(([x]) => x === level) ?? [level, level, ""], locked = tooHigh(level)
   return (
-    <SelectItem value={level}>
+    <SelectItem value={level} disabled={locked}>
       <Icon aria-hidden className={cn("mt-0.5 size-4", Icon === LockOpen ? "text-destructive" : "text-muted-foreground")} />
-      <span className="flex flex-col"><span>{accessName(level, engine)}</span><span className="text-xs text-muted-foreground">{t(find(level, engine)?.[2] || "")}</span></span>
+      <span className="flex flex-col"><span>{t(name)}</span><span className="text-xs text-muted-foreground">{locked ? t("Set by your organization") : t(what)}</span></span>
     </SelectItem>
   )
 }

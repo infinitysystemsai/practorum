@@ -1,6 +1,7 @@
 // Model sources (Settings → Model sources): endpoints with their own key, read from the core.
 // A provider's model is named "@<id>/<model>"; the engine turns that into the CLI's flags (practorum/providers.py).
 import { useSyncExternalStore } from "react"
+import { isManaged } from "@/lib/managed"
 import { invoke } from "@/lib/tauri"
 
 export type ProviderKind = "openai" | "openrouter" | "ollama" | "anthropic" | "azure" | "bedrock" | "vertex"
@@ -47,7 +48,7 @@ export function setProviders(list: Provider[]) { cache = list; subs.forEach((f) 
 const subscribe = (f: () => void) => { subs.add(f); if (!loaded) { loaded = true; loadProviders() } return () => { subs.delete(f) } }
 export const useProviders = () => useSyncExternalStore(subscribe, () => cache)
 
-/** The providers that work with an engine, as model picker groups. */
+/** The providers that work with an engine, as model picker groups; none where the user's company turned them off. */
 export const providerGroups = (engine: string, list: Provider[]) =>
-  list.filter((p) => kindInfo(p.kind)[2] === engine)
+  list.filter((p) => !isManaged("DisableModelSources") && kindInfo(p.kind)[2] === engine)
     .map((p) => ({ id: p.id, name: p.name, kind: kindInfo(p.kind)[1], models: p.models.map((m): [string, string] => [modelId(p, m), m]) }))

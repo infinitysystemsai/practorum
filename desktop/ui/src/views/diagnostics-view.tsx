@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Switch } from "@/components/ui/switch"
 import { locale, t } from "@/lib/i18n"
+import { useManaged } from "@/lib/managed"
 import { invoke, onEvent, type Runtime } from "@/lib/tauri"
 import { Row, Section } from "@/views/settings-view"
 import { takeNetworkCheck } from "@/components/help-menu"
@@ -14,7 +15,7 @@ import { toastError } from "@/lib/errors"
 
 // diagnostics (src-tauri/src/diagnostics.rs): already redacted, the home folder shown as ~
 type Report = { versions: Record<string, string | null>; paths: Record<string, string>; runtime: Runtime
-                logs: { name: string; path: string }[]; errors: { source: string; line: string }[] }
+                logs: { name: string; path: string }[]; errors: { source: string; line: string }[]; managed?: string[] }
 const VERSIONS: [string, string][] = [["app", "practorum"], ["system", "System"], ["python", "Python"], ["claude", "claude"], ["codex", "codex"], ["grok", "grok"], ["gh", "gh"], ["git", "git"]]
 const PATHS: [string, string][] = [["state", "App data"], ["chats", "Chats"], ["engine", "Engine"]]
 
@@ -22,6 +23,7 @@ const PATHS: [string, string][] = [["state", "App data"], ["chats", "Chats"], ["
 export function reportText(r: Report) {
   return ["Practorum diagnostics", "", ...VERSIONS.map(([k, n]) => `${n}: ${r.versions[k] || "not found"}`), "",
     ...PATHS.map(([k, n]) => `${n}: ${r.paths[k]}`), "", `Runtime: ${r.runtime.ok ? "ok" : r.runtime.message}`, "",
+    ...(r.managed?.length ? [`Set by the organization: ${r.managed.join(", ")}`, ""] : []),
     "Recent errors:", ...(r.errors.length ? r.errors.map((e) => `[${e.source}] ${e.line}`) : ["none"])].join("\n")
 }
 
@@ -65,6 +67,25 @@ function NetworkCheck() {
           </div>
         ))}
       </div>}
+    </Section>
+  )
+}
+
+/** What the user's company set on this computer (managed.rs), with what an administrator must correct. The core leaves the
+ *  secret of the audit header out. */
+function ManagedSettings() {
+  const { values, problems, unknown, damaged } = useManaged(), keys = Object.keys(values).sort()
+  if (!keys.length && !unknown.length) return null
+  const said = (v: unknown) => Array.isArray(v) ? v.join(", ") || t("none") : typeof v === "boolean" ? (v ? t("yes") : t("no")) : String(v ?? "")
+  return (
+    <Section title="Set by your organization" description="Your organization put these settings on this computer. Only an administrator can change them.">
+      <div id="diag-managed" className="rounded-lg border bg-card">
+        {damaged ? <p id="diag-managed-damaged" className="px-4 py-3.5 text-sm text-destructive">{damaged}</p> : keys.map((k) => (
+          <Row key={k} label={k} hint={problems[k] ? <span className="text-destructive">{t("{key} is wrong, and an administrator must correct it: {why}", { key: k, why: problems[k] })}</span> : undefined}>
+            <code data-managed={k} className="font-mono text-xs break-all text-muted-foreground">{said(values[k])}</code></Row>
+        ))}
+        {unknown.length > 0 && <p id="diag-managed-unknown" className="px-4 py-3.5 text-xs text-muted-foreground">{t("Not known to this version, and not used: {names}", { names: unknown.join(", ") })}</p>}
+      </div>
     </Section>
   )
 }
@@ -149,6 +170,7 @@ export function DiagnosticsSettings({ home }: { home: string }) {
           </div>
         </>}
       </Section>
+      <ManagedSettings />
       <NetworkCheck />
       <Section title="Slow UI" description="The longest moments this window was busy since it opened, and the view it was on. Kept on this Mac only.">
         {(() => { const l = slowest(); return l.length ? (

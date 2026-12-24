@@ -11,12 +11,14 @@ import { chatDefaults, loadSettings, saveSettings } from "@/lib/settings"
 import { providerGroups, useProviders } from "@/lib/providers"
 import { cn } from "@/lib/utils"
 import { t } from "@/lib/i18n"
+import { agentAllowed, useManaged } from "@/lib/managed"
 
 // engine names are product names; only the reviewer's "None" is a word
 const name = (e: { id: string; name: string }) => (e.id ? e.name : t(e.name))
 
 /** Engine picker with brand marks. `none` adds a "None" choice (for the reviewer); `lead`: for a track's lead agent, which Grok Build cannot be yet. */
 export function EngineSelect({ id, value, onChange, none, lead, className }: { id?: string; value: string; onChange: (v: string) => void; none?: boolean; lead?: boolean; className?: string }) {
+  useManaged()
   const items = [...(none ? [{ id: "", name: "None", note: "no cross-check" }] : []), ...ENGINES.filter((e) => !lead || e.id !== "grok")]
   return (
     <Select items={items.map((e) => ({ value: e.id, label: name(e) }))} value={value} onValueChange={(v) => onChange(String(v ?? ""))}>
@@ -28,10 +30,10 @@ export function EngineSelect({ id, value, onChange, none, lead, className }: { i
       </SelectTrigger>
       <SelectContent>
         {items.map((e) => (
-          <SelectItem key={e.id || "none"} value={e.id}>
+          <SelectItem key={e.id || "none"} value={e.id} disabled={!agentAllowed(e.id)}>
             <span className="flex items-center gap-2">
               {e.id ? <Logo id={e.id} tile={false} /> : <span className="size-4" />}
-              {name(e)}<span className="text-muted-foreground text-xs">{t(e.note)}</span>
+              {name(e)}<span className="text-muted-foreground text-xs">{agentAllowed(e.id) ? t(e.note) : t("Set by your organization")}</span>
             </span>
           </SelectItem>
         ))}
