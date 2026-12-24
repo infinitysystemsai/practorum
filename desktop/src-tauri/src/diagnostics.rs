@@ -314,6 +314,7 @@ fn report(home_override: Option<String>, logs: &[(String, PathBuf)]) -> Value {
         },
         "paths": { "state": shown(&state), "chats": shown(&chats), "engine": shown(&engine) },
         "runtime": check_runtime(),
+        "managed": crate::managed::names(),
         "logs": logs.iter().map(|(n, f)| json!({ "name": n, "path": shown(f) })).collect::<Vec<_>>(),
         "errors": recent_errors(logs, &h, 30),
     })
@@ -334,7 +335,7 @@ fn bundle(dir: &Path, name: &str, report: &Value, logs: &[(String, PathBuf)], ho
     let logs_line = if logs.is_empty() { "No engine logs: you did not pick them.".to_string() }
         else { format!("logs/: the last part of {} engine logs you picked to include. They may hold parts of chats.", logs.len()) };
     fs::write(folder.join("README.txt"), format!("Practorum bug report\n\nIn it:\n- report.json: the app, system and tool versions, \
-        the app's folders, the runtime check and the last error lines of the logs.\n- {logs_line}\n\nSecrets, tokens, \
+        the app's folders, the runtime check, which settings your organization set (not their values) and the last error lines of the logs.\n- {logs_line}\n\nSecrets, tokens, \
         e-mail addresses and your home folder are taken out of everything.\n\nNot in it: chat messages, files from your \
         projects, settings values, keys.\n")).map_err(|e| e.to_string())?;
     for (n, f) in logs {

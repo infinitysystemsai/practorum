@@ -323,6 +323,7 @@ pub fn forget_saved_claude_token() {
 }
 
 pub fn engine_env() -> Option<String> {
+    crate::managed::sources().ok()?;
     let (path, kc) = store();
     env_value_with(&path, kc, &shell_var)
 }
@@ -436,6 +437,7 @@ pub fn read_providers() -> Value {
 
 #[tauri::command(async)]
 pub fn save_provider(app: tauri::AppHandle, provider: Value, key: Option<String>, original: Option<String>) -> Result<Value, String> {
+    crate::managed::sources()?;
     let (path, kc) = store();
     let list = save(&path, kc, &provider, key.as_deref(), original.as_deref().filter(|o| !o.is_empty()), |new| crate::permissions::confirm_new(&app, ["Run this key helper?", "Practorum runs this command on your computer at each chat and run with this source, to get its key:", "Save Source"], new))?;
     forget_shell_vars();
@@ -457,6 +459,7 @@ pub fn check_provider(provider: Value) -> Result<Value, String> {
 
 #[tauri::command(async)]
 pub fn test_provider(id: String) -> Result<Value, String> {
+    crate::managed::sources()?;
     let (path, kc) = store();
     let p = load(&path).into_iter().find(|p| id_of(p) == id).ok_or("no such model source")?;
     match test_key(&p, kc, &shell_var)? {

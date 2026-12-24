@@ -130,6 +130,7 @@ mod artifacts;
 // end of audit D4
 // paid features: its own modules
 mod account;
+mod managed;
 mod relay;
 mod triggers;
 mod team;
@@ -161,7 +162,8 @@ fn engine_beside(exe: &Path) -> Option<PathBuf> {
 
 /// Where the Practorum Python package lives when Settings gives no location (callers apply that first).
 fn practorum_home() -> PathBuf {
-    pick_home(None, std::env::var_os("PRACTORUM_HOME").map(PathBuf::from), BUNDLED_HOME.get().cloned(), checkout_home)
+    // a company's settings count only in the engine that came with the app (managed.rs)
+    pick_home(None, std::env::var_os("PRACTORUM_HOME").filter(|_| !managed::on()).map(PathBuf::from), BUNDLED_HOME.get().cloned(), checkout_home)
 }
 
 /// Refusal for an engine location that is not the one in Settings (the UI translates it: lib/errors.ts).
@@ -170,7 +172,7 @@ pub(crate) const ENGINE_NOT_SET: &str = "this engine location is not the one set
 /// The engine a command runs, from the `home_override` the webview sends. A release build takes none (the default
 /// one) or Settings' own location only (set_engine_home); a debug build and the tests take any folder.
 fn engine_home_of(home_override: Option<String>) -> Result<PathBuf, String> {
-    engine_home_in(home_override, &tracks::engine_home(), !cfg!(debug_assertions))
+    engine_home_in(home_override.filter(|_| !managed::on()), &tracks::engine_home(), !cfg!(debug_assertions))
 }
 
 fn engine_home_in(home_override: Option<String>, configured: &str, release: bool) -> Result<PathBuf, String> {
@@ -334,6 +336,7 @@ fn updater_configured(config: &tauri::Config) -> bool {
 #[tauri::command]
 async fn check_update(app: tauri::AppHandle, install: bool) -> Result<Option<String>, String> {
     use tauri_plugin_updater::UpdaterExt;
+    managed::updates()?;
     if !updater_configured(app.config()) {
         return Err("Updates are not set up in this build.".into());
     }
@@ -3258,7 +3261,7 @@ pub fn run() {
             charts::chart_page,
             // end of wave 12-chat
             // paid features: its own commands
-            account::account_status, account::account_refresh, account::account_sign_in, account::account_cancel_sign_in,
+            managed::managed_settings, account::account_status, account::account_refresh, account::account_sign_in, account::account_cancel_sign_in,
             account::account_sign_out, account::account_checkout, account::account_portal, account::account_members, account::account_sign_out_phones,
             sync::sync_status, sync::sync_look, sync::sync_begin, sync::sync_new_code, sync::sync_remove, sync::sync_code_kept, sync::sync_code_cancel,
             sync::sync_join, sync::sync_pair, sync::sync_pair_look, sync::sync_pair_code, sync::sync_pair_cancel, sync::sync_now,

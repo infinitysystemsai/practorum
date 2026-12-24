@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 
-use crate::account::{authed, entitlement, now, public_key, send, session, signed_payload, TIMEOUT};
+use crate::account::{authed, entitlement, now, public_key, send, session, signed_in, signed_payload, TIMEOUT};
 use crate::permissions::write_json;
 
 /// A GitHub login, which has only letters, digits and hyphens.
@@ -101,10 +101,10 @@ fn says_none(code: &str) -> bool {
 pub(crate) fn refresh() -> Result<(), String> {
     let ent = entitlement().ok_or("The server sent no plan.")?;
     let has = |f: &str| ent["ent"].as_array().is_some_and(|a| a.iter().any(|x| x == f));
-    let began = session();
-    let got = if has("team_policies") || has("shared_library") { send("GET", "/v1/team/rules", began.as_deref(), None, TIMEOUT) }
+    let began = signed_in().ok_or("Sign in first.")?;
+    let got = if has("team_policies") || has("shared_library") { send(&began.0, "GET", "/v1/team/rules", Some(&began.1), None, TIMEOUT) }
         else { Err((403, "entitlement_required".into(), String::new())) };
-    if session() != began {
+    if signed_in().as_ref() != Some(&began) {
         return Err("The account changed meanwhile.".into());   // signed out: the rules went, and must not come back
     }
     match got {
@@ -417,6 +417,7 @@ mod tests {
 
     #[test]
     fn rules_are_kept_for_this_account_and_never_go_back_and_a_command_needs_a_yes() {
+        let _files = crate::account::tests::FILES.lock().unwrap_or_else(|e| e.into_inner());
         let kp = keypair();
         let key = kp.public_key().as_ref();
         let later = now() + 60;

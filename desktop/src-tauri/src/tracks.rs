@@ -1192,6 +1192,9 @@ fn set_engine_home_in(state: &Path, home: &str, ask: impl FnOnce(&str) -> bool) 
 /// Settings › Advanced › Engine location: a new one only with the user's yes in a native dialog that names it.
 #[tauri::command(async)]
 pub fn set_engine_home(app: tauri::AppHandle, home: String) -> Result<(), String> {
+    if crate::managed::on() && !home.trim().is_empty() {
+        return Err("Your organization manages Practorum here, so it runs only the engine that came with the app.".into());
+    }
     let _one = ENGINE_ASK.lock().unwrap_or_else(|e| e.into_inner());
     let set = set_engine_home_in(&state_dir(), &home, |h| {
         let text = "Practorum will run its engine from {path}. That code runs with your files and keys: use a location only if you put the engine there yourself."
@@ -1209,6 +1212,9 @@ pub fn get_engine_home() -> String {
 }
 
 pub(crate) fn engine_home() -> String {
+    if crate::managed::on() {
+        return String::new();
+    }
     ENGINE_HOME.lock().unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(|| if cfg!(test) { String::new() } else { stored_engine_home(&state_dir()) }).clone()
 }

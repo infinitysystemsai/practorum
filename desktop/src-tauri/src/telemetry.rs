@@ -73,7 +73,7 @@ fn tick(state: &Path) {
     if c["sent"] == r["week"] {
         return;
     }
-    if crate::account::call("POST", "/v1/telemetry", None, Some(&r)).is_ok() {
+    if crate::account::api_base().is_ok_and(|base| crate::account::call(&base, "POST", "/v1/telemetry", None, Some(&r)).is_ok()) {
         c["sent"] = r["week"].clone();
         let _ = crate::permissions::write_json(&file(state), &c);
     }

@@ -65,6 +65,8 @@ xkeysym = "0.2"
 gdk-pixbuf = "0.22"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# the managed preferences a company's profile sets (managed.rs; already in the tree through tauri)
+plist = "1"
 # the keys that stop the agents from any app (desk/hotkey.rs); no capability gives them to a page
 tauri-plugin-global-shortcut = "2.4"
 # the Browser panel's screenshot: WKWebView's own snapshot of the preview (already in the tree through wry)

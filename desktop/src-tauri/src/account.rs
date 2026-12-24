@@ -32,15 +32,25 @@ const SESSION: &str = "session";
 const SIGN_IN_TTL: Duration = Duration::from_secs(600);
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// The server: `PRACTORUM_API` (local testing, e.g. http://localhost:8787), else `API`.
-pub fn api_base() -> String {
-    let v = std::env::var("PRACTORUM_API").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| API.into());
-    v.trim().trim_end_matches('/').to_string()
+/// The server: the company's own (managed.rs), else `PRACTORUM_API` (local testing, e.g. http://localhost:8787), else `API`.
+/// Err: the company set one and it is wrong; then no server is asked at all. A variable counts only where no company set anything.
+pub fn api_base() -> Result<String, String> {
+    if let Some((address, _)) = crate::managed::server()? {
+        return Ok(address);
+    }
+    let own = std::env::var("PRACTORUM_API").ok().filter(|s| !s.trim().is_empty() && !crate::managed::on());
+    Ok(own.unwrap_or_else(|| API.into()).trim().trim_end_matches('/').to_string())
 }
 
+/// The key that the server of `api_base` signs with; none, which no token fits, while the company's setting is wrong.
 pub(crate) fn public_key() -> Vec<u8> {
+    match crate::managed::server() {
+        Ok(None) => {}
+        Ok(Some((_, key))) => return b64url_decode(&key).unwrap_or_default(),
+        Err(_) => return Vec::new(),
+    }
     // a debug build may test against a local server, which signs with its own key
-    let dev = if cfg!(debug_assertions) { std::env::var("PRACTORUM_ENTITLEMENT_KEY").unwrap_or_default() } else { String::new() };
+    let dev = if cfg!(debug_assertions) && !crate::managed::on() { std::env::var("PRACTORUM_ENTITLEMENT_KEY").unwrap_or_default() } else { String::new() };
     b64url_decode(if dev.is_empty() { ENTITLEMENT_KEY } else { dev.trim() }).unwrap_or_default()
 }
 
@@ -131,24 +141,41 @@ pub(crate) fn signed_payload(token: &str, key: &[u8]) -> Option<Value> {
 
 // ---------- the session and the cache ----------
 
-/// The session, read from the keychain once (None: not read yet). A failed read counts as signed out until the next
-/// sign-in or launch, so a locked keyring is not asked again and again.
-static SESSION_MEM: Mutex<Option<Option<String>>> = Mutex::new(None);
+/// The server and its session, read from the keychain once for each server (None: not read yet). A failed read counts as signed
+/// out until the next sign-in or launch, so a locked keyring is not asked again and again.
+static SESSION_MEM: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);
 
-pub(crate) fn session() -> Option<String> {
-    let mut mem = SESSION_MEM.lock().unwrap_or_else(|e| e.into_inner());
-    if mem.is_none() {
-        *mem = Some(kc().get(SESSION).ok().flatten().filter(|s| token_like(s)));
-    }
-    mem.clone().flatten()
+/// Where the keychain has the session of a server: each has its own, so none is ever sent to another one.
+fn slot(base: &str) -> String {
+    if base == API { SESSION.into() } else { format!("{SESSION}@{base}") }
 }
 
-fn set_session(v: Option<&str>) -> Result<(), String> {
-    match v {
-        Some(s) => kc().set(SESSION, s)?,
-        None => kc().delete(SESSION)?,
+/// The server and the session on it, of an account that may be used here (managed.rs).
+pub(crate) fn signed_in() -> Option<(String, String)> {
+    let base = api_base().ok()?;
+    let mut mem = SESSION_MEM.lock().unwrap_or_else(|e| e.into_inner());
+    if mem.as_ref().is_none_or(|(b, _)| *b != base) {
+        *mem = Some((base.clone(), kc().get(&slot(&base)).ok().flatten().filter(|s| token_like(s))));
+        if crate::read_json(&cache_file()).is_some_and(|c| !of_server(&c, &base)) {   // the account and the team of another server
+            let _ = std::fs::remove_file(cache_file());
+            crate::team::forget();
+        }
     }
-    *SESSION_MEM.lock().unwrap_or_else(|e| e.into_inner()) = Some(v.map(String::from));
+    let session = mem.as_ref()?.1.clone()?;
+    crate::managed::account_fits(cache()["domain"].as_str()).ok()?;
+    Some((base, session))
+}
+
+pub(crate) fn session() -> Option<String> {
+    signed_in().map(|(_, s)| s)
+}
+
+fn set_session(base: &str, v: Option<&str>) -> Result<(), String> {
+    match v {
+        Some(s) => kc().set(&slot(base), s)?,
+        None => kc().delete(&slot(base))?,
+    }
+    *SESSION_MEM.lock().unwrap_or_else(|e| e.into_inner()) = Some((base.into(), v.map(String::from)));
     Ok(())
 }
 
@@ -156,13 +183,27 @@ fn cache_file() -> PathBuf {
     crate::state_dir().join("account.json")
 }
 
+/// Whether an account.json is of this server. `server` is there only for one that is not ours.
+fn of_server(c: &Value, base: &str) -> bool {
+    c["server"].as_str().unwrap_or(API) == base
+}
+
+/// What is kept of the account on the server that counts now. `domain`: the company domain it signed in with, if it did.
 fn cache() -> Value {
-    crate::read_json(&cache_file()).unwrap_or_else(|| json!({}))
+    let base = api_base().unwrap_or_default();
+    crate::read_json(&cache_file()).filter(|c| of_server(c, &base)).unwrap_or_else(|| json!({}))
+}
+
+fn keep_cache(base: &str, mut c: Value) -> Result<(), String> {
+    if base != API {
+        c["server"] = json!(base);
+    }
+    crate::permissions::write_json(&cache_file(), &c)
 }
 
 /// Signed out here (the server's session is ended separately).
-fn forget() {
-    let _ = set_session(None);
+fn forget(base: &str) {
+    let _ = set_session(base, None);
     let _ = std::fs::remove_file(cache_file());
 }
 
@@ -170,7 +211,7 @@ fn forget() {
 pub(crate) fn no_team_rules() -> Result<(), String> {
     let mut c = cache();
     c["teamRules"] = json!(false);
-    crate::permissions::write_json(&cache_file(), &c)
+    keep_cache(&api_base()?, c)
 }
 
 /// The verified token payload of the signed-in account.
@@ -206,12 +247,12 @@ fn status() -> Value {
 
 /// One call to the server: its JSON answer (null for none), else (HTTP status, the server's message); status 0 when
 /// it could not be reached.
-pub(crate) fn call(method: &str, path: &str, session: Option<&str>, body: Option<&Value>) -> Result<Value, (u16, String)> {
-    send(method, path, session, body, TIMEOUT).map_err(|(status, _, message)| (status, message))
+pub(crate) fn call(base: &str, method: &str, path: &str, session: Option<&str>, body: Option<&Value>) -> Result<Value, (u16, String)> {
+    send(base, method, path, session, body, TIMEOUT).map_err(|(status, _, message)| (status, message))
 }
 
-/// As `call`, with the server's code for the error between the two.
-pub(crate) fn send(method: &str, path: &str, session: Option<&str>, body: Option<&Value>, timeout: Duration) -> Result<Value, (u16, String, String)> {
+/// As `call`, with the server's code for the error between the two. `base` and `session` belong together: take both from `signed_in`.
+pub(crate) fn send(base: &str, method: &str, path: &str, session: Option<&str>, body: Option<&Value>, timeout: Duration) -> Result<Value, (u16, String, String)> {
     let auth = session.map(|s| format!("Bearer {s}"));
     let text = body.map(Value::to_string);
     let mut headers = vec![("Accept", "application/json")];
@@ -221,7 +262,7 @@ pub(crate) fn send(method: &str, path: &str, session: Option<&str>, body: Option
     if text.is_some() {
         headers.push(("Content-Type", "application/json"));
     }
-    let url = format!("{}{path}", api_base());
+    let url = format!("{base}{path}");
     let (status, _, reply) = crate::connectors::curl(method, &url, &headers, text.as_deref(), Instant::now() + timeout)
         .map_err(|e| (0, String::new(), format!("Could not reach Practorum: {e}")))?;
     if (200..300).contains(&status) {
@@ -232,24 +273,26 @@ pub(crate) fn send(method: &str, path: &str, session: Option<&str>, body: Option
          v["error"]["message"].as_str().map_or_else(|| format!("Practorum answered HTTP {status}."), String::from)))
 }
 
-/// The account that is signed in.
+/// The account that is signed in, for what this computer keeps of it (sync). One of another server is another account.
 pub(crate) fn id() -> Option<String> {
-    session()?;
-    cache()["me"]["account"]["id"].as_str().map(String::from)
+    let (base, _) = signed_in()?;
+    let c = cache();
+    let id = c["me"]["account"]["id"].as_str()?;
+    Some(if base == API { id.into() } else { format!("{id}@{base}") })
 }
 
 /// A call of sync (sync/mod.rs), which says how long it may take.
 pub(crate) fn sync_call(method: &str, path: &str, body: Option<&Value>, timeout: Duration) -> Result<Value, (u16, String, String)> {
-    let s = session().ok_or((401, String::new(), "Sign in first.".to_string()))?;
-    send(method, path, Some(&s), body, timeout).inspect_err(|(status, ..)| if *status == 401 { forget() })
+    let (base, s) = signed_in().ok_or((401, String::new(), "Sign in first.".to_string()))?;
+    send(&base, method, path, Some(&s), body, timeout).inspect_err(|(status, ..)| if *status == 401 { forget(&base) })
 }
 
 /// A call with the session; a session the server no longer knows signs this app out.
 pub(crate) fn authed(method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
-    let s = session().ok_or("Sign in first.")?;
-    call(method, path, Some(&s), body).map_err(|(code, msg)| {
+    let (base, s) = signed_in().ok_or("Sign in first.")?;
+    call(&base, method, path, Some(&s), body).map_err(|(code, msg)| {
         if code == 401 {
-            forget();
+            forget(&base);
         }
         msg
     })
@@ -257,19 +300,19 @@ pub(crate) fn authed(method: &str, path: &str, body: Option<&Value>) -> Result<V
 
 /// The account, its org and a fresh entitlement token, kept for offline use.
 fn refresh() -> Result<Value, String> {
-    let began = session();
+    let began = signed_in();
     let me = authed("GET", "/v1/me", None)?;
     let token = authed("POST", "/v1/entitlements/token", None)?;
-    if session() != began {
+    let Some((base, _)) = signed_in().filter(|now| began.as_ref() == Some(now)) else {
         return Err("The account changed meanwhile.".into());   // signed out: nothing of it may come back
-    }
+    };
     let mut c = cache();
     c["me"] = me;
     c["token"] = token["token"].clone();
     // before the rules are asked for: rules that could not be fetched are missing, not "none" (practorum/team.py)
     c["teamRules"] = json!(verify(c["token"].as_str().unwrap_or(""), &public_key(), now())
         .is_some_and(|p| p["ent"].as_array().is_some_and(|a| a.iter().any(|f| f == "team_policies"))));
-    crate::permissions::write_json(&cache_file(), &c)?;
+    keep_cache(&base, c)?;
     let _ = crate::team::refresh();   // not reached: the ones that are here count until they are too old
     Ok(status())
 }
@@ -289,6 +332,8 @@ pub fn start() {
 
 /// The verifier of the sign-in this app started, and when.
 static PENDING: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+/// The server it started at: no other one gets its code and verifier.
+static PENDING_AT: Mutex<String> = Mutex::new(String::new());
 
 fn pending_active() -> bool {
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(_, at)| at.elapsed() < SIGN_IN_TTL)
@@ -319,11 +364,15 @@ fn take_answer(pending: &mut Option<(String, Instant)>, link: &str, now: Instant
     Some(Ok((code, verifier)))
 }
 
-fn finish_sign_in(code: &str, verifier: &str) -> Result<(), String> {
-    let r = call("POST", "/v1/auth/exchange", None, Some(&json!({ "code": code, "verifier": verifier }))).map_err(|(_, m)| m)?;
+fn finish_sign_in(base: &str, code: &str, verifier: &str) -> Result<(), String> {
+    crate::managed::account_fits(None)?;
+    if api_base()? != base {
+        return Err("Your organization changed the server meanwhile. Sign in again.".into());
+    }
+    let r = call(base, "POST", "/v1/auth/exchange", None, Some(&json!({ "code": code, "verifier": verifier }))).map_err(|(_, m)| m)?;
     let session = r["session"].as_str().filter(|s| token_like(s)).ok_or("The server sent no session.")?;
-    set_session(Some(session))?;
-    crate::permissions::write_json(&cache_file(), &json!({ "me": { "account": r["account"] } }))?;
+    set_session(base, Some(session))?;
+    keep_cache(base, json!({ "me": { "account": r["account"] } }))?;
     let _ = refresh();   // offline now: the plan shows after the next refresh
     Ok(())
 }
@@ -334,7 +383,7 @@ pub fn on_auth_link(app: &AppHandle, link: &str) {
     let Some(answer) = take_answer(&mut PENDING.lock().unwrap_or_else(|e| e.into_inner()), link, Instant::now()) else { return };
     let app = app.clone();
     std::thread::spawn(move || {
-        let done = answer.and_then(|(code, verifier)| finish_sign_in(&code, &verifier));
+        let done = answer.and_then(|(code, verifier)| finish_sign_in(&PENDING_AT.lock().unwrap_or_else(|e| e.into_inner()).clone(), &code, &verifier));
         let _ = app.emit("account", match done { Ok(()) => json!({ "ok": true }), Err(e) => json!({ "error": e }) });
     });
 }
@@ -363,8 +412,10 @@ pub fn account_refresh() -> Result<Value, String> {
 /// Open the browser at GitHub's sign-in; the answer comes back as a `practorum://auth` link.
 #[tauri::command(async)]
 pub fn account_sign_in() -> Result<(), String> {
-    let verifier = random_token()?;
-    let url = start_url(&api_base(), &challenge(&verifier))?;
+    crate::managed::account_fits(None)?;
+    let (verifier, base) = (random_token()?, api_base()?);
+    let url = start_url(&base, &challenge(&verifier))?;
+    *PENDING_AT.lock().unwrap_or_else(|e| e.into_inner()) = base;
     *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((verifier, Instant::now()));
     tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| {
         account_cancel_sign_in();
@@ -380,10 +431,13 @@ pub fn account_cancel_sign_in() {
 /// Signed out at once; the server's session is ended in the background when it can be reached.
 #[tauri::command(async)]
 pub fn account_sign_out() -> Value {
-    if let Some(s) = session() {
-        std::thread::spawn(move || { let _ = call("POST", "/v1/auth/logout", Some(&s), None); });
+    let was = signed_in();
+    if let Ok(base) = api_base() {
+        forget(&base);
     }
-    forget();
+    if let Some((base, s)) = was {
+        std::thread::spawn(move || { let _ = call(&base, "POST", "/v1/auth/logout", Some(&s), None); });
+    }
     crate::team::forget();   // a session that only ended keeps the rules: the user did not leave the team
     status()
 }
@@ -418,7 +472,69 @@ pub fn account_members() -> Result<Value, String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::managed::tests::company;
     use ring::signature::{Ed25519KeyPair, KeyPair as _};
+
+    /// Held by the tests that write the account's files in the state folder.
+    pub(crate) static FILES: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_session_a_plan_and_the_teams_rules_belong_to_one_server() {
+        let _files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+        let (kp, other) = (keypair(), keypair());
+        let of = |kp: &Ed25519KeyPair| b64url(kp.public_key().as_ref());
+        let server = |host: &str, kp: &Ed25519KeyPair| json!({ "ServerAddress": format!("https://{host}"), "ServerKey": of(kp) });
+        let (a, b) = ("https://a.example.com", "https://b.example.com");
+        let rules = crate::state_dir().join("team-rules.json");
+
+        company(server("a.example.com", &kp));
+        assert_eq!((api_base().as_deref(), public_key()), (Ok(a), kp.public_key().as_ref().to_vec()));
+        set_session(a, Some(&"s".repeat(43))).unwrap();
+        let plan = token(&kp, &json!({ "sub": "u1", "plan": "enterprise", "ent": ["relay"], "exp": now() + 60 }));
+        keep_cache(a, json!({ "me": { "account": { "id": "u1" } }, "token": plan })).unwrap();
+        std::fs::write(&rules, "{}").unwrap();
+        assert_eq!(signed_in(), Some((a.into(), "s".repeat(43))));
+        assert!(entitled("relay"));
+        assert_eq!(id().as_deref(), Some("u1@https://a.example.com"), "sync keeps its key and its state for one server");
+
+        company(server("a.example.com", &other));
+        assert!(!entitled("relay"), "a token of another key is no plan");
+
+        company(server("b.example.com", &other));
+        assert_eq!((signed_in(), id()), (None, None), "the session of a is not for b");
+        assert!(!cache_file().exists() && !rules.exists(), "nor are its account and the rules of its team");
+        assert!(finish_sign_in(a, "c", "v").unwrap_err().contains("changed the server"), "a sign-in that began at a ends there");
+        assert_eq!(authed("GET", "/v1/me", None), Err("Sign in first.".into()));
+
+        company(json!({ "ServerAddress": "http://a.example.com", "ServerKey": of(&kp) }));
+        assert!(api_base().is_err() && signed_in().is_none() && public_key().is_empty(), "a wrong address is no address, not the built-in one");
+
+        company(server("a.example.com", &kp));
+        assert_eq!(signed_in(), Some((a.into(), "s".repeat(43))), "back at a");
+        forget(b);
+        assert!(kc().get(&slot(a)).unwrap().is_some(), "signing out of b leaves a");
+        forget(a);
+        assert_eq!((signed_in(), slot(API).as_str()), (None, SESSION), "ours stays where it was");
+    }
+
+    #[test]
+    fn only_the_companys_accounts_count_where_it_asks_for_its_own_sign_in() {
+        let _files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+        let c = "https://c.example.com";
+        let with = |required: bool| json!({ "ServerAddress": c, "ServerKey": "k".repeat(43), "CompanyDomain": "example.com", "RequireCompanySignIn": required });
+        company(with(false));
+        set_session(c, Some(&"s".repeat(43))).unwrap();
+        keep_cache(c, json!({ "me": { "account": { "id": "u1" } } })).unwrap();
+        assert!(session().is_some());
+        company(with(true));
+        assert_eq!(session(), None, "one of GitHub from before");
+        assert!(account_sign_in().unwrap_err().contains("only its own sign-in") && finish_sign_in(c, "c", "v").is_err());
+        keep_cache(c, json!({ "domain": "example.com" })).unwrap();
+        assert!(session().is_some());
+        keep_cache(c, json!({ "domain": "example.org" })).unwrap();
+        assert_eq!(session(), None);
+        forget(c);
+    }
 
     pub(crate) fn is_plan(token: &str, key: &[u8]) -> bool {
         verify(token, key, now()).is_some()

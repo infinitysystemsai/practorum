@@ -22,7 +22,7 @@ use std::time::Duration;
 pub(crate) const NO_WINDOW: u32 = 0x0800_0000;
 
 /// The variables an engine gets inside WSL (unset ones are skipped); /p: a path, translated.
-const WSLENV: &str = "PYTHONPATH/p:PRACTORUM_STATE/p:PRACTORUM_HOME/p:PRACTORUM_WSL_PID:PRACTORUM_PROVIDERS_FILE:PRACTORUM_RUN_SECRETS_FILE:PRACTORUM_INTAKE_FILE:PRACTORUM_CLOUD_ADDRESS";
+const WSLENV: &str = "PYTHONPATH/p:PRACTORUM_STATE/p:PRACTORUM_HOME/p:PRACTORUM_WSL_PID:PRACTORUM_PROVIDERS_FILE:PRACTORUM_RUN_SECRETS_FILE:PRACTORUM_INTAKE_FILE:PRACTORUM_MANAGED_FILE:PRACTORUM_CLOUD_ADDRESS";
 
 /// Where the engine writes its pid inside WSL, beside the app's pid file of its wsl.exe (`run.pid` -> `run.pid.wsl`).
 pub(crate) fn linux_pid_file(pid_file: &std::path::Path) -> std::path::PathBuf {
@@ -218,6 +218,9 @@ pub(crate) fn engine(home: &Path, module: &str) -> Command {
     let mut cmd = wsl();
     cmd.current_dir(home).env("PYTHONPATH", home).env("PRACTORUM_STATE", crate::state_dir()).env("WSLENV", wslenv(WSLENV))
         .args(["--exec", "python3", "-B", "-m", "practorum.wsl", module]);
+    if let Some(v) = crate::managed::for_wsl() {
+        hand(&mut cmd, "PRACTORUM_MANAGED_FILE", &v);
+    }
     cmd
 }
 

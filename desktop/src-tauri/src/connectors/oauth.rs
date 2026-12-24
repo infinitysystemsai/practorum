@@ -495,6 +495,7 @@ fn is_cancelled(name: &str) -> bool {
 
 #[tauri::command(async)]
 pub fn connect_connector(name: String) -> Result<(), String> {
+    crate::managed::connectors()?;
     CANCELLED.lock().unwrap_or_else(|e| e.into_inner()).remove(&name);
     let (path, kc) = store();
     let open = |u: &str| tauri_plugin_opener::open_url(u, None::<&str>).map_err(|e| format!("could not open the browser: {e}"));

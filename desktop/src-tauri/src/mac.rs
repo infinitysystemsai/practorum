@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 
 use tauri::AppHandle;
 
-/// Whether this build has an updater (its public key): the update menu item, badge and switch show only then.
+/// Whether this build has an updater (its public key) and the company leaves updates to it: the update menu item, badge and switch show only then.
 #[tauri::command]
 pub fn updater_configured(app: AppHandle) -> bool {
-    super::updater_configured(app.config())
+    super::updater_configured(app.config()) && crate::managed::updates().is_ok()
 }
 
 const AUDIO: &[&str] = &["aiff", "aif", "aifc", "wav", "mp3", "m4a", "caf", "aac"];

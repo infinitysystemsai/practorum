@@ -498,6 +498,7 @@ pub fn engine_config() -> Option<PathBuf> {
 
 /// The same, without the connectors in `off` (a chat's own choice, chat_off).
 pub fn engine_config_without(off: &[String]) -> Option<PathBuf> {
+    crate::managed::connectors().ok()?;
     let (path, kc) = store();
     // in the one folder of the app's state that no sandboxed command may read: the engine makes the agent CLI's own file
     // from it, without the keys, and deletes it (hide_keys in practorum/connectors.py)
@@ -978,6 +979,7 @@ pub fn read_connectors() -> Result<Value, String> {
 /// Add or edit one connector; `original` is its name before an edit.
 #[tauri::command]
 pub fn save_connector(name: String, server: Value, original: Option<String>) -> Result<(), String> {
+    crate::managed::connectors()?;
     let (path, kc) = store();
     save_server(&path, kc, name.trim(), &server, original.as_deref().filter(|o| !o.is_empty()))
 }
@@ -990,6 +992,9 @@ pub fn remove_connector(name: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn set_connector_enabled(name: String, enabled: bool) -> Result<(), String> {
+    if enabled {
+        crate::managed::connectors()?;
+    }
     let (path, kc) = store();
     set_enabled(&path, kc, &name, enabled)
 }
@@ -1019,6 +1024,7 @@ pub fn set_connector_tool(name: String, tool: String, enabled: bool) -> Result<V
 
 #[tauri::command(async)]
 pub fn test_connector(name: String) -> Result<Value, String> {
+    crate::managed::connectors()?;
     let (path, kc) = store();
     let cfg = load(&path, kc)?;
     let server = cfg["mcpServers"].get(&name).ok_or("no such connector")?;
@@ -1037,6 +1043,7 @@ pub fn scan_mcp_imports() -> Vec<Value> {
 
 #[tauri::command(async)]
 pub fn import_connectors(list: Vec<Value>) -> Result<Vec<String>, String> {
+    crate::managed::connectors()?;
     let (path, kc) = store();
     import(&path, kc, &crate::wsl::home(), &list)
 }

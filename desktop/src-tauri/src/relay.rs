@@ -48,9 +48,9 @@ pub fn state() -> &'static str {
     }
 }
 
-/// The session to connect with, when the account may use the relay.
-fn wanted() -> Option<String> {
-    crate::account::session().filter(|_| crate::account::entitled("relay"))
+/// The server and the session to connect with, when the account may use the relay.
+fn wanted() -> Option<(String, String)> {
+    crate::account::signed_in().filter(|_| crate::account::entitled("relay"))
 }
 
 pub fn start() {
@@ -58,7 +58,7 @@ pub fn start() {
         let mut backoff = Duration::from_secs(1);
         let (mut seen, mut last) = (Seen::default(), String::new());
         loop {
-            let Some(session) = wanted() else {
+            let Some((base, session)) = wanted() else {
                 STATE.store(0, Ordering::Relaxed);
                 backoff = Duration::from_secs(1);
                 std::thread::sleep(Duration::from_secs(10));
@@ -70,7 +70,7 @@ pub fn start() {
             STATE.store(1, Ordering::Relaxed);
             let began = Instant::now();
             let computer = crate::triggers::may().then(crate::triggers::computer_id).and_then(|id| id.map_err(|e| eprintln!("cloud triggers: {e}")).ok());
-            if let Err(e) = connect(&crate::account::api_base(), &session, computer.as_deref()).and_then(|ws| serve(ws, &session, &mut seen)) {
+            if let Err(e) = connect(&base, &session, computer.as_deref()).and_then(|ws| serve(ws, &session, &mut seen)) {
                 eprintln!("relay: {e}");
             }
             STATE.store(0, Ordering::Relaxed);
@@ -401,7 +401,7 @@ fn serve(mut ws: WebSocket<Box<dyn Stream>>, session: &str, seen: &mut Seen) -> 
         if polled.is_none_or(|t| t.elapsed() >= POLL) {
             polled = Some(Instant::now());
             // also when cloud triggers came to the plan or went: the server hears of this computer when it connects
-            if wanted().as_deref() != Some(session) || crate::triggers::may() != triggers {
+            if wanted().is_none_or(|(_, now)| now != session) || crate::triggers::may() != triggers {
                 let _ = ws.close(None);
                 let _ = ws.flush();
                 return Ok(());
