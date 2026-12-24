@@ -436,11 +436,10 @@ class Practorum:
             space.append_record(orch, {"event": "notice", "kind": "team_rules", "text": text})
 
     @staticmethod
-    def _planned(features) -> None:
+    def _planned(features, final_checks=()) -> None:
         """Only the runner marks a check as the team's: a plan that says so of its own gets no say in what was accepted."""
-        for f in features:
-            for c in f.checks:
-                c.params.pop("team", None)
+        for c in [*(c for f in features for c in f.checks), *final_checks]:
+            c.params.pop("team", None)
 
     def _discard(self, space, contract: Contract | None) -> None:
         """Remove the run's work checkouts and branches, but those of a merge that waits for the user: a resume asks again."""
@@ -518,7 +517,7 @@ class Practorum:
             except Exception as e:
                 raise RunFailed(f"planning error: {e}")
         _normalize_ids(contract)
-        self._planned(contract.features)
+        self._planned(contract.features, contract.final_checks)
         if keep_brief is not None:
             contract.brief = keep_brief   # a revision keeps the user's own brief, not the revision request
         contract.clarifications = (clarified or []) + _clarifications(asked)

@@ -199,12 +199,16 @@ fn save(body: Value) -> Result<Value, String> {
 /// The user's yes to one command of the team, asked in a native dialog that shows it whole.
 #[tauri::command(async)]
 pub fn team_accept(app: tauri::AppHandle, repo: String, command: String) -> Result<Value, String> {
+    let scope = if repo.is_empty() { "in EVERY repo on this computer" } else { "in one repo, which the team chose" };
     accept(&public_key(), &repo, &command, |name, shown| crate::permissions::confirm_new(&app, ["Run this check of your team?",
-        &format!("{name} wants this command to pass before a run merges. It runs on this computer, in the run's own copy of the repo:"), "Accept"], &[shown]))?;
+        &format!("{name} wants this command to pass before a run merges, {scope}. It runs on this computer, in the run's own copy of the repo:"), "Accept"], &[shown]))?;
     Ok(team_rules(true))
 }
 
 fn accept(key: &[u8], repo: &str, command: &str, ask: impl FnOnce(&str, String) -> bool) -> Result<(), String> {
+    if command.is_empty() || command.len() > 500 || !command.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+        return Err("This command has signs that do not show, so it cannot be accepted.".into());
+    }
     let p = kept(key).ok_or("The team's rules are not here any more.")?;
     let rules: Value = serde_json::from_str(p["rules"].as_str().unwrap_or_default()).unwrap_or_default();
     if !rules["checks"].as_array().is_some_and(|a| a.iter().any(|c| c["repo"] == repo && c["command"] == command)) {

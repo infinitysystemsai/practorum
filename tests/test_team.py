@@ -99,7 +99,8 @@ class Unusable(TeamCase):
 
     def test_a_value_or_a_rule_that_is_not_known(self):
         for bad in ({"merge_approval": "never"}, {"budget_usd": -1}, {"budget_usd": True}, {"budget_usd": "5"},
-                    {"other_vendor": "no"}, {"checks": [{"command": "x"}]}, {"checks": None}):
+                    {"other_vendor": "no"}, {"checks": [{"command": "x"}]}, {"checks": None},
+                    {"checks": [{"repo": "", "command": "npm test\u202e"}]}, {"checks": [{"repo": "", "command": "a\nb"}]}):
             self.rules(**bad)
             self.assertIn("cannot be read", team.load(self.repo).problem, bad)
         self.rules(no_weekends=True)
@@ -176,8 +177,9 @@ class Checks(TeamCase):
 
     def test_a_plan_cannot_call_its_own_check_the_teams(self):
         f = Feature(id="f1", description="x", checks=[Check(id="c", kind="tests_pass", params={"command": "x", "team": True})])
-        Practorum._planned([f])
-        self.assertEqual(f.checks[0].params, {"command": "x"})
+        end = Check(id="e", kind="tests_pass", params={"command": "x", "team": True})
+        Practorum._planned([f], [end])
+        self.assertEqual([c.params for c in (*f.checks, end)], [{"command": "x"}] * 2)
 
     def test_the_plans_own_check_of_the_same_command_is_not_run_twice(self):
         own = [Check(id="c", kind="tests_pass", params={"command": self.OK})]

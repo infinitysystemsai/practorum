@@ -24,6 +24,7 @@ from .contract import Check
 from .worker import state_dir
 
 KEYS = {"budget_usd", "checks", "merge_approval", "other_vendor"}
+COMMAND = re.compile(r"[!-~](?:[ -~]{0,498}[!-~])?")   # as the server takes them: one line of signs that all show
 RENEW = "open the app while you are online and signed in, then start again"
 # hosts that a git service also answers on, for networks that close the ssh port
 _SAME_HOST = {"ssh.github.com": "github.com", "altssh.gitlab.com": "gitlab.com", "altssh.bitbucket.org": "bitbucket.org"}
@@ -159,6 +160,8 @@ def load(repo: str | Path) -> Team:
         if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not usd >= 0:
             raise ValueError("unknown value")
         wanted = [(str(c["repo"]), str(c["command"])) for c in rules["checks"]]
+        if not all(COMMAND.fullmatch(c) for _, c in wanted):   # what the user is shown must be what runs
+            raise ValueError("a command with signs that do not show")
         named = any(r for r, _ in wanted)
         ids = repo_ids(repo, str(p["salt"])) if named else []
         mine = [(r, c) for r, c in wanted if not r or r in ids]
