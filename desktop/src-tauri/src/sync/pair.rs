@@ -36,7 +36,7 @@ use crate::connectors::oauth::b64url;
 
 const TTL: Duration = Duration::from_secs(600);
 const TRIES: u8 = 3;
-const OVER: &str = "This try is over. Start again on both computers.";
+pub(super) const OVER: &str = "This try is over. Start again on both computers.";
 const CHANGED: &str = "The other computer's answer was changed on the way. Nothing was sent. Use the recovery code instead.";
 
 struct Agreed {

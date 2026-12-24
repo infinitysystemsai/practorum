@@ -225,10 +225,10 @@ pub(crate) fn id() -> Option<String> {
     cache()["me"]["account"]["id"].as_str().map(String::from)
 }
 
-/// A call of sync (sync/mod.rs): an item of 1 MB on a slow line takes its time.
-pub(crate) fn sync_call(method: &str, path: &str, body: Option<&Value>) -> Result<Value, (u16, String, String)> {
+/// A call of sync (sync/mod.rs), which says how long it may take.
+pub(crate) fn sync_call(method: &str, path: &str, body: Option<&Value>, timeout: Duration) -> Result<Value, (u16, String, String)> {
     let s = session().ok_or((401, String::new(), "Sign in first.".to_string()))?;
-    send(method, path, Some(&s), body, Duration::from_secs(120)).inspect_err(|(status, ..)| if *status == 401 { forget() })
+    send(method, path, Some(&s), body, timeout).inspect_err(|(status, ..)| if *status == 401 { forget() })
 }
 
 /// A call with the session; a session the server no longer knows signs this app out.

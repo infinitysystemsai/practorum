@@ -110,8 +110,8 @@ impl Vault {
         self.with(i, |key, bound| open(key, bound, text))
     }
 
-    /// The account key locked with a recovery code, with the head this computer knows, so that a server cannot start the
-    /// new computer on an older one.
+    /// The account key locked with a recovery code, with the head this computer knows now. A server cannot start a computer that
+    /// comes with the code on a head older than the code, but on any after it: the app shows the date of what it got.
     pub fn wrap(&self, code: &Code, n: u64, h: &str) -> Result<String, String> {
         seal(&derive(code, self.id.as_bytes(), &[FORMAT, "recovery"]), &[FORMAT, &self.id, "recovery"], self.carry(n, h).as_bytes())
     }

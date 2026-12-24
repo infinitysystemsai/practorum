@@ -97,7 +97,7 @@ impl Pc {
     }
 
     fn at<'a>(&'a self, net: &'a Mem) -> Here<'a> {
-        Here { state: self.state.clone(), claude: self.claude.clone(), keys: &self.keys, net, account: "acc".into() }
+        Here { state: self.state.clone(), claude: self.claude.clone(), keys: &self.keys, net, account: "acc".into(), bits: true }
     }
 
     fn run(&self, name: &str, title: &str) -> PathBuf {
@@ -523,6 +523,224 @@ fn many_runs_of_a_found_computer_go_into_the_new_vault_over_several_rounds() {
     assert_eq!(opened(&a, &net).0.runs.len(), PER_ROUND + 5);
 }
 
+/// The app ends between the two renames of an update: `at` is the moment before the second one, or after it.
+#[test]
+fn an_update_that_broke_off_deletes_no_skill_and_no_hidden_file() {
+    for second in [false, true] {
+        let (a, b, net, _) = two();
+        skill(&a.claude, "hunt", "one");
+        sync(&a, &net);
+        sync(&b, &net);
+        fs::write(b.claude.join("skills/hunt/.env"), "TOKEN=1").unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        skill(&a.claude, "hunt", "two");
+        sync(&a, &net);
+        // as write_skill leaves it
+        let (at, to) = (b.claude.join("skills/hunt"), b.state.join("sync/kept/hunt-1"));
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::rename(&at, &to).unwrap();
+        if second { skill(&b.claude, "hunt", "two"); }
+        let mut st = b.at(&net).load();
+        st.writing = Some(("hunt".into(), to));
+        b.at(&net).save(&st).unwrap();
+        sync(&b, &net);
+        sync(&a, &net);
+        assert!(a.skill_text("hunt").contains("two") && b.skill_text("hunt").contains("two"), "{second}");
+        assert!(at.join(".env").exists(), "{second}");
+        assert!(b.at(&net).load().writing.is_none());
+    }
+}
+
+#[test]
+fn an_update_is_written_down_first_and_one_that_fails_changes_nothing() {
+    let (a, b, net, _) = two();
+    let h = b.at(&net);
+    let mut st = h.load();
+    assert!(h.replacing(&mut st, "hunt", |to| { assert_eq!(h.load().writing, Some(("hunt".into(), to.into()))); Ok(()) }).unwrap());
+    skill(&a.claude, "hunt", "one");
+    sync(&a, &net);
+    // the write fails for good: a file is in the way of kept/
+    fs::write(b.state.join("sync/kept"), "").unwrap();
+    skill(&b.claude, "hunt", "older");
+    let old = SystemTime::now() - Duration::from_secs(3600);
+    for f in ["SKILL.md", "scripts/run.sh"] { fs::File::options().write(true).open(b.claude.join("skills/hunt").join(f)).unwrap().set_modified(old).unwrap(); }
+    b.at(&net).round().unwrap();
+    assert!(b.skill_text("hunt").contains("older"), "what could not be kept is not replaced");
+    let kept = b.at(&net).load();
+    assert!(kept.writing.is_none() && kept.left.iter().any(|l| l[1] == "hunt" && l[2] == "place"), "{:?}", kept.left);
+    sync(&a, &net);
+    assert!(a.skill_text("hunt").contains("one"));
+}
+
+#[test]
+fn a_write_that_took_the_old_skill_away_and_failed_brings_it_back_or_forgets_it() {
+    let (a, b, net, _) = two();
+    skill(&a.claude, "hunt", "one");
+    sync(&a, &net);
+    sync(&b, &net);
+    let h = b.at(&net);
+    let (mut st, root) = (h.load(), b.claude.join("skills"));
+    let gone = |to: &Path| { fs::create_dir_all(to.parent().unwrap()).unwrap(); fs::rename(root.join("hunt"), to).unwrap(); };
+    assert!(!h.replacing(&mut st, "hunt", |to| { gone(to); Err("no".into()) }).unwrap());
+    assert!(b.skill_text("hunt").contains("one") && st.skills.contains_key("hunt"));
+    // nor can it come back: a file is where the skills folder was
+    assert!(!h.replacing(&mut st, "hunt", |to| { gone(to); fs::remove_dir_all(&root).unwrap(); fs::write(&root, "").unwrap(); Err("no".into()) }).unwrap());
+    h.save(&st).unwrap();
+    fs::remove_file(&root).unwrap();
+    fs::create_dir(&root).unwrap();
+    sync(&b, &net);
+    sync(&a, &net);
+    assert!(a.skill_text("hunt").contains("one") && b.skill_text("hunt").contains("one"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_skills_folder_that_is_a_link_elsewhere_leaves_skills_out_and_the_rest_goes_on() {
+    let (a, b, net, _) = two();
+    skill(&a.claude, "hunt", "one");
+    a.run("run-20261224-100000", "Login");
+    sync(&a, &net);
+    let other = tmp("dotfiles");
+    fs::remove_dir_all(b.claude.join("skills")).unwrap();
+    std::os::unix::fs::symlink(&other, b.claude.join("skills")).unwrap();
+    sync(&b, &net);
+    assert_eq!(b.at(&net).rows().len(), 1);
+    assert!(b.at(&net).load().left.iter().any(|l| l[1] == "hunt" && l[2] == "place"));
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 0, "nothing is written where the link leads");
+    let calls = |pc: &Pc| { let before = net.seen().calls; sync(pc, &net); net.seen().calls - before };
+    assert_eq!(calls(&b), calls(&a), "and the skill does not come down in each round for nothing");
+    sync(&a, &net);
+    assert!(a.skill_text("hunt").contains("one"), "and nothing counts as deleted");
+}
+
+#[test]
+fn a_false_other_vault_does_not_touch_the_key() {
+    let (a, _, net, _) = two();
+    let (old, next) = (a.at(&net).vault("").unwrap().unwrap(), Vault::new().unwrap());
+    a.keys.set("acc/next", &next.to_text()).unwrap();   // from a new key that the server never took
+    let real = net.d().vault.replace("another".into());
+    assert_eq!(a.at(&net).round(), Err(Fault::Is("replaced")));
+    // nor another vault that is still empty
+    let n = std::mem::replace(&mut net.d().n, 0);
+    assert_eq!(a.at(&net).round(), Err(Fault::Is("replaced")));
+    assert!(a.at(&net).vault("").unwrap().unwrap() == old);
+    net.d().n = n;
+    // the server knows the next id, but has not one head that the next key opens
+    net.d().vault = Some(next.id.clone());
+    assert_eq!(a.at(&net).round(), Err(Fault::Is("replaced")));
+    assert!(a.at(&net).vault("").unwrap().unwrap() == old && a.at(&net).load().vault == old.id);
+    net.d().vault = real;
+    sync(&a, &net);
+}
+
+#[test]
+fn a_copied_computer_becomes_its_own_and_neither_deletes_the_runs_of_the_other() {
+    let (a, copy, net, _) = two();
+    let login = a.run("run-20261224-100000", "On the first");
+    sync(&a, &net);
+    // the disk of a, on another machine: the same state and key, with other runs
+    let _ = fs::remove_dir_all(copy.state.join("sync"));
+    fs::create_dir_all(copy.state.join("sync")).unwrap();
+    for f in ["state.json", "head.json", "settings.json"] { fs::copy(a.state.join("sync").join(f), copy.state.join("sync").join(f)).unwrap(); }
+    copy.keys.set("acc", &a.keys.get("acc").unwrap().unwrap()).unwrap();
+    copy.run("run-20261224-110000", "On the copy");
+    for _ in 0..3 { sync(&copy, &net); sync(&a, &net); }
+    assert_ne!(copy.at(&net).load().me, a.at(&net).load().me);
+    let titles = |pc: &Pc| pc.at(&net).rows().iter().map(|r| r["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert!(titles(&a).contains(&"On the copy".into()) && titles(&copy).contains(&"On the first".into()), "{:?} {:?}", titles(&a), titles(&copy));
+    assert!(login.exists());
+    let n = net.seen().n;
+    for _ in 0..2 { sync(&copy, &net); sync(&a, &net); }
+    assert_eq!(net.seen().n, n, "and they come to rest");
+}
+
+#[test]
+fn a_computer_stays_itself_when_an_answer_is_lost_or_sync_was_off() {
+    let (a, _, net, code) = two();
+    let me = a.at(&net).load().me;
+    // the server took the head, the app never heard it
+    let before = (fs::read(a.state.join("sync/state.json")).unwrap(), fs::read(a.state.join("sync/head.json")).unwrap());
+    skill(&a.claude, "hunt", "one");
+    sync(&a, &net);
+    let sent = a.at(&net).load().tag;
+    fs::write(a.state.join("sync/state.json"), before.0).unwrap();
+    fs::write(a.state.join("sync/head.json"), before.1).unwrap();
+    let mut st = a.at(&net).load();
+    st.tag_next = sent;   // saved before the call
+    a.at(&net).save(&st).unwrap();
+    sync(&a, &net);
+    assert_eq!(a.at(&net).load().me, me);
+    a.at(&net).forget().unwrap();
+    a.at(&net).join_with_code("a", &code).unwrap();
+    sync(&a, &net);
+    assert_eq!(a.at(&net).load().me, me);
+}
+
+#[test]
+fn a_run_goes_up_again_also_when_its_log_is_larger_than_what_syncs() {
+    let (a, b, net, _) = two();
+    let log = a.run("run-20261224-100000", "Long").join("sessions/orch/records.jsonl");
+    let more = |n: usize, word: &str| {
+        use std::io::Write as _;
+        let mut f = fs::OpenOptions::new().append(true).open(&log).unwrap();
+        for _ in 0..n { writeln!(f, "{}", json!({ "ts": "2026-12-24T10:02:00Z", "event": "message", "text": word.repeat(500) })).unwrap(); }
+    };
+    more(600, "0123456789");
+    sync(&a, &net);
+    more(3, "THE END ");
+    sync(&a, &net);
+    sync(&b, &net);
+    let id = b.at(&net).rows()[0]["id"].as_str().unwrap().to_string();
+    assert!(b.at(&net).run(&id).unwrap().to_string().contains("THE END"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_system_without_the_bit_for_programs_does_not_take_it_away() {
+    let (a, b, net, code) = two();
+    let run = |pc: &Pc| pc.claude.join("skills/hunt/scripts/run.sh");
+    let can = |pc: &Pc| std::os::unix::fs::PermissionsExt::mode(&fs::metadata(run(pc)).unwrap().permissions()) & 0o111 != 0;
+    let set = |pc: &Pc, on: bool| fs::set_permissions(run(pc), std::os::unix::fs::PermissionsExt::from_mode(if on { 0o755 } else { 0o644 })).unwrap();
+    let windows = || Here { bits: false, ..b.at(&net) };
+    skill(&a.claude, "hunt", "one");
+    set(&a, true);
+    sync(&a, &net);
+    windows().round().unwrap();
+    for (joins, text) in [(false, "two"), (true, "three")] {
+        std::thread::sleep(Duration::from_millis(5));
+        fs::remove_dir_all(b.claude.join("skills/hunt")).unwrap();
+        skill(&b.claude, "hunt", text);   // changed there, where no file has the bit
+        if joins {
+            windows().forget().unwrap();
+            windows().join_with_code("b", &code).unwrap();
+        }
+        assert!(!can(&b));
+        windows().round().unwrap();
+        sync(&a, &net);
+        assert!(a.skill_text("hunt").contains(text) && can(&a), "{text}");
+    }
+}
+
+#[test]
+fn joining_with_the_recovery_code_says_how_old_the_data_is() {
+    let (a, _, net, code) = two();
+    let old = net.seen();
+    let then = opened(&a, &net).0.computers.values().map(|c| c.seen).max().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    skill(&a.claude, "hunt", "one");
+    sync(&a, &net);
+    // a server that keeps the news back cannot be refused, but the date shows it
+    *net.d() = old;
+    let c = Pc::new("c");
+    let at = c.at(&net).join_with_code("c", &code).unwrap();
+    assert_eq!(at, then);
+    assert!(c.at(&net).load().log.iter().any(|e| e["what"] == "joined" && e["name"] == at.to_string()));
+    // what does not open leaves nothing on
+    net.d().head = "AAAA".into();
+    let d = Pc::new("d");
+    assert!(d.at(&net).join_with_code("d", &code).is_err() && d.at(&net).on().is_none() && d.keys.0.lock().unwrap().is_empty());
+}
+
 #[test]
 fn off_forgets_the_key_and_the_others_runs_and_another_account_sees_nothing() {
     let (a, b, net, _) = two();
@@ -669,7 +887,7 @@ fn two_state_folders_and_a_real_server() {
     let tokens: Vec<Http> = std::env::var("PRACTORUM_SYNC_TRY").unwrap().split(',').map(|t| Http { token: t.into(), lie: Mutex::new(None) }).collect();
     let [na, nb, nc, other] = &tokens[..] else { panic!("four tokens") };
     let (a, b) = (Pc::new("Ann's Mac"), Pc::new("Desk PC"));
-    let at = |pc: &'static Pc, net: &'static Http| Here { state: pc.state.clone(), claude: pc.claude.clone(), keys: &pc.keys, net, account: "acc".into() };
+    let at = |pc: &'static Pc, net: &'static Http| Here { state: pc.state.clone(), claude: pc.claude.clone(), keys: &pc.keys, net, account: "acc".into(), bits: true };
     let leak = |pc: Pc| -> &'static Pc { Box::leak(Box::new(pc)) };
     let net = |n: &Http| -> &'static Http { Box::leak(Box::new(Http { token: n.token.clone(), lie: Mutex::new(None) })) };
     let (a, b, na, nb, nc, other) = (leak(a), leak(b), net(na), net(nb), net(nc), net(other));
@@ -752,4 +970,36 @@ fn two_state_folders_and_a_real_server() {
     println!("a lost computer was signed out, and everything went up again under a new key");
     ha.net.call("DELETE", "/v1/sync", None).unwrap();
     assert_eq!(ha.round(), Err(Fault::Is("gone")));
+}
+
+/// A server that answers only when it is let go.
+struct Slow(std::sync::Barrier, std::sync::Barrier);
+
+impl Net for Slow {
+    fn call(&self, _: &str, _: &str, _: Option<&Value>) -> Result<Value, Fault> {
+        self.0.wait();
+        self.1.wait();
+        Ok(json!({}))
+    }
+}
+
+#[test]
+fn a_slow_server_holds_up_neither_cancel_nor_the_next_look() {
+    let x = Exchange(Mutex::new(Held { no: 0, p: None, view: Value::Null, name: String::new() }));
+    let slow = Slow(std::sync::Barrier::new(2), std::sync::Barrier::new(2));
+    let look = |x: &Exchange| x.with(false, |p, _| { p.step(&slow)?; Ok(p.view()) });
+    let no = x.cancel();
+    x.start(no, pair::Pairing::offer("v"), "b".into()).unwrap();
+    std::thread::scope(|s| {
+        let first = s.spawn(|| look(&x));
+        slow.0.wait();   // the call is under way
+        assert!(x.0.try_lock().is_ok(), "nothing is locked during it");
+        assert_eq!(x.with(false, |_, _| panic!("a second look at the same time")).unwrap()["stage"], "wait");
+        x.cancel();
+        slow.1.wait();
+        assert!(first.join().unwrap().is_err(), "what was cancelled does not come back");
+    });
+    assert!(x.with(false, |p, _| Ok(p.view())).is_err());
+    assert!(x.start(no, pair::Pairing::offer("v"), String::new()).is_err(), "nor does one that was still starting");
+    assert!(PAIR_SERVER.0 <= Duration::from_secs(15));
 }

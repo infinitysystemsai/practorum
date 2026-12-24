@@ -10,7 +10,7 @@ use sha2::{Digest as _, Sha256};
 use super::lock::hash;
 use crate::account::b64url_decode;
 use crate::connectors::oauth::b64url;
-use crate::skills::{front_matter, valid_name};
+use crate::skills::valid_name;
 
 // ---------- settings ----------
 
@@ -130,25 +130,37 @@ fn files(dir: &Path) -> Result<Vec<File>, Why> {
     Ok(out)
 }
 
+/// The keys that a skill's header may have to sync. A new one of the agents' own syncs only once it is written down here.
+const HEADER: &[&str] = &["name", "description", "license", "version", "metadata", "compatibility", "when_to_use", "argument-hint", "arguments",
+    "user-invocable", "disable-model-invocation", "model", "effort", "author", "tags", "category", "language", "created", "updated"];
+
 /// A skill that says which tools run without asking, or brings hooks, decides what may run: it does not sync, in either
-/// direction. The front matter must be plain `name: value` lines, so that no other way of writing it hides such a line.
+/// direction. YAML has many ways to write such a line and each agent reads it in its own way, so the header may only have
+/// lines that all of them read the same: `key: value` from the first column with a key of `HEADER`, then what is indented
+/// below it. Quoted keys, `? key`, `{...}`, `<<`, a second document or another line end are no such lines.
 fn text_ok(md: &str) -> Result<(), Why> {
+    let odd = |c: char| (c.is_control() && c != '\t') || matches!(c, '\u{2028}' | '\u{2029}');
     let mut lines = md.lines();
-    if lines.next().map(str::trim_end) != Some("---") {
-        return if md.trim_start_matches(['\u{feff}', ' ', '\t', '\r', '\n']).starts_with("---") { Err("tools") } else { Ok(()) };
+    if lines.next() != Some("---") {
+        return if md.trim_start_matches(|c: char| c == '\u{feff}' || c.is_whitespace()).starts_with("---") { Err("tools") } else { Ok(()) };
     }
-    for l in lines.take_while(|l| l.trim_end() != "---") {
-        if l.trim().is_empty() || l.starts_with([' ', '\t', '#', '-']) {
-            continue;
+    let mut first = true;
+    for l in lines {
+        if l == "---" {
+            return Ok(());
         }
-        let key = l.split(':').next().unwrap_or("").trim_end();
-        if !l.contains(':') || key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            || matches!(key.to_ascii_lowercase().replace('_', "-").as_str(), "allowed-tools" | "allowedtools" | "tools" | "hooks" | "permissions") {
+        let key = l.split(':').next().unwrap_or("");
+        let below = !first && l.starts_with([' ', '\t']);
+        // below a key too, for a reader that does not mind the indent
+        let bare = key.trim_matches([' ', '\t', '-', '?', '{', '[', ',', '"', '\'']).to_ascii_lowercase().replace('_', "-");
+        let says = l.contains(':') && matches!(bare.as_str(), "allowed-tools" | "allowedtools" | "tools" | "hooks" | "permissions");
+        let plain = HEADER.contains(&key) && (l.len() == key.len() + 1 || l[key.len()..].starts_with(": "));
+        if l.contains(odd) || l.trim().starts_with("---") || says || !(below || plain || l.trim().is_empty() || l.starts_with('#')) {
             return Err("tools");
         }
+        first &= !plain;
     }
-    // the same block as the app and the agents read it
-    if front_matter(md).keys().any(|k| k.trim_matches(['"', '\'']).eq_ignore_ascii_case("hooks")) { Err("tools") } else { Ok(()) }
+    Err("tools")   // the header has no end
 }
 
 pub(super) struct Skill {
@@ -180,17 +192,17 @@ pub(super) fn skills_in(root: &Path) -> Option<(Vec<(String, Skill)>, Vec<(Strin
     Some((found, left))
 }
 
-/// A skill as it is sent, the same bytes for the same files.
-pub(super) fn pack_skill(root: &Path, name: &str) -> Result<Vec<u8>, Why> {
+/// A skill as it is sent, the same bytes for the same files. `exec`: the files that can be run, where the disk does not say
+/// it (Windows). What another computer would not take is not sent.
+pub(super) fn pack_skill(root: &Path, name: &str, exec: Option<&[String]>) -> Result<Vec<u8>, Why> {
     let mut list = Vec::new();
     for f in files(&root.join(name))? {
         let bytes = fs::read(&f.path).map_err(|_| "unreadable")?;
-        if f.rel == "SKILL.md" {
-            text_ok(std::str::from_utf8(&bytes).map_err(|_| "unreadable")?)?;
-        }
-        list.push(json!({ "path": f.rel, "exec": f.exec, "data": b64url(&bytes) }));
+        list.push(json!({ "path": f.rel, "exec": exec.map_or(f.exec, |e| e.contains(&f.rel)), "data": b64url(&bytes) }));
     }
-    Ok(json!({ "name": name, "files": list }).to_string().into_bytes())
+    let packed = json!({ "name": name, "files": list }).to_string().into_bytes();
+    unpack_skill(name, &packed)?;
+    Ok(packed)
 }
 
 type Unpacked = Vec<(String, bool, Vec<u8>)>;
@@ -221,55 +233,99 @@ pub(super) fn unpack_skill(name: &str, plain: &[u8]) -> Result<Unpacked, Why> {
     Ok(out)
 }
 
-/// Moves a skill that is replaced or deleted out of the way: nothing of the user's is lost.
-fn set_aside(root: &Path, name: &str, kept: &Path) -> Result<(), String> {
-    let from = root.join(name);
-    if fs::symlink_metadata(&from).is_err() {
-        return Ok(());
-    }
-    let stamp = super::now_ms();
-    let to = (0..100).map(|n| kept.join(format!("{name}-{stamp}{}", if n > 0 { format!("-{n}") } else { String::new() })))
-        .find(|p| !p.exists()).ok_or("no free name")?;
-    fs::create_dir_all(kept).and_then(|_| fs::rename(&from, &to)).map_err(|e| format!("could not keep a copy of {name}: {e}"))
+/// The files of a skill that can be run.
+pub(super) fn runnable(files: &Unpacked) -> Vec<String> {
+    files.iter().filter(|(_, exec, _)| *exec).map(|(rel, ..)| rel.clone()).collect()
 }
 
-/// Puts a skill in place, whole: written beside the others under a hidden name first.
-pub(super) fn write_skill(home: &Path, name: &str, files: &Unpacked, kept: &Path) -> Result<(), String> {
+/// Where a skill that is replaced or removed goes: nothing of the user's is lost.
+pub(super) fn aside(name: &str, kept: &Path) -> Result<PathBuf, String> {
+    let stamp = super::now_ms();
+    (0..100).map(|n| kept.join(format!("{name}-{stamp}{}", if n > 0 { format!("-{n}") } else { String::new() })))
+        .find(|p| !p.exists()).ok_or("no free name".into())
+}
+
+/// The skills folder, to write in; not when it is a link that leads elsewhere.
+pub(super) fn place(home: &Path) -> Result<PathBuf, String> {
     let root = home.join("skills");
     fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    // `skills` must not be a link that leads elsewhere
     let (real, home) = (root.canonicalize().map_err(|e| e.to_string())?, home.canonicalize().map_err(|e| e.to_string())?);
-    if !real.starts_with(&home) {
-        return Err("the skills folder leads outside its place".into());
+    if real.starts_with(&home) { Ok(real) } else { Err("the skills folder leads outside its place".into()) }
+}
+
+fn there(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok()
+}
+
+/// The new folder in the place of the old one, which goes to `to`, or comes back when the new one cannot take its place.
+fn swap(new: &Path, at: &Path, to: &Path) -> Result<(), String> {
+    let old = there(at);
+    if old {
+        fs::create_dir_all(to.parent().unwrap()).and_then(|_| fs::rename(at, to)).map_err(|e| format!("could not keep a copy: {e}"))?;
     }
+    fs::rename(new, at).map_err(|e| { if old { let _ = fs::rename(to, at); } e.to_string() })
+}
+
+/// Hidden files (.env, .git) never sync, so an update must not take them away: they move from the old folder to the new one.
+fn carry_hidden(from: &Path, to: &Path) -> std::io::Result<()> {
+    for e in fs::read_dir(from)?.flatten() {
+        let dest = to.join(e.file_name());
+        if e.file_name().to_string_lossy().starts_with('.') {
+            if !there(&dest) {
+                fs::create_dir_all(to)?;
+                fs::rename(e.path(), dest)?;
+            }
+        } else if e.file_type()?.is_dir() {
+            carry_hidden(&e.path(), &dest)?;
+        }
+    }
+    Ok(())
+}
+
+/// Ends a `write_skill` that broke off: the old folder is at `to` and either nothing or the new one is in its place.
+pub(super) fn recover_skill(home: &Path, name: &str, to: &Path) -> Result<(), String> {
+    if !there(to) {
+        return Ok(());
+    }
+    let at = place(home)?.join(name);
+    if there(&at) { carry_hidden(to, &at) } else { fs::rename(to, &at) }.map_err(|e| e.to_string())
+}
+
+/// Puts a skill in place, whole: written beside the others under a hidden name first. The one before goes to `to`.
+pub(super) fn write_skill(home: &Path, name: &str, files: &Unpacked, to: &Path) -> Result<(), String> {
+    let real = place(home)?;
     let tmp = real.join(format!(".practorum-sync-{}", b64url(&crate::account::random_bytes::<9>()?)));
     crate::private_dir(&tmp).map_err(|e| e.to_string())?;
     let done = (|| -> Result<(), String> {
         for (rel, exec, data) in files {
-            let to = tmp.join(rel);
-            fs::create_dir_all(to.parent().unwrap()).map_err(|e| e.to_string())?;
-            fs::OpenOptions::new().write(true).create_new(true).open(&to)
+            let file = tmp.join(rel);
+            fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
+            fs::OpenOptions::new().write(true).create_new(true).open(&file)
                 .and_then(|mut f| std::io::Write::write_all(&mut f, data)).map_err(|e| e.to_string())?;
             #[cfg(unix)]
             if *exec {
-                fs::set_permissions(&to, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(|e| e.to_string())?;
+                fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(|e| e.to_string())?;
             }
             #[cfg(not(unix))]
             let _ = exec;
         }
         #[cfg(unix)]
         fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(|e| e.to_string())?;
-        set_aside(&real, name, kept)?;
-        fs::rename(&tmp, real.join(name)).map_err(|e| e.to_string())
+        swap(&tmp, &real.join(name), to)
     })();
     if done.is_err() {
         let _ = fs::remove_dir_all(&tmp);
+        return done;
     }
-    done
+    if there(to) {
+        carry_hidden(to, &real.join(name)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
-pub(super) fn remove_skill(home: &Path, name: &str, kept: &Path) -> Result<(), String> {
-    set_aside(&home.join("skills"), name, kept)
+pub(super) fn remove_skill(home: &Path, name: &str, to: &Path) -> Result<(), String> {
+    let at = place(home)?.join(name);
+    fs::create_dir_all(to.parent().unwrap()).and_then(|_| fs::rename(at, to)).map_err(|e| e.to_string())
 }
 
 // ---------- runs ----------
@@ -447,10 +503,13 @@ pub(super) mod tests {
         fs::set_permissions(a.join("skills/hunt/scripts/run.sh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         fs::write(a.join("skills/hunt/.DS_Store"), "x").unwrap();
         skill(&b, "hunt", "mine");
-        let packed = pack_skill(&a.join("skills"), "hunt").unwrap();
-        write_skill(&b, "hunt", &unpack_skill("hunt", &packed).unwrap(), &kept).unwrap();
-        assert_eq!(pack_skill(&b.join("skills"), "hunt").unwrap(), packed);
+        fs::write(b.join("skills/hunt/.env"), "TOKEN=1").unwrap();
+        fs::create_dir_all(b.join("skills/hunt/old/.git")).unwrap();
+        let packed = pack_skill(&a.join("skills"), "hunt", None).unwrap();
+        write_skill(&b, "hunt", &unpack_skill("hunt", &packed).unwrap(), &aside("hunt", &kept).unwrap()).unwrap();
+        assert_eq!(pack_skill(&b.join("skills"), "hunt", None).unwrap(), packed);
         assert!(!b.join("skills/hunt/.DS_Store").exists());
+        assert!(b.join("skills/hunt/.env").exists() && b.join("skills/hunt/old/.git").exists(), "hidden files never sync, so they stay");
         let old: Vec<_> = fs::read_dir(&kept).unwrap().flatten().collect();
         assert!(old.len() == 1 && fs::read_to_string(old[0].path().join("SKILL.md")).unwrap().contains("mine"));
         assert_eq!(fs::read_dir(b.join("skills")).unwrap().count(), 1, "no half-written folder is left");
@@ -472,8 +531,27 @@ pub(super) mod tests {
             let text = format!("---\nname: x\n{head}\n---\nbody");
             assert_eq!(unpack_skill("x", &pack(&[("SKILL.md", &text)])), Err("tools"), "{head}");
         }
+        let forms = ["  name: x\n  allowed-tools: Bash", "  name: x\n  \"allowed\\x2dtools\": Bash", " hooks:\n   PreToolUse: x", "name: x\rallowed-tools: Bash", "name: x\u{85}hooks: y", "name: x\u{2028}hooks: y", "\"allowed\\x2dtools\": Bash",
+            "! allowed-tools: Bash", "&a allowed-tools: Bash", "name: x\n  allowed-tools: Bash", "name: x\n ---\nhooks: y", "name: x\n--- \nhooks: y", "...\n---\nhooks: y", "[a, b]", "name: x\nagent: y", "name : x"];
+        for head in forms {
+            assert_eq!(text_ok(&format!("---\n{head}\n---\nbody")), Err("tools"), "{head:?}");
+        }
+        for text in ["--- {hooks: x}\n---\n", "---\rhooks: x\r---\r", "--- \nhooks: x\n---\n", "\n---\nhooks: x\n---\n", "---\nname: x\n"] {
+            assert_eq!(text_ok(text), Err("tools"), "{text:?}");
+        }
+        for text in ["no header", "# A\n\n---\nhooks: x\n", "---\r\nname: x\r\ndescription: \"Use it: always\"\r\n\r\n# why\r\nmetadata:\r\n  a: b\r\n---\r\nallowed-tools: in the text\r\n"] {
+            assert_eq!(text_ok(text), Ok(()), "{text:?}");
+        }
         assert_eq!(text_ok("\u{feff}---\nallowed-tools: Bash\n---\n"), Err("tools"), "hidden behind a mark at the start");
         assert_eq!(text_ok("---\nname: react-hooks\ndescription: >\n  Rules for hooks: and more\n---\n"), Ok(()));
+    }
+
+    #[test]
+    fn a_new_folder_that_cannot_take_its_place_brings_the_old_one_back() {
+        let a = tmp("swap");
+        skill(&a, "hunt", "mine");
+        assert!(swap(&a.join("nothing"), &a.join("skills/hunt"), &a.join("kept/hunt-1")).is_err());
+        assert!(a.join("skills/hunt/SKILL.md").exists() && !a.join("kept/hunt-1").exists());
     }
 
     #[cfg(unix)]
@@ -493,8 +571,9 @@ pub(super) mod tests {
         // a skills folder that is a link out of its place is not written
         let b = tmp("link-root");
         std::os::unix::fs::symlink(a.join("skills"), b.join("skills")).unwrap();
-        let ok = unpack_skill("ok", &pack_skill(&a.join("skills"), "ok").unwrap()).unwrap();
-        assert!(write_skill(&b, "ok", &ok, &tmp("kept")).unwrap_err().contains("outside"));
+        let ok = unpack_skill("ok", &pack_skill(&a.join("skills"), "ok", None).unwrap()).unwrap();
+        assert!(write_skill(&b, "ok", &ok, &tmp("kept").join("x")).unwrap_err().contains("outside"));
+        assert!(remove_skill(&b, "ok", &tmp("kept").join("x")).is_err() && a.join("skills/ok").exists());
     }
 
     #[test]

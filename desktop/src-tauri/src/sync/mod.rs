@@ -9,8 +9,10 @@
 // only as those, so the head decides what an item must be.
 //
 // What a lying server can do is little. A changed or swapped item, or an older version in its place, does not open. A head with
-// a lower number than this computer has seen, or one that does not follow from it, is refused. A new computer hears the number
-// and hash of the newest head together with the key. What remains: the server can keep news back (it looks as if nothing
+// a lower number than this computer has seen, or one that does not follow from it, is refused. A new computer that is
+// added by another one hears the number and hash of the newest head together with the key. One that comes with the recovery
+// code only knows the head from when the code was made: the server can start it on any head since then, and a code from the
+// very beginning protects against nothing old. So it shows the date of the data it got. What else remains: the server can keep news back (it looks as if nothing
 // happened), delete everything, show two computers different news from a point on (this shows when it mixes them again), and a
 // computer that was away for more than PAST heads cannot check that the new one follows from its own. It sees how many items
 // there are, their rough sizes, and when.
@@ -22,6 +24,8 @@
 // `<state>/sync/`: state.json (what this computer knows), head.json, settings.json, index.json (the rows of the runs from other
 // computers) and runs/<computer>/<run>.json. Those are single files, never a run folder: nothing that starts, approves, merges
 // or lists the app's own runs takes them (`valid_space`, `own_run_in`). kept/ has the skills that a sync replaced or removed.
+// Each head has a random mark from the computer that wrote it, beside its id. A computer that finds a mark it did not write
+// beside its own id is one of two with that id (a copied disk), and takes a new one.
 // The key is in the keychain (service "practorum.sync", account: the account's id).
 
 mod items;
@@ -95,11 +99,16 @@ trait Net: Send + Sync {
     fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, Fault>;
 }
 
-struct Server;
+/// The server, with the longest time a call may take: an item of 1 MB on a slow line takes its time, a code that the person
+/// waits for does not.
+struct Server(Duration);
+
+static SERVER: Server = Server(Duration::from_secs(120));
+static PAIR_SERVER: Server = Server(Duration::from_secs(10));
 
 impl Net for Server {
     fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, Fault> {
-        crate::account::sync_call(method, path, body).map_err(|(status, code, message)| fault(status, &code, message))
+        crate::account::sync_call(method, path, body, self.0).map_err(|(status, code, message)| fault(status, &code, message))
     }
 }
 
@@ -124,6 +133,8 @@ struct Computer {
     name: String,
     os: String,
     seen: u64,   // ms
+    #[serde(default)]
+    tag: String,   // from its last head
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
@@ -200,6 +211,7 @@ struct Mine {
     t: u64,
     by: String,
     gone: bool,
+    exec: Vec<String>,   // the files that can be run, for a system without that bit
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
@@ -209,6 +221,8 @@ struct State {
     account: String,
     vault: String,
     me: String,
+    tag: String,        // of this computer's last head, and of the one it sends or sent without an answer
+    tag_next: String,
     name: String,
     n: u64,      // the newest head seen, and its hash
     h: String,
@@ -218,6 +232,7 @@ struct State {
     reseed: bool,   // a new vault: the other computers' runs go up again from here
     skills: BTreeMap<String, Mine>,
     runs: BTreeMap<String, String>,      // this computer's runs as they were sent: id → mark
+    writing: Option<(String, PathBuf)>,  // the skill that is being replaced, and where the one before goes
     left: Vec<[String; 3]>,              // what does not sync: [kind, name, why]
     refused: BTreeMap<String, u64>,      // items that came in and were not taken: name → version
     log: Vec<Value>,
@@ -247,6 +262,11 @@ struct Here<'a> {
     keys: &'a dyn Keychain,
     net: &'a dyn Net,
     account: String,
+    bits: bool,   // the disk knows which files can be run
+}
+
+fn new_id() -> Result<String, String> {
+    Ok(crate::account::random_bytes::<16>()?.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// One round, or one change of the state, at a time.
@@ -395,9 +415,17 @@ impl Here<'_> {
             let n = head.past.len().saturating_sub(PAST);
             head.past.drain(..n);
         }
+        if let Some(c) = head.computers.get_mut(&st.me) {
+            if st.tag_next == st.tag {
+                st.tag_next = new_id()?;
+                self.save(st)?;   // first: the answer may not arrive
+            }
+            c.tag = st.tag_next.clone();
+        }
         let n = st.n + 1;
         let text = v.seal(&Self::head_item(n), &serde_json::to_vec(&head).map_err(|e| e.to_string())?)?;
         self.call("POST", "/v1/sync/head", Some(&json!({ "vault": v.id, "n": n, "head": text, "add": add, "drop": drop })))?;
+        st.tag = st.tag_next.clone();
         self.keep_head(st, &head, n, lock::hash(text.as_bytes()))
     }
 
@@ -435,13 +463,22 @@ impl Here<'_> {
             let head = match self.read_head(&v, st) {
                 // the app ended between "the server has the new vault" and "this computer knows it"
                 Err(Fault::Is("replaced")) => {
-                    let Some(new) = next.clone().filter(|n| n.id != v.id) else { return Err(Fault::Is("replaced")) };
+                    // any other vault is another computer's: this key stays, and the unused next one too
+                    let got = self.call("GET", "/v1/sync", None)?;
+                    let opens = |new: &Vault| got["n"] == 0 || got["n"].as_u64().zip(got["head"].as_str()).is_some_and(|(n, text)| new.open(&Self::head_item(n), text).is_some());
+                    let Some(new) = next.clone().filter(|n| n.id != v.id && got["vault"] == n.id.as_str() && opens(n)) else { return Err(Fault::Is("replaced")) };
                     self.moved_to(st, &new)?;
                     v = new;
                     continue;
                 }
                 got => got?,
             };
+            if head.computers.get(&st.me).is_some_and(|c| c.tag != st.tag && c.tag != st.tag_next) {
+                (st.me, st.name) = (new_id()?, clean_name(&format!("{} (2)", st.name)));
+                st.runs.clear();
+                st.say("copy", &st.name.clone(), "");
+                self.save(st)?;
+            }
             st.again = last.replace(st.n) == Some(st.n);
             match self.merge(&v, st, head) {
                 Err(Fault::Moved) => continue,
@@ -460,7 +497,7 @@ impl Here<'_> {
         let marks = self.own_runs(v, st, &mut head, &mut add, &mut left, &mut more, &mut bad)?;
         st.left = left;
         let me = head.computers.entry(st.me.clone()).or_default();
-        let fresh = Computer { name: st.name.clone(), os: std::env::consts::OS.into(), seen: now_ms() };
+        let fresh = Computer { name: st.name.clone(), os: std::env::consts::OS.into(), seen: now_ms(), tag: me.tag.clone() };
         // "last seen" alone is worth a new head once a day
         if me.name != fresh.name || me.os != fresh.os || fresh.seen.abs_diff(me.seen) > 86_400_000 {
             *me = fresh;
@@ -566,6 +603,10 @@ impl Here<'_> {
     // skills -----------------------------------------------------------------
 
     fn skills(&self, v: &Vault, st: &mut State, head: &mut Head, add: &mut Vec<String>, left: &mut Vec<[String; 3]>, bad: &mut Option<Fault>) -> Result<(), Fault> {
+        if st.writing.is_some() {   // the app ended while it replaced this one
+            self.recover(st);
+            self.save(st)?;
+        }
         let root = self.claude.join("skills");
         let there = root.exists();
         let (found, not) = match items::skills_in(&root) {
@@ -599,12 +640,20 @@ impl Here<'_> {
             if m.mark == s.mark && !m.gone && head.skills.get(name).is_some_and(|h| (h.t, &h.by) >= (m.t, &m.by)) {
                 continue;
             }
-            let packed = match items::pack_skill(&root, name) {
+            let mut exec = m.exec.clone();
+            if let Some(h) = head.skills.get(name).filter(|h| !self.bits && m.sum.is_empty() && !h.gone) {
+                match self.fetch(v, st.again, "skill", name, h) {
+                    Ok(plain) => exec = items::runnable(&items::unpack_skill(name, &plain).unwrap_or_default()),
+                    Err(Fault::Is("changed")) => { *bad = Some(Fault::Is("changed")); continue; }
+                    Err(f) => return Err(f),
+                }
+            }
+            let packed = match items::pack_skill(&root, name, (!self.bits).then_some(&exec[..])) {
                 Ok(p) => p,
                 Err(why) => { skip.insert(name.clone()); leave(st, name, why); continue; }
             };
             let sum = lock::hash(&packed);
-            let mut now = Mine { mark: s.mark.clone(), sum: sum.clone(), ..m.clone() };
+            let mut now = Mine { mark: s.mark.clone(), sum: sum.clone(), exec, ..m.clone() };
             now.gone = false;
             match head.skills.get(name) {
                 Some(h) if h.sum == sum && !h.gone => (now.t, now.by) = (h.t, h.by.clone()),
@@ -636,9 +685,16 @@ impl Here<'_> {
                 continue;
             }
             let from = Self::called(head, &h.by);
+            if (!h.gone || here.contains(&name)) && items::place(&self.claude).is_err() {
+                left.push(["skill".into(), name, "place".into()]);
+                continue;
+            }
             if h.gone {
                 if here.contains(&name) {
-                    items::remove_skill(&self.claude, &name, &kept)?;
+                    if items::remove_skill(&self.claude, &name, &items::aside(&name, &kept)?).is_err() {
+                        left.push(["skill".into(), name, "place".into()]);
+                        continue;
+                    }
                     st.say("skill_gone", &name, &from);
                 }
                 st.skills.insert(name, Mine { t: h.t, by: h.by, gone: true, ..Mine::default() });
@@ -654,10 +710,13 @@ impl Here<'_> {
             };
             match items::unpack_skill(&name, &plain) {
                 Ok(files) => {
-                    items::write_skill(&self.claude, &name, &files, &kept)?;
+                    if !self.replacing(st, &name, |to| items::write_skill(&self.claude, &name, &files, to))? {
+                        left.push(["skill".into(), name, "place".into()]);
+                        continue;
+                    }
                     st.say(if here.contains(&name) { "skill_changed" } else { "skill_new" }, &name, &from);
                     let mark = items::skills_in(&root).and_then(|(f, _)| f.into_iter().find(|(n, _)| *n == name)).map(|(_, s)| s.mark).unwrap_or_default();
-                    st.skills.insert(name, Mine { mark, sum: h.sum, t: h.t, by: h.by, gone: false });
+                    st.skills.insert(name, Mine { mark, sum: h.sum, t: h.t, by: h.by, gone: false, exec: items::runnable(&files) });
                 }
                 Err(_) => {
                     left.push(["skill".into(), name.clone(), "refused".into()]);
@@ -667,6 +726,25 @@ impl Here<'_> {
             self.save(st)?;
         }
         Ok(())
+    }
+
+    /// Brings back the skill whose replacement broke off or failed. If that fails too, it is forgotten: missing is not deleted.
+    fn recover(&self, st: &mut State) {
+        if let Some((name, to)) = st.writing.take() {
+            if items::recover_skill(&self.claude, &name, &to).is_err() {
+                st.skills.remove(&name);
+            }
+        }
+    }
+
+    /// Lets `write` replace a skill; the state on the disk says so first, so that an end in the middle is seen the next time.
+    fn replacing(&self, st: &mut State, name: &str, write: impl FnOnce(&Path) -> Result<(), String>) -> Result<bool, Fault> {
+        let to = items::aside(name, &self.dir().join("kept"))?;
+        st.writing = Some((name.into(), to.clone()));
+        self.save(st)?;
+        let done = write(&to).is_ok();
+        if done { st.writing = None } else { self.recover(st) }
+        Ok(done)
     }
 
     // runs -------------------------------------------------------------------
@@ -756,13 +834,14 @@ impl Here<'_> {
         for (project, run) in runs.iter().take(RUNS) {
             let id = items::run_id(&run.space);
             let key = format!("{}/{id}", st.me);
-            let size = (crate::log_size(Path::new(&run.space)) as usize).min(2_000_000);
+            let whole = crate::log_size(Path::new(&run.space));
+            let size = (whole as usize).min(2_000_000);
             if bytes + size > RUNS_BYTES {
                 break;
             }
             bytes += size;
             stay.insert(key.clone());
-            let mark = format!("{}|{}|{}|{}|{}", run.status, size, run.done, run.pr, run.title);
+            let mark = format!("{}|{}|{}|{}|{}", run.status, whole, run.done, run.pr, run.title);
             let old = head.runs.get(&key);
             if matches!(run.status.as_str(), "running" | "paused" | "merge_waiting") || (old.is_some() && marks.get(&id) == Some(&mark)) {
                 continue;
@@ -796,7 +875,7 @@ impl Here<'_> {
     /// This computer takes part in `v` from now on; `n` and `h`: the newest head it was told of.
     fn take_part(&self, v: &Vault, name: &str, n: u64, h: String) -> Result<(), String> {
         let old = self.load();
-        let me = if hex(&old.me, 32) { old.me.clone() } else { crate::account::random_bytes::<16>()?.iter().map(|b| format!("{b:02x}")).collect() };
+        let me = if hex(&old.me, 32) { old.me } else { new_id()? };
         self.keys.set(&self.account, &v.to_text())?;
         {
             let _held = lock(&SETTINGS);
@@ -804,7 +883,7 @@ impl Here<'_> {
             self.write("settings.json", &Settings { ui, ..Settings::default() })?;
         }
         self.forget_runs();
-        self.save(&State { on: true, account: self.account.clone(), vault: v.id.clone(), me, name: clean_name(name), n, h, ..State::default() })
+        self.save(&State { on: true, account: self.account.clone(), vault: v.id.clone(), me, tag: old.tag, tag_next: old.tag_next, name: clean_name(name), n, h, ..State::default() })
     }
 
     /// The same computer in a new vault: everything goes up again.
@@ -825,13 +904,13 @@ impl Here<'_> {
 
     /// Off on this computer: its key, its copies of the others' runs and what it knew go. The skills stay.
     fn forget(&self) -> Result<(), String> {
-        let me = self.load().me;
+        let State { me, tag, tag_next, .. } = self.load();
         for slot in ["", "/next"] {
             self.keys.delete(&format!("{}{slot}", self.account))?;
         }
         self.forget_runs();
         let _ = fs::remove_file(self.dir().join("settings.json"));
-        if self.dir().exists() { self.save(&State { me, ..State::default() })?; }
+        if self.dir().exists() { self.save(&State { me, tag, tag_next, ..State::default() })?; }
         Ok(())
     }
 
@@ -864,13 +943,24 @@ impl Here<'_> {
         Ok(())
     }
 
-    fn join_with_code(&self, name: &str, code: &str) -> Result<(), Fault> {
+    /// Returns when the data that the server gave was last written (0: there is none yet), which the person has to judge.
+    fn join_with_code(&self, name: &str, code: &str) -> Result<u64, Fault> {
         let code = lock::parse_code(code).ok_or("This is not a recovery code: it has 32 letters and digits.".to_string())?;
         let got = self.call("GET", "/v1/sync", None)?;
         let id = got["vault"].as_str().ok_or(Fault::Is("gone"))?;
         let (v, n, h) = Vault::unwrap(id, &code, got["recovery"].as_str().unwrap_or(""))
             .ok_or("This code does not open the synced data. A newer code or a new key may have taken its place.".to_string())?;
-        Ok(self.take_part(&v, name, n, h)?)
+        self.take_part(&v, name, n, h)?;
+        let mut st = self.load();
+        let at = match self.read_head(&v, &mut st) {
+            Ok(head) => head.computers.values().map(|c| c.seen).max().unwrap_or(0),
+            Err(f) => { self.forget()?; return Err(f) }
+        };
+        if at > 0 {
+            st.say("joined", &at.to_string(), "");
+            self.save(&st)?;
+        }
+        Ok(at)
     }
 
     fn overview(&self) -> Value {
@@ -917,7 +1007,7 @@ static KEYS: LazyLock<Box<dyn Keychain>> = LazyLock::new(|| {
 });
 
 fn here() -> Here<'static> {
-    Here { state: crate::state_dir(), claude: crate::skills::claude_home(), keys: &**KEYS, net: &Server, account: crate::account::id().unwrap_or_default() }
+    Here { state: crate::state_dir(), claude: crate::skills::claude_home(), keys: &**KEYS, net: &SERVER, bits: cfg!(unix), account: crate::account::id().unwrap_or_default() }
 }
 
 /// What a new recovery code is for. Nothing of it happens before the user says that the code is kept.
@@ -934,8 +1024,61 @@ struct Waiting {
 }
 
 static WAITING: Mutex<Option<Waiting>> = Mutex::new(None);
-static PAIRING: Mutex<Option<pair::Pairing>> = Mutex::new(None);
-static PAIR_NAME: Mutex<String> = Mutex::new(String::new());
+static EXCHANGE: Exchange = Exchange(Mutex::new(Held { no: 0, p: None, view: Value::Null, name: String::new() }));
+
+/// The exchange on screen. Whoever works with it takes it out, so the lock is never held during a call and Cancel is at once.
+struct Exchange(Mutex<Held>);
+
+struct Held {
+    no: u64,                    // goes up with each start and cancel: what was taken out before does not come back
+    p: Option<pair::Pairing>,   // None with a view: taken out
+    view: Value,                // the last one; null: there is no exchange
+    name: String,
+}
+
+impl Exchange {
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Ends the one there is; the number for a new one.
+    fn cancel(&self) -> u64 {
+        let mut x = self.held();
+        (x.no, x.p, x.view) = (x.no + 1, None, Value::Null);
+        x.no
+    }
+
+    fn start(&self, no: u64, p: pair::Pairing, name: String) -> Result<Value, Fault> {
+        let mut x = self.held();
+        if x.no != no {
+            return Err(pair::OVER.to_string().into());
+        }
+        (x.view, x.p, x.name) = (p.view(), Some(p), name);
+        Ok(x.view.clone())
+    }
+
+    /// Does `f` with the exchange. While somebody else has it: the last view, or with `wait` its turn after that. A failure
+    /// ends it, except when the server could not be reached.
+    fn with(&self, wait: bool, f: impl FnOnce(&mut pair::Pairing, &str) -> Result<Value, Fault>) -> Result<Value, Fault> {
+        let over = || Fault::from(pair::OVER.to_string());
+        let since = std::time::Instant::now();
+        let (no, mut p, name) = loop {
+            let mut x = self.held();
+            if x.view.is_null() || since.elapsed() > Duration::from_secs(60) { return Err(over()) }
+            if let Some(p) = x.p.take() { break (x.no, p, x.name.clone()) }
+            if !wait { return Ok(x.view.clone()) }
+            drop(x);
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let done = f(&mut p, &name);
+        let mut x = self.held();
+        if x.no != no { return Err(over()) }   // cancelled meanwhile
+        let stays = match &done { Ok(v) => v["stage"] != "done", Err(f) => matches!(f, Fault::Offline | Fault::Is("busy")) };
+        (x.view, x.p) = if stays { (p.view(), Some(p)) } else { (Value::Null, None) };
+        done
+    }
+}
+
 /// When the next round is due (unix seconds).
 static DUE: AtomicU64 = AtomicU64::new(0);
 
@@ -1082,79 +1225,69 @@ pub fn sync_code_kept() -> Result<(), String> {
     done
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sync_code_cancel() {
     *lock(&WAITING) = None;
 }
 
-/// Adds this computer with the recovery code.
+/// Adds this computer with the recovery code; the answer is the date of the data (ms).
 #[tauri::command(async)]
-pub fn sync_join(name: String, code: String) -> Result<(), String> {
+pub fn sync_join(name: String, code: String) -> Result<u64, String> {
     let h = allowed()?;
     let _held = take_over();
-    h.join_with_code(&need_name(&name)?, &code).map_err(said)?;
+    let at = h.join_with_code(&need_name(&name)?, &code).map_err(said)?;
     wake(0);
-    Ok(())
+    Ok(at)
 }
 
 /// Starts an exchange: `new` on the computer to add, else on one that has the key.
 #[tauri::command(async)]
 pub fn sync_pair(new: bool, name: String) -> Result<Value, String> {
     let h = allowed()?;
-    let p = if new {
-        *lock(&PAIR_NAME) = need_name(&name)?;
-        let got = h.net.call("GET", "/v1/sync", None).map_err(said)?;
-        pair::Pairing::ask(h.net, got["vault"].as_str().ok_or("There is no synced data for your account.")?).map_err(said)?
+    let no = EXCHANGE.cancel();
+    let (p, name) = if new {
+        let name = need_name(&name)?;
+        let got = PAIR_SERVER.call("GET", "/v1/sync", None).map_err(said)?;
+        (pair::Pairing::ask(&PAIR_SERVER, got["vault"].as_str().ok_or("There is no synced data for your account.")?).map_err(said)?, name)
     } else {
-        pair::Pairing::offer(&h.on().ok_or("Sync is off.")?.vault)
+        (pair::Pairing::offer(&h.on().ok_or("Sync is off.")?.vault), name)
     };
-    let view = p.view();
-    *lock(&PAIRING) = Some(p);
-    Ok(view)
+    EXCHANGE.start(no, p, name).map_err(said)
 }
 
 /// The next look at the other computer; the screen asks every two seconds. An exchange that failed is over.
 #[tauri::command(async)]
 pub fn sync_pair_look() -> Result<Value, String> {
-    let mut held = lock(&PAIRING);
-    let p = held.as_mut().ok_or("This try is over. Start again on both computers.")?;
-    match p.step(&Server) {
+    EXCHANGE.with(false, |p, _| match p.step(&PAIR_SERVER) {
         Ok(()) | Err(Fault::Offline | Fault::Is("busy")) => Ok(p.view()),
-        Err(f) => { *held = None; Err(said(f)) }
-    }
+        Err(f) => Err(f),
+    }).map_err(said)
 }
 
 /// The code that the other computer shows.
 #[tauri::command(async)]
 pub fn sync_pair_code(code: String) -> Result<Value, String> {
     let h = allowed()?;
-    let _round = take_over();
-    let mut held = lock(&PAIRING);
-    let p = held.as_mut().ok_or("This try is over. Start again on both computers.")?;
-    let done = (|| -> Result<Value, Fault> {
+    EXCHANGE.with(true, |p, name| {
         if p.view()["new"] == true {
             if let Some((v, n, h_)) = p.take(&code)? {
-                h.take_part(&v, &lock(&PAIR_NAME), n, h_)?;
+                let _round = take_over();
+                h.take_part(&v, name, n, h_)?;
                 wake(0);
                 return Ok(json!({ "stage": "done" }));
             }
         } else {
             let st = h.on().ok_or("Sync is off.".to_string())?;
             let v = h.vault("")?.filter(|v| v.id == st.vault).ok_or("This computer has no key.".to_string())?;
-            p.give(h.net, &code, &v, st.n, &st.h)?;
+            p.give(&PAIR_SERVER, &code, &v, st.n, &st.h)?;
         }
         Ok(p.view())
-    })();
-    match done {
-        Ok(v) => { if v["stage"] == "done" { *held = None } Ok(v) }
-        Err(Fault::Offline) => Err(said(Fault::Offline)),
-        Err(f) => { *held = None; Err(said(f)) }
-    }
+    }).map_err(said)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sync_pair_cancel() {
-    *lock(&PAIRING) = None;
+    EXCHANGE.cancel();
 }
 
 #[tauri::command(async)]
