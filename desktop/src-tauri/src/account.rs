@@ -1,11 +1,12 @@
-// Settings → Account: sign-in with GitHub against the Practorum server, the plan and its billing, and the signed
+// Settings → Account: sign-in with GitHub or with a company against the Practorum server, the plan and its billing, and the signed
 // entitlement token that shows or hides paid UI. Nothing local depends on it: with no account and no network every run,
 // chat and automation works the same.
 //
 // Sign-in (PKCE, server contract v1): a 43-character verifier lives in memory only; the browser opens
 // `<api>/v1/auth/github/start?redirect=practorum://auth&challenge=<base64url(SHA-256(verifier))>`, the server sends it
 // back to `practorum://auth?code=<one-time>`, and `POST /v1/auth/exchange {code, verifier}` gives the session. A
-// `practorum://auth` link for a sign-in this app did not start, or one older than 10 minutes, is ignored.
+// `practorum://auth` link for a sign-in this app did not start, or one older than 10 minutes, is ignored. A company sign-in is
+// the same with another first step: `POST /v1/auth/sso/start {email, challenge}` gives the address of the company's page.
 //
 // The session goes to the system keychain (service "practorum.account", account "session"). `<state>/account.json` keeps
 // the last `/v1/me` answer and the entitlement token, so the plan shows offline. The token (EdDSA JWS, payload
@@ -193,6 +194,8 @@ fn status() -> Value {
         "signedIn": signed_in,
         "signingIn": pending_active(),
         "login": me["account"]["login"],
+        "company": me["account"]["company"] == true,
+        "companyWanted": me["company_sign_in"],
         "org": me["org"],
         "invites": me["invites"],
         "plan": ent.as_ref().and_then(|p| p["plan"].as_str()).unwrap_or("free"),
@@ -299,6 +302,18 @@ pub fn is_auth_link(link: &str) -> bool {
     url::Url::parse(link).is_ok_and(|u| u.scheme() == "practorum" && u.host_str() == Some("auth"))
 }
 
+/// Why the server ended a sign-in (practorum-cloud's sso.ts), from its code and never from a text in the link.
+fn refusal(code: &str) -> &'static str {
+    match code {
+        "seat_limit" => "Your company's team has no free seat. Ask its owner to add one.",
+        "sso_removed" => "You were removed from your company's team. Ask its owner or an admin to let you in again.",
+        "sso_email" => "Your company's sign-in page gave no email address of the company for you. Ask the owner of its Practorum team.",
+        "sso_ended" => "Your company's plan does not have company sign-in any more. Ask the owner of its Practorum team.",
+        "sso_failed" => "Your company's sign-in did not work. The owner of its Practorum team can see why with Try it, in Settings → Account.",
+        _ => "Sign-in was cancelled in the browser.",
+    }
+}
+
 /// The code and verifier of a sign-in answer for the sign-in this app started, taken (an answer is used once); an
 /// error when the browser says it was cancelled. None for a link of no sign-in this app started, an expired one, or a
 /// code that is not one.
@@ -310,9 +325,9 @@ fn take_answer(pending: &mut Option<(String, Instant)>, link: &str, now: Instant
         return None;
     }
     let arg = |k: &str| u.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
-    if arg("error").is_some() {
+    if let Some(why) = arg("error") {
         *pending = None;
-        return Some(Err("Sign-in was cancelled in the browser.".into()));
+        return Some(Err(refusal(&why).into()));
     }
     let code = arg("code").filter(|c| token_like(c))?;
     let (verifier, _) = pending.take()?;
@@ -339,7 +354,7 @@ pub fn on_auth_link(app: &AppHandle, link: &str) {
     });
 }
 
-fn open_https(url: &Value) -> Result<(), String> {
+pub(crate) fn open_https(url: &Value) -> Result<(), String> {
     let u = url.as_str().filter(|u| u.starts_with("https://")).ok_or("The server sent no page to open.")?;
     tauri_plugin_opener::open_url(u, None::<&str>).map_err(|e| format!("Could not open the browser: {e}"))
 }
@@ -370,6 +385,29 @@ pub fn account_sign_in() -> Result<(), String> {
         account_cancel_sign_in();
         format!("Could not open the browser: {e}")
     })
+}
+
+/// Starts a company sign-in for a work email, or for a company's domain alone, and opens the company's page in the browser. The
+/// answer comes back as a `practorum://auth` link. The one way in: whoever sets the domain for a computer calls this with it.
+pub(crate) fn start_company_sign_in(email_or_domain: &str) -> Result<(), String> {
+    let verifier = random_token()?;
+    let url = company_page(email_or_domain, &verifier, |body| call("POST", "/v1/auth/sso/start", None, Some(body)).map_err(|(_, m)| m))?;
+    *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((verifier, Instant::now()));
+    open_https(&url).inspect_err(|_| account_cancel_sign_in())
+}
+
+/// The address of the company's page. The server gets the challenge; the verifier stays here.
+fn company_page(who: &str, verifier: &str, ask: impl FnOnce(&Value) -> Result<Value, String>) -> Result<Value, String> {
+    let who = who.trim();
+    if who.is_empty() || who.len() > 254 {
+        return Err("Write your work email, such as you@example.com.".into());
+    }
+    Ok(ask(&json!({ "email": who, "challenge": challenge(verifier) }))?["url"].take())
+}
+
+#[tauri::command(async)]
+pub fn account_company_sign_in(email: String) -> Result<(), String> {
+    start_company_sign_in(&email)
 }
 
 #[tauri::command]
@@ -455,6 +493,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_company_sign_in_sends_the_email_and_the_challenge_and_keeps_the_verifier() {
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let mut sent = Value::Null;
+        let url = company_page(" bob@acme.com ", verifier, |b| { sent = b.clone(); Ok(json!({ "url": "https://idp.acme.com/a" })) }).unwrap();
+        assert_eq!(url, "https://idp.acme.com/a");
+        assert_eq!(sent, json!({ "email": "bob@acme.com", "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM" }));
+        assert!(company_page("  ", verifier, |_| panic!("asked the server")).is_err());
+        assert_eq!(company_page("x.com", verifier, |_| Err("There is no company sign-in for x.com.".into())), Err("There is no company sign-in for x.com.".into()));
+        // only an https page is opened, whatever the server says
+        assert!(open_https(&json!("file:///etc/passwd")).is_err() && open_https(&Value::Null).is_err());
+    }
+
+    #[test]
     fn base64url_decodes_what_it_encodes() {
         for b in [&b""[..], b"f", b"fo", b"foo", b"\xff\xfe\xfd\x00", &[7u8; 64]] {
             assert_eq!(b64url_decode(&b64url(b)).unwrap(), b);
@@ -516,6 +567,12 @@ pub(crate) mod tests {
         let mut denied = Some(("v".repeat(43), t0));
         assert!(matches!(take_answer(&mut denied, "practorum://auth?error=access_denied", t0), Some(Err(_))));
         assert!(denied.is_none());
+        // the server's code picks the text; a text in the link is never shown
+        for (code, says) in [("seat_limit", "no free seat"), ("sso_removed", "removed"), ("sso_email", "no email"), ("sso_ended", "any more"), ("sso_failed", "Try it"), ("%3Cb%3E", "cancelled")] {
+            let mut p = Some(("v".repeat(43), t0));
+            let Some(Err(e)) = take_answer(&mut p, &format!("practorum://auth?error={code}"), t0) else { panic!("{code}") };
+            assert!(e.contains(says) && !e.contains('<'), "{code}: {e}");
+        }
         assert!(is_auth_link(&link) && !is_auth_link("practorum://new?draft=x") && !is_auth_link("https://auth/?code=x"));
     }
 }
