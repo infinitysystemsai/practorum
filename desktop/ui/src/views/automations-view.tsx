@@ -2,7 +2,7 @@ import { QaVideo, type QaVideoData } from "@/components/qa-video"
 import { SegPill } from "@/components/ui/seg-pill"
 import { AutomationFiles } from "@/components/automation-files"
 import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { AppWindow, ArrowDown, ArrowUp, AtSign, Hammer, ChevronRight, Maximize2, CalendarClock, Copy, Repeat, Square, CopyPlus, Eye, GitCommitHorizontal, GitPullRequest, HeartPulse, History, KeyRound, LayoutTemplate, Link2, MessageSquareText, MoreHorizontal, Pause, Pencil, Play, Plus, Timer, Trash2, Wand2, Webhook, Workflow } from "lucide-react"
+import { AppWindow, ArrowDown, ArrowUp, AtSign, Cloud, Hammer, ChevronRight, Maximize2, CalendarClock, Repeat, Square, CopyPlus, Eye, GitCommitHorizontal, GitPullRequest, HeartPulse, History, KeyRound, LayoutTemplate, Link2, MessageSquareText, MoreHorizontal, Pause, Pencil, Play, Plus, Timer, Trash2, Wand2, Webhook, Workflow } from "lucide-react"
 import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -17,13 +17,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { Logo } from "@/components/logos"
 import { ConfirmDialog } from "@/components/confirm-dialog"
+import { CloudDetail, CloudFields, CloudSetup, CopyRow, sourceName } from "@/components/cloud-trigger"
 import { CiDialog, DashboardFrame, DescribeDialog, HealthDialog, ImproveDialog, type AgentDraft } from "@/components/automation-dialogs"
 import { EffortSelect, ModelSelect } from "@/components/engine-select"
 import { age, base, duration, repoOf } from "@/lib/format"
 import { MERGE_ASK_WHY, mergeChoice, mergeChoices, mergeDefault } from "@/lib/settings"
 import { ENGINES, engineName } from "@/lib/engines"
 import { didAct } from "@/lib/academy"
-import { invoke, type Automation, type AutomationEvent, type DeskApp, type DeskChange, type DeskNobody, type Project, type SkippedAct } from "@/lib/tauri"
+import { invoke, type Automation, type AutomationEvent, type CloudSource, type CloudStatus, type DeskApp, type DeskChange, type DeskNobody, type Project, type SkippedAct } from "@/lib/tauri"
 import { locale, t, tn } from "@/lib/i18n"
 import { QaStepList } from "./pr-panels"
 import { cn } from "@/lib/utils"
@@ -49,10 +50,11 @@ const KINDS = [
   { value: "webhook", label: "On a web request", icon: Webhook },
   { value: "github", label: "On GitHub activity", icon: GitPullRequest },
   { value: "slack", label: "On a Slack mention or reaction", icon: AtSign },
+  { value: "cloud", label: "On a cloud event", icon: Cloud },   // paid: offered only with the entitlement
 ]
 // what an automation does: a run that builds and checks, or a task in the user's apps (practorum/app_task.py)
 const DOES = [{ value: "", label: "Build and check", icon: Hammer }, { value: "app-task", label: "Do a task in apps", icon: AppWindow }]
-const OUTSIDE = ["webhook", "github", "slack"]   // triggers whose outside text reaches the brief: never for a task in apps
+const OUTSIDE = ["webhook", "github", "slack", "cloud"]   // triggers whose outside text reaches the brief: never for a task in apps
 /** One line of an app task's log, in words. */
 const ACT: Record<string, string> = { act: "Did: {text}", skipped: "Skipped: {text}", refused: "Refused: {text}" }
 const ON = [{ value: "any", label: "When its run finishes" }, { value: "done", label: "Only when it succeeds" }, { value: "failed", label: "Only when it fails" }]
@@ -93,6 +95,7 @@ function when(a: Automation) {
       + `${BRANCHED.includes(a.event || "") ? " " + t("on {branch}", { branch: a.branch || t("the default branch") }) : ""} · ${t("checked every {n} min", { n: a.schedule?.every ?? 10 })}`
   }
   if (a.kind === "slack") return `${a.emoji ? t("Your :{emoji}: reaction in {channels}", { emoji: a.emoji, channels: (a.channels || []).join(", ") }) : t("A mention of you in {channels}", { channels: (a.channels || []).join(", ") })} · ${t("checked every {n} min", { n: a.schedule?.every ?? 10 })}`
+  if (a.kind === "cloud") return t("An event from {service}", { service: sourceName(a.source) })
   if (a.kind !== "cron") { const k = kindOf(a.kind); return k ? t(k.label) : a.kind }
   const s = a.schedule ?? {}   // an entry from before schedules means daily at 09:00
   if (s.text) return cap(s.text)
@@ -108,7 +111,7 @@ function nextRun(a: Automation, now = new Date()) {
   if (a.paused) return t("Paused")
   const s = a.schedule ?? {}
   if (a.kind === "github" || a.kind === "slack") return t("Within {n} min of new activity", { n: s.every ?? 10 })
-  if (a.kind !== "cron") return { watch: t("On the next change"), "git-hook": t("On the next commit"), after: t("When {name} finishes", { name: String(a.after) }), webhook: t("On the next request") }[a.kind] ?? "—"
+  if (a.kind !== "cron") return { watch: t("On the next change"), "git-hook": t("On the next commit"), after: t("When {name} finishes", { name: String(a.after) }), webhook: t("On the next request"), cloud: t("On the next event") }[a.kind] ?? "—"
   if (a.next?.length) return a.next.map(fmtAt).join(" · ")
   if (s.every) return s.every % 60 === 0 ? t("Within {n} h", { n: s.every / 60 }) : t("Within {n} min", { n: s.every })
   if (s.cron) return "—"
@@ -119,6 +122,10 @@ function nextRun(a: Automation, now = new Date()) {
   }
   return "—"
 }
+
+/** What a webhook's or a cloud trigger's filter and cap let through. */
+const limits = (a: Automation) => (a.filter ? t("Runs only when {path} {op} “{value}”.", { path: a.filter.path, op: t(a.filter.op), value: a.filter.value }) + " " : "")
+  + t("At most {n} runs an hour.", { n: a.per_hour ?? 10 })
 
 const RESULT = { did_work: "did work", no_op: "nothing to do", failed: "reported a failure" }
 
@@ -251,10 +258,13 @@ function fromAgent(d: AgentDraft): Draft {
 /** What the Automations page is asked to open: an automation (from the Inbox), or a draft a chat agent proposed. */
 export type AutomationRequest = { open?: string; tab?: string; draft?: AgentDraft }   // tab: "dashboard" when it has one
 
+/** A cloud trigger that was just made: its secret is shown once (null: the service gives it). */
+type CloudMade = { name: string; secret: string | null }
+
 /** The add and edit form: a new automation (maybe from a template) or the Config tab of one. */
-function AutomationForm({ draft, editing, repo, projects, engine, others, home, onSaved, onCancel, onChat }: {
-  draft: Draft; editing: boolean; repo: string; projects: Project[]; engine: string; others: string[]; home: string
-  onSaved: () => void; onCancel: () => void
+function AutomationForm({ draft, editing, repo, projects, engine, others, home, cloud, onSaved, onCancel, onChat }: {
+  draft: Draft; editing: boolean; repo: string; projects: Project[]; engine: string; others: string[]; home: string; cloud: boolean   // cloud: the account may use cloud triggers
+  onSaved: (made?: CloudMade) => void; onCancel: () => void
   onChat?: (what: { name: string; description: string; brief: string; engine: string }) => void   // set it up in a chat instead
 }) {
   const s = draft.schedule ?? {}
@@ -293,7 +303,8 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
     if ("remove" in c) setApps(apps.filter((a) => a.name !== c.remove.app))
     return true
   }
-  const askForced = kind === "webhook" || kind === "github" || kind === "slack"   // the engine always asks for these
+  const [source, setSource] = useState<CloudSource>(draft.source ?? "github")   // the service of a cloud trigger
+  const askForced = OUTSIDE.includes(kind)   // the engine always asks for these
   useEffect(() => {   // what the words or the cron expression mean, and the next three runs
     if (kind !== "cron" || repeat !== "custom" || !text.trim()) { setPv(null); return }
     let live = true
@@ -319,7 +330,8 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
     const extra: Record<string, string> = { model, effort, cwd: cwd.trim(), description: desc.trim(), visualization: vis.trim(), memory: memory.trim(), evolve: evolve.trim() || "0",
       ...(mergePick || draft.merge_approval ? { "merge-approval": mergePick } : {}),   // none picked: none stored; empty takes a saved one back
       ...(custom ? { schedule: text.trim() } : {}),
-      ...(kind === "webhook" ? { "filter-path": fpath.trim(), "filter-op": fop, "filter-value": fval, "per-hour": perHour.trim() } : {}),
+      ...(kind === "cloud" ? { "cloud-source": source } : {}),
+      ...(kind === "webhook" || kind === "cloud" ? { "filter-path": fpath.trim(), "filter-op": fop, "filter-value": fval, "per-hour": perHour.trim() } : {}),
       ...(kind === "github" && BRANCHED.includes(event) ? { branch: branch.trim() } : {}),
       ...(kind === "github" && event === "pr" ? { action: qaPass ? "qa" : "build" } : {}),
       ...(kind === "slack" ? { channels: channels.trim(), emoji: emoji.trim().replace(/^:|:$/g, "") } : {}) }
@@ -335,15 +347,19 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
       }
       setSaving(false); return
     }
-    let made: { id: string; chat?: string } | null = null
+    let made: { id: string; chat?: string } | null = null, address: CloudMade | undefined
     try {
       if (ws === "new") {   // a track that owns this automation: its goal is the brief, its orchestrator the engine
         made = await invoke<{ id: string; chat?: string }>("create_track", { name: name.trim(), goal: brief.trim(), repo, engine: eng === "codex" ? "codex" : "claude-code", model: "", template: "automation" })
         extra.track = made.id
       } else extra.track = ws
-      await invoke("create_automation", { kind, repo, brief: brief.trim(), name: name.trim(), engine: eng, ...schedule, ...trigger, ask, extra, homeOverride: home })
+      const all = { kind, repo, brief: brief.trim(), name: name.trim(), engine: eng, ...schedule, ...trigger, extra, homeOverride: home }
+      if (kind === "cloud") {   // its address comes from the server
+        const r = await invoke<{ made: boolean; secret: string | null }>("save_cloud_automation", { automation: all })
+        if (r.made) address = { name: name.trim(), secret: r.secret }
+      } else await invoke("create_automation", { ...all, ask })
       if (made) setWs(made.id)
-      toast.success(editing ? t("Automation saved") : t("Automation added")); didAct("automation-saved"); onSaved()
+      toast.success(editing ? t("Automation saved") : t("Automation added")); didAct("automation-saved"); onSaved(address)
     } catch (e) {
       if (made) {   // nothing was saved: the track made for it goes too, with its orchestrator chat
         invoke("delete_track", { id: made.id }).catch(() => {})
@@ -368,7 +384,7 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
           <Label htmlFor="auto-kind">{t("When")}</Label>
           <Select items={tl(KINDS)} value={kind} onValueChange={(v) => setKind(String(v))}>
             <SelectTrigger id="auto-kind" className="w-full"><SelectValue /></SelectTrigger>
-            <SelectContent>{KINDS.map((k) => <SelectItem key={k.value} value={k.value} disabled={task && OUTSIDE.includes(k.value)}><k.icon />{t(k.label)}</SelectItem>)}</SelectContent>
+            <SelectContent>{KINDS.filter((k) => k.value !== "cloud" || cloud || draft.kind === "cloud").map((k) => <SelectItem key={k.value} value={k.value} disabled={task && OUTSIDE.includes(k.value)}><k.icon />{t(k.label)}</SelectItem>)}</SelectContent>
           </Select>
           {task && <p id="auto-outside-why" className="text-xs text-muted-foreground">{t("A task in apps never starts from outside text: a web request, GitHub or Slack could tell it what to do.")}</p>}
         </div>
@@ -431,15 +447,16 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
             </Select>
           </div>
         )}
-        {kind === "webhook" && (
+        {(kind === "webhook" || kind === "cloud") && (
           <div className="flex flex-col gap-3 rounded-md border p-3 text-sm">
+            {kind === "cloud" ? <CloudFields source={source} onSource={setSource} /> : <>
             <p className="text-muted-foreground">{t("A POST to its private address on this Mac (127.0.0.1) starts a run. The address is shown once it is saved.")}</p>
             {editing && draft.url && <UrlRow url={draft.url} />}
             <div className="flex items-start gap-2">
               <Switch id="auto-body" checked={body} onCheckedChange={setBody} />
               <Label htmlFor="auto-body" className="flex-col items-start gap-0.5 font-normal">{t("Add the request body to the brief")}
                 <span className="text-xs text-muted-foreground">{t("Up to 64 KB, marked as untrusted input for the agent.")}</span></Label>
-            </div>
+            </div></>}
             <div className="flex flex-col gap-1.5">
               <span className="text-sm font-medium" id="auto-filter-label">{t("Only when the JSON body")}</span>
               <div className="flex items-center gap-2" role="group" aria-labelledby="auto-filter-label">
@@ -450,12 +467,12 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
                 </Select>
                 <Input id="auto-filter-value" aria-label={t("Value")} value={fval} onChange={(e) => setFval(e.target.value)} placeholder="opened" spellCheck={false} />
               </div>
-              <span className="text-xs text-muted-foreground">{t("Empty path: every request starts a run. A path is keys and indexes with dots, e.g. pull_request.base.ref.")}</span>
+              <span className="text-xs text-muted-foreground">{t(kind === "cloud" ? "Empty path: every event starts a run. A path is keys and indexes with dots, e.g. pull_request.base.ref." : "Empty path: every request starts a run. A path is keys and indexes with dots, e.g. pull_request.base.ref.")}</span>
               {fop === "matches" && <span id="auto-filter-pattern-help" className="text-xs text-muted-foreground">{t("A pattern: . [a-z] \\d \\w \\s ( | ) * + ? {n,m} ^ $. No backreferences or lookaround; the first 4096 characters of the value are looked at.")}</span>}
             </div>
             <div className="flex items-center gap-2"><Label htmlFor="auto-per-hour" className="w-28 shrink-0">{t("Runs per hour")}</Label>
               <Input id="auto-per-hour" type="number" min={1} max={60} value={perHour} onChange={(e) => setPerHour(e.target.value)} className="w-24" />
-              <span className="text-xs text-muted-foreground">{t("at most; more requests get 429")}</span></div>
+              <span className="text-xs text-muted-foreground">{t(kind === "cloud" ? "at most; more events are skipped" : "at most; more requests get 429")}</span></div>
           </div>
         )}
         {kind === "slack" && (
@@ -560,15 +577,8 @@ function AutomationForm({ draft, editing, repo, projects, engine, others, home, 
   )
 }
 
-function UrlRow({ url }: { url: string }) {
-  return (
-    <div className="flex items-center gap-2">
-      <Input id="auto-url" aria-label={t("Webhook address")} readOnly value={url} className="font-mono text-xs" onFocus={(e) => e.target.select()} />
-      <Button variant="outline" size="icon-sm" aria-label={t("Copy the address")}
-        onClick={() => navigator.clipboard?.writeText(url).then(() => toast.success(t("Address copied")), () => toast.error(t("Could not copy")))}><Copy /></Button>
-    </div>
-  )
-}
+const UrlRow = ({ url }: { url: string }) =>
+  <CopyRow id="auto-url" label={t("Webhook address")} value={url} copy={t("Copy the address")} copied={t("Address copied")} />
 
 type SortKey = "name" | "trigger" | "next" | "last" | "health"
 const SORTS: [SortKey, string][] = [["name", "Name"], ["trigger", "Trigger"], ["next", "Next run"], ["last", "Last result"], ["health", "Health"]]
@@ -597,7 +607,9 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
   const [histN, setHistN] = useState(0)   // bumped to read the events again (after a run is marked)
   // chat loops (loops.rs): a prompt a chat sends again on an interval, listed here with a Stop
   const [loops, setLoops] = useState<{ id: string; title?: string; prompt: string; every: number; max: number; runs: number }[]>([])
+  const [cloud, setCloud] = useState<CloudStatus | null>(null), [setup, setSetup] = useState<CloudMade | null>(null)   // cloud triggers, and the one whose steps are on show
   const needle = q.trim().toLowerCase()
+  const kinds = KINDS.filter((k) => k.value !== "cloud" || cloud?.entitled || list.some((a) => a.kind === "cloud"))
   const visible = list.filter((a) => inState(a, state) && (kindF === "all" || a.kind === kindF)
     && (!needle || [a.name, a.brief, a.description].some((x) => x?.toLowerCase().includes(needle))))
   const [draft, setDraft] = useState<Draft>({}), [picking, setPicking] = useState(false)
@@ -614,6 +626,12 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
     setLoaded(true)
   }, [home])
   useEffect(() => { load() }, [load])
+  const loadCloud = useCallback(() => { invoke<CloudStatus | null>("cloud_trigger_status").then(setCloud, () => setCloud(null)) }, [])
+  useEffect(() => {   // its own, slower clock: this one asks our server (nothing is asked without the entitlement)
+    loadCloud()
+    const id = setInterval(() => { if (!document.hidden) loadCloud() }, 30000)
+    return () => clearInterval(id)
+  }, [loadCloud])
   const busy = list.some((a) => a.running)
   useEffect(() => {   // a run started by Run now or by its trigger shows its badge, result and events while the page is open
     const id = setInterval(() => { if (!document.hidden) { load(); setHistN((n) => n + 1) } }, busy ? 5000 : 30000)
@@ -679,7 +697,7 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
   }
   function copy(a: Automation) {   // a copy opens in the add form; nothing is saved until Add
     if (!repo) { onNeedRepo(); return }
-    const { url: _u, health: _h, paused: _p, stats: _s, notes: _no, dashboard: _d, next: _x, ...rest } = a   // eslint-disable-line @typescript-eslint/no-unused-vars
+    const { url: _u, health: _h, paused: _p, stats: _s, notes: _no, dashboard: _d, next: _x, trigger: _t, address: _a, ...rest } = a   // eslint-disable-line @typescript-eslint/no-unused-vars
     setDraft({ ...rest, name: `${a.name}-copy`, ask: a.ask !== false }); setAdding(true)
   }
   async function rotate(n: string) {
@@ -758,9 +776,11 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
                   : <p className="text-xs text-muted-foreground">{t("None yet. A run can leave a short note for the next one; it is kept outside the repo.")}</p>}
               </div>
               <AutomationFiles name={shown.name} home={home} /></>}
+              {shown.kind === "cloud" && <CloudDetail a={shown} status={cloud} limits={limits(shown)} onSetup={(secret) => setSetup({ name: shown.name, secret })}
+                onChanged={loadCloud} onRemove={() => setRemoving(shown.name)} />}
               {shown.url && <div className="flex flex-col gap-1.5"><Label htmlFor="auto-url">{t("Address")}</Label><UrlRow url={shown.url} />
                 <p className="text-xs text-muted-foreground">{t("POST to it from this Mac, e.g.")} <span className="font-mono">{`curl -X POST --data @notes.txt <${t("address")}>`}</span>. {t("Keep it private: the address is the key.")}
-                  {shown.filter ? " " + t("Runs only when {path} {op} “{value}”.", { path: shown.filter.path, op: t(shown.filter.op), value: shown.filter.value }) : ""} {t("At most {n} runs an hour.", { n: shown.per_hour ?? 10 })}</p>
+                  {" "}{limits(shown)}</p>
                 <Button id="auto-rotate" variant="outline" size="sm" className="w-fit" onClick={() => setRotating(shown.name)}><KeyRound />{t("Rotate secret…")}</Button></div>}
             </TabsContent>
             {shown.dashboard && <TabsContent value="dashboard" className="overflow-y-auto px-4"><DashboardFrame name={shown.name} home={home} runs={shown.dashboards} /></TabsContent>}
@@ -820,8 +840,8 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
             <TabsContent value="config" className="flex min-h-0 flex-col gap-4">
               {proposed?.name === shown.name && <p id="auto-proposed" className="mx-4 rounded-md border bg-muted/40 px-3 py-2 text-xs">{t("Proposed changes are filled in below. Check them; nothing is saved until you click Save.")}</p>}
               <AutomationForm key={proposed?.name === shown.name ? `${shown.name}:${proposed.n}` : shown.name}
-                draft={proposed?.name === shown.name ? proposed.draft : shown} editing repo={shown.repo || repo} projects={projects} engine={engine} others={list.map((a) => a.name)} home={home}
-                onSaved={() => { setProposed(null); load(); setDetail({ ...detail, tab: "overview" }) }} onCancel={() => (detail.page ? setDetail({ ...detail, tab: "overview" }) : setDetail(null))} />
+                draft={proposed?.name === shown.name ? proposed.draft : shown} editing repo={shown.repo || repo} projects={projects} engine={engine} others={list.map((a) => a.name)} home={home} cloud={!!cloud?.entitled}
+                onSaved={(made) => { setProposed(null); load(); if (made) { setSetup(made); loadCloud() }; setDetail({ ...detail, tab: "overview" }) }} onCancel={() => (detail.page ? setDetail({ ...detail, tab: "overview" }) : setDetail(null))} />
             </TabsContent>
           </Tabs>
   )
@@ -871,9 +891,9 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
           <SelectTrigger id="auto-filter-state" size="sm" aria-label={t("Show automations that are")}><SelectValue /></SelectTrigger>
           <SelectContent>{STATES.map((x) => <SelectItem key={x.value} value={x.value}>{t(x.label)}</SelectItem>)}</SelectContent>
         </Select>
-        <Select items={[{ value: "all", label: t("Every kind") }, ...tl(KINDS)]} value={kindF} onValueChange={(v) => setKindF(String(v))}>
+        <Select items={[{ value: "all", label: t("Every kind") }, ...tl(kinds)]} value={kindF} onValueChange={(v) => setKindF(String(v))}>
           <SelectTrigger id="auto-filter-kind" size="sm" aria-label={t("Kind of automation")}><SelectValue /></SelectTrigger>
-          <SelectContent><SelectItem value="all">{t("Every kind")}</SelectItem>{KINDS.map((k) => <SelectItem key={k.value} value={k.value}>{t(k.label)}</SelectItem>)}</SelectContent>
+          <SelectContent><SelectItem value="all">{t("Every kind")}</SelectItem>{kinds.map((k) => <SelectItem key={k.value} value={k.value}>{t(k.label)}</SelectItem>)}</SelectContent>
         </Select>
         {list.some((a) => a.kind === "after" && a.after) && <Button id="auto-chains-toggle" size="sm" variant="ghost" aria-expanded={chains} onClick={() => setChains(!chains)}>
           <Link2 />{t("Chains")}</Button>}
@@ -966,7 +986,8 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
       </>}
 
       <ConfirmDialog id="auto-remove" open={!!removing} destructive title={t("Remove {name}?", { name: removing || "" })}
-        description={t("Its brief, notes between runs, run history and dashboards are deleted. This cannot be undone.")}
+        description={t("Its brief, notes between runs, run history and dashboards are deleted. This cannot be undone.")
+          + (list.some((a) => a.name === removing && a.kind === "cloud") ? " " + t("Its address stops working, and events that wait on our server are deleted.") : "")}
         confirm={t("Remove")} onCancel={() => setRemoving(null)} onConfirm={() => { const n = removing; setRemoving(null); if (n) remove(n) }} />
       <Sheet open={adding} onOpenChange={setAdding}>
         <SheetContent className="w-[460px] sm:max-w-[460px]">
@@ -974,8 +995,8 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
             <SheetTitle>{t("New automation")}</SheetTitle>
             <SheetDescription>{t("Runs in")} <span className="font-medium text-foreground">{base(repo)}</span>.</SheetDescription>
           </SheetHeader>
-          <AutomationForm draft={draft} editing={false} repo={repo} projects={projects} engine={engine} others={list.map((a) => a.name)} home={home} onChat={setupInChat}
-            onSaved={() => { setAdding(false); load() }} onCancel={() => setAdding(false)} />
+          <AutomationForm draft={draft} editing={false} repo={repo} projects={projects} engine={engine} others={list.map((a) => a.name)} home={home} cloud={!!cloud?.entitled} onChat={setupInChat}
+            onSaved={(made) => { setAdding(false); load(); if (made) { setSetup(made); loadCloud() } }} onCancel={() => setAdding(false)} />
         </SheetContent>
       </Sheet>
 
@@ -1021,6 +1042,7 @@ export function AutomationsView({ repo, projects, engine, home, adding, setAddin
           setImproving(null)
           propose(a, { brief: p.brief, description: p.description, ...(p.schedule ? { schedule: { text: p.schedule } } : {}) })
         }} />
+      <CloudSetup a={(setup && list.find((a) => a.name === setup.name && a.kind === "cloud")) || null} secret={setup?.secret ?? null} onClose={() => setSetup(null)} onSaved={loadCloud} />
       <CiDialog open={ci} onOpenChange={setCi} repo={repo} home={home} />
       <HealthDialog open={health} onOpenChange={setHealth} home={home} />
       <Dialog open={!!rotating} onOpenChange={(o) => { if (!o) setRotating(null) }}>

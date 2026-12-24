@@ -494,7 +494,9 @@ def _cmd_automation(a: argparse.Namespace) -> int:
                         if v is not None}
             trigger = {"after": a.after, "on": a.on, "body": a.body == "on", "event": a.event, "label": a.label,
                        "branch": a.branch, "filter_path": a.filter_path, "filter_op": a.filter_op,
-                       "filter_value": a.filter_value, "per_hour": a.per_hour, "action": a.pr_action, "channels": a.channels, "emoji": a.emoji}
+                       "filter_value": a.filter_value, "per_hour": a.per_hour, "action": a.pr_action, "channels": a.channels, "emoji": a.emoji,
+                       "trigger": a.cloud_trigger, "source": a.cloud_source,
+                       "address": os.environ.pop("PRACTORUM_CLOUD_ADDRESS", None)}   # not an argument: those show in the list of processes
             options = {"model": a.model, "effort": a.effort, "cwd": a.cwd, "description": a.description,
                        "visualization": a.visualization, "memory": a.memory, "evolve": a.evolve, "track": a.track,
                        "merge_approval": a.merge_approval, "does": a.does}
@@ -551,6 +553,8 @@ def _cmd_automation(a: argparse.Namespace) -> int:
             print(au.fire(a.name, home=home, input=given, source=a.source))
         elif a.action == "poll":
             print(au.poll(a.name, home=home))
+        elif a.action == "event":   # a cloud trigger's event from the app, as JSON on stdin
+            print(au.cloud_event(a.name, json.loads(sys.stdin.read()), home=home))
         elif a.action == "serve":
             au.serve(home=home)
     except (ValueError, RuntimeError, OSError) as e:   # one clear line for the UI, not a traceback
@@ -883,7 +887,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from .automations import KINDS as _AU_KINDS, ON as _AU_ON, GITHUB_EVENTS as _AU_EVENTS
     at = sub.add_parser("automation", help="install/remove OS triggers that run a brief")
-    at.add_argument("action", choices=["list", "install", "remove", "pause", "resume", "history", "fire", "poll", "serve",
+    at.add_argument("action", choices=["list", "install", "remove", "pause", "resume", "history", "fire", "poll", "serve", "event",
                                        "schedule", "rotate", "health", "dashboard", "draft", "improve", "notes", "files", "file", "override",
                                        "ci-preview", "ci-install", "ci-status", "ci-remove"])
     at.add_argument("--home", default="", help="automations state dir (default: ~/.practorum)")
@@ -917,6 +921,8 @@ def main(argv: list[str] | None = None) -> int:
     at.add_argument("--filter-op", default=None, choices=["equals", "contains", "matches"], help="webhook: ... that equals / contains / matches (a safe pattern)")
     at.add_argument("--filter-value", default=None, help="webhook: ... this value")
     at.add_argument("--per-hour", default=None, help="webhook: the most runs an hour (default 10)")
+    for key, what in (("trigger", "its id"), ("source", "github, linear, slack or other")):
+        at.add_argument(f"--cloud-{key}", default=None, help=f"cloud: the server's trigger, {what} (the app fills it in)")
     at.add_argument("--model", default=None, help="the run's model (empty: the engine's own); draft / improve: the agent's")
     at.add_argument("--effort", default=None, help=f"the run's reasoning effort: {', '.join(EFFORTS[1:])} (empty: the CLI's)")
     at.add_argument("--cwd", default=None, help="a folder in the repo the run works in")

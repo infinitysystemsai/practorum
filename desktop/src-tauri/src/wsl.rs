@@ -22,7 +22,7 @@ use std::time::Duration;
 pub(crate) const NO_WINDOW: u32 = 0x0800_0000;
 
 /// The variables an engine gets inside WSL (unset ones are skipped); /p: a path, translated.
-const WSLENV: &str = "PYTHONPATH/p:PRACTORUM_STATE/p:PRACTORUM_HOME/p:PRACTORUM_WSL_PID:PRACTORUM_PROVIDERS_FILE:PRACTORUM_RUN_SECRETS_FILE:PRACTORUM_INTAKE_FILE";
+const WSLENV: &str = "PYTHONPATH/p:PRACTORUM_STATE/p:PRACTORUM_HOME/p:PRACTORUM_WSL_PID:PRACTORUM_PROVIDERS_FILE:PRACTORUM_RUN_SECRETS_FILE:PRACTORUM_INTAKE_FILE:PRACTORUM_CLOUD_ADDRESS";
 
 /// Where the engine writes its pid inside WSL, beside the app's pid file of its wsl.exe (`run.pid` -> `run.pid.wsl`).
 pub(crate) fn linux_pid_file(pid_file: &std::path::Path) -> std::path::PathBuf {
@@ -422,6 +422,11 @@ mod tests {
             assert_eq!(distro_of(p), of, "{p}");
         }
         assert!(cfg!(windows) || in_default_distro("/home/me").is_ok());
+    }
+
+    #[test]
+    fn the_engine_in_wsl_gets_the_address_of_a_cloud_trigger() {
+        assert!(WSLENV.split(':').any(|n| n == "PRACTORUM_CLOUD_ADDRESS"), "{WSLENV}");
     }
 
     const GOOD: &str = "kernel=5.15.167.4-microsoft-standard-WSL2\ndistro=Ubuntu\npython=Python 3.12.3\nhas=claude\nhas=git\nhas=bwrap\nbwrap=ok\n";

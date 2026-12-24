@@ -10,7 +10,8 @@
 // `<run id>:<hash of the feature and commit>` and a plan under `<run id>:<hash of the plan>`, so a late answer never
 // counts for another change or a revised plan. An answer also has the time it was given (`at`, by the server's clock) and
 // counts for ANSWER_TTL seconds: a tap that waited on a dead line must not count after its user went another way. `approval.closed` takes a question back that was answered or waits no more.
-// The server keeps nothing: when a phone connects it says `resend`, and the active runs and open questions go out again.
+// Cloud triggers come over the same socket (triggers.rs).
+// The server keeps no run: when a phone connects it says `resend`, and the active runs and open questions go out again.
 
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
@@ -68,7 +69,8 @@ pub fn start() {
             }
             STATE.store(1, Ordering::Relaxed);
             let began = Instant::now();
-            if let Err(e) = connect(&crate::account::api_base(), &session).and_then(|ws| serve(ws, &session, &mut seen)) {
+            let computer = crate::triggers::may().then(crate::triggers::computer_id).and_then(|id| id.map_err(|e| eprintln!("cloud triggers: {e}")).ok());
+            if let Err(e) = connect(&crate::account::api_base(), &session, computer.as_deref()).and_then(|ws| serve(ws, &session, &mut seen)) {
                 eprintln!("relay: {e}");
             }
             STATE.store(0, Ordering::Relaxed);
@@ -82,17 +84,22 @@ pub fn start() {
 }
 
 /// The relay's URL for a server address: https → wss, http (a local server) → ws.
-fn relay_url(base: &str) -> Result<url::Url, String> {
+/// `computer`: this computer's id, when the account may use cloud triggers.
+fn relay_url(base: &str, computer: Option<&str>) -> Result<url::Url, String> {
     let mut u = url::Url::parse(base).map_err(|_| format!("not a server address: {base}"))?;
     let ws = match u.scheme() { "https" => "wss", "http" => "ws", _ => return Err(format!("not a server address: {base}")) };
     u.set_scheme(ws).map_err(|_| "bad server address".to_string())?;
     u.set_path("/v1/relay");
-    u.set_query(Some("client=desktop&v=2"));   // v2: knows `resend`, `approval.closed` and `at`; the server takes no answer for an older app
+    // v2: knows `resend`, `approval.closed` and `at`; the server takes no answer for another `v`. `computer` says that the app takes `trigger.event`
+    u.set_query(Some("client=desktop&v=2"));
+    if let Some(id) = computer {
+        u.query_pairs_mut().append_pair("computer", id);
+    }
     Ok(u)
 }
 
-fn connect(base: &str, session: &str) -> Result<WebSocket<Box<dyn Stream>>, String> {
-    crate::ws::connect(&relay_url(base)?, &[("Authorization", format!("Bearer {session}"))])
+fn connect(base: &str, session: &str, computer: Option<&str>) -> Result<WebSocket<Box<dyn Stream>>, String> {
+    crate::ws::connect(&relay_url(base, computer)?, &[("Authorization", format!("Bearer {session}"))])
 }
 
 /// A run as the relay sees it.
@@ -359,6 +366,7 @@ fn apply(about: Asked, d: Decision) -> Result<(), String> {
 fn serve(mut ws: WebSocket<Box<dyn Stream>>, session: &str, seen: &mut Seen) -> Result<(), String> {
     STATE.store(2, Ordering::Relaxed);
     seen.connected(clock());
+    let (triggers, mut events) = (crate::triggers::may(), crate::triggers::Inbox::new());
     let mut ahead = None;   // the server's clock less ours; without its `hello` no answer counts
     let (mut polled, mut pinged) = (None::<Instant>, Instant::now());
     let (began, wall) = (Instant::now(), clock());
@@ -368,6 +376,7 @@ fn serve(mut ws: WebSocket<Box<dyn Stream>>, session: &str, seen: &mut Seen) -> 
             return Err("the clock moved; connecting again".into());
         }
         match ws.read() {
+            Ok(Message::Text(t)) if events.take(&t) => {}
             Ok(Message::Text(t)) => {
                 if let Some(n) = skew(&t, clock()) {
                     ahead = Some(n);
@@ -388,14 +397,20 @@ fn serve(mut ws: WebSocket<Box<dyn Stream>>, session: &str, seen: &mut Seen) -> 
             Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
             Err(e) => return Err(e.to_string()),
         }
+        events.work(clock() + ahead.unwrap_or(0));
         if polled.is_none_or(|t| t.elapsed() >= POLL) {
             polled = Some(Instant::now());
-            if wanted().as_deref() != Some(session) {
+            // also when cloud triggers came to the plan or went: the server hears of this computer when it connects
+            if wanted().as_deref() != Some(session) || crate::triggers::may() != triggers {
                 let _ = ws.close(None);
                 let _ = ws.flush();
                 return Ok(());
             }
-            for m in changes(seen, &runs_now(), plan) {
+            let mut out = changes(seen, &runs_now(), plan);
+            if out.len() < PER_POLL {
+                out.extend(events.ack());
+            }
+            for m in out {
                 ws.send(Message::text(m.to_string())).map_err(|e| e.to_string())?;
             }
         }
@@ -623,7 +638,7 @@ mod tests {
             let got = ws.read().unwrap();
             (seen, got)
         });
-        let mut ws = connect(&format!("http://127.0.0.1:{port}"), &"s".repeat(43)).unwrap();
+        let mut ws = connect(&format!("http://127.0.0.1:{port}"), &"s".repeat(43), Some("c1")).unwrap();
         let quiet = ws.read();
         assert!(matches!(&quiet, Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)), "{quiet:?}");
         let hello = loop {
@@ -636,15 +651,15 @@ mod tests {
         assert_eq!(hello, Message::text(r#"{"type":"hello"}"#));
         ws.send(Message::text("bye")).unwrap();
         let ((uri, auth), got) = server.join().unwrap();
-        assert_eq!((uri.as_str(), auth.as_str(), got), ("/v1/relay?client=desktop&v=2", format!("Bearer {}", "s".repeat(43)).as_str(), Message::text("bye")));
+        assert_eq!((uri.as_str(), auth.as_str(), got), ("/v1/relay?client=desktop&v=2&computer=c1", format!("Bearer {}", "s".repeat(43)).as_str(), Message::text("bye")));
     }
 
     #[test]
     fn run_ids_fit_the_relay_and_hide_the_path_and_urls_follow_the_server() {
         let id = run_id("/Users/me/secret-repo/.practorum/run-1");
         assert!(id.len() == 24 && id.chars().all(|c| c.is_ascii_hexdigit()) && !id.contains("secret"));
-        assert_eq!(relay_url("https://api.practorum.com").unwrap().as_str(), "wss://api.practorum.com/v1/relay?client=desktop&v=2");
-        assert_eq!(relay_url("http://localhost:8787").unwrap().as_str(), "ws://localhost:8787/v1/relay?client=desktop&v=2");
-        assert!(relay_url("ftp://x").is_err());
+        assert_eq!(relay_url("https://api.practorum.com", None).unwrap().as_str(), "wss://api.practorum.com/v1/relay?client=desktop&v=2");
+        assert_eq!(relay_url("http://localhost:8787", None).unwrap().as_str(), "ws://localhost:8787/v1/relay?client=desktop&v=2");
+        assert!(relay_url("ftp://x", None).is_err());
     }
 }

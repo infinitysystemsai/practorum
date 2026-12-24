@@ -40,7 +40,7 @@ the program that measured what each system allows; `desk` still runs it and keep
       wiki.py         docs for a repo from one read-only agent call, kept outside the repo
       github.py       pull request for a run, through your own `gh`
       review.py       a pull request walkthrough: one read-only reviewer call
-      automations.py  triggers: schedule, repo change, commit, after another, webhook, GitHub
+      automations.py  triggers: schedule, repo change, commit, after another, webhook, GitHub, Slack, cloud event
       schedule.py     cron expressions and plain-word schedules -> launchd calendar entries
       automation_agent.py  an agent drafts an automation or proposes edits (read-only, nothing saved)
       ci_workflows.py GitHub Actions workflows committed on a new branch (never pushed)

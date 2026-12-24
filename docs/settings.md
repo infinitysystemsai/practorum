@@ -44,6 +44,8 @@
   With the `notifications` entitlement the phone page also has **Notifications** (off until turned on): a push to that phone, or an
   email to an address you confirm, when a plan or a merge waits, a run failed or a run is done, also while no page is open. The app
   must run and be online. A push names the run, encrypted so that the push service cannot read it; an email names no run.
+  With `cloud_triggers` too, the events of cloud triggers (`docs/automations.md`) come over the same WebSocket, only to the
+  computer that made the trigger: it is known by a random ID in `~/.practorum/computer-id`.
   **Usage data**, off unless turned on, sends once a week exactly `{install_id, os, app_version, week, runs,
   green_merges}`; the page shows the report as it would go out. For a local server: `PRACTORUM_API=http://localhost:8787`
   and, in a debug build, `PRACTORUM_ENTITLEMENT_KEY=<its public key>`.

@@ -927,6 +927,11 @@ class AgentTest(Case):
         prompts.clear()
         automation_agent.improve(fake, "w", self.repo, home=self.home)
         self.assertNotIn(self.reg()["w"]["token"], prompts[0][0])
+        cloud = {"trigger": "trg_" + "a" * 32, "source": "github", "address": "https://api.practorum.com/v1/hooks/" + "t" * 43}
+        self.install("cloud", "c", trigger=cloud)
+        prompts.clear()
+        automation_agent.improve(fake, "c", self.repo, home=self.home)
+        self.assertFalse([v for v in (cloud["trigger"], cloud["address"]) if v in prompts[0][0]])
         fake_out = automation_agent.improve(get_engine("fake"), "n", self.repo, home=self.home)
         self.assertIn("nothing to do", fake_out["proposal"]["brief"])
 

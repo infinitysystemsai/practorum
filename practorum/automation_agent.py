@@ -131,7 +131,7 @@ def improve(engine, name: str, cwd: str, *, home=None) -> dict:
     if entry is None:
         raise ValueError(f"no automation named {name!r}")
     brief = Path(entry["brief_file"]).read_text()
-    settings = {k: v for k, v in entry.items() if k not in ("token", "brief_file", "artifact", "repo")}
+    settings = {k: v for k, v in entry.items() if k not in ("token", "address", "trigger", "brief_file", "artifact", "repo")}
     runs = [{k: e[k] for k in ("ts", "outcome", "status", "result", "why", "error", "via") if k in e}
             for e in au.history(name, home=home, limit=20)]
     memo = au.notes(name, home=home)
