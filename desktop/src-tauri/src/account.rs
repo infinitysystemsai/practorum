@@ -214,7 +214,7 @@ pub(crate) fn call(method: &str, path: &str, session: Option<&str>, body: Option
 }
 
 /// A call with the session; a session the server no longer knows signs this app out.
-fn authed(method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+pub(crate) fn authed(method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
     let s = session().ok_or("Sign in first.")?;
     call(method, path, Some(&s), body).map_err(|(code, msg)| {
         if code == 401 {

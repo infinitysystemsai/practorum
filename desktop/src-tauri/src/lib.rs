@@ -131,6 +131,7 @@ mod artifacts;
 // paid features: its own modules
 mod account;
 mod relay;
+mod team;
 mod telemetry;
 // end of paid features
 
@@ -3241,6 +3242,7 @@ pub fn run() {
             account::account_status, account::account_refresh, account::account_sign_in, account::account_cancel_sign_in,
             account::account_sign_out, account::account_checkout, account::account_portal, account::account_members, account::account_sign_out_phones,
             telemetry::telemetry_get, telemetry::telemetry_set,
+            team::team_invite, team::team_remove, team::team_set_role,
             // end of paid features
         ])
         .build(context())

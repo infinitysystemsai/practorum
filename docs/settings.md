@@ -40,7 +40,7 @@
   `relay` entitlement the app keeps a WebSocket to the server, sends run states and the plans and merges that wait, and applies an
   answer from a phone or the web (`app.practorum.com`: approve, change or reject; merge or send back) through the same commands as its
   own buttons. The server keeps no run: a phone that connects gets the active ones from the app. A yes counts only for the plan or
-  commit that the phone showed. **Sign out phones** ends every phone's session at once.
+  commit that the phone showed. **Sign out phones** ends every phone's session at once. What a team has here: [Teams](teams.md).
   **Usage data**, off unless turned on, sends once a week exactly `{install_id, os, app_version, week, runs,
   green_merges}`; the page shows the report as it would go out. For a local server: `PRACTORUM_API=http://localhost:8787`
   and, in a debug build, `PRACTORUM_ENTITLEMENT_KEY=<its public key>`.

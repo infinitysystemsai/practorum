@@ -3,16 +3,16 @@ import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
-import { t, tn } from "@/lib/i18n"
+import { t } from "@/lib/i18n"
 import { invoke, onEvent } from "@/lib/tauri"
 import { errorText, toastError } from "@/lib/errors"
 import { Row, Section, Seg } from "@/views/settings-view"
+import { TeamMembers } from "@/views/team-settings"
 
 // account.rs: the plan and entitlements come from the server's signed token, checked in the core
-type Org = { id: string; name: string; role: "owner" | "member"; seats: number }
-type Account = { signedIn: boolean; signingIn: boolean; login: string | null; org: Org | null
+type Org = { id: string; name: string; role: "owner" | "admin" | "member"; seats: number }
+export type Account = { signedIn: boolean; signingIn: boolean; login: string | null; org: Org | null
   plan: "free" | "pro" | "team" | "enterprise"; entitlements: string[]; relay: "off" | "connecting" | "connected"; paidOpen: boolean }
-type Members = { seats: number; members: { login: string; role: string; joined: boolean }[] }
 type Telemetry = { on: boolean; report: Record<string, string | number> }
 
 const PLAN_NAMES: Record<Account["plan"], string> = { free: "Free", pro: "Pro", team: "Team", enterprise: "Enterprise" }
@@ -28,7 +28,7 @@ const RELAY: Record<Account["relay"], string> = { off: "Off", connecting: "Conne
 export function AccountSettings() {
   const [a, setA] = useState<Account | null>(null), [err, setErr] = useState("")
   const [period, setPeriod] = useState<"year" | "month">("year")
-  const [members, setMembers] = useState<Members | null>(null), [busy, setBusy] = useState("")
+  const [busy, setBusy] = useState("")
   const load = useCallback(async () => {
     try { setA(await invoke<Account | null>("account_status")) } catch { /* the core answers below */ }
     try { setA(await invoke<Account | null>("account_refresh")); setErr("") } catch (e) { setErr(errorText(e)) }
@@ -38,8 +38,6 @@ export function AccountSettings() {
     if (p.error) toast.error(t("Could not sign in"), { description: p.error }); else toast.success(t("Signed in"))
     load()
   }), [load])
-  const owner = !!a?.signedIn && a.org?.role === "owner"
-  useEffect(() => { if (owner) invoke<Members | null>("account_members").then(setMembers, () => setMembers(null)) }, [owner])
 
   async function act(id: string, cmd: string, args?: Record<string, unknown>, fail = "Something went wrong") {
     setBusy(id)
@@ -52,7 +50,7 @@ export function AccountSettings() {
   }
   async function cancel() { await invoke("account_cancel_sign_in"); setA(a && { ...a, signingIn: false }) }
   async function signOut() {
-    try { setA(await invoke<Account | null>("account_sign_out")); setMembers(null); toast.success(t("Signed out")) } catch (e) { toastError(e, t("Could not sign out")) }
+    try { setA(await invoke<Account | null>("account_sign_out")); toast.success(t("Signed out")) } catch (e) { toastError(e, t("Could not sign out")) }
   }
 
   async function signOutPhones() {
@@ -118,19 +116,8 @@ export function AccountSettings() {
         </Section>
       )}
 
-      {owner && members && (
-        <Section title="Team seats" description="{name}: add or remove seats in the billing portal." vars={{ name: a?.org?.name || t("Your team") }}>
-          <p id="account-seats" className="text-sm">{tn(members.seats, "{used} of {n} seat used", "{used} of {n} seats used", { used: members.members.length })}</p>
-          <ul id="account-members" className="flex flex-col rounded-lg border bg-card" aria-label={t("Team seats")}>
-            {members.members.map((m) => (
-              <li key={m.login} className="flex items-center gap-2 border-b px-4 py-2.5 text-sm last:border-0">
-                <span className="flex-1 font-mono">@{m.login}</span>
-                {m.role === "owner" && <Badge variant="outline">{t("Owner")}</Badge>}
-                {!m.joined && <Badge variant="ghost">{t("Invited")}</Badge>}
-              </li>
-            ))}
-          </ul>
-        </Section>
+      {a?.signedIn && a.org && (a.org.role === "owner" || a.entitlements.includes("roles")) && (
+        <TeamMembers org={a.org} login={a.login || ""} roles={a.entitlements.includes("roles")} onLeft={load} />
       )}
 
       <UsageData />
