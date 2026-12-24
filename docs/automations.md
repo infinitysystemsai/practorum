@@ -25,6 +25,18 @@ An automation runs a saved brief by itself. It has a name and one trigger:
   JSON body matches (a miss is a skip in the history); `--per-hour` (default 10,
   at most 60) caps the runs an hour, more requests get 429. `automation rotate` gives a new token: the old
   URL stops working at once.
+- `cloud` (paid, the `cloud_triggers` entitlement; made in the app only): an event of GitHub, Linear, Slack or another
+  service, sent to an address on our server (`/v1/hooks/<token>`). The server checks the sender's signature and passes the
+  event to the computer that made the trigger, over the socket that the app keeps open: no open port and no polling. While the
+  app is closed an event waits on the server for up to 24 hours, at most 200 for an account (the oldest goes first, and the
+  overview counts it). A waiting event is locked with a key made from the address, of which the server keeps only a hash; the
+  server can still read an event as it arrives. The app deletes it there once the engine has it (`automation event`, on stdin).
+  From there it goes the way of a webhook: the body, 64 KB at most, is untrusted input in the brief, with the same payload
+  filter and runs an hour (what they stop is a skip in the history). Each event counts once. One that comes while a run
+  of the automation works or has just ended is held and tried again, since the service does not send it twice.
+  The signing secret is on our server (encrypted) and at the service, never in `automations.json`, a log or a run. It is
+  shown once; **Rotate secret** replaces it. Linear and Slack make their own, which you paste in. Without the entitlement
+  the automation stays and its overview says why it does not run. Deleting it deletes its address and what waits for it.
 - `github`: every N minutes (`--every-minutes`, default 10) your `gh` CLI lists one kind of event:
   `issue` (optionally `--label bug`), `issue-labeled` (`--label` required), `issue-comment`, `issue-closed`,
   `pr` (opened), `pr-review-requested` (yours), `pr-review`, `pr-review-comment`, `pr-merged`, `ci-failed`
@@ -58,7 +70,7 @@ builders of its runs get three more tools from the ask server: `remember` (a sho
 records in the run folder; after the run `fire` appends the notes to `notes.md` (newest 8 KB kept), saves the
 page as `dashboard.html` (512 KB at most) and records the outcome in the history (without a report: failed
 when the run failed, did_work when a feature committed something, else no_op). The next run gets the notes
-fenced as data, like outside input. A run with outside input (a webhook body, a GitHub event, a chained run)
+fenced as data, like outside input. A run with outside input (a webhook body, a GitHub or cloud event, a chained run)
 gets none of these three tools, so that text cannot leave a note. The run saves which it is in its `space.json`
 (`"automation": {"name", "outside"}`, from `run --automation <name> [--outside-input]`), so a plan approved in the app
 (or a run resumed there) keeps the three tools, or keeps them off; a note found in such a run's folder anyway
@@ -113,7 +125,7 @@ An automation can also do a task in the apps on your computer, instead of a run 
 (`practorum/app_task.py`). There is no plan, build, check or merge, and the agent has no shell and no files: only the tools
 for its apps.
 
-- **Only Claude Code**, and only a trigger with no text from outside: a webhook, GitHub or Slack cannot start it.
+- **Only Claude Code**, and only a trigger with no text from outside: a webhook, GitHub, Slack or a cloud event cannot start it.
 - **The app must be open and the screen unlocked.** Otherwise the task is skipped, with the reason in its history. It is not started later.
 - **When nobody is there** says what happens to an act that needs your yes: skip it and tell you (the default), wait up to 12 hours for
   your answer in the Inbox, or go ahead with the kinds you tick. The form can keep the choice of Settings → Computer use or

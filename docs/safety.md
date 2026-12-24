@@ -9,7 +9,7 @@ What protects you is the **approval step** and, after it, a **sandbox** for file
 - **Planning and review are read-only.** Those agent calls keep their permission
   checks on: they can read the repo, not write files or run commands. Claude Code gets only its read tools there, whatever
   mode and allow rules your own Claude Code settings have. A run whose brief holds outside text (a GitHub issue, a Slack
-  message, a webhook) also gets none of the MCP servers of your own Claude Code settings.
+  message, a webhook, a cloud event) also gets none of the MCP servers of your own Claude Code settings.
 - **The plan waits for you.** With `--approve-plan` (the desktop app does this by
   default) a run stops after planning. You see the features and every command
   the checks will run. Nothing is built until you approve; you can reject.

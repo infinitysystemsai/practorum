@@ -41,6 +41,8 @@
   answer from a phone or the web (`app.practorum.com`: approve, change or reject; merge or send back) through the same commands as its
   own buttons. The server keeps no run: a phone that connects gets the active ones from the app. A yes counts only for the plan or
   commit that the phone showed. **Sign out phones** ends every phone's session at once.
+  With `cloud_triggers` too, the events of cloud triggers (`docs/automations.md`) come over the same WebSocket, only to the
+  computer that made the trigger: it is known by a random ID in `~/.practorum/computer-id`.
   **Usage data**, off unless turned on, sends once a week exactly `{install_id, os, app_version, week, runs,
   green_merges}`; the page shows the report as it would go out. For a local server: `PRACTORUM_API=http://localhost:8787`
   and, in a debug build, `PRACTORUM_ENTITLEMENT_KEY=<its public key>`.
