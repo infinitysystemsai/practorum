@@ -89,6 +89,8 @@ def _take_handed() -> dict[str, dict]:
                     got[what] = json.loads(Path(path).read_text(encoding="utf-8"))
                 finally:
                     Path(path).unlink(missing_ok=True)
+    if os.environ.pop("PRACTORUM_MANAGED_SET", "") and not isinstance(got.get("MANAGED"), dict):
+        got["MANAGED"] = {"damaged": "the settings of your organization did not reach the engine: start Practorum again"}
     return got
 
 

@@ -113,7 +113,7 @@ These settings hold for Practorum. They do not take power from somebody who can 
   in the `.claude/settings.json` of a repo.
 - An administrator (or root) can change everything here.
 - An agent runs as the user, so it can do what the user can. The sandbox keeps the agents of a run in their worktree; a chat has only its level.
-- `RequireCompanySignIn` looks at what the app kept of the sign-in, in a file of the user. Turn on **Only company sign-in** at the server too: that is where it is certain.
+- `RequireCompanySignIn` goes by the domain that the server signed into the account's plan pass. A changed app does not look at it, so turn on **Only company sign-in** at the server too: that is where it is certain.
 - `DisableUpdates` is about Practorum. **Update** in Diagnostics still updates the agents' own programs.
 - A workflow that Practorum wrote for GitHub Actions runs at GitHub, where none of this counts.
 

@@ -48,7 +48,8 @@ A setting with **Set by your organization** is one that your company set on this
   must run and be online. A push names the run, encrypted so that the push service cannot read it; an email names no run.
   With `cloud_triggers` too, the events of cloud triggers (`docs/automations.md`) come over the same WebSocket, only to the
   computer that made the trigger: it is known by a random ID in `~/.practorum/computer-id`.
-  What a team has here: [Teams](teams.md).
+  What a team has here: [Teams](teams.md). **Sign in with your company** asks for a work email and opens the company's own page:
+  [Company sign-in](enterprise.md#company-sign-in-sso).
   With the `sync` entitlement the page has **Sync**, off until you turn it on: your settings, the skills in `~/.claude/skills` and your
   newest 200 runs of each computer (plan, log, checks, costs) on all your computers. Each piece is locked on the computer
   with a key that is only in your keychains (`practorum.sync`) and, locked by it, behind your recovery code; the server sees how many

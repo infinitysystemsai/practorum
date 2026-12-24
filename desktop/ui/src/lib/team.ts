@@ -3,6 +3,9 @@ import { useCallback, useEffect, useState } from "react"
 import { t } from "@/lib/i18n"
 import { invoke } from "@/lib/tauri"
 
+/** An account's name as people read it: a GitHub login with its @, or the email of a company account. */
+export const shownName = (login: string) => login.includes("@") ? login : "@" + login
+
 export type TeamCheck = { repo: string; command: string; folder: string | null; accepted: boolean }
 export type TeamRules = { state: "none" | "missing" | "damaged" } | {
   state: "ok" | "expired"; org: string; name: string; version: number; exp: number; hash: string; library: string

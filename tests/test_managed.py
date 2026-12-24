@@ -177,6 +177,12 @@ class Source(unittest.TestCase):
                 wsl.HANDED["MANAGED"] = {"raw": {}}
                 self.assertEqual(level(), "high")
 
+    def test_what_the_app_set_but_could_not_hand_over_stops_the_engine(self):
+        with mock.patch.dict(os.environ, {"PRACTORUM_MANAGED_SET": "1"}), mock.patch.object(managed, "REG", str(self.dir / "none")), \
+                mock.patch.object(managed, "_in_wsl", lambda: True), mock.patch.dict(wsl.HANDED, wsl._take_handed()):
+            self.assertNotIn("PRACTORUM_MANAGED_SET", os.environ)
+            self.damaged("did not reach the engine")
+
 
 class Agents(unittest.TestCase):
     def test_only_an_allowed_agent_is_ever_made(self):

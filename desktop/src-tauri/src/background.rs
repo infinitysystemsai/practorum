@@ -31,6 +31,7 @@ pub fn background_loops() -> bool {
 #[tauri::command(async)]
 pub fn set_background_loops(on: bool, home: Option<String>) -> Result<bool, String> {
     crate::engine_home_of(home.clone())?;   // the launch agent keeps it: only Settings' own engine location
+    let home = home.filter(|_| !crate::managed::on());   // and none where a company sets the limits, as in engine_home_of
     if cfg!(windows) && on { return Err("on Windows, loops and goals run only while Practorum is open".into()) }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]

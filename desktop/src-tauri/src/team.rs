@@ -21,16 +21,16 @@ fn github_login(login: &str) -> Result<&str, String> {
     if ok { Ok(login) } else { Err("That is not a GitHub user name.".into()) }
 }
 
-/// The address of one's own invite to a team, by the team's id as `/v1/me` gave it.
-fn invite_path(org: &str) -> Result<String, String> {
-    let ok = (1..=64).contains(&org.len()) && org.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    if ok { Ok(format!("/v1/invites/{org}")) } else { Err("That is not an invite.".into()) }
+/// The address of something by its id, as the server gave the id: a team's invite, or an account that was removed.
+fn path(of: &str, id: &str) -> Result<String, String> {
+    let ok = (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if ok { Ok(format!("/v1/{of}/{id}")) } else { Err("That is not an id.".into()) }
 }
 
 /// The user's answer to an invite. Only a yes makes them a member; the plan and the rules come with the next refresh.
 #[tauri::command(async)]
 pub fn team_answer(org: String, join: bool) -> Result<(), String> {
-    authed(if join { "POST" } else { "DELETE" }, &invite_path(&org)?, None).map(|_| ())
+    authed(if join { "POST" } else { "DELETE" }, &path("invites", &org)?, None).map(|_| ())
 }
 
 #[tauri::command(async)]
@@ -38,11 +38,46 @@ pub fn team_invite(login: String) -> Result<(), String> {
     authed("POST", "/v1/org/members", Some(&json!({ "login": github_login(&login)? }))).map(|_: Value| ())
 }
 
-/// Removes a member, or leaves the team with one's own id: GitHub's number, as the list gives it, since a login can pass to
-/// another person.
+/// Removes a member, or leaves the team with one's own id: the number that the list gives (GitHub's, or the server's own for a
+/// company member), since a login can pass to another person.
 #[tauri::command(async)]
 pub fn team_remove(id: u64) -> Result<(), String> {
     authed("DELETE", &format!("/v1/org/members/{id}"), None).map(|_| ())
+}
+
+/// Somebody who came through the company's sign-in and was removed may sign in again.
+#[tauri::command(async)]
+pub fn team_let_in(account: String) -> Result<(), String> {
+    authed("DELETE", &path("org/removed", &account)?, None).map(|_| ())
+}
+
+// ---------- company sign-in, for the team's owner (practorum-cloud's sso.ts says what each call means) ----------
+
+#[tauri::command(async)]
+pub fn sso_get() -> Result<Value, String> {
+    authed("GET", "/v1/org/sso", None)
+}
+
+/// One of {domain}, {issuer, client_id, client_secret}, {company_only}. The secret goes to the server and is not kept here.
+#[tauri::command(async)]
+pub fn sso_save(change: Value) -> Result<Value, String> {
+    authed("PUT", "/v1/org/sso", Some(&change))
+}
+
+#[tauri::command(async)]
+pub fn sso_check_domain() -> Result<Value, String> {
+    authed("POST", "/v1/org/sso/check", None)
+}
+
+/// The company's page in the browser; how it ended comes with the next `sso_get`.
+#[tauri::command(async)]
+pub fn sso_try() -> Result<(), String> {
+    crate::account::open_https(&authed("POST", "/v1/org/sso/try", None)?["url"])
+}
+
+#[tauri::command(async)]
+pub fn sso_remove() -> Result<(), String> {
+    authed("DELETE", "/v1/org/sso", None).map(|_| ())
 }
 
 #[tauri::command(async)]
@@ -380,9 +415,10 @@ mod tests {
         for bad in ["", "-a", "a/b", "../me", "a b", "a%2f", "a?x", &"a".repeat(40)] {
             assert!(github_login(bad).is_err(), "{bad:?}");
         }
-        assert_eq!(invite_path("org_a1-B").unwrap(), "/v1/invites/org_a1-B");
+        assert_eq!(path("invites", "org_a1-B").unwrap(), "/v1/invites/org_a1-B");
+        assert_eq!(path("org/removed", "acc_1").unwrap(), "/v1/org/removed/acc_1");
         for bad in ["", "a/b", "..", "a%2f", "a?x", &"a".repeat(65)] {
-            assert!(invite_path(bad).is_err(), "{bad:?}");
+            assert!(path("invites", bad).is_err(), "{bad:?}");
         }
     }
 

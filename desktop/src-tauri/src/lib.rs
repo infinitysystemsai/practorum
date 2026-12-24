@@ -3261,14 +3261,15 @@ pub fn run() {
             charts::chart_page,
             // end of wave 12-chat
             // paid features: its own commands
-            managed::managed_settings, account::account_status, account::account_refresh, account::account_sign_in, account::account_cancel_sign_in,
+            managed::managed_settings, account::account_status, account::account_refresh, account::account_sign_in, account::account_company_sign_in, account::account_cancel_sign_in,
             account::account_sign_out, account::account_checkout, account::account_portal, account::account_members, account::account_sign_out_phones,
             sync::sync_status, sync::sync_look, sync::sync_begin, sync::sync_new_code, sync::sync_remove, sync::sync_code_kept, sync::sync_code_cancel,
             sync::sync_join, sync::sync_pair, sync::sync_pair_look, sync::sync_pair_code, sync::sync_pair_cancel, sync::sync_now,
             sync::sync_off, sync::sync_delete, sync::sync_settings, sync::sync_runs, sync::sync_run,
             telemetry::telemetry_get, telemetry::telemetry_set,
             triggers::save_cloud_automation, triggers::cloud_trigger_status, triggers::cloud_trigger_secret,
-            team::team_invite, team::team_answer, team::team_remove, team::team_set_role,
+            team::team_invite, team::team_answer, team::team_remove, team::team_set_role, team::team_let_in,
+            team::sso_get, team::sso_save, team::sso_check_domain, team::sso_try, team::sso_remove,
             team::team_rules, team::team_rules_save, team::team_accept, team::team_rules_forget,
             team::team_library, team::team_library_set, team::team_library_use, team::team_library_diff, team::team_library_accept, team::team_templates,
             // end of paid features

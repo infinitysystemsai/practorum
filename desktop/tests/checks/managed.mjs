@@ -28,6 +28,7 @@ export default (h) => [
     r.connectors = note("DisableConnectors") && ["#conn-new", "#conn-browse", "#conn-import", '[data-name="github"] .conn-switch', '[data-name="github"] .conn-test'].every(off) && __sw('[data-name="github"] .conn-switch') === "false" && !__q(".conn-connect");
     await tab("advanced"); r.home = off("#set-home") && __q("#set-home").value === "" && note("engine");
     await tab("account"); await __until(() => __q("#account")); r.account = note("RequireCompanySignIn") && !__q("#account-sign-in") && __q("#account").textContent.includes("only with your acme.test account");
+    __q("#account-company").click(); r.company = !!await __until(() => __calls.some((c) => c.cmd === "account_company_sign_in" && c.args.email === "acme.test")) && !__q("#company-email");
     return done();` },
 
   { name: "managed settings: a chat shows the highest level and offers no higher one, and no model of a source", cfg: { chatEngine: "claude-code", settings: { chatDefaultSet: true, chat: { "claude-code": { autonomy: "high" } } },

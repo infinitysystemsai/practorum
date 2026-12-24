@@ -8,11 +8,13 @@ import { Input } from "@/components/ui/input"
 import { toastError } from "@/lib/errors"
 import { t, tn } from "@/lib/i18n"
 import { invoke } from "@/lib/tauri"
+import { shownName } from "@/lib/team"
+import { RemovedPeople } from "@/views/company-settings"
 import { Section, Seg } from "@/views/settings-view"
 import type { Account, Invite } from "@/views/account-settings"
 
-type Member = { id: number; login: string; you: boolean; role: "owner" | "admin" | "member"; joined: boolean }
-type Members = { seats: number; members: Member[] }
+type Member = { id: number; login: string; you: boolean; role: "owner" | "admin" | "member"; joined: boolean; company?: boolean; no_seat?: boolean }
+type Members = { seats: number; members: Member[]; removed?: { id: string; login: string }[] }
 
 /** Settings → Account: the user's own open invites, also without any plan. Only one team counts, so somebody in a team with seats
  *  leaves it first; the server says the same. */
@@ -32,7 +34,7 @@ export function TeamInvites({ invites, org, onAnswer }: { invites: Invite[]; org
       <ul id="team-invites" className="flex flex-col rounded-lg border bg-card" aria-label={t("Team invite")}>
         {invites.map((i) => (
           <li key={i.org} data-org={i.org} className="flex min-h-11 items-center gap-2 border-b px-4 py-2 text-sm last:border-0">
-            <span className="flex min-w-0 flex-1 flex-col"><span>{t("@{by} invites you to the team {team}", { by: i.by, team: i.name })}</span>
+            <span className="flex min-w-0 flex-1 flex-col"><span>{t("{by} invites you to the team {team}", { by: shownName(i.by), team: i.name })}</span>
               {taken && <span className="text-xs text-muted-foreground">{org!.role === "owner"
                 ? t("Your own team {team} is the one that counts. To join this one, end the plan of yours first.", { team: org!.name })
                 : t("You are in the team {team}. To join this one, leave that one first.", { team: org!.name })}</span>}</span>
@@ -64,34 +66,37 @@ export function TeamMembers({ org, roles, onLeft }: { org: NonNullable<Account["
     if (name && await act("team_invite", { login: name }, t("@{name} is invited", { name }), t("Could not invite them"))) setWho("")
   }
   const remove = (m: Member) => ask({
-    title: t("Remove @{name} from the team?", { name: m.login }), confirm: t("Remove"),
-    description: t("They lose the Team plan at once. Their own projects and runs stay on their computer."),
-    run: () => act("team_remove", { id: m.id }, t("@{name} is no longer in the team", { name: m.login }), t("Could not remove them")),
+    title: t("Remove {name} from the team?", { name: shownName(m.login) }), confirm: t("Remove"),
+    description: m.company ? t("They are signed out and lose the Team plan at once, and cannot sign in with the company until you let them in again. Their own projects and runs stay on their computer.")
+      : t("They lose the Team plan at once. Their own projects and runs stay on their computer."),
+    run: () => act("team_remove", { id: m.id }, t("{name} is no longer in the team", { name: shownName(m.login) }), t("Could not remove them")),
   })
   const leave = (m: Member) => ask({
     title: t("Leave {team}?", { team: org.name }), confirm: t("Leave"),
-    description: t("You lose the Team plan and the team's rules on this computer. Only its owner or an admin can invite you again."),
+    description: m.company ? t("You are signed out here and on your phone, and lose the Team plan and the team's rules on this computer. Your next company sign-in brings you back, if a seat is free.")
+      : t("You lose the Team plan and the team's rules on this computer. Only its owner or an admin can invite you again."),
     run: async () => { if (await act("team_remove", { id: m.id }, t("You left the team"), t("Could not leave the team"))) onLeft() },
   })
 
   return (
     <Section title="Team seats" vars={{ name: org.name }}
       description={org.role === "owner" ? "{name}: add or remove seats in the billing portal." : "{name}: its owner pays for the seats."}>
-      <p id="account-seats" className="text-sm">{tn(list.seats, "{used} of {n} seat used", "{used} of {n} seats used", { used: list.members.length })}</p>
+      <p id="account-seats" className="text-sm">{tn(list.seats, "{used} of {n} seat used", "{used} of {n} seats used", { used: list.members.filter((m) => !m.no_seat).length })}</p>
       <ul id="account-members" className="flex flex-col rounded-lg border bg-card" aria-label={t("Team seats")}>
         {list.members.map((m) => (
           <li key={m.id} data-login={m.login} className="flex min-h-11 items-center gap-2 border-b px-4 py-2 text-sm last:border-0">
-            <span className="flex-1 font-mono">@{m.login}</span>
+            <span className="flex-1 font-mono">{shownName(m.login)}</span>
+            {m.no_seat && <Badge variant="ghost">{m.company ? t("Not in the plan") : t("Must sign in with the company")}</Badge>}
             {!m.joined && <Badge variant="ghost">{t("Not accepted yet")}</Badge>}
             {m.role === "owner" && <Badge variant="outline">{t("Owner")}</Badge>}
             {m.role !== "owner" && owner && (
-              <Seg id={"team-role-" + m.id} label={t("Role of @{name}", { name: m.login })} value={m.role} options={[["member", "Member"], ["admin", "Admin"]]}
+              <Seg id={"team-role-" + m.id} label={t("Role of {name}", { name: shownName(m.login) })} value={m.role} options={[["member", "Member"], ["admin", "Admin"]]}
                 onChange={(role) => { if (role !== m.role) act("team_set_role", { id: m.id, role }, t("Role changed"), t("Could not change the role")) }} />
             )}
             {m.role === "admin" && !owner && <Badge variant="outline">{t("Admin")}</Badge>}
             {roles && m.you && m.role !== "owner" ? <Button id="team-leave" size="sm" variant="ghost" disabled={busy} onClick={() => leave(m)}>{t("Leave")}</Button>
               : (owner ? m.role !== "owner" : manages && m.role === "member") && (
-                <Button className="team-remove" size="sm" variant="ghost" disabled={busy} aria-label={t("Remove @{name}", { name: m.login })} onClick={() => remove(m)}>{t("Remove")}</Button>
+                <Button className="team-remove" size="sm" variant="ghost" disabled={busy} aria-label={t("Remove {name}", { name: shownName(m.login) })} onClick={() => remove(m)}>{t("Remove")}</Button>
               )}
           </li>
         ))}
@@ -104,6 +109,7 @@ export function TeamMembers({ org, roles, onLeft }: { org: NonNullable<Account["
         </form>
       )}
       {manages && <p className="text-xs text-muted-foreground">{t("Practorum sends no message: tell them to sign in with GitHub in the app and to choose Join in Settings → Account. An admin invites and removes members; only the owner changes roles and pays.")}</p>}
+      {manages && !!list.removed?.length && <RemovedPeople people={list.removed} onChange={load} />}
       {dialog}
     </Section>
   )

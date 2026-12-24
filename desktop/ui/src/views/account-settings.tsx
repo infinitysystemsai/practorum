@@ -7,15 +7,18 @@ import { t } from "@/lib/i18n"
 import { isManaged, useManaged } from "@/lib/managed"
 import { invoke, onEvent } from "@/lib/tauri"
 import { errorText, toastError } from "@/lib/errors"
+import { shownName } from "@/lib/team"
 import { Row, Section, Seg } from "@/views/settings-view"
 import { ManagedNote } from "@/components/managed-note"
 import { TeamRules } from "@/views/team-rules"
 import { TeamInvites, TeamMembers } from "@/views/team-settings"
 import { SyncSettings } from "@/views/sync-settings"
+import { CompanySettings, CompanySignIn } from "@/views/company-settings"
 
 // account.rs: the plan and entitlements come from the server's signed token, checked in the core
-type Org = { id: string; name: string; role: "owner" | "admin" | "member"; seats: number }
-export type Account = { signedIn: boolean; signingIn: boolean; login: string | null; org: Org | null; invites?: Invite[] | null
+type Org = { id: string; name: string; role: "owner" | "admin" | "member"; seats: number; sso?: boolean }
+/** `company`: signed in through a company, which pays. `companyWanted`: the team that takes only that, and this account is from GitHub. */
+export type Account = { signedIn: boolean; signingIn: boolean; login: string | null; company?: boolean; companyWanted?: string | null; org: Org | null; invites?: Invite[] | null
   plan: "free" | "pro" | "team" | "enterprise"; entitlements: string[]; relay: "off" | "connecting" | "connected"; paidOpen: boolean }
 export type Invite = { org: string; name: string; by: string }
 type Telemetry = { on: boolean; report: Record<string, string | number> }
@@ -29,11 +32,11 @@ const PLANS: [plan: "pro" | "team", name: string, price: Record<"month" | "year"
 ]
 const RELAY: Record<Account["relay"], string> = { off: "Off", connecting: "Connecting", connected: "Connected" }
 
-/** Settings → Account: sign-in with GitHub, the plan and its billing, team seats, and the opt-in usage counts. */
+/** Settings → Account: sign-in with GitHub or a company, the plan and its billing, team seats, and the opt-in usage counts. */
 export function AccountSettings() {
   const [a, setA] = useState<Account | null>(null), [err, setErr] = useState("")
   const [period, setPeriod] = useState<"year" | "month">("year")
-  const [busy, setBusy] = useState("")
+  const [busy, setBusy] = useState(""), [work, setWork] = useState(false)
   const load = useCallback(async () => {
     try { setA(await invoke<Account | null>("account_status")) } catch { /* the core answers below */ }
     try { setA(await invoke<Account | null>("account_refresh")); setErr("") } catch (e) { setErr(errorText(e)) }
@@ -51,8 +54,13 @@ export function AccountSettings() {
   }
   async function signIn() {
     await act("sign-in", "account_sign_in", undefined, "Could not start the sign-in")
-    setA(await invoke<Account | null>("account_status").catch(() => null))
+    await started()
   }
+  async function companySignIn() {   // the organization set the domain on this computer: there is no email to ask for
+    await act("sign-in", "account_company_sign_in", { email: domain }, "Could not start the sign-in")
+    await started()
+  }
+  async function started() { setWork(false); setA(await invoke<Account | null>("account_status").catch(() => null)) }
   async function cancel() { await invoke("account_cancel_sign_in"); setA(a && { ...a, signingIn: false }) }
   async function signOut() {
     try { setA(await invoke<Account | null>("account_sign_out")); toast.success(t("Signed out")) } catch (e) { toastError(e, t("Could not sign out")) }
@@ -64,7 +72,7 @@ export function AccountSettings() {
     setBusy("")
   }
 
-  const { values } = useManaged(), companyOnly = isManaged("RequireCompanySignIn")   // the core refuses the sign-in with GitHub then
+  const { values } = useManaged(), companyOnly = isManaged("RequireCompanySignIn"), domain = values.CompanyDomain ? String(values.CompanyDomain) : ""   // the core refuses the sign-in with GitHub then
   const plan = a?.signedIn ? a.plan : "free"
   return (
     <div className="flex flex-col gap-10">
@@ -72,33 +80,41 @@ export function AccountSettings() {
         {err && <p role="alert" id="account-error" className="text-sm text-muted-foreground">{t("Could not reach Practorum. Showing the last known plan.")} ({err})</p>}
         <div id="account" className="rounded-lg border bg-card" data-plan={plan}>
           <ManagedNote k="RequireCompanySignIn" className="border-b px-4 py-2" />
-          {!a?.signedIn && !a?.signingIn && companyOnly && (
-            <Row label="Not signed in" hint={values.CompanyDomain ? "Sign in here only with your {domain} account." : undefined} vars={{ domain: String(values.CompanyDomain) }}>{null}</Row>
-          )}
-          {!a?.signedIn && !a?.signingIn && !companyOnly && (
-            <Row label="Not signed in" hint="Sign in with your GitHub account to upgrade or use your plan on this computer.">
-              <Button id="account-sign-in" size="sm" disabled={busy === "sign-in"} onClick={signIn}>{t("Sign in with GitHub")}</Button>
+          {!a?.signedIn && !a?.signingIn && (
+            <Row label="Not signed in" vars={{ domain }} hint={companyOnly ? (domain ? "Sign in here only with your {domain} account." : undefined)
+              : "Sign in with your GitHub account to upgrade or use your plan on this computer, or with your work email when your company uses Practorum."}>
+              <div className="flex flex-col gap-2">
+                {!companyOnly && <Button id="account-sign-in" size="sm" disabled={busy === "sign-in"} onClick={signIn}>{t("Sign in with GitHub")}</Button>}
+                {domain ? <Button id="account-company" size="sm" variant={companyOnly ? "default" : "outline"} disabled={busy === "sign-in"} onClick={companySignIn}>{t("Sign in with your company")}</Button>
+                  : <Button id="account-company" size="sm" variant="outline" aria-expanded={work} onClick={() => setWork(!work)}>{t("Sign in with your company")}</Button>}
+              </div>
             </Row>
           )}
+          {!a?.signedIn && !a?.signingIn && work && <CompanySignIn onStarted={started} />}
           {!a?.signedIn && a?.signingIn && (
             <Row label="Finish signing in in your browser" hint="Practorum opens again when you are done.">
               <Button id="account-cancel" size="sm" variant="ghost" onClick={cancel}>{t("Cancel")}</Button>
             </Row>
           )}
           {a?.signedIn && (
-            <Row label="Signed in as {login}" vars={{ login: a.login ? "@" + a.login : t("your GitHub account") }}>
+            <Row label="Signed in as {login}" vars={{ login: a.login ? shownName(a.login) : t("your GitHub account") }} hint={a.company ? "Through your company. This account is in its team only." : undefined}>
               <Button id="account-sign-out" size="sm" variant="outline" onClick={signOut}>{t("Sign out")}</Button>
             </Row>
           )}
+          {a?.signedIn && a.company && !a.org && <Row label="Your company's plan gives this account no seat now" hint="Ask the owner of its Practorum team. Your projects and runs on this computer stay.">{null}</Row>}
+          {a?.signedIn && a.companyWanted && <Row label="The team {team} takes only company sign-in" vars={{ team: a.companyWanted }}
+            hint="This account gets nothing of the team until then. Sign out, then choose Sign in with your company. Your projects and runs on this computer stay.">{null}</Row>}
           <Row label="Plan" hint={plan === "free" ? "Everything on this computer: runs, checks, merges, automations." : undefined}>
             <div className="flex items-center gap-2">
               <Badge id="account-plan" variant={plan === "free" ? "outline" : "secondary"}>{t(PLAN_NAMES[plan])}</Badge>
-              {a?.signedIn && plan !== "free" && <Button id="account-portal" size="sm" variant="outline" disabled={busy === "portal"}
+              {a?.signedIn && plan !== "free" && !a.company && <Button id="account-portal" size="sm" variant="outline" disabled={busy === "portal"}
                 onClick={() => act("portal", "account_portal", undefined, "Could not open billing")}>{t("Manage billing")}</Button>}
             </div>
           </Row>
           {a?.signedIn && a.entitlements.includes("relay") && (
-            <Row label="Phone and web approvals" hint="Open app.practorum.com on your phone to approve plans and merges while this app runs. Lost a phone? Sign out all phones here, and end its session on github.com too, or it can sign in again.">
+            <Row label="Phone and web approvals" hint={a.company
+              ? "Open app.practorum.com on your phone to approve plans and merges while this app runs. Lost a phone? Sign out all phones here, and tell your company, or it can sign in again."
+              : "Open app.practorum.com on your phone to approve plans and merges while this app runs. Lost a phone? Sign out all phones here, and end its session on github.com too, or it can sign in again."}>
               <div className="flex items-center gap-2">
                 <span id="account-relay" className="text-sm text-muted-foreground">{t(RELAY[a.relay] || "Off")}</span>
                 <Button id="account-sign-out-phones" size="sm" variant="outline" disabled={busy === "phones"} onClick={signOutPhones}>{t("Sign out phones")}</Button>
@@ -110,7 +126,7 @@ export function AccountSettings() {
 
       {a?.signedIn && <SyncSettings entitled={a.entitlements.includes("sync")} />}
 
-      {a?.signedIn && a.paidOpen && plan === "free" && (
+      {a?.signedIn && a.paidOpen && plan === "free" && !a.company && (
         <Section title="Upgrade" action={<Seg id="account-interval" label="Billing period" value={period}
           options={[["year", "Yearly (20% off)"], ["month", "Monthly"]]} onChange={(v) => setPeriod(v as "year" | "month")} />}>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -131,8 +147,9 @@ export function AccountSettings() {
       {a?.signedIn && !!a.invites?.length && <TeamInvites invites={a.invites} org={a.org} onAnswer={load} />}
 
       {a?.signedIn && a.org && (a.org.role === "owner" || a.entitlements.includes("roles")) && (
-        <TeamMembers org={a.org} roles={a.entitlements.includes("roles")} onLeft={load} />
+        <TeamMembers org={a.org} roles={a.entitlements.includes("roles")} onLeft={a.company ? signOut : load} />
       )}
+      {a?.signedIn && a.org?.role === "owner" && a.org.sso && <CompanySettings onChange={load} />}
       {a && <TeamRules signedIn={a.signedIn} loaded={a} manages={a.entitlements.includes("team_policies") && !!a.org && a.org.role !== "member"} />}
 
       <UsageData />
