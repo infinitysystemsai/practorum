@@ -73,7 +73,8 @@ fn tick(state: &Path) {
     if c["sent"] == r["week"] {
         return;
     }
-    if crate::account::api_base().is_ok_and(|base| crate::account::call(&base, "POST", "/v1/telemetry", None, Some(&r)).is_ok()) {
+    // a company's own server takes none
+    if crate::managed::server().is_ok_and(|own| own.is_none()) && crate::account::api_base().is_ok_and(|base| crate::account::call(&base, "POST", "/v1/telemetry", None, Some(&r)).is_ok()) {
         c["sent"] = r["week"].clone();
         let _ = crate::permissions::write_json(&file(state), &c);
     }

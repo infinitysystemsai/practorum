@@ -49,13 +49,14 @@ export function TeamInvites({ invites, org, onAnswer }: { invites: Invite[]; org
 
 /** Settings → Account: who is in the team. Owner and admins invite and remove, the owner makes admins (team.rs; the server
  *  checks each of these again), and anybody but the owner can leave. `roles`: the plan has them; without, only the list. */
-export function TeamMembers({ org, roles, onLeft }: { org: NonNullable<Account["org"]>; roles: boolean; onLeft: () => void }) {
+export function TeamMembers({ org, own, roles, onLeft }: { org: NonNullable<Account["org"]>; own: Account["ownServer"]; roles: boolean; onLeft: () => void }) {
   const [list, setList] = useState<Members | null>(null), [who, setWho] = useState(""), [busy, setBusy] = useState(false)
   const [ask, dialog] = useConfirm("team-remove")
   const load = useCallback(() => invoke<Members | null>("account_members").then(setList, () => setList(null)), [])
   useEffect(() => { load() }, [load])
   if (!list) return null
   const owner = roles && org.role === "owner", manages = roles && org.role !== "member"
+  const invites = !own || !!own.github   // by GitHub name
   const sets = (m: Member) => owner && m.role !== "owner" && !(m.scim && list.admins_by_group)
 
   async function act(cmd: string, args: Record<string, unknown>, done: string, fail: string) {
@@ -81,7 +82,7 @@ export function TeamMembers({ org, roles, onLeft }: { org: NonNullable<Account["
 
   return (
     <Section title="Team seats" vars={{ name: org.name }}
-      description={org.role === "owner" ? "{name}: add or remove seats in the billing portal." : "{name}: its owner pays for the seats."}>
+      description={own ? "{name}: the licence of your company's server says how many." : org.role === "owner" ? "{name}: add or remove seats in the billing portal." : "{name}: its owner pays for the seats."}>
       <p id="account-seats" className="text-sm">{tn(list.seats, "{used} of {n} seat used", "{used} of {n} seats used", { used: list.members.filter((m) => !m.no_seat).length })}</p>
       <ul id="account-members" className="flex flex-col rounded-lg border bg-card" aria-label={t("Team seats")}>
         {list.members.map((m) => (
@@ -107,14 +108,14 @@ export function TeamMembers({ org, roles, onLeft }: { org: NonNullable<Account["
       {list.members.some((m) => m.scim) && <p id="team-scim" className="text-xs text-muted-foreground">
         {t("People from your provider are added and removed there, in your company's sign-in provider. Here they cannot be removed or leave, because the provider would add them again.")}
         {list.admins_by_group && " " + t("Its group Practorum Admins decides who of them is an admin.")}</p>}
-      {manages && (
+      {manages && invites && (
         <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); invite() }}>
           <Input id="team-invite" value={who} onChange={(e) => setWho(e.target.value)} placeholder={t("GitHub user name")} aria-label={t("GitHub user name")}
             className="h-8 w-60 font-mono text-xs" spellCheck={false} autoComplete="off" maxLength={40} />
           <Button id="team-invite-go" type="submit" size="sm" variant="outline" disabled={busy || !who.trim()}><UserPlus />{t("Invite")}</Button>
         </form>
       )}
-      {manages && <p className="text-xs text-muted-foreground">{t("Practorum sends no message: tell them to sign in with GitHub in the app and to choose Join in Settings → Account. An admin invites and removes members; only the owner changes roles and pays.")}</p>}
+      {manages && invites && <p className="text-xs text-muted-foreground">{t("Practorum sends no message: tell them to sign in with GitHub in the app and to choose Join in Settings → Account. An admin invites and removes members; only the owner changes roles and pays.")}</p>}
       {manages && !!list.removed?.length && <RemovedPeople people={list.removed} onChange={load} />}
       {dialog}
     </Section>
