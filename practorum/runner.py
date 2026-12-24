@@ -730,7 +730,7 @@ class Practorum:
                                 space, self.repo, f, before=before, branch=branch, landed=landed,
                                 commands_approved=self._approved is not None and set(_commands([f])) <= self._approved,
                                 builder=self.engine, reviewer=self.validator_engine,
-                                approved_by_user=True if answered else None)
+                                approved_by_user=True if answered else None, rules=self.team)
                             gitutil.discard_work(self.repo, worktree, branch)
                         failed = failed or self._milestone_check(space, orch, contract, f.milestone,
                                                                  done_ids, remaining)

@@ -669,9 +669,12 @@ Practorum cannot promise this:
 With the Team plan, a run adds one signed line to `<run>/merges.jsonl` for each feature it merges: the feature as planned,
 whether you approved its check commands, whether you said yes to the merge (`approved_by_user`: `true`, or `null` when
 nobody was asked), each check with its result and the hash of its output, the checks of earlier
-features that ran again, the builder, the reviewer and its answer, and the commits and the code (git trees) before and
-after. Run secrets are masked before the line is signed. `prac verify` checks the file (see
-[Command line](command-line.md#check-a-merge-record)); checking needs no plan.
+features that ran again, the builder, the reviewer and its answer, the [rules of the team](teams.md#rules-for-runs) that applied
+(`team_rules`: version and SHA-256, or `null` when there were none on this computer), and the commits and the code (git trees)
+before and after. Run secrets are masked before the line is signed. `prac verify` checks the file and says which rules
+applied (see [Command line](command-line.md#check-a-merge-record)); checking needs no plan. A run's menu › **Save merge
+record…** saves a copy for somebody else to check. Settings › Account shows the version and the start of the hash of the
+rules that you have, to compare.
 
 The key is made on first use with the system's `ssh-keygen` and kept in `~/.practorum/merge-key/`. Each line also holds
 the hash of the line before it. When a line cannot be signed or written, the merge still lands and the run log gets a

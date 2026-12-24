@@ -80,6 +80,13 @@ export default () => [
     __click('#auto-templates [data-id="weekly"]'); const brief = await __until(() => [...document.querySelectorAll("textarea")].some((x) => x.value === "Look at it"));
     return { ok: there && brief, detail: JSON.stringify({ there, brief }) };` },
 
+  ...[["evidence_record"], []].map((ent) => ({ name: "team: a run's merge record is saved from its menu " + (ent.length ? "with the plan" : "is not there without the plan"), cfg: { account: as("cid", "member", ent) }, body: `
+    practorum.selectRun("/demo/.practorum/run-a"); const more = await __until(() => __q('[aria-label="More actions"]')); __click('[aria-label="More actions"]'); await __until(() => __q("#run-delete-item")); await __sleep(100);
+    const item = __q("#run-merge-record"); if (${!ent.length}) return { ok: !item, detail: "hidden" };
+    item.click(); await __until(() => __count("save_file_as")); const a = last("save_file_as");
+    function last(c) { return (__calls.filter((x) => x.cmd === c).pop() || {}).args; }
+    return { ok: a.root === "/demo/.practorum/run-a" && a.path === "merges.jsonl", detail: JSON.stringify(a) };` })),
+
   { name: "team: a setting that the team has a rule for says so, and nothing without a team", cfg: { teamRules: rules() }, body: `
     __click('.mtab[data-mode="settings"]'); await __until(() => __q('[data-tab="general"]')); __click('[data-tab="general"]');
     const says = await __until(() => text('[data-team-rule="merge_approval"]').includes("Acme: ask before every merge")) && text('[data-team-rule="budget_usd"]').includes("at most $5");

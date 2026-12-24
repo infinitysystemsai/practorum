@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { SaveMergeRecord } from "@/components/save-merge-record"
 import { Progress } from "@/components/ui/progress"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -637,6 +638,7 @@ export function RunView({ data, visible, prUrl, actions, reviewer, home = "", fi
                 <DropdownMenuItem onClick={() => navigator.clipboard.writeText(data.space).then(() => toast.success(t("Run path copied")))}><Copy />{t("Copy run path")}</DropdownMenuItem>
                 <DropdownMenuItem onClick={() => navigator.clipboard.writeText(data.brief || "").then(() => toast.success(t("Brief copied")))}><FileText />{t("Copy brief")}</DropdownMenuItem>
                 {data.brief && <DropdownMenuItem id="run-to-track" onClick={() => continueAsTrack(data.space, data.status)}><Waypoints />{t("Start a track from this run")}</DropdownMenuItem>}
+                <SaveMergeRecord space={data.space} />
                 <DropdownMenuItem id="run-delete-item" variant="destructive" disabled={live} onClick={() => setDeleting(true)}><Trash2 />{t("Delete…")}</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>

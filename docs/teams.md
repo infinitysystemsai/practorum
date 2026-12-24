@@ -47,7 +47,7 @@ one repo names it as a SHA-256 of its remote address and a random value of the t
 can test whether a guess is right.
 
 **What this is not.** Practorum is open source and runs on the member's computer. Somebody who changes the code or the files, or signs out, can
-run without the rules. They keep a team from doing something by mistake; they do not lock a member out. To enforce a check, also protect the
+run without the rules; the [merge record](safety.md#merge-record) then says `none`. They keep a team from doing something by mistake; they do not lock a member out. To enforce a check, also protect the
 branch at your git host.
 
 ## Shared skills and templates

@@ -151,10 +151,10 @@ def entitled() -> str:
 
 
 def record_merge(space: ContextSpace, repo: Path, feature: Feature, *, before: str, branch: str, commands_approved: bool,
-                 landed: list[Feature], builder, reviewer, approved_by_user: bool | None = None) -> None:
+                 landed: list[Feature], builder, reviewer, approved_by_user: bool | None = None, rules=None) -> None:
     """Sign a record of the merge that just landed `feature`, while its work `branch` is still there. `landed`: the
     features merged before it, whose checks the merge gate ran again. `approved_by_user`: True when the user said yes to
-    this merge, None when nobody was asked. Never raises: what goes wrong is a warning in the feature's session. A stop waits until the line is whole."""
+    this merge, None when nobody was asked. `rules`: the team's that applied (team.Team). Never raises: what goes wrong is a warning in the feature's session. A stop waits until the line is whole."""
     def warn(text: str, once: bool = False) -> None:
         if once and any(r.get("event") == "warning" and str(r.get("text")).endswith(text) for r in space.all_records()):
             return
@@ -167,7 +167,8 @@ def record_merge(space: ContextSpace, repo: Path, feature: Feature, *, before: s
             if plan == "on":
                 why = append(space.root, {
                     **_merge(space, repo, feature, before, branch, commands_approved, landed, builder, reviewer),
-                    "approved_by_user": approved_by_user})
+                    "approved_by_user": approved_by_user,
+                    "team_rules": {"org": rules.org, "version": rules.version, "sha256": rules.sha256} if rules and rules.org else None})
                 if why:
                     warn(why, once=True)
             elif plan == "expired":
@@ -238,7 +239,8 @@ def _bad_signature(entry: dict) -> str:
 
 
 def verify(path: Path, repo: Path | None = None, key: str | None = None) -> dict:
-    """Check a run folder's merges.jsonl, or such a file: {"merges", "problems", "notes", "key", "run"}. `key` is the text
+    """Check a run folder's merges.jsonl, or such a file: {"merges", "problems", "notes", "key", "run", "rules"}. `rules`: which rules of
+    a team the lines say applied, each once; a line from before they were recorded says nothing. `key` is the text
     of the public key file the lines must be signed with; without it, a run of this computer must have this computer's, and
     in another file all lines must have the first one's. The file may come from somebody else, so nothing in it is trusted."""
     path = Path(path)
@@ -258,6 +260,7 @@ def verify(path: Path, repo: Path | None = None, key: str | None = None) -> dict
             problems.append("the key given is not a key that signs merge records")
     run = next((x[1].get("run") for x in lines if x), None)
     prev, seen, missing = "", set(), []
+    rules: dict[str, None] = {}
     merged: dict[tuple[str, str], None] = {}   # each merge that must have a line: (feature, commit)
     hashes: dict[str, str | None] = {}
     for n, x in enumerate(lines, 1):
@@ -274,6 +277,9 @@ def verify(path: Path, repo: Path | None = None, key: str | None = None) -> dict
         prev = _sha(entry["record"].encode())
         if record.get("run") != run:
             problems.append(f"line {n}: from another run, {_shown(record.get('run'))}")
+        if "team_rules" in record:
+            r = record["team_rules"]
+            rules["none" if r is None else f"version {_shown(r.get('version'))} ({_shown(r.get('sha256'))[:12]})" if isinstance(r, dict) else "unreadable"] = None
         landed = record.get("landed")
         for m in landed if isinstance(landed, list) else []:
             merge = (_shown(m.get("feature")), _shown(m.get("commit"))) if isinstance(m, dict) else ("", "")
@@ -319,7 +325,7 @@ def verify(path: Path, repo: Path | None = None, key: str | None = None) -> dict
         notes.append("signed on this computer" if first == own_key() else
                      "the key is not known here: compare it with the sender's")
     return {"merges": sum(1 for x in lines if x), "problems": problems, "notes": notes, "key": fingerprint(expected),
-            "run": _shown(run or "")}
+            "run": _shown(run or ""), "rules": list(rules)}
 
 
 def _shown(value) -> str:

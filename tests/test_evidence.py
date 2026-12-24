@@ -1,6 +1,7 @@
 """The signed merge record: what a run writes after each merge, and what `prac verify` finds when it was changed."""
 import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -228,6 +229,26 @@ class RunRecordTest(RunCase):
         self.assertEqual(second["tree"], second["tested_tree"])
         self.assertEqual((first["rechecked"], second["rechecked"]), ([], [c["id"] for c in first["checks"]]))
         self.assertEqual(self.warnings(), [])
+
+    def test_the_teams_rules_are_named_and_an_older_line_still_verifies(self):
+        self.run_brief()
+        self.assertIsNone(self.records()[0]["team_rules"])
+        self.assertEqual(evidence.verify(self.space)["rules"], ["none"])
+        rules = '{"budget_usd":0,"checks":[],"merge_approval":"off","other_vendor":false}'
+        body = base64.urlsafe_b64encode(json.dumps({"typ": "team_rules", "org": "o1", "version": 4, "salt": "s", "rules": rules,
+                                                    "exp": time.time() + 60}).encode()).decode().rstrip("=")
+        (self.state / "team-rules.json").write_text(json.dumps({"token": f"h.{body}.s"}))
+        self.space = self.tmp / "two"
+        self.practorum().run("f9 :: more :: writefile more.txt = more\n")
+        sha = hashlib.sha256(rules.encode()).hexdigest()
+        self.assertEqual(self.records()[0]["team_rules"], {"org": "o1", "version": 4, "sha256": sha})
+        got = evidence.verify(self.space, repo=self.repo)
+        self.assertEqual((got["problems"], got["rules"]), ([], [f"version 4 ({sha[:12]})"]))
+        # a line as 0.2.3 wrote it
+        (self.tmp / "old").mkdir()
+        evidence.append(self.tmp / "old", {"run": "old", "feature": {"id": "f1"}, "commit": "c", "tree": "t", "tested_tree": "t"})
+        got = evidence.verify(self.tmp / "old")
+        self.assertEqual((got["merges"], got["problems"], got["rules"]), (1, [], []))
 
     def test_a_failure_to_record_never_fails_the_run(self):
         with mock.patch.object(evidence, "append", side_effect=OSError("disk full")):
