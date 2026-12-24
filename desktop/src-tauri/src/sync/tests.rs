@@ -605,3 +605,111 @@ fn a_changed_message_or_another_vault_ends_in_different_codes_or_an_error() {
     old.step(&net).unwrap();
     assert_eq!(old.give(&net, &code(&new), &v, 1, "").unwrap(), pair::Typed::Sent);
 }
+
+// ---------- against a real server ----------
+
+/// The server over HTTP, with a session; `lie` changes its answers on the way back.
+struct Http {
+    token: String,
+    lie: Mutex<Option<Box<dyn Fn(&str, Value) -> Value + Send>>>,
+}
+
+impl Net for Http {
+    fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, Fault> {
+        let got = crate::account::send(method, path, Some(&self.token), body, Duration::from_secs(60)).map_err(|(s, c, m)| fault(s, &c, m))?;
+        Ok(match &*self.lie.lock().unwrap() { Some(lie) => lie(path, got), None => got })
+    }
+}
+
+/// Two state folders against practorum-cloud under `wrangler dev`. PRACTORUM_API: its address; PRACTORUM_SYNC_TRY: four app
+/// sessions with the entitlement, the last one of another account.
+#[test]
+#[ignore = "needs a local server"]
+fn two_state_folders_and_a_real_server() {
+    let tokens: Vec<Http> = std::env::var("PRACTORUM_SYNC_TRY").unwrap().split(',').map(|t| Http { token: t.into(), lie: Mutex::new(None) }).collect();
+    let [na, nb, nc, other] = &tokens[..] else { panic!("four tokens") };
+    let (a, b) = (Pc::new("Ann's Mac"), Pc::new("Desk PC"));
+    let at = |pc: &'static Pc, net: &'static Http| Here { state: pc.state.clone(), claude: pc.claude.clone(), keys: &pc.keys, net, account: "acc".into() };
+    let leak = |pc: Pc| -> &'static Pc { Box::leak(Box::new(pc)) };
+    let net = |n: &Http| -> &'static Http { Box::leak(Box::new(Http { token: n.token.clone(), lie: Mutex::new(None) })) };
+    let (a, b, na, nb, nc, other) = (leak(a), leak(b), net(na), net(nb), net(nc), net(other));
+    let (ha, hb) = (at(a, na), at(b, nb));
+    let go = |h: &Here| while h.round().unwrap() {};
+    ha.net.call("DELETE", "/v1/sync", None).unwrap();
+
+    let p = Waiting { what: What::Start { name: a.name.into(), old: String::new() }, vault: Vault::new().unwrap(), code: crate::account::random_bytes().unwrap() };
+    ha.begin(&p).unwrap();
+    ha.begin(&p).unwrap();   // twice, as after a lost answer
+    ha.shown(&json!({ "theme": "dark" })).unwrap();
+    skill(&a.claude, "hunt", "one");
+    let space = a.run("run-20261224-100000", "Add login");
+    // a long run: more than one part
+    let line = json!({ "ts": "2026-12-24T10:02:00Z", "event": "message", "text": "x".repeat(4000) }).to_string();
+    use std::io::Write as _;
+    let mut log = fs::OpenOptions::new().append(true).open(space.join("sessions/orch/records.jsonl")).unwrap();
+    for _ in 0..450 { writeln!(log, "{line}").unwrap(); }
+    go(&ha);
+
+    // the other computer is added with the two codes
+    let mut new = pair::Pairing::ask(nb, &p.vault.id).unwrap();
+    let mut old = pair::Pairing::offer(&p.vault.id);
+    old.step(na).unwrap();
+    new.step(nb).unwrap();
+    old.step(na).unwrap();
+    let st = ha.load();
+    assert_eq!(old.give(na, "1", &p.vault, st.n, &st.h).unwrap(), pair::Typed::Again);
+    assert_eq!(old.give(na, &code(&new), &p.vault, st.n, &st.h).unwrap(), pair::Typed::Sent);
+    new.step(nb).unwrap();
+    let (v, n, h) = new.take(&code(&old)).unwrap().unwrap();
+    hb.take_part(&v, b.name, n, h).unwrap();
+    go(&hb);
+    assert_eq!(hb.shown(&json!({ "theme": "light" })).unwrap()["theme"], "dark");
+    assert!(b.skill_text("hunt").contains("one"));
+    let id = hb.rows()[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(hb.run(&id).unwrap()["log"].as_array().unwrap().len(), 452);
+    println!("A to B: settings, a skill and a run of {} records arrived", 452);
+
+    // both change
+    hb.shown(&json!({ "theme": "dark" })).unwrap();
+    ha.shown(&json!({ "theme": "light" })).unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    hb.shown(&json!({ "theme": "system" })).unwrap();
+    std::thread::scope(|s| { for _ in 0..2 { s.spawn(|| at(a, na).round()); s.spawn(|| at(b, nb).round()); } });
+    go(&ha); go(&hb); go(&ha);
+    assert_eq!(ha.shown(&json!({ "theme": "light" })).unwrap()["theme"], "system");
+    println!("both changed: the newer one won on both");
+
+    // the server swaps two items, then gives an old head
+    let old_head = na.call("GET", "/v1/sync?known=0", None).unwrap();
+    skill(&a.claude, "one", &"y".repeat(50));
+    skill(&a.claude, "two", &"y".repeat(50));
+    go(&ha);
+    let (head, _) = { let (v, mut st) = (ha.vault("").unwrap().unwrap(), ha.load()); (ha.read_head(&v, &mut st).unwrap(), 0) };
+    let (one, two) = (Here::ids(&v, "skill", "one", &head.skills["one"])[0].clone(), Here::ids(&v, "skill", "two", &head.skills["two"])[0].clone());
+    let (d1, d2) = (na.call("GET", &format!("/v1/sync/item/{one}"), None).unwrap(), na.call("GET", &format!("/v1/sync/item/{two}"), None).unwrap());
+    *nb.lie.lock().unwrap() = Some(Box::new(move |path, got| if path.ends_with(&one) { d2.clone() } else if path.ends_with(&two) { d1.clone() } else { got }));
+    assert_eq!(hb.round(), Err(Fault::Is("changed")));
+    assert!(!b.claude.join("skills/one").exists());
+    *nb.lie.lock().unwrap() = Some(Box::new(move |path, got| if path.starts_with("/v1/sync?") { old_head.clone() } else { got }));
+    assert_eq!(hb.round(), Err(Fault::Is("old")));
+    *nb.lie.lock().unwrap() = None;
+    go(&hb);
+    assert!(b.claude.join("skills/one").exists() && b.claude.join("skills/two").exists());
+    println!("swapped items and an old head were refused, the honest answer went on");
+
+    // another account, a wrong code, a lost computer
+    assert!(other.call("GET", "/v1/sync", None).unwrap()["vault"].is_null());
+    assert!(at(b, nb).join_with_code("b", &lock::code_text(&[7; 20])).is_err());
+    let q = Waiting { what: What::Remove, vault: Vault::new().unwrap(), code: crate::account::random_bytes().unwrap() };
+    ha.begin(&q).unwrap();
+    go(&ha);
+    assert_eq!(hb.round(), Err(Fault::Is("signed_out")));
+    let _ = nc;   // its session ended with b's
+    assert_eq!(nc.call("GET", "/v1/sync", None), Err(Fault::Is("signed_out")));
+    let (v, mut st) = (ha.vault("").unwrap().unwrap(), State { n: 0, h: String::new(), ..ha.load() });
+    let head = ha.read_head(&v, &mut st).unwrap();
+    assert_eq!((head.computers.len(), head.skills.len(), head.runs.len()), (1, 3, 1));
+    println!("a lost computer was signed out, and everything went up again under a new key");
+    ha.net.call("DELETE", "/v1/sync", None).unwrap();
+    assert_eq!(ha.round(), Err(Fault::Is("gone")));
+}

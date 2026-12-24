@@ -198,7 +198,7 @@ pub(crate) fn call(method: &str, path: &str, session: Option<&str>, body: Option
 }
 
 /// As `call`, with the server's code for the error between the two.
-fn send(method: &str, path: &str, session: Option<&str>, body: Option<&Value>, timeout: Duration) -> Result<Value, (u16, String, String)> {
+pub(crate) fn send(method: &str, path: &str, session: Option<&str>, body: Option<&Value>, timeout: Duration) -> Result<Value, (u16, String, String)> {
     let auth = session.map(|s| format!("Bearer {s}"));
     let text = body.map(Value::to_string);
     let mut headers = vec![("Accept", "application/json")];
