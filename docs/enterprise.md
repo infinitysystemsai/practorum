@@ -88,8 +88,9 @@ session, and the open connections of the app and the phone, at once. It needs th
 
 **Turn it on** in Settings → Account → **Company sign-in**, step 4 (only the team's owner). Copy the address and the token into your provider: the
 token shows once, and our server keeps only its hash. **New token** ends the old one at once. The card says when your provider last called, and
-what was last refused and why. Whoever has the token can read this list of people, remove them, take seats and make admins among them. They cannot
-sign in with it, and cannot touch you or members from GitHub.
+what was last refused and why. Whoever has the token can read this list of people, remove them, take seats and make admins among them. The
+token is no sign-in, and cannot touch you or members from GitHub. But an employee who has it, and whom your sign-in page lets in, can add
+themselves and become an admin: keep it like a password.
 
 ### What changes
 
