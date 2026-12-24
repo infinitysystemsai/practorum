@@ -41,6 +41,9 @@
   answer from a phone or the web (`app.practorum.com`: approve, change or reject; merge or send back) through the same commands as its
   own buttons. The server keeps no run: a phone that connects gets the active ones from the app. A yes counts only for the plan or
   commit that the phone showed. **Sign out phones** ends every phone's session at once.
+  With the `notifications` entitlement the phone page also has **Notifications** (off until turned on): a push to that phone, or an
+  email to an address you confirm, when a plan or a merge waits, a run failed or a run is done, also while no page is open. The app
+  must run and be online. A push names the run, encrypted so that the push service cannot read it; an email names no run.
   **Usage data**, off unless turned on, sends once a week exactly `{install_id, os, app_version, week, runs,
   green_merges}`; the page shows the report as it would go out. For a local server: `PRACTORUM_API=http://localhost:8787`
   and, in a debug build, `PRACTORUM_ENTITLEMENT_KEY=<its public key>`.

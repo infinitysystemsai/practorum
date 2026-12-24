@@ -52,6 +52,7 @@ fn wanted() -> Option<String> {
 pub fn start() {
     std::thread::spawn(|| {
         let mut backoff = Duration::from_secs(1);
+        let (mut seen, mut last) = (Seen::default(), String::new());
         loop {
             let Some(session) = wanted() else {
                 STATE.store(0, Ordering::Relaxed);
@@ -59,9 +60,12 @@ pub fn start() {
                 std::thread::sleep(Duration::from_secs(10));
                 continue;
             };
+            if last != session {   // another account must hear nothing of the last one's runs
+                (seen, last) = (Seen::default(), session.clone());
+            }
             STATE.store(1, Ordering::Relaxed);
             let began = Instant::now();
-            if let Err(e) = connect(&crate::account::api_base(), &session).and_then(|ws| serve(ws, &session)) {
+            if let Err(e) = connect(&crate::account::api_base(), &session).and_then(|ws| serve(ws, &session, &mut seen)) {
                 eprintln!("relay: {e}");
             }
             STATE.store(0, Ordering::Relaxed);
@@ -188,10 +192,19 @@ struct Seen {
 }
 
 impl Seen {
-    /// Everything active and open goes out again; what was asked can still be answered meanwhile.
+    /// Everything active and open goes out again; what was asked can still be answered meanwhile. A run
+    /// that was active stays known, without its state: when it ended in between, that is still told (the server sends
+    /// notifications for it). An end that was told is not repeated.
     fn send_again(&mut self) {
-        self.runs.clear();
+        self.runs.retain(|_, (status, _)| status.is_empty() || ACTIVE.contains(&status.as_str()));
+        self.runs.values_mut().for_each(|(status, _)| status.clear());
         self.sent.clear();
+    }
+
+    /// A new connection: as after `resend`, but nothing that was asked on the last one can be answered.
+    fn connected(&mut self) {
+        *self = Seen { runs: std::mem::take(&mut self.runs), ..Seen::default() };
+        self.send_again();
     }
 
     fn waits_for(&self, id: &str) -> bool {
@@ -308,9 +321,9 @@ fn apply(about: Asked, d: Decision) -> Result<(), String> {
     }
 }
 
-fn serve(mut ws: WebSocket<Box<dyn Stream>>, session: &str) -> Result<(), String> {
+fn serve(mut ws: WebSocket<Box<dyn Stream>>, session: &str, seen: &mut Seen) -> Result<(), String> {
     STATE.store(2, Ordering::Relaxed);
-    let mut seen = Seen::default();
+    seen.connected();
     let mut ahead = None;   // the server's clock less ours; without its `hello` no answer counts
     let (mut polled, mut pinged) = (None::<Instant>, Instant::now());
     let (began, wall) = (Instant::now(), clock());
@@ -347,7 +360,7 @@ fn serve(mut ws: WebSocket<Box<dyn Stream>>, session: &str) -> Result<(), String
                 let _ = ws.flush();
                 return Ok(());
             }
-            for m in changes(&mut seen, &runs_now(), plan) {
+            for m in changes(seen, &runs_now(), plan) {
                 ws.send(Message::text(m.to_string())).map_err(|e| e.to_string())?;
             }
         }
@@ -448,6 +461,20 @@ mod tests {
         let many: Vec<Run> = (0..20).map(|i| run(&format!("n{i}"), "running")).collect();
         assert_eq!(changes(&mut seen, &many, sum).len(), PER_POLL);
         assert_eq!(changes(&mut seen, &many, sum).len(), PER_POLL, "the rest on the next poll");
+    }
+
+    #[test]
+    fn a_run_that_ended_while_the_line_was_down_is_told_once() {
+        let mut seen = Seen::default();
+        let sum = |run: &str, _: &str| (format!("{run}:1"), "a plan".to_string());
+        let states = |out: Vec<Value>| out.iter().filter_map(|m| m["state"].as_str().map(String::from)).collect::<Vec<_>>();
+        changes(&mut seen, &[run("a", "running"), run("b", "done"), run("c", "awaiting")], sum);
+        seen.connected();
+        assert!(seen.asked.is_empty(), "a new connection takes no answer to an old question");
+        seen.send_again();   // a phone connects before the first poll
+        assert_eq!(states(changes(&mut seen, &[run("a", "done"), run("b", "done"), run("c", "awaiting")], sum)), ["done", "awaiting"]);
+        seen.connected();
+        assert_eq!(states(changes(&mut seen, &[run("a", "done"), run("b", "done"), run("c", "awaiting")], sum)), ["awaiting"], "an end that was told is not repeated");
     }
 
     #[test]
