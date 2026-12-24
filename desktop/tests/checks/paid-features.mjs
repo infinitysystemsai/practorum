@@ -36,8 +36,14 @@ export default () => [
     const reread = await __until(() => __count("account_status") > before);
     return { ok: free && waiting && back && off && six && on && id && reread, detail: JSON.stringify({ free, waiting, back, off, report, on, id, reread }) };` },
 
+  { name: "while the server says paid plans are not open, a signed-in Free account sees no Upgrade", cfg: {
+      account: { signedIn: true, signingIn: false, login: "ann", org: null, plan: "free", entitlements: [], relay: "off", paidOpen: false } }, body: `
+    ${TO_ACCOUNT}
+    const who = await __until(() => __q("#account-sign-out"));
+    return { ok: !!who && !__q("#account-upgrade-pro") && !__q("#account-upgrade-team") && !__q("#account-interval"), detail: text("#account") };` },
+
   { name: "signed in on Free, Account offers Pro and Team yearly first, and Get Pro opens checkout for the period picked", cfg: {
-      account: { signedIn: true, signingIn: false, login: "ann", org: null, plan: "free", entitlements: [], relay: "off" } }, body: `
+      account: { signedIn: true, signingIn: false, login: "ann", org: null, plan: "free", entitlements: [], relay: "off", paidOpen: true } }, body: `
     ${TO_ACCOUNT}
     const who = text("#account").includes("Signed in as @ann") && !!__q("#account-sign-out");
     await __until(() => __q("#account-upgrade-pro"));

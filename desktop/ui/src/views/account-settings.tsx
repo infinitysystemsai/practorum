@@ -11,7 +11,7 @@ import { Row, Section, Seg } from "@/views/settings-view"
 // account.rs: the plan and entitlements come from the server's signed token, checked in the core
 type Org = { id: string; name: string; role: "owner" | "member"; seats: number }
 type Account = { signedIn: boolean; signingIn: boolean; login: string | null; org: Org | null
-  plan: "free" | "pro" | "team" | "enterprise"; entitlements: string[]; relay: "off" | "connecting" | "connected" }
+  plan: "free" | "pro" | "team" | "enterprise"; entitlements: string[]; relay: "off" | "connecting" | "connected"; paidOpen: boolean }
 type Members = { seats: number; members: { login: string; role: string; joined: boolean }[] }
 type Telemetry = { on: boolean; report: Record<string, string | number> }
 
@@ -91,7 +91,7 @@ export function AccountSettings() {
         </div>
       </Section>
 
-      {a?.signedIn && plan === "free" && (
+      {a?.signedIn && a.paidOpen && plan === "free" && (
         <Section title="Upgrade" action={<Seg id="account-interval" label="Billing period" value={period}
           options={[["year", "Yearly (20% off)"], ["month", "Monthly"]]} onChange={(v) => setPeriod(v as "year" | "month")} />}>
           <div className="grid gap-3 sm:grid-cols-2">

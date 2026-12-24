@@ -34,7 +34,7 @@
 - **Account** (Settings → Account) is optional: everything on this computer works with no account and no network.
   Sign in with GitHub opens the browser (PKCE: the verifier stays in memory, and a `practorum://auth` link for a
   sign-in the app did not start is ignored); the session goes to the keychain (`practorum.account`). The page shows
-  the plan, Upgrade (Stripe Checkout in the browser), Manage billing (the Customer Portal) and, for a team owner, the
+  the plan, Upgrade (Stripe Checkout in the browser; only when the server says that paid plans are open), Manage billing (the Customer Portal) and, for a team owner, the
   seats. The plan comes from a signed entitlement token, checked in the app against the key in `account.rs`
   (`ENTITLEMENT_KEY`, set at release from the server's `npm run keygen`); it only shows or hides paid parts. With the
   `relay` entitlement the app keeps a WebSocket to the server, sends run states and the plans and merges that wait, and applies an

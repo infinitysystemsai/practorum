@@ -185,6 +185,7 @@ fn status() -> Value {
         "plan": ent.as_ref().and_then(|p| p["plan"].as_str()).unwrap_or("free"),
         "entitlements": ent.as_ref().map_or(json!([]), |p| p["ent"].clone()),
         "relay": crate::relay::state(),
+        "paidOpen": me["paid_plans"] == true,
     })
 }
 
