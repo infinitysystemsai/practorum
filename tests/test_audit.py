@@ -42,7 +42,7 @@ class Receiver:
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(h):
-                body = h.rfile.read(int(h.headers["Content-Length"]))
+                body = h.rfile.read(int(h.headers.get("Content-Length") or 0)) or b"null"
                 self.got.append((h.path, dict(h.headers), json.loads(body)))
                 h.send_response(self.answers.pop(0) if self.answers else 200)
                 for k, v in (headers or {}).items():
@@ -194,7 +194,7 @@ class Send(AuditCase):
 
     def test_it_does_not_follow_to_another_address(self):
         self.fill(1)
-        with Receiver() as other, Receiver(*[307] * 9, headers={"Location": other.url}) as r:
+        with Receiver() as other, Receiver(*[302, 307, 303] * 3, headers={"Location": other.url}) as r:
             audit.send(r.url, f"Authorization: {SECRET}", lambda s: None)
         self.assertEqual(other.got, [])
         self.assertEqual(len(self.waiting()), 1)
@@ -289,7 +289,7 @@ class Runs(TeamCase):
         self.assertEqual(rep.status, "done", rep.reason)
         self.assertEqual({x["what"] for x in self.lines()}, {"run.started", "run.ended", "merge.rejected", "merge"})
         text = json.dumps(self.lines())
-        for never in ("alpha", "create", "gh0-t0ken", "ana:", "git status", "sekret", '"f1', str(self.repo), self.space.name, "s3cr3t", "Acme"):
+        for never in ("alpha", "create", "gh0-t0ken", "ana:", "git status", "sekret", '"f1"', str(self.repo), self.space.name, "s3cr3t", "Acme"):
             self.assertNotIn(never, text)
 
     def test_the_users_yes_and_no_to_a_merge(self):

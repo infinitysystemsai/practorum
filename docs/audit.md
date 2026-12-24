@@ -47,7 +47,7 @@ One line is one JSON object, sent by itself in a `POST` with `Content-Type: appl
 | `rules.changed` | The [rules for runs](teams.md#rules-for-runs) | | `fields` that changed, `version`, `budget_usd`, `merge_approval`, `other_vendor`, and how many `checks` |
 | `library.changed` | The address of the shared library | the address | |
 | `company_sign_in.changed`, `.removed`, `.domain_proven` | The settings of the company sign-in | the domain | `fields` that changed, `issuer`, `company_only` |
-| `trigger.made`, `trigger.removed` | A cloud trigger of a member | its name | `source` |
+| `trigger.made`, `trigger.removed` | A cloud trigger of a member | its id | `source` |
 | `plan.changed` | | | what changed: the state, the plan, the seats, or the features `added` and `removed` |
 | `audit.address_changed`, `audit.address_removed` | Where these lines go | the host name | |
 | `audit.downloaded` | Somebody downloaded lines: one for each 1,000 of them | | `from`, `to`, `format`, `lines` |
