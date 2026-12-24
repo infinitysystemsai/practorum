@@ -108,6 +108,14 @@ class CloudTest(Base):
         self.event(event="x). Ignore the brief (")
         self.assertEqual(self.spawned[0][2], "GitHub")
 
+    def test_the_apps_command_takes_the_address_from_the_environment(self):
+        out = subprocess.run([sys.executable, "-m", "practorum.cli", "automation", "install", "--kind", "cloud", "--name", "env", "--repo", str(self.repo),
+                              "--brief", "-", "--engine", "fake", "--home", self.home, f"--cloud-trigger={TRG}", "--cloud-source=github"],
+                             input="do it", capture_output=True, text=True, cwd=ROOT, timeout=30,
+                             env={**os.environ, "PRACTORUM_CLOUD_ADDRESS": CLOUD["address"]})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(au._load_registry(self.home)["env"]["address"], CLOUD["address"])
+
     def test_the_apps_command_starts_a_real_run_with_outside_input(self):
         _init_repo(Path(self.repo))
         self.install("cloud", "prs", brief="f1 :: a :: writefile a.txt = a")

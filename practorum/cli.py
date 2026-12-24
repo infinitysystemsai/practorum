@@ -495,7 +495,8 @@ def _cmd_automation(a: argparse.Namespace) -> int:
             trigger = {"after": a.after, "on": a.on, "body": a.body == "on", "event": a.event, "label": a.label,
                        "branch": a.branch, "filter_path": a.filter_path, "filter_op": a.filter_op,
                        "filter_value": a.filter_value, "per_hour": a.per_hour, "action": a.pr_action, "channels": a.channels, "emoji": a.emoji,
-                       "trigger": a.cloud_trigger, "source": a.cloud_source, "address": a.cloud_address}
+                       "trigger": a.cloud_trigger, "source": a.cloud_source,
+                       "address": os.environ.pop("PRACTORUM_CLOUD_ADDRESS", None)}   # not an argument: those show in the list of processes
             options = {"model": a.model, "effort": a.effort, "cwd": a.cwd, "description": a.description,
                        "visualization": a.visualization, "memory": a.memory, "evolve": a.evolve, "track": a.track,
                        "merge_approval": a.merge_approval, "does": a.does}
@@ -920,7 +921,7 @@ def main(argv: list[str] | None = None) -> int:
     at.add_argument("--filter-op", default=None, choices=["equals", "contains", "matches"], help="webhook: ... that equals / contains / matches (a safe pattern)")
     at.add_argument("--filter-value", default=None, help="webhook: ... this value")
     at.add_argument("--per-hour", default=None, help="webhook: the most runs an hour (default 10)")
-    for key, what in (("trigger", "its id"), ("source", "github, linear, slack or other"), ("address", "its address")):
+    for key, what in (("trigger", "its id"), ("source", "github, linear, slack or other")):
         at.add_argument(f"--cloud-{key}", default=None, help=f"cloud: the server's trigger, {what} (the app fills it in)")
     at.add_argument("--model", default=None, help="the run's model (empty: the engine's own); draft / improve: the agent's")
     at.add_argument("--effort", default=None, help=f"the run's reasoning effort: {', '.join(EFFORTS[1:])} (empty: the CLI's)")

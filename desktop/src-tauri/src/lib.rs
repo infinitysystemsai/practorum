@@ -2164,7 +2164,7 @@ pub(crate) fn automations(state: &Path) -> serde_json::Map<String, Value> {
 const AUTOMATION_EXTRA: [&str; 22] = ["schedule", "branch", "filter-path", "filter-op", "filter-value", "per-hour",
                                       "model", "effort", "cwd", "description", "visualization", "memory", "evolve", "action", "channels",
                                       "track", "emoji", "merge-approval", "does",   // wave 4: track; wave 14: emoji; app tasks: does
-                                      "cloud-trigger", "cloud-source", "cloud-address"];   // triggers.rs
+                                      "cloud-trigger", "cloud-source", "cloud-address"];   // triggers.rs; the address goes by the environment
 
 /// Create, or replace (edit) by name. The schedule is for `cron`: `at` + `days`, or `every_minutes`
 /// (also a `github` poll interval), or `extra.schedule` (a cron expression or plain words).
@@ -2300,6 +2300,10 @@ fn install_automation(kind: String, repo: String, brief: String, name: String, e
     for (key, value) in extra.unwrap_or_default() {
         if !AUTOMATION_EXTRA.contains(&key.as_str()) {
             return Err(format!("unknown automation setting {key:?}"));
+        }
+        if key == "cloud-address" {   // who knows it can send events: other users of this computer see arguments
+            cmd.env("PRACTORUM_CLOUD_ADDRESS", value);
+            continue;
         }
         cmd.arg(format!("--{key}={value}"));
     }
