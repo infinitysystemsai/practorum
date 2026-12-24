@@ -49,11 +49,13 @@ One line is one JSON object, sent by itself in a `POST` with `Content-Type: appl
 | `company_sign_in.changed`, `.removed`, `.domain_proven` | The settings of the company sign-in | the domain | `fields` that changed, `issuer`, `company_only` |
 | `trigger.made`, `trigger.removed` | A cloud trigger of a member | its id | `source` |
 | `plan.changed` | | | what changed: the state, the plan, the seats, or the features `added` and `removed` |
-| `audit.address_changed`, `audit.address_removed` | Where these lines go | the host name | |
+| `audit.address_changed`, `audit.address_removed` | Where these lines go | the host name | changed: `fields` (`address`, `header`) |
 | `audit.downloaded` | Somebody downloaded lines: one for each 1,000 of them | | `from`, `to`, `format`, `lines` |
 | `audit.lines_skipped` | Too many lines waited for the address | | `count` |
+| `audit.refusals_left_out` | Refused sign-ins that were not written | | `why`, `count` |
 
-Anybody can cause refused sign-ins, so at most 100 of them an hour are written; the last one says so (`more`).
+Anybody can cause refused sign-ins, so at most 100 an hour are written for each reason (`why`): a flood of one kind hides no other. The last one says so (`more`),
+and within about an hour `audit.refusals_left_out` counts the ones that were not written.
 
 ### Download
 
@@ -62,14 +64,15 @@ cell that a spreadsheet would run as a formula has a `'` in front.
 
 ### Send them on
 
-In the same place, write an address and, if it needs one, a header as `Name: value`. The address must be https on port 443 with a public host name. A redirect is
+In the same place, the team's owner writes an address and, if it needs one, a header as `Name: value`; admins see where the lines go. The address must be https on port 443 with a public host name. A redirect is
 not followed. The header is kept encrypted, opens only for the address it was given for, and is never shown again.
 
 - **Save and send a line** sends the line about this change at once, so you see if it works. Lines from before that stay for the download.
 - The lines go one at a time, the oldest first. When the address does not answer with a 2xx, the same line is tried again after a minute, then at growing
   intervals of up to an hour. The settings say when the address last took a line, what went wrong and how many wait.
 - At most 10,000 lines wait. Past that the oldest are not sent any more: `audit.lines_skipped` says how many, and the download still has them.
-- When somebody changes or removes the address, the old one gets a last line about it, if it answers just then.
+- When the owner changes the address or the header, or stops sending, the old address gets the line about it at once, with its old header and before anything that
+  waits. When it does not take that line, it is tried again for 7 days, for up to 5 old addresses. Until then its header is kept. The line is in the download too.
 
 ## Lines of the computers
 
@@ -133,8 +136,8 @@ an agent or a build can read neither the lines, nor write or delete one, nor rea
 - **The signature of a merge record** proves that the holder of that computer's key signed this very text, and that nobody changed it after. Compare the `sha256` with the
   `merges.jsonl` of the run, and check that file with `prac verify`. It does not prove that the text is true, that the checks were good, or who sat at the computer: the key lies in
   the user's own files. Keep the first fingerprint you see of each computer; a new one means a new key.
-- **The lines of the server** are certain in another way: nobody in your team can change or delete them, the owner included. Whoever holds the owner's or an
-  admin's account can turn off sending; the last line to the old address says so.
+- **The lines of the server** are certain in another way: nobody in your team can change or delete them, the owner included. Whoever holds the owner's
+  account can turn off sending; the last line to the old address says so.
 - **The clock** of a computer's line is the one of that computer.
 
 ## Examples

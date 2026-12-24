@@ -20,8 +20,8 @@ const day = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart
 const secs = (date: string, time: string) => Math.floor(new Date(`${date}T${time}`).getTime() / 1000)
 const DAY = 86400_000
 
-/** Settings → Account, for the owner and the admins of a team whose plan has the audit export. */
-export function AuditExport() {
+/** Settings → Account, for the owner and the admins of a team whose plan has the audit export. Only the owner sets where the lines go. */
+export function AuditExport({ owner }: { owner: boolean }) {
   const [a, setA] = useState<Audit | null>(null), [busy, setBusy] = useState(""), [why, setWhy] = useState("")
   const [from, setFrom] = useState(() => day(new Date(Date.now() - 30 * DAY))), [to, setTo] = useState(() => day(new Date()))
   const [address, setAddress] = useState<string | null>(null), [header, setHeader] = useState("")
@@ -63,9 +63,11 @@ export function AuditExport() {
             </div>
             <p id="audit-kept" className="text-xs text-muted-foreground">{a.oldest ? t("{n} lines since {time}. A download is written as a line too.", { n: a.lines, time: at(a.oldest) }) : t("There are no lines yet.")}</p>
           </div>
-          <form className="flex flex-col gap-3 px-4 py-3.5" onSubmit={(e) => { e.preventDefault(); save({ address: shown, ...(header ? { header } : {}) }) }}>
+          <form className="flex flex-col gap-3 px-4 py-3.5" onSubmit={(e) => { e.preventDefault(); if (owner) save({ address: shown, ...(header ? { header } : {}) }) }}>
             <div className="text-sm">{t("Send them on")}</div>
             <p className="text-xs text-muted-foreground">{t("Each new line also goes to an https address of your company, such as a log collector. Lines from before stay here.")}</p>
+            {!owner && <p id="audit-owner" className="text-xs">{a.address ? t("They go to {address}. Only the team's owner can change that.", { address: a.address }) : t("They go nowhere yet. Only the team's owner can set an address.")}</p>}
+            {owner && <>
             <div className="flex flex-col gap-1"><Label htmlFor="audit-address" className="text-xs">{t("Address")}</Label>
               <Input id="audit-address" className="h-8" value={shown} maxLength={500} placeholder="https://logs.example.com/practorum" spellCheck={false} onChange={(e) => setAddress(e.target.value)} /></div>
             <div className="flex flex-col gap-1"><Label htmlFor="audit-header" className="text-xs">{t("Header")}</Label>
@@ -76,6 +78,7 @@ export function AuditExport() {
               {a.address && a.header && <Button id="audit-no-header" type="button" size="sm" variant="outline" disabled={!!busy} onClick={() => save({ address: a.address, header: "" })}>{t("Remove the header")}</Button>}
               {a.address && <Button id="audit-stop" type="button" size="sm" variant="outline" disabled={!!busy} onClick={remove}>{t("Stop sending")}</Button>}
             </div>
+            </>}
             {a.address && <div id="audit-state" role="status" className="flex flex-col gap-1 text-xs text-muted-foreground">
               <span>{a.ok_at ? t("The address last took a line on {time}.", { time: at(a.ok_at) }) : t("The address has not taken a line yet.")}</span>
               {a.error && <span className="text-destructive">{t("It failed on {time}: {why}", { time: at(a.error.at), why: a.error.note })}</span>}
