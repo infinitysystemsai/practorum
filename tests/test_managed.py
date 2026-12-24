@@ -189,7 +189,7 @@ class Level(unittest.TestCase):
         """What the agent program is started with, for a chat turn at `autonomy`."""
         with company(raw):
             engine = get_engine(name)
-            with mock.patch.object(type(engine), "_stream", return_value=("ok", "s")) as stream:
+            with mock.patch.object(type(engine), "_stream", return_value=("ok", "abcdef012345")) as stream:
                 engine.chat("hi", autonomy=autonomy)
             return stream.call_args[0][0]
 
@@ -202,6 +202,12 @@ class Level(unittest.TestCase):
         self.assertIn("danger-full-access", self.argv("codex", "full", {}))
         self.assertNotIn("danger-full-access", self.argv("codex", "full", {"HighestAccessLevel": "high"}))
         self.assertIn("read-only", self.argv("codex", "full", {"HighestAccessLevel": "off"}))
+
+    def test_a_chat_of_grok_too(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"PRACTORUM_STATE": d}), \
+                mock.patch.object(sandbox, "kind", lambda: "seatbelt"), mock.patch.object(sandbox, "wrap", lambda argv, *a, **k: argv):
+            self.assertIn("bypassPermissions", self.argv("grok", "high", {}))
+            self.assertIn("dontAsk", self.argv("grok", "high", {"HighestAccessLevel": "off"}))
 
     def test_the_tools_of_a_turn_go_by_the_same_level(self):
         """Computer use and the browser are given before the engine starts."""
@@ -289,6 +295,12 @@ class CommandLine(MergeCase):
                 code, _, err = _cli(*args)
                 self.assertEqual(code, 2, args)
                 self.assertIn("your organization does not allow the agent", err)
+
+    def test_the_readiness_check_keeps_the_sandbox_too(self):
+        for raw, boxed in (({}, False), ({"HighestAccessLevel": "medium"}, True)):
+            with company(raw), mock.patch("practorum.readiness.check", return_value=[]) as check:
+                _cli("readiness", "--repo", str(self.repo), "--no-sandbox")
+            self.assertEqual(check.call_args[0][5], boxed)
 
     def test_a_run_that_waits_goes_on_only_with_an_allowed_agent(self):
         """Approve reads the agents that the run was saved with."""
