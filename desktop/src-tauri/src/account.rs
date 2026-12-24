@@ -194,6 +194,11 @@ fn status() -> Value {
 /// One call to the server: its JSON answer (null for none), else (HTTP status, the server's message); status 0 when
 /// it could not be reached.
 pub(crate) fn call(method: &str, path: &str, session: Option<&str>, body: Option<&Value>) -> Result<Value, (u16, String)> {
+    send(method, path, session, body, TIMEOUT).map_err(|(status, _, message)| (status, message))
+}
+
+/// As `call`, with the server's code for the error between the two.
+fn send(method: &str, path: &str, session: Option<&str>, body: Option<&Value>, timeout: Duration) -> Result<Value, (u16, String, String)> {
     let auth = session.map(|s| format!("Bearer {s}"));
     let text = body.map(Value::to_string);
     let mut headers = vec![("Accept", "application/json")];
@@ -204,13 +209,26 @@ pub(crate) fn call(method: &str, path: &str, session: Option<&str>, body: Option
         headers.push(("Content-Type", "application/json"));
     }
     let url = format!("{}{path}", api_base());
-    let (status, _, reply) = crate::connectors::curl(method, &url, &headers, text.as_deref(), Instant::now() + TIMEOUT)
-        .map_err(|e| (0, format!("Could not reach Practorum: {e}")))?;
+    let (status, _, reply) = crate::connectors::curl(method, &url, &headers, text.as_deref(), Instant::now() + timeout)
+        .map_err(|e| (0, String::new(), format!("Could not reach Practorum: {e}")))?;
     if (200..300).contains(&status) {
         return Ok(serde_json::from_str(&reply).unwrap_or(Value::Null));
     }
     let v: Value = serde_json::from_str(&reply).unwrap_or_default();
-    Err((status, v["error"]["message"].as_str().map_or_else(|| format!("Practorum answered HTTP {status}."), String::from)))
+    Err((status, v["error"]["code"].as_str().unwrap_or("").into(),
+         v["error"]["message"].as_str().map_or_else(|| format!("Practorum answered HTTP {status}."), String::from)))
+}
+
+/// The account that is signed in.
+pub(crate) fn id() -> Option<String> {
+    session()?;
+    cache()["me"]["account"]["id"].as_str().map(String::from)
+}
+
+/// A call of sync (sync/mod.rs): an item of 1 MB on a slow line takes its time.
+pub(crate) fn sync_call(method: &str, path: &str, body: Option<&Value>) -> Result<Value, (u16, String, String)> {
+    let s = session().ok_or((401, String::new(), "Sign in first.".to_string()))?;
+    send(method, path, Some(&s), body, Duration::from_secs(120)).inspect_err(|(status, ..)| if *status == 401 { forget() })
 }
 
 /// A call with the session; a session the server no longer knows signs this app out.

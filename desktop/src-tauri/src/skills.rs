@@ -37,6 +37,11 @@ fn homes() -> Homes {
     }
 }
 
+/// The folder of the `claude` CLI, whose `skills` are the user's own.
+pub(crate) fn claude_home() -> PathBuf {
+    homes().claude
+}
+
 /// `name: value` pairs of a SKILL.md front matter (the block between the first two `---` lines).
 /// Handles plain, quoted and `>` / `|` block values: enough for name and description.
 pub(crate) fn front_matter(text: &str) -> HashMap<String, String> {
