@@ -14,6 +14,9 @@ export const stub = `
     case "sso_check_domain": if (!cfg.dns) throw "There is no TXT record _practorum.acme.com with this value yet."; return cfg.sso = { ...cfg.sso, proven: true };
     case "sso_try": return null;
     case "sso_remove": cfg.sso = null; return null;
+    case "scim_token": cfg.scimMade = (cfg.scimMade || 0) + 1; cfg.sso = { ...cfg.sso, scim: { address: "https://api.practorum.com/scim/v2", last_at: null, refused: null } };
+      return { address: "https://api.practorum.com/scim/v2", token: "tok" + cfg.scimMade };
+    case "scim_off": cfg.sso = { ...cfg.sso, scim: null }; return null;
     case "team_let_in": cfg.members = { ...cfg.members, removed: cfg.members.removed.filter((p) => p.id !== args.account) }; return null;
 `;
 
@@ -23,6 +26,10 @@ const owner = (sso = true) => { const a = as("ann", "owner", FEATURES); return {
 const bob = (over = {}) => ({ ...as("bob@acme.com", "member", FEATURES), company: true, plan: "enterprise", paidOpen: true, ...over });
 const LIST = { seats: 4, members: [{ id: 1, login: "ann", role: "owner", joined: true, you: true }, { id: 500000000000007, login: "bob@acme.com", role: "member", joined: true, you: false, company: true },
   { id: 2, login: "cid", role: "member", joined: true, you: false, no_seat: true }], removed: [{ id: "acc_9", login: "eve@acme.com" }] };
+const READY = { ...NEW, domain: "acme.com", proven: true, issuer: "https://acme.okta.com", client_id: "c", has_secret: true, tried: { at: 1, ok: true, note: "ann@acme.com" } };
+const REFUSED = "cid@acme.com: all 4 paid seats of your Practorum team are taken. Add a seat in the billing portal, or remove somebody; then provision this person again.";
+const SCIM = { seats: 4, admins_by_group: true, members: [LIST.members[0], { ...LIST.members[1], scim: true, role: "admin" }, { id: 500000000000008, login: "dee@acme.com", role: "member", joined: false, you: false, company: true, scim: true },
+  { id: 500000000000009, login: "old@acme.com", role: "member", joined: true, you: false, company: true }] };
 const set = (id, v) => `__set(__q("${id}"), ${JSON.stringify(v)}); await __sleep(20);`;
 
 export default () => [
@@ -89,6 +96,37 @@ export default () => [
     const back = await __until(() => !__q("#team-removed")) && last("team_let_in").account === "acc_9";
     return { ok: names && seats && says && gone && back, detail: JSON.stringify({ names, seats, says, gone, back }) };` },
 
+  { name: "company: SCIM is turned on after a question, shows its token once, tells the last call and refusal, and is turned off", cfg: { account: owner(), members: LIST, sso: READY }, body: `
+    ${TO_ACCOUNT}
+    await __until(() => __q("#scim-token-new")); const off = !__q("#scim-address") && !__q("#scim-off");
+    __click("#scim-token-new"); await __until(() => __q("#sso-confirm-yes")); const asked = __count("scim_token") === 0 && text("#sso-confirm").includes("only people whom your provider sends"); __click("#sso-confirm-yes");
+    await __until(() => __q("#scim-token") && __q("#scim-address")); const shown = text("#scim-token") === "tok1" && text("#scim-address") === "https://api.practorum.com/scim/v2" && text("#scim-last").includes("has not called yet");
+    __cfg.sso = { ...__cfg.sso, scim: { ...__cfg.sso.scim, last_at: 1766600000, refused: { at: 1766600000, note: ${JSON.stringify("<b>x</b> " + REFUSED)} } } }; window.dispatchEvent(new Event("focus"));
+    const said = await __until(() => text("#scim-refused").includes("<b>x</b> cid@acme.com: all 4 paid seats") && text("#scim-last").includes("last called")) && !__q("#scim-refused b");
+    __click("#scim-token-new"); await __until(() => __q("#sso-confirm-yes")); const again = text("#sso-confirm").includes("stops at once"); __click("#sso-confirm-yes"); const second = await __until(() => text("#scim-token") === "tok2");
+    __click('[data-tab="general"]'); await __until(() => __q("#set-budget-usd")); __click('[data-tab="account"]'); await __until(() => __q("#scim-address")); const once = !__q("#scim-token");
+    __click("#scim-off"); await __until(() => __q("#sso-confirm-yes")); __click("#sso-confirm-yes"); const ended = await __until(() => !__q("#scim-address") && __count("scim_off") === 1);
+    const r = { off, asked, shown, said, again, second, once, ended };
+    return { ok: Object.values(r).every(Boolean), detail: JSON.stringify(r) };` },
+
+  { name: "company: without the plan SCIM can only be turned off", cfg: { account: owner(), members: LIST, sso: { ...READY, plan: false, scim: { address: "https://api.practorum.com/scim/v2", last_at: 1, refused: null } } }, body: `
+    ${TO_ACCOUNT}
+    await __until(() => __q("#scim-off")); const only = !__q("#scim-token-new");
+    __click("#scim-off"); await __until(() => __q("#sso-confirm-yes")); __click("#sso-confirm-yes"); const ended = await __until(() => !__q("#scim"));
+    return { ok: only && ended, detail: JSON.stringify({ only, ended }) };` },
+
+  { name: "company: who came from the provider is marked, is not removed by hand, and the group decides who is an admin", cfg: { account: owner(false), members: SCIM }, body: `
+    ${TO_ACCOUNT}
+    await __until(() => __q("#account-members")); const row = (l) => __q('#account-members [data-login="' + l + '"]');
+    const bob = row("bob@acme.com"), dee = row("dee@acme.com"), old = row("old@acme.com");
+    const marked = bob.textContent.includes("From your provider") && !old.textContent.includes("From your provider") && dee.textContent.includes("Not signed in yet");
+    const kept = !bob.querySelector(".team-remove") && !dee.querySelector(".team-remove") && !!old.querySelector(".team-remove");
+    const role = !__q("#team-role-500000000000007") && bob.textContent.includes("Admin") && !!__q("#team-role-500000000000009");
+    const says = text("#team-scim").includes("would add them again") && text("#team-scim").includes("Practorum Admins");
+    __cfg.account = ${JSON.stringify(bob())}; __cfg.members = ${JSON.stringify({ seats: 4, members: [{ ...LIST.members[0], you: false }, { ...LIST.members[1], you: true, scim: true }] })}; __on.account({ payload: { ok: true } });
+    const stays = await __until(() => text("#account").includes("Signed in as bob@acme.com") && __q("#team-scim")) && !__q("#team-leave");
+    return { ok: marked && kept && role && says && stays, detail: JSON.stringify({ marked, kept, role, says, stays }) };` },
+
   { name: "company: a company account has no billing and no upgrade, and leaving the team signs it out", cfg: { account: bob(), members: { seats: 4, members: [{ ...LIST.members[0], you: false }, { ...LIST.members[1], you: true }] } }, body: `
     ${TO_ACCOUNT}
     await __until(() => __q("#team-leave"));
@@ -104,6 +142,12 @@ export default () => [
   { name: "company: picture of the set-up card", shot: "company-setup", cfg: { account: owner(), members: LIST, sso: { ...NEW, domain: "acme.com", record: { name: "_practorum.acme.com", value: "practorum-domain=Zk3vX0rY5cQm1nB8tLwPj7hSg2dFaUe9oIiKxVbN4M" }, issuer: "https://acme.okta.com",
       client_id: "0oa1b2c3d4", has_secret: true, tried: { at: 1, ok: false, note: "Your provider sent no email address. Give the client the email claim, and the person an address." } } }, body: `
     ${TO_ACCOUNT} await __until(() => __q("#sso")); __q("#sso").scrollIntoView(); await __sleep(300); return { ok: true, detail: "" };` },
+  { name: "company: picture of SCIM in the card", shot: "company-scim", cfg: { account: owner(), members: SCIM, sso: { ...READY, scim: { address: "https://api.practorum.com/scim/v2", last_at: 1766600000, refused: { at: 1766600000, note: REFUSED } } } }, body: `
+    ${TO_ACCOUNT} await __until(() => __q("#scim-token-new")); __click("#scim-token-new"); await __until(() => __q("#sso-confirm-yes")); __click("#sso-confirm-yes"); await __until(() => __q("#scim-token"));
+    __cfg.sso = { ...__cfg.sso, scim: { ...__cfg.sso.scim, last_at: 1766600000, refused: { at: 1766600000, note: ${JSON.stringify(REFUSED)} } } }; window.dispatchEvent(new Event("focus")); await __until(() => __q("#scim-refused"));
+    __q("#scim-address").scrollIntoView({ block: "center" }); await __sleep(300); return { ok: true, detail: "" };` },
+  { name: "company: picture of the list with people of the provider", shot: "company-scim-list", cfg: { account: owner(false), members: SCIM }, body: `
+    ${TO_ACCOUNT} await __until(() => __q("#team-scim")); __q("#account-members").scrollIntoView(); await __sleep(300); return { ok: true, detail: "" };` },
   { name: "company: picture of the sign-in and the list", shot: "company-list", cfg: { account: owner(false), members: LIST }, body: `
     ${TO_ACCOUNT} await __until(() => __q("#account-members")); __q("#team-removed").open = true; __q("#account-members").scrollIntoView(); await __sleep(300); return { ok: true, detail: "" };` },
   { name: "company: picture of the sign-in form", shot: "company-sign-in", cfg: {}, body: `

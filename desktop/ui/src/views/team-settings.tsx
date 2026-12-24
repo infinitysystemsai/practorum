@@ -13,8 +13,8 @@ import { RemovedPeople } from "@/views/company-settings"
 import { Section, Seg } from "@/views/settings-view"
 import type { Account, Invite } from "@/views/account-settings"
 
-type Member = { id: number; login: string; you: boolean; role: "owner" | "admin" | "member"; joined: boolean; company?: boolean; no_seat?: boolean }
-type Members = { seats: number; members: Member[]; removed?: { id: string; login: string }[] }
+type Member = { id: number; login: string; you: boolean; role: "owner" | "admin" | "member"; joined: boolean; company?: boolean; scim?: boolean; no_seat?: boolean }
+type Members = { seats: number; members: Member[]; removed?: { id: string; login: string }[]; admins_by_group?: boolean }
 
 /** Settings → Account: the user's own open invites, also without any plan. Only one team counts, so somebody in a team with seats
  *  leaves it first; the server says the same. */
@@ -56,6 +56,7 @@ export function TeamMembers({ org, roles, onLeft }: { org: NonNullable<Account["
   useEffect(() => { load() }, [load])
   if (!list) return null
   const owner = roles && org.role === "owner", manages = roles && org.role !== "member"
+  const sets = (m: Member) => owner && m.role !== "owner" && !(m.scim && list.admins_by_group)
 
   async function act(cmd: string, args: Record<string, unknown>, done: string, fail: string) {
     setBusy(true)
@@ -87,20 +88,25 @@ export function TeamMembers({ org, roles, onLeft }: { org: NonNullable<Account["
           <li key={m.id} data-login={m.login} className="flex min-h-11 items-center gap-2 border-b px-4 py-2 text-sm last:border-0">
             <span className="flex-1 font-mono">{shownName(m.login)}</span>
             {m.no_seat && <Badge variant="ghost">{m.company ? t("Not in the plan") : t("Must sign in with the company")}</Badge>}
-            {!m.joined && <Badge variant="ghost">{t("Not accepted yet")}</Badge>}
+            {m.scim && <Badge variant="ghost">{t("From your provider")}</Badge>}
+            {!m.joined && <Badge variant="ghost">{m.company ? t("Not signed in yet") : t("Not accepted yet")}</Badge>}
             {m.role === "owner" && <Badge variant="outline">{t("Owner")}</Badge>}
-            {m.role !== "owner" && owner && (
+            {sets(m) && (
               <Seg id={"team-role-" + m.id} label={t("Role of {name}", { name: shownName(m.login) })} value={m.role} options={[["member", "Member"], ["admin", "Admin"]]}
                 onChange={(role) => { if (role !== m.role) act("team_set_role", { id: m.id, role }, t("Role changed"), t("Could not change the role")) }} />
             )}
-            {m.role === "admin" && !owner && <Badge variant="outline">{t("Admin")}</Badge>}
-            {roles && m.you && m.role !== "owner" ? <Button id="team-leave" size="sm" variant="ghost" disabled={busy} onClick={() => leave(m)}>{t("Leave")}</Button>
+            {m.role === "admin" && !sets(m) && <Badge variant="outline">{t("Admin")}</Badge>}
+            {/* whom the provider added it would add again: the note below says where to remove them */}
+            {m.scim ? null : roles && m.you && m.role !== "owner" ? <Button id="team-leave" size="sm" variant="ghost" disabled={busy} onClick={() => leave(m)}>{t("Leave")}</Button>
               : (owner ? m.role !== "owner" : manages && m.role === "member") && (
                 <Button className="team-remove" size="sm" variant="ghost" disabled={busy} aria-label={t("Remove {name}", { name: shownName(m.login) })} onClick={() => remove(m)}>{t("Remove")}</Button>
               )}
           </li>
         ))}
       </ul>
+      {list.members.some((m) => m.scim) && <p id="team-scim" className="text-xs text-muted-foreground">
+        {t("People from your provider are added and removed there, in your company's sign-in provider. Here they cannot be removed or leave, because the provider would add them again.")}
+        {list.admins_by_group && " " + t("Its group Practorum Admins decides who of them is an admin.")}</p>}
       {manages && (
         <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); invite() }}>
           <Input id="team-invite" value={who} onChange={(e) => setWho(e.target.value)} placeholder={t("GitHub user name")} aria-label={t("GitHub user name")}
