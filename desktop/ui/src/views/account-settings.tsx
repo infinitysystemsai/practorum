@@ -13,6 +13,7 @@ import { ManagedNote } from "@/components/managed-note"
 import { TeamRules } from "@/views/team-rules"
 import { TeamInvites, TeamMembers } from "@/views/team-settings"
 import { SyncSettings } from "@/views/sync-settings"
+import { AuditExport } from "@/views/audit-export"
 import { CompanySettings, CompanySignIn } from "@/views/company-settings"
 
 // account.rs: the plan and entitlements come from the server's signed token, checked in the core
@@ -150,6 +151,7 @@ export function AccountSettings() {
         <TeamMembers org={a.org} roles={a.entitlements.includes("roles")} onLeft={a.company ? signOut : load} />
       )}
       {a?.signedIn && a.org?.role === "owner" && a.org.sso && <CompanySettings onChange={load} />}
+      {a?.signedIn && a.org && a.org.role !== "member" && a.entitlements.includes("audit_export") && <AuditExport />}
       {a && <TeamRules signedIn={a.signedIn} loaded={a} manages={a.entitlements.includes("team_policies") && !!a.org && a.org.role !== "member"} />}
 
       <UsageData />
