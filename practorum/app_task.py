@@ -18,8 +18,8 @@ from pathlib import Path
 
 from . import desk_job, sandbox as sandboxing
 
-OUTSIDE = ("webhook", "github", "slack")   # triggers that carry text from outside, which never gets the tools
-OUTSIDE_KIND = "An app task never starts from outside text: a webhook, GitHub or Slack."
+OUTSIDE = ("webhook", "github", "slack", "cloud")   # triggers that carry text from outside, which never gets the tools
+OUTSIDE_KIND = "An app task never starts from outside text: a webhook, GitHub, Slack or a cloud event."
 # the other agent program starts the MCP servers of its own settings itself, outside the gate, and no option of it turns them off
 CLAUDE_ONLY = "App tasks need Claude Code for now: Codex also starts the tools of its own settings, which Practorum cannot hold back."
 LIMIT = 1800.0          # seconds of running time; a question that waits for the user stands still (desk_job.Clock)

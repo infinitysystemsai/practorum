@@ -2217,7 +2217,7 @@ struct TaskRules {
 /// the MCP servers of its own settings, outside the gate (practorum/app_task.py `CLAUDE_ONLY`).
 fn app_task_extra(kind: &str, engine: &str, extra: Option<std::collections::BTreeMap<String, String>>) -> Result<std::collections::BTreeMap<String, String>, String> {
     if matches!(kind, "webhook" | "github" | "slack") {
-        return Err("an app task never starts from outside text (a webhook, GitHub or Slack): pick a schedule, a folder that changes, a commit or another automation".into());
+        return Err("an app task never starts from outside text (a webhook, GitHub, Slack or a cloud event): pick a schedule, a folder that changes, a commit or another automation".into());
     }
     if engine != "claude-code" {
         return Err("App tasks need Claude Code for now: Codex also starts the tools of its own settings, which Practorum cannot hold back.".into());

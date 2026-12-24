@@ -1,6 +1,6 @@
 """Automations: OS triggers that fire a saved brief with Practorum.
 
-Six kinds, keyed by a unique `name` and tracked in a registry:
+Eight kinds, keyed by a unique `name` and tracked in a registry:
 
   cron       launchd agent on a schedule: a time on chosen weekdays, or every N minutes
   watch      launchd agent, when the repo folder changes
@@ -8,6 +8,9 @@ Six kinds, keyed by a unique `name` and tracked in a registry:
   after      chained: when another automation's run finishes (any outcome, or only done / only failed)
   webhook    a POST to a local URL with the automation's secret token (one listener serves them all)
   github     launchd agent every N minutes: `gh` lists one kind of event; a new one starts a run
+  slack      launchd agent every N minutes: a new mention or reaction starts a run
+  cloud      an event of GitHub, Linear, Slack or another service that came to the address on our server (paid); the app gets it
+             over its relay socket, while it is open, and hands it to `cloud_event`
 
 On Linux a launchd agent is the same job description turned into systemd user units (`_systemd_units`): a timer
 for a schedule, a path unit for a watch, a service that restarts for the webhook listener.
@@ -68,7 +71,7 @@ from . import schedule as sched
 from .wsl import MARK, from_wsl
 from .gitutil import AGENT_CONFIG   # what a pull request must not change before an agent starts in its checkout
 
-KINDS = ("cron", "watch", "git-hook", "after", "webhook", "github", "slack")
+KINDS = ("cron", "watch", "git-hook", "after", "webhook", "github", "slack", "cloud")
 ON = ("any", "done", "failed")              # which finished runs an `after` automation follows
 GITHUB_EVENTS = ("issue", "issue-labeled", "issue-comment", "issue-closed", "pr", "pr-review-requested", "pr-review",
                  "pr-review-comment", "pr-merged", "ci-failed", "release", "discussion", "push")
@@ -76,7 +79,7 @@ _LAUNCHD_KINDS = ("cron", "watch", "github", "slack")   # a launchd job each: ta
 _LABELED, _BRANCHED = ("issue", "issue-labeled"), ("ci-failed", "push")   # events that take a label / a branch
 GITHUB_EVERY = 10     # minutes between polls, by default
 INPUT_MAX = 64 * 1024  # bytes of outside input (a webhook body, an event) a run may get
-SEEN_KEEP = 1000      # event ids remembered per github automation
+SEEN_KEEP = 1000      # event ids remembered per github, slack or cloud automation
 LISTENER = "com.practorum.webhooks"
 COOLDOWN = 120  # seconds after a run ends in which a new trigger counts as that run's echo
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
@@ -91,7 +94,7 @@ HISTORY_KEEP = 500    # lines kept in a history file
 _AT = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 from .engine.cli_agent import ANY_EFFORT as EFFORTS   # as `practorum.cli run --effort`; the engine drops one its CLI lacks
 FILTER_OPS = ("equals", "contains", "matches")   # matches: practorum/safe_regex.py, never re
-PER_HOUR, PER_HOUR_MAX = 10, 60   # webhook runs an hour: the default (and the limit for github and slack), the most allowed
+PER_HOUR, PER_HOUR_MAX = 10, 60   # webhook and cloud runs an hour: the default (and the limit for github and slack), the most allowed
 NOTES_MAX = 8 * 1024              # bytes of notes kept (the oldest lines go first)
 OUTSIDE_NOTE = " (outside input): "   # a note line's mark when the run that wrote it had outside input
 DASHBOARD_MAX = 512 * 1024        # bytes of a run's dashboard page
@@ -102,6 +105,11 @@ OUTCOMES = ("did_work", "no_op", "failed")
 HEALTH = {"degraded_after": 2, "pause_after": 5}   # failed runs in a row; 0 turns a step off
 _MODEL = re.compile(r"^[A-Za-z0-9@/._:\[\]-]{1,120}$")
 _BRANCH = re.compile(r"^[A-Za-z0-9._/-]{1,100}$")
+CLOUD_SOURCES = {"github": "GitHub", "linear": "Linear", "slack": "Slack", "other": "a web service"}
+# what the app got from the server when it made the trigger; the signing secret never comes here
+_CLOUD = {"trigger": re.compile(r"trg_[0-9a-f]{32}"), "source": re.compile("|".join(CLOUD_SOURCES)),
+          "address": re.compile(r"https?://[A-Za-z0-9.:-]+/v1/hooks/[A-Za-z0-9_-]{43}")}
+_LOCK_BY = 30   # seconds in which the run of an event has its lock
 _PATH = re.compile(r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$")   # a webhook filter's JSON path: a.b.0.c
 
 
@@ -338,30 +346,35 @@ def _trigger_settings(kind: str, name: str, trigger: dict, reg: dict) -> dict:
             seen.add(at)
             at = (reg.get(at) or {}).get("after") if (reg.get(at) or {}).get("kind") == "after" else None
         return {"after": src, "on": on}
-    if kind == "webhook":
-        old = (reg.get(name) or {}).get("token")   # an edit keeps the URL
-        out = {"token": old or secrets.token_urlsafe(24), "body": bool(t.get("body"))}
+    if kind in ("webhook", "cloud"):
+        old = reg.get(name) or {}   # an edit keeps the URL
+        if kind == "webhook":
+            out = {"token": old.get("token") or secrets.token_urlsafe(24), "body": bool(t.get("body"))}
+        else:
+            out = {k: str(t.get(k) or old.get(k) or "") for k in _CLOUD}
+            if not all(rx.fullmatch(out[k]) for k, rx in _CLOUD.items()):
+                raise ValueError("cloud: add it in the app, signed in to your account: the server makes its address")
         path, op, value = (str(t.get(k) or "").strip() for k in ("filter_path", "filter_op", "filter_value"))
         if path:
             if not _PATH.match(path) or len(path) > 100:
-                raise ValueError("webhook: the filter path is dot-separated keys and indexes, e.g. action or pull_request.base.ref")
+                raise ValueError(f"{kind}: the filter path is dot-separated keys and indexes, e.g. action or pull_request.base.ref")
             if (op or "equals") not in FILTER_OPS:
-                raise ValueError(f"webhook: the filter checks {' or '.join(FILTER_OPS)}, not {op!r}")
+                raise ValueError(f"{kind}: the filter checks {' or '.join(FILTER_OPS)}, not {op!r}")
             if len(value) > 200:
-                raise ValueError("webhook: the filter value is too long")
+                raise ValueError(f"{kind}: the filter value is too long")
             if op == "matches":
                 from .safe_regex import compile as safe
                 try:
                     safe(value)
                 except ValueError as e:
-                    raise ValueError(f"webhook: {e}") from None
+                    raise ValueError(f"{kind}: {e}") from None
             out["filter"] = {"path": path, "op": op or "equals", "value": value}
         try:
             per_hour = PER_HOUR if t.get("per_hour") in (None, "") else int(t["per_hour"])
         except (TypeError, ValueError):
-            raise ValueError("webhook: runs per hour must be a whole number")
+            raise ValueError(f"{kind}: runs per hour must be a whole number")
         if not 1 <= per_hour <= PER_HOUR_MAX:
-            raise ValueError(f"webhook: runs per hour must be 1 to {PER_HOUR_MAX}")
+            raise ValueError(f"{kind}: runs per hour must be 1 to {PER_HOUR_MAX}")
         return {**out, "per_hour": per_hour}
     if kind == "slack":
         raw = t.get("channels") or ""
@@ -453,7 +466,7 @@ def install_automation(kind, repo, brief, engine, name, *, schedule=None, trigge
     Replacing keeps the history, the paused state and the ask setting (unless given):
     that is how an edit works. A new automation asks before building unless `ask` is False.
     `trigger` holds the kind's settings: after/on, body / filter_path / filter_op / filter_value / per_hour
-    (webhook), event / label / branch (github). `options`: model, effort, cwd (a folder in the repo), description.
+    (webhook, and all but body for cloud), trigger / source / address (cloud), event / label / branch (github). `options`: model, effort, cwd (a folder in the repo), description.
     """
     if kind not in KINDS:
         raise ValueError(f"unknown automation kind: {kind} (use one of {KINDS})")
@@ -485,7 +498,7 @@ def _install_locked(kind, repo, brief, engine, name, schedule, trigger, ask, opt
     settings = _trigger_settings(kind, name, trigger, reg)
     opts = _options(repo, options, reg.get(name) or {})
     if opts.get("does") == "app-task" and kind in app_task.OUTSIDE:   # also an edit that keeps `does`
-        raise ValueError("an app task never starts from outside text (a webhook, GitHub or Slack): pick a schedule, "
+        raise ValueError("an app task never starts from outside text (a webhook, GitHub, Slack or a cloud event): pick a schedule, "
                          "a folder that changes, a commit or another automation")
     if opts.get("does") == "app-task" and engine != "claude-code":
         raise ValueError(app_task.CLAUDE_ONLY)
@@ -496,7 +509,7 @@ def _install_locked(kind, repo, brief, engine, name, schedule, trigger, ask, opt
     was = reg.get(name) or {}
     # an entry from before the switch has no `ask`: it keeps building at once
     ask = bool(reg[name].get("ask")) if ask is None and name in reg else ask is not False
-    if kind in ("webhook", "github", "slack"):
+    if kind in app_task.OUTSIDE:
         ask = True   # outside text writes part of the brief: a person always reviews the plan first
     files = _home(home) / "automations"
     _refuse_while_running(name, was, files)
@@ -512,8 +525,8 @@ def _install_locked(kind, repo, brief, engine, name, schedule, trigger, ask, opt
 
     if kind == "git-hook":
         artifact = _write_hook_block(_hook_path(repo), name, args, practorum_home)
-    elif kind in ("after", "webhook"):
-        artifact = ""   # fired by `fire` of the one it follows, or by the shared listener
+    elif kind in ("after", "webhook", "cloud"):
+        artifact = ""   # fired by `fire` of the one it follows, by the shared listener, or by the app
     else:
         label = f"com.practorum.{name}"
         log = str(files / f"{name}.log")
@@ -1123,12 +1136,17 @@ def _webhook_for(home, path: str) -> str | None:
     return found
 
 
-def _spawn_fire(name: str, body: str | None, home) -> None:
-    """Start `fire` for a webhook in the background; the body goes on stdin, never into an argument."""
+def _spawn_fire(name: str, body: str | None, home, source: str = "a webhook request", leave: bool = False) -> None:
+    """Start `fire` for a webhook in the background; the body goes on stdin, never into an argument.
+    `leave`: this process ends now, so the body is handed over before."""
     fh = _practorum_home()
-    args = _fire_args(name, home) + (["--input", "-", "--source", "a webhook request"] if body is not None else [])
+    args = _fire_args(name, home) + (["--input", "-", "--source", source] if body is not None else [])
     p = subprocess.Popen(args, cwd=fh, env={**os.environ, "PYTHONPATH": fh}, start_new_session=True,
                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if leave:
+        with contextlib.suppress(BrokenPipeError), p.stdin:
+            p.stdin.write((body or "").encode())
+        return
     threading.Thread(target=p.communicate, args=((body or "").encode(),), daemon=True).start()   # feeds it, then reaps it
 
 
@@ -1169,6 +1187,60 @@ def payload_matches(flt: dict | None, body: bytes) -> bool:
         return isinstance(got, str) and want in got
     return text(got) == want
 
+
+def _busy(files: Path, name: str) -> bool:
+    """Whether `fire` would skip it now: a run of it works, or just ended."""
+    last = files / f"{name}.last"
+    return _alive(files / f"{name}.lock") or (last.exists() and time.time() - last.stat().st_mtime < COOLDOWN)
+
+def _admit(name: str, entry: dict, body: bytes, started: list[float], now: float, home, via: str) -> tuple[int, str]:
+    """Whether outside text that came may start `name`: (202, "started") when it passes the payload filter and the cap of runs
+    an hour. `started` holds the times of this hour's starts and gets this one. A no is recorded in the history as a skip."""
+    files = _home(home) / "automations"
+    if not payload_matches(entry.get("filter"), body):
+        _record(files, name, outcome="skipped", why="the payload filter did not match", via=via)
+        return 202, "ignored: the payload filter did not match"
+    cap = int(entry.get("per_hour") or PER_HOUR)
+    started[:] = [t for t in started if 0 <= now - t < 3600]
+    if len(started) >= cap:
+        _record(files, name, outcome="skipped", why=f"capped: {cap} runs this hour already", via=via)
+        return 429, f"capped: {cap} runs an hour"
+    started.append(now)
+    return 202, "started"
+
+def cloud_event(name, ev: dict, *, home=None, spawn=None) -> str:
+    """One event of a cloud trigger, `ev` {id, trigger, event, body}: started, skipped (paused, filtered or capped), seen
+    (it was here before), unknown (no such automation or another trigger) or busy: a run of it works or just ended.
+    A busy one is not recorded and not remembered: nobody can send it again, so the app keeps it and asks again later."""
+    _check_name(name)
+    files = _home(home) / "automations"
+    ident, body, event = str(ev.get("id") or ""), str(ev.get("body") or ""), str(ev.get("event") or "")
+    with _editing(home) as reg:   # one event at a time, also when two connections of the app hand over the same one
+        entry = reg.get(name) or {}
+        if entry.get("kind") != "cloud" or not ident or entry.get("trigger") != ev.get("trigger"):
+            return "unknown"
+        files.mkdir(parents=True, exist_ok=True)
+        seen_p = files / f"{name}.seen.json"
+        seen = _read_json(seen_p, {})
+        seen = seen if isinstance(seen, dict) else {}
+        ids, started = seen.get("ids") or [], seen.get("started") or []
+        if ident in ids:
+            return "seen"
+        via, now = CLOUD_SOURCES[entry["source"]], time.time()
+        if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", event):
+            via += f" ({event})"
+        if entry.get("paused"):
+            result = "skipped"
+            _record(files, name, outcome="skipped", why="paused", via=via)
+        elif _busy(files, name) or (started and 0 <= now - started[-1] < _LOCK_BY):
+            return "busy"
+        else:
+            result = "started" if _admit(name, entry, body.encode(), started, now, home, via)[1] == "started" else "skipped"
+        # remembered before it starts: a crash between loses an event, and never runs one twice
+        _write_json_atomic(seen_p, {"ids": (ids + [ident])[-SEEN_KEEP:], "started": started})
+    if result == "started":
+        (spawn or (lambda n, b, v: _spawn_fire(n, b, home, v, leave=True)))(name, body, via)
+    return result
 
 def make_server(*, home=None, port: int = 0, spawn=None, clock=time.time) -> ThreadingHTTPServer:
     """The webhook listener on 127.0.0.1 only: `POST /hook/<token>` starts that automation, all else is 404.
@@ -1213,23 +1285,15 @@ def make_server(*, home=None, port: int = 0, spawn=None, clock=time.time) -> Thr
             body = self.rfile.read(size)
             entry = _load_registry(home).get(name) or {}
             files = _home(home) / "automations"
-            last = files / f"{name}.last"
-            if _alive(files / f"{name}.lock") or (last.exists() and time.time() - last.stat().st_mtime < COOLDOWN):
+            if _busy(files, name):
                 # `fire` would skip it: say so, so the sender knows the event did not start a run
                 _record(files, name, outcome="skipped", why="a run for this automation is in progress or just ended",
                         via="a webhook request")
                 return self._reply(409, "busy: a run is in progress or just ended; send it again later")
-            if not payload_matches(entry.get("filter"), body):
-                _record(files, name, outcome="skipped", why="the payload filter did not match", via="a webhook request")
-                return self._reply(202, "ignored: the payload filter did not match")
-            cap, now = int(entry.get("per_hour") or PER_HOUR), clock()
             with count_lock:
-                recent = [t for t in started.get(name, []) if now - t < 3600]
-                over = len(recent) >= cap
-                started[name] = recent if over else recent + [now]
-            if over:
-                _record(files, name, outcome="skipped", why=f"capped: {cap} runs this hour already", via="a webhook request")
-                return self._reply(429, f"capped: {cap} runs an hour")
+                code, text = _admit(name, entry, body, started.setdefault(name, []), clock(), home, "a webhook request")
+            if text != "started":
+                return self._reply(code, text)
             spawn(name, body.decode("utf-8", "replace") if entry.get("body") else None)
             self._reply(202, "started")
 
