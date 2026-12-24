@@ -106,12 +106,13 @@ session, sync key or code of one server is sent to another, and what another key
 
 These settings hold for Practorum. They do not take power from somebody who can run any program on the computer:
 
-- Practorum's engine is open source. People can run a changed or an older copy of it, or start `claude`, `codex` or `grok` themselves. To limit that, manage
+- Practorum's engine is open source. People can run a changed or an older copy of it (an automation that
+  they saved with their own engine location keeps it until it is saved again), or start `claude`, `codex` or `grok` themselves. To limit that, manage
   those programs as well: each has its own managed settings.
 - Those programs also read files of their own, and Practorum does not check them: a model provider or an MCP server in `~/.codex/config.toml`, or an address
   in the `.claude/settings.json` of a repo.
 - An administrator (or root) can change everything here.
-- An agent runs as the user, so it can do what the user can. The sandbox keeps the agents of a run in their worktree; a chat at `high` has none.
+- An agent runs as the user, so it can do what the user can. The sandbox keeps the agents of a run in their worktree; a chat has only its level.
 - `RequireCompanySignIn` looks at what the app kept of the sign-in, in a file of the user. Turn on **Only company sign-in** at the server too: that is where it is certain.
 - `DisableUpdates` is about Practorum. **Update** in Diagnostics still updates the agents' own programs.
 - A workflow that Practorum wrote for GitHub Actions runs at GitHub, where none of this counts.
