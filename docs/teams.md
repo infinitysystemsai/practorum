@@ -20,7 +20,8 @@ notices at its next refresh: at launch, every 6 hours, and when Settings → Acc
 
 **Joining** means that the team's rules count for the runs on your computer, and that the people in the team see your GitHub user name. Only one
 team counts at a time: while you are in a team, or your own team has seats, you cannot join another. Leave that one first, or end the plan of
-your own. When a team that you joined has no seat for you any more, joining another ends your place in it. To get out later, choose **Leave**.
+your own. The team needs a free seat for you: without one, ask its owner to add one. When a team that you joined has no seat for you any more,
+joining another ends your place in it. To get out later, choose **Leave**.
 
 ## Rules for runs
 
@@ -79,5 +80,6 @@ accept the new one. What the team removes from the repo goes at the next look.
 the list says why. A repo with more than 60 skills and templates, or more than 50 MB for its newest version, is not read at all. The repo is never
 checked out, so its hooks do not run.
 
-The planner of a run offers an accepted skill to the builders, as it does with your own. A chat does not load them by itself. The files are in
+The planner of a run offers an accepted skill to the builders, as it does with your own. Before each build the run looks again: a copy
+that is no longer what you accepted is left out, and the run says so. A chat does not load them by itself. The files are in
 `~/.practorum/team-library/accepted`. They go when you leave the team, sign out, or the team loses the plan.

@@ -207,6 +207,11 @@ fn status() -> Value {
 /// One call to the server: its JSON answer (null for none), else (HTTP status, the server's message); status 0 when
 /// it could not be reached.
 pub(crate) fn call(method: &str, path: &str, session: Option<&str>, body: Option<&Value>) -> Result<Value, (u16, String)> {
+    call_why(method, path, session, body).map_err(|(status, _, msg)| (status, msg))
+}
+
+/// `call` whose error also has the server's own code for it (`no_org`); "" when the answer is not one of the server.
+pub(crate) fn call_why(method: &str, path: &str, session: Option<&str>, body: Option<&Value>) -> Result<Value, (u16, String, String)> {
     let auth = session.map(|s| format!("Bearer {s}"));
     let text = body.map(Value::to_string);
     let mut headers = vec![("Accept", "application/json")];
@@ -218,12 +223,12 @@ pub(crate) fn call(method: &str, path: &str, session: Option<&str>, body: Option
     }
     let url = format!("{}{path}", api_base());
     let (status, _, reply) = crate::connectors::curl(method, &url, &headers, text.as_deref(), Instant::now() + TIMEOUT)
-        .map_err(|e| (0, format!("Could not reach Practorum: {e}")))?;
+        .map_err(|e| (0, String::new(), format!("Could not reach Practorum: {e}")))?;
     if (200..300).contains(&status) {
         return Ok(serde_json::from_str(&reply).unwrap_or(Value::Null));
     }
     let v: Value = serde_json::from_str(&reply).unwrap_or_default();
-    Err((status, v["error"]["message"].as_str().map_or_else(|| format!("Practorum answered HTTP {status}."), String::from)))
+    Err((status, v["error"]["code"].as_str().unwrap_or_default().into(), v["error"]["message"].as_str().map_or_else(|| format!("Practorum answered HTTP {status}."), String::from)))
 }
 
 /// A call with the session; a session the server no longer knows signs this app out.

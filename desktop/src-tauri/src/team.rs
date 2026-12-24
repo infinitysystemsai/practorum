@@ -11,14 +11,14 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 
-use crate::account::{authed, call, entitlement, now, public_key, session, signed_payload};
+use crate::account::{authed, call_why, entitlement, now, public_key, session, signed_payload};
 use crate::permissions::write_json;
 
-/// The address of one member. A GitHub login has only letters, digits and hyphens, so nothing else gets into the path.
-fn member_path(login: &str) -> Result<String, String> {
+/// A GitHub login, which has only letters, digits and hyphens.
+fn github_login(login: &str) -> Result<&str, String> {
     let login = login.trim().trim_start_matches('@');
     let ok = (1..=39).contains(&login.len()) && !login.starts_with('-') && login.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    if ok { Ok(format!("/v1/org/members/{login}")) } else { Err("That is not a GitHub user name.".into()) }
+    if ok { Ok(login) } else { Err("That is not a GitHub user name.".into()) }
 }
 
 /// The address of one's own invite to a team, by the team's id as `/v1/me` gave it.
@@ -35,19 +35,19 @@ pub fn team_answer(org: String, join: bool) -> Result<(), String> {
 
 #[tauri::command(async)]
 pub fn team_invite(login: String) -> Result<(), String> {
-    let path = member_path(&login)?;
-    authed("POST", "/v1/org/members", Some(&json!({ "login": path.rsplit('/').next() }))).map(|_: Value| ())
+    authed("POST", "/v1/org/members", Some(&json!({ "login": github_login(&login)? }))).map(|_: Value| ())
 }
 
-/// Removes a member, or leaves the team with one's own login.
+/// Removes a member, or leaves the team with one's own id: GitHub's number, as the list gives it, since a login can pass to
+/// another person.
 #[tauri::command(async)]
-pub fn team_remove(login: String) -> Result<(), String> {
-    authed("DELETE", &member_path(&login)?, None).map(|_| ())
+pub fn team_remove(id: u64) -> Result<(), String> {
+    authed("DELETE", &format!("/v1/org/members/{id}"), None).map(|_| ())
 }
 
 #[tauri::command(async)]
-pub fn team_set_role(login: String, role: String) -> Result<(), String> {
-    authed("PATCH", &member_path(&login)?, Some(&json!({ "role": role }))).map(|_| ())
+pub fn team_set_role(id: u64, role: String) -> Result<(), String> {
+    authed("PATCH", &format!("/v1/org/members/{id}"), Some(&json!({ "role": role }))).map(|_| ())
 }
 
 // ---------- the rules ----------
@@ -91,24 +91,25 @@ fn kept(key: &[u8]) -> Option<Value> {
     verify(crate::read_json(&rules_file())?["token"].as_str()?, key)
 }
 
-/// Whether the server says that there are no rules for this account, in its own words: a page of something in between (HTTP 403
-/// without a message of the server) says nothing about the team.
-fn says_none(code: u16, said: &str) -> bool {
-    matches!(code, 403 | 404) && !said.starts_with("Practorum answered HTTP")
+/// Whether the server's code says that there are no rules for this account. Any other refusal, of the server or of something in
+/// between, says nothing about the team.
+fn says_none(code: &str) -> bool {
+    matches!(code, "no_org" | "entitlement_required")
 }
 
 /// The team's rules from the server. Only an answer that says there are none removes the ones that are here.
 pub(crate) fn refresh() -> Result<(), String> {
     let ent = entitlement().ok_or("The server sent no plan.")?;
     let has = |f: &str| ent["ent"].as_array().is_some_and(|a| a.iter().any(|x| x == f));
-    let got = if has("team_policies") || has("shared_library") { call("GET", "/v1/team/rules", session().as_deref(), None) } else { Err((404, String::new())) };
+    let got = if has("team_policies") || has("shared_library") { call_why("GET", "/v1/team/rules", session().as_deref(), None) }
+        else { Err((403, "entitlement_required".into(), String::new())) };
     match got {
         Ok(answer) => keep(&answer, &public_key(), ent["sub"].as_str().unwrap_or_default()),
-        Err((code, said)) if says_none(code, &said) => {
+        Err((_, code, _)) if says_none(&code) => {
             forget();
             crate::account::no_team_rules()
         }
-        Err((_, e)) => Err(e),
+        Err((_, _, e)) => Err(e),
     }
 }
 
@@ -132,9 +133,13 @@ fn engine(module: &str, input: &Value) -> Result<Value, String> {
     serde_json::from_slice(&out.stdout).map_err(|_| format!("The engine could not look at the repo: {}", String::from_utf8_lossy(&out.stderr).trim()))
 }
 
-/// The engine's answer about folders and a command: {"ids": {folder: [hash]}, "shell"}.
+/// The engine's answer about folders and a command: {"ids": {folder: [hash]}, "shell"}. The engine of Windows runs in WSL and has
+/// its own names for the folders.
 fn ask_engine(salt: &str, repos: &[String], command: &str) -> Result<Value, String> {
-    engine("practorum.team", &json!({ "salt": salt, "repos": repos, "command": command }))
+    let there: Vec<String> = repos.iter().map(|r| crate::wsl::to_wsl(r)).collect();
+    let mut said = engine("practorum.team", &json!({ "salt": salt, "repos": there, "command": command }))?;
+    said["ids"] = repos.iter().zip(&there).map(|(r, t)| (r.clone(), said["ids"][t].clone())).collect::<serde_json::Map<_, _>>().into();
+    Ok(said)
 }
 
 /// The projects on this computer.
@@ -248,6 +253,7 @@ pub fn team_rules_forget() -> Result<Value, String> {
         return Err("Leave the team first: its rules count while you are in it.".into());
     }
     forget();
+    crate::account::no_team_rules()?;   // else every run waits for rules that will not come (practorum/team.py)
     Ok(team_rules(true))
 }
 
@@ -365,10 +371,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_member_address_takes_only_a_github_login() {
-        assert_eq!(member_path(" @Ann-1 ").unwrap(), "/v1/org/members/Ann-1");
+    fn an_invite_takes_only_a_github_login_and_a_teams_id() {
+        assert_eq!(github_login(" @Ann-1 ").unwrap(), "Ann-1");
         for bad in ["", "-a", "a/b", "../me", "a b", "a%2f", "a?x", &"a".repeat(40)] {
-            assert!(member_path(bad).is_err(), "{bad:?}");
+            assert!(github_login(bad).is_err(), "{bad:?}");
         }
         assert_eq!(invite_path("org_a1-B").unwrap(), "/v1/invites/org_a1-B");
         for bad in ["", "a/b", "..", "a%2f", "a?x", &"a".repeat(65)] {
@@ -386,9 +392,9 @@ mod tests {
 
     #[test]
     fn only_the_servers_own_no_removes_the_rules() {
-        assert!(says_none(404, "You are not in a team.") && says_none(403, "Team rules need the Team plan."));
-        for (code, said) in [(403, "Practorum answered HTTP 403."), (0, "Could not reach Practorum: x"), (500, "Internal error"), (401, "Session expired.")] {
-            assert!(!says_none(code, said), "{code}");
+        assert!(says_none("no_org") && says_none("entitlement_required"));
+        for code in ["", "not_found", "forbidden", "internal", "unauthorized"] {
+            assert!(!says_none(code), "{code}");
         }
     }
 
@@ -411,6 +417,12 @@ mod tests {
         let key = kp.public_key().as_ref();
         let later = now() + 60;
         let put = |p: &Value, who: &str| keep(&json!({ "token": token(&kp, p) }), key, who);
+        // "Stop using them" also ends the mark that rules are due, or every run would wait for them. Not `true` before: other tests start runs
+        let account = crate::state_dir().join("account.json");
+        write_json(&account, &json!({ "teamRules": "due" })).unwrap();
+        team_rules_forget().unwrap();
+        assert_eq!(crate::read_json(&account).unwrap()["teamRules"], false);
+        let _ = std::fs::remove_file(account);
         forget();
         let _ = std::fs::remove_file(accepted_file());
         assert!(put(&rules(2, later, "make test"), "somebody").is_err());
@@ -460,5 +472,8 @@ mod tests {
         let said = ask_engine("s", &[folder.clone()], "a | b").unwrap();
         assert_eq!(said["ids"][&folder][0], hex("s\ngithub.com/acme/app"));
         assert!(said["shell"].is_string());
+        // the app of Windows: the engine is told its own name for the folder, and the answer has the app's
+        let windows = format!(r"\\wsl.localhost\Ubuntu{}", folder.replace('/', r"\"));
+        assert_eq!(ask_engine("s", &[windows.clone()], "").unwrap()["ids"][&windows][0], hex("s\ngithub.com/acme/app"));
     }
 }

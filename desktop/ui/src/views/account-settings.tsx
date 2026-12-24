@@ -121,7 +121,7 @@ export function AccountSettings() {
       {a?.signedIn && !!a.invites?.length && <TeamInvites invites={a.invites} org={a.org} onAnswer={load} />}
 
       {a?.signedIn && a.org && (a.org.role === "owner" || a.entitlements.includes("roles")) && (
-        <TeamMembers org={a.org} login={a.login || ""} roles={a.entitlements.includes("roles")} onLeft={load} />
+        <TeamMembers org={a.org} roles={a.entitlements.includes("roles")} onLeft={load} />
       )}
       {a && <TeamRules signedIn={a.signedIn} loaded={a} manages={a.entitlements.includes("team_policies") && !!a.org && a.org.role !== "member"} />}
 

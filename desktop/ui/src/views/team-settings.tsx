@@ -11,7 +11,7 @@ import { invoke } from "@/lib/tauri"
 import { Section, Seg } from "@/views/settings-view"
 import type { Account, Invite } from "@/views/account-settings"
 
-type Member = { login: string; role: "owner" | "admin" | "member"; joined: boolean }
+type Member = { id: number; login: string; you: boolean; role: "owner" | "admin" | "member"; joined: boolean }
 type Members = { seats: number; members: Member[] }
 
 /** Settings → Account: the user's own open invites, also without any plan. Only one team counts, so somebody in a team with seats
@@ -47,14 +47,13 @@ export function TeamInvites({ invites, org, onAnswer }: { invites: Invite[]; org
 
 /** Settings → Account: who is in the team. Owner and admins invite and remove, the owner makes admins (team.rs; the server
  *  checks each of these again), and anybody but the owner can leave. `roles`: the plan has them; without, only the list. */
-export function TeamMembers({ org, login, roles, onLeft }: { org: NonNullable<Account["org"]>; login: string; roles: boolean; onLeft: () => void }) {
+export function TeamMembers({ org, roles, onLeft }: { org: NonNullable<Account["org"]>; roles: boolean; onLeft: () => void }) {
   const [list, setList] = useState<Members | null>(null), [who, setWho] = useState(""), [busy, setBusy] = useState(false)
   const [ask, dialog] = useConfirm("team-remove")
   const load = useCallback(() => invoke<Members | null>("account_members").then(setList, () => setList(null)), [])
   useEffect(() => { load() }, [load])
   if (!list) return null
   const owner = roles && org.role === "owner", manages = roles && org.role !== "member"
-  const me = (m: Member) => m.login.toLowerCase() === login.toLowerCase()
 
   async function act(cmd: string, args: Record<string, unknown>, done: string, fail: string) {
     setBusy(true)
@@ -67,12 +66,12 @@ export function TeamMembers({ org, login, roles, onLeft }: { org: NonNullable<Ac
   const remove = (m: Member) => ask({
     title: t("Remove @{name} from the team?", { name: m.login }), confirm: t("Remove"),
     description: t("They lose the Team plan at once. Their own projects and runs stay on their computer."),
-    run: () => act("team_remove", { login: m.login }, t("@{name} is no longer in the team", { name: m.login }), t("Could not remove them")),
+    run: () => act("team_remove", { id: m.id }, t("@{name} is no longer in the team", { name: m.login }), t("Could not remove them")),
   })
-  const leave = () => ask({
+  const leave = (m: Member) => ask({
     title: t("Leave {team}?", { team: org.name }), confirm: t("Leave"),
     description: t("You lose the Team plan and the team's rules on this computer. Only its owner or an admin can invite you again."),
-    run: async () => { if (await act("team_remove", { login }, t("You left the team"), t("Could not leave the team"))) onLeft() },
+    run: async () => { if (await act("team_remove", { id: m.id }, t("You left the team"), t("Could not leave the team"))) onLeft() },
   })
 
   return (
@@ -81,16 +80,16 @@ export function TeamMembers({ org, login, roles, onLeft }: { org: NonNullable<Ac
       <p id="account-seats" className="text-sm">{tn(list.seats, "{used} of {n} seat used", "{used} of {n} seats used", { used: list.members.length })}</p>
       <ul id="account-members" className="flex flex-col rounded-lg border bg-card" aria-label={t("Team seats")}>
         {list.members.map((m) => (
-          <li key={m.login} data-login={m.login} className="flex min-h-11 items-center gap-2 border-b px-4 py-2 text-sm last:border-0">
+          <li key={m.id} data-login={m.login} className="flex min-h-11 items-center gap-2 border-b px-4 py-2 text-sm last:border-0">
             <span className="flex-1 font-mono">@{m.login}</span>
             {!m.joined && <Badge variant="ghost">{t("Not accepted yet")}</Badge>}
             {m.role === "owner" && <Badge variant="outline">{t("Owner")}</Badge>}
             {m.role !== "owner" && owner && (
-              <Seg id={"team-role-" + m.login} label={t("Role of @{name}", { name: m.login })} value={m.role} options={[["member", "Member"], ["admin", "Admin"]]}
-                onChange={(role) => { if (role !== m.role) act("team_set_role", { login: m.login, role }, t("Role changed"), t("Could not change the role")) }} />
+              <Seg id={"team-role-" + m.id} label={t("Role of @{name}", { name: m.login })} value={m.role} options={[["member", "Member"], ["admin", "Admin"]]}
+                onChange={(role) => { if (role !== m.role) act("team_set_role", { id: m.id, role }, t("Role changed"), t("Could not change the role")) }} />
             )}
             {m.role === "admin" && !owner && <Badge variant="outline">{t("Admin")}</Badge>}
-            {roles && me(m) && m.role !== "owner" ? <Button id="team-leave" size="sm" variant="ghost" disabled={busy} onClick={leave}>{t("Leave")}</Button>
+            {roles && m.you && m.role !== "owner" ? <Button id="team-leave" size="sm" variant="ghost" disabled={busy} onClick={() => leave(m)}>{t("Leave")}</Button>
               : (owner ? m.role !== "owner" : manages && m.role === "member") && (
                 <Button className="team-remove" size="sm" variant="ghost" disabled={busy} aria-label={t("Remove @{name}", { name: m.login })} onClick={() => remove(m)}>{t("Remove")}</Button>
               )}

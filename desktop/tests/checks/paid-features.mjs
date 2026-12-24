@@ -57,7 +57,7 @@ export default () => [
   { name: "a Team owner sees the plan, relay state, billing and seats with no upgrade offer, and signing out goes back to Sign in", cfg: {
       account: { signedIn: true, signingIn: false, login: "ann", org: { id: "o", name: "Acme", role: "owner", seats: 3 }, plan: "team",
                  entitlements: ["relay", "team_policies"], relay: "connected" },
-      members: { seats: 3, members: [{ login: "ann", role: "owner", joined: true }, { login: "bob", role: "member", joined: false }] } }, body: `
+      members: { seats: 3, members: [{ id: 1, login: "ann", role: "owner", joined: true, you: true }, { id: 2, login: "bob", role: "member", joined: false, you: false }] } }, body: `
     ${TO_ACCOUNT}
     const plan = text("#account-plan") === "Team" && text("#account-relay") === "Connected" && !__q("#account-upgrade-pro");
     const seats = await __until(() => __q("#account-members")) && document.querySelectorAll("#account-members li").length === 2

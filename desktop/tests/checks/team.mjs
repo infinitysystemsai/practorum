@@ -1,12 +1,12 @@
 // The Team features in Settings → Account (team.rs). cfg.team: the member list the fake core changes; cfg.teamRules: team_rules.
 export const stub = `
     case "team_invite": if (args.login === "ghost") throw "No GitHub user has that login.";
-      cfg.members.members.push({ login: args.login.toLowerCase(), role: "member", joined: false }); return null;
+      cfg.members.members.push({ id: 9, you: false, login: args.login.toLowerCase(), role: "member", joined: false }); return null;
     case "team_answer": if (cfg.inviteFails) throw "This invite is no longer open.";
       cfg.account = { ...cfg.account, invites: cfg.account.invites.filter((i) => i.org !== args.org), ...(args.join ? { org: { id: args.org, name: "Acme", role: "member", seats: 4 }, plan: "team" } : {}) }; return null;
-    case "team_remove": cfg.members.members = cfg.members.members.filter((m) => m.login !== args.login);
-      if (args.login === cfg.account.login) cfg.account = { ...cfg.account, org: null, plan: "free", entitlements: [] }; return null;
-    case "team_set_role": cfg.members.members = cfg.members.members.map((m) => m.login === args.login ? { ...m, role: args.role } : m); return null;
+    case "team_remove": const mine = cfg.members.members.find((m) => m.id === args.id).you; cfg.members.members = cfg.members.members.filter((m) => m.id !== args.id);
+      if (mine) cfg.account = { ...cfg.account, org: null, plan: "free", entitlements: [] }; return null;
+    case "team_set_role": cfg.members.members = cfg.members.members.map((m) => m.id === args.id ? { ...m, role: args.role } : m); return null;
     case "team_rules": return cfg.teamRules || { state: "none" };
     case "team_rules_save": if (args.base !== cfg.teamRules.version) throw "Somebody else changed the team's rules. Look at them again, then save.";
       { const { checks, ...rules } = args.rules; cfg.teamRules = { ...cfg.teamRules, version: args.base + 1, rules, checks: checks.map((c) => ({ folder: null, accepted: false, ...c })) }; } return cfg.teamRules;
@@ -29,7 +29,7 @@ export const TO_ACCOUNT = `__click('.mtab[data-mode="settings"]'); await __until
   const last = (c) => (__calls.filter((x) => x.cmd === c).pop() || {}).args;`;
 export const as = (login, role, entitlements) => ({ signedIn: true, signingIn: false, login, org: { id: "o", name: "Acme", role, seats: 4 }, plan: "team", entitlements, relay: "off" });
 const ROLES = ["evidence_record", "relay", "roles", "shared_library", "team_policies"];
-const members = () => ({ seats: 4, members: [{ login: "ann", role: "owner", joined: true }, { login: "bob", role: "admin", joined: true }, { login: "cid", role: "member", joined: true }] });
+const members = (you) => ({ seats: 4, members: [["ann", "owner"], ["bob", "admin"], ["cid", "member"]].map(([login, role], i) => ({ id: i + 1, login, role, joined: true, you: login === you })) });
 const ROW = `const row = (l, s) => __q('#account-members [data-login="' + l + '"] ' + s);`;
 
 const SHARED = [{ path: "skills/lint", kind: "skill", name: "lint", status: "new", hash: "x", about: "How we lint", own: true },
@@ -56,7 +56,7 @@ export default () => [
     __cfg.account = { ...__cfg.account, invites: null }; __click('[data-tab="general"]'); await __until(() => __q("#set-budget-usd")); __click('[data-tab="account"]'); await __until(() => __q("#telemetry-on"));
     return { ok: told && why && !__q("#team-invites"), detail: JSON.stringify({ told, why }) };` },
 
-  { name: "team: an admin changes the rules, adds a check and removes it", cfg: { account: as("bob", "admin", ROLES), members: members(), teamRules: rules() }, body: `
+  { name: "team: an admin changes the rules, adds a check and removes it", cfg: { account: as("bob", "admin", ROLES), members: members("bob"), teamRules: rules() }, body: `
     ${TO_ACCOUNT}
     await __until(() => __q("#team-rules"));
     __click('#team-merge [data-value="high"]'); const merge = await __until(() => __q('#team-merge [data-value="high"][aria-pressed="true"]')) && last("team_rules_save").base === 3
@@ -67,7 +67,7 @@ export default () => [
     const gone = await __until(() => !__q('#team-checks [data-command="npm test"]')) && text("#team-rules-hash").startsWith("Version 6");
     return { ok: merge && added && gone, detail: JSON.stringify({ merge, added, gone }) };` },
 
-  { name: "team: a member sees the rules, changes none, and accepts a new check", cfg: { account: as("cid", "member", ROLES), members: members(), teamRules: rules() }, body: `
+  { name: "team: a member sees the rules, changes none, and accepts a new check", cfg: { account: as("cid", "member", ROLES), members: members("cid"), teamRules: rules() }, body: `
     ${TO_ACCOUNT}
     await __until(() => __q("#team-rules"));
     const only = text("#team-merge") === "Always" && text("#team-vendor") === "On" && text("#team-budget") === "$5" && !__q("#team-check") && !__q(".team-check-remove") && !__q("#team-rules button, #team-rules input");
@@ -75,7 +75,7 @@ export default () => [
     const yes = await __until(() => text('#team-checks [data-command="npm test"]').includes("Accepted")) && last("team_accept").repo === "";
     return { ok: only && yes, detail: JSON.stringify({ only, yes }) };` },
 
-  { name: "team: rules that are too old, or that a signed-out app still has, are said", cfg: { account: as("cid", "member", ROLES), members: members(), teamRules: rules({ state: "expired" }) }, body: `
+  { name: "team: rules that are too old, or that a signed-out app still has, are said", cfg: { account: as("cid", "member", ROLES), members: members("cid"), teamRules: rules({ state: "expired" }) }, body: `
     ${TO_ACCOUNT}
     const old = await __until(() => text("#account ~ *, main").includes("more than 14 days old") || document.body.textContent.includes("more than 14 days old"));
     __cfg.account = null; __click('[data-tab="general"]'); await __sleep(50); __click('[data-tab="account"]');
@@ -83,7 +83,7 @@ export default () => [
     const gone = await __until(() => !__q("#team-rules-left"));
     return { ok: old && gone && __count("team_rules_forget") === 1, detail: JSON.stringify({ old, gone }) };` },
 
-  { name: "team: the address of the shared skills needs a yes, then each skill does, for what was shown", cfg: { account: as("bob", "admin", ROLES), members: members(), teamRules: rules(), shared: SHARED }, body: `
+  { name: "team: the address of the shared skills needs a yes, then each skill does, for what was shown", cfg: { account: as("bob", "admin", ROLES), members: members("bob"), teamRules: rules(), shared: SHARED }, body: `
     ${TO_ACCOUNT}
     await __until(() => __q("#team-library-address"));
     __set(__q("#team-library-address"), "git@h:acme/skills.git"); await __sleep(20); __click("#team-library-save");
@@ -116,19 +116,19 @@ export default () => [
     __cfg.teamRules = null; __click('[data-tab="account"]'); await __until(() => __q("#telemetry-on")); __click('[data-tab="general"]'); await __until(() => __q("#set-budget-usd")); await __sleep(50);
     return { ok: says && !__q("[data-team-rule]") && !__q("#team-rules"), detail: String(says) };` },
 
-  { name: "team: the owner invites, makes an admin and removes a person after a question", cfg: { account: as("ann", "owner", ROLES), members: members() }, body: `
+  { name: "team: the owner invites, makes an admin and removes a person after a question", cfg: { account: as("ann", "owner", ROLES), members: members("ann") }, body: `
     ${TO_ACCOUNT} ${ROW}
     await __until(() => __q("#team-invite"));
     __set(__q("#team-invite"), "@Dee"); await __sleep(20); __click("#team-invite-go");
     const invited = await __until(() => row("dee", ".font-mono")) && text('#account-members [data-login="dee"]').includes("Not accepted yet") && last("team_invite").login === "Dee" && text("#account-seats") === "4 of 4 seats used";
-    __click('#team-role-cid [data-value="admin"]'); const role = await __until(() => row("cid", '[data-value="admin"][aria-pressed="true"]')) && last("team_set_role").role === "admin";
+    __click('#team-role-3 [data-value="admin"]'); const role = await __until(() => row("cid", '[data-value="admin"][aria-pressed="true"]')) && last("team_set_role").id === 3;
     row("bob", ".team-remove").click(); await __until(() => __q("#team-remove-yes"));
     const asked = __count("team_remove") === 0 && text("#team-remove").includes("@bob");
-    __click("#team-remove-yes"); const gone = await __until(() => !row("bob", ".font-mono")) && last("team_remove").login === "bob";
+    __click("#team-remove-yes"); const gone = await __until(() => !row("bob", ".font-mono")) && last("team_remove").id === 2;
     const self = !row("ann", ".team-remove") && !__q("#team-leave");
     return { ok: invited && role && asked && gone && self, detail: JSON.stringify({ invited, role, asked, gone, self }) };` },
 
-  { name: "team: an admin removes members only, changes no role, and a refused invite says why", cfg: { account: as("bob", "admin", ROLES), members: members() }, body: `
+  { name: "team: an admin removes members only, changes no role, and a refused invite says why", cfg: { account: as("bob", "admin", ROLES), members: members("bob") }, body: `
     ${TO_ACCOUNT} ${ROW}
     await __until(() => __q("#team-invite"));
     const may = !!row("cid", ".team-remove") && !row("ann", ".team-remove") && !row("bob", ".team-remove") && !__q('[id^="team-role-"]') && !!__q("#team-leave");
@@ -136,15 +136,15 @@ export default () => [
     const why = await __until(() => document.body.textContent.includes("No GitHub user has that login."));
     return { ok: may && why && __q("#team-invite").value === "ghost", detail: JSON.stringify({ may, why }) };` },
 
-  { name: "team: a member sees the list and can only leave", cfg: { account: as("cid", "member", ROLES), members: members() }, body: `
+  { name: "team: a member sees the list and can only leave", cfg: { account: as("cid", "member", ROLES), members: members("cid") }, body: `
     ${TO_ACCOUNT} ${ROW}
     await __until(() => __q("#team-leave"));
     const only = !__q("#team-invite") && !__q(".team-remove") && !__q('[id^="team-role-"]');
     __click("#team-leave"); await __until(() => __q("#team-remove-yes")); __click("#team-remove-yes");
-    const left = await __until(() => !__q("#account-members")) && last("team_remove").login === "cid";
+    const left = await __until(() => !__q("#account-members")) && last("team_remove").id === 3;
     return { ok: only && left, detail: JSON.stringify({ only, left }) };` },
 
-  { name: "team: without the roles entitlement the owner sees the seats and no new control", cfg: { account: as("ann", "owner", ["relay"]), members: members() }, body: `
+  { name: "team: without the roles entitlement the owner sees the seats and no new control", cfg: { account: as("ann", "owner", ["relay"]), members: members("ann") }, body: `
     ${TO_ACCOUNT}
     await __until(() => __q("#account-members"));
     return { ok: document.querySelectorAll("#account-members li").length === 3 && !__q("#team-invite") && !__q(".team-remove") && !__q('[id^="team-role-"]') && !__q("#team-leave"), detail: text("#account-members") };` },
