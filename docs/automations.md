@@ -32,7 +32,8 @@ An automation runs a saved brief by itself. It has a name and one trigger:
   overview counts it). A waiting event is locked with a key made from the address, of which the server keeps only a hash; the
   server can still read an event as it arrives. The app deletes it there once the engine has it (`automation event`, on stdin).
   From there it goes the way of a webhook: the body, 64 KB at most, is untrusted input in the brief, with the same payload
-  filter and runs an hour (what they stop is a skip in the history). Each event counts once. One that comes while a run
+  filter and runs an hour (what they stop is a skip in the history). Each event counts once: the same signed body
+  again (GitHub's **Redeliver** too) starts nothing for 7 days, unless the first was dropped before it came here. One that comes while a run
   of the automation works or has just ended is held and tried again, since the service does not send it twice.
   The signing secret is on our server (encrypted) and at the service, never in `automations.json`, a log or a run. It is
   shown once; **Rotate secret** replaces it. Linear and Slack make their own, which you paste in. Without the entitlement

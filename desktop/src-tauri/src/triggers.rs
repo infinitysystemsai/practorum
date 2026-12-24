@@ -21,6 +21,8 @@ use crate::account::{authed, b64url_decode, entitled, random_token, token_like};
 const AGAIN: Duration = Duration::from_secs(30);
 /// More than the server keeps for one account.
 const WAITING_MAX: usize = 300;
+/// Seconds an event may wait, by the server's clock.
+const HOLD: i64 = 24 * 3600;
 const ACK_MAX: usize = 100;
 
 pub(crate) fn may() -> bool {
@@ -49,13 +51,14 @@ struct Event {
     id: String,
     trigger: String,
     event: String,
+    at: i64,
     sealed: String,
 }
 
 fn parse(text: &str) -> Option<Event> {
     let m: Value = serde_json::from_str(text).ok().filter(|m: &Value| m["type"] == "trigger.event")?;
     let s = |k: &str| m[k].as_str().map(String::from);
-    Some(Event { id: s("id")?, trigger: s("trigger")?, event: s("event")?, sealed: s("sealed")? })
+    Some(Event { id: s("id")?, trigger: s("trigger")?, event: s("event")?, at: m["at"].as_i64()?, sealed: s("sealed")? })
 }
 
 /// The body of an event: AES-256-GCM, base64url(iv, text, tag), with the key from the token in the address (practorum-cloud
@@ -121,7 +124,9 @@ impl Inbox {
     }
 
     /// One event at a time goes to the engine, in the background: the relay goes on meanwhile.
-    pub(crate) fn work(&mut self) {
+    /// `now`: the server's clock. What is too old goes without an `ack`: the server deletes it itself, counts it as lost and
+    /// lets the service send it again.
+    pub(crate) fn work(&mut self, now: i64) {
         if let Some((e, result)) = self.running.take() {
             match result.try_recv() {
                 Err(TryRecvError::Empty) => {
@@ -140,6 +145,7 @@ impl Inbox {
                 }
             }
         }
+        self.waiting.retain(|(e, _)| now - e.at < HOLD);
         if let Some(i) = self.waiting.iter().position(|(_, due)| *due <= Instant::now()) {
             let (e, _) = self.waiting.remove(i);
             let (tx, rx) = std::sync::mpsc::channel();
@@ -224,7 +230,7 @@ mod tests {
     /// Works until nothing runs.
     fn settle(inbox: &mut Inbox) {
         loop {
-            inbox.work();
+            inbox.work(1);
             if inbox.running.is_none() {
                 return;
             }
@@ -283,6 +289,21 @@ mod tests {
             inbox.take(&message(&format!("n{i}"), "a"));
         }
         assert_eq!(inbox.waiting.len(), WAITING_MAX);
+    }
+
+    #[test]
+    fn an_event_older_than_a_day_starts_nothing_and_is_not_confirmed() {
+        let mut inbox = Inbox::new();
+        inbox.pass_on = |_| Ok(false);
+        inbox.take(&message("evt_1", "a"));
+        inbox.work(HOLD);   // `at` is 1: the last second in which it counts
+        assert!(inbox.running.is_some());
+        settle(&mut inbox);
+        assert_eq!(inbox.waiting.len(), 1, "busy: it waits");
+        inbox.pass_on = |_| panic!("too old");
+        inbox.waiting[0].1 = Instant::now();
+        inbox.work(1 + HOLD);
+        assert!(inbox.waiting.is_empty() && inbox.running.is_none() && inbox.ack().is_none());
     }
 
     #[test]

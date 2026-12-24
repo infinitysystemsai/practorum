@@ -22,7 +22,8 @@ const gives = (s?: string) => s === "linear" || s === "slack"
 const STEPS: Record<CloudSource, string[]> = {
   github: ["On GitHub, open the repository's Settings → Webhooks → Add webhook.",
     "Paste the address as Payload URL and the secret as Secret. Set Content type to application/json.",
-    "Pick the events that start a run, then Add webhook. GitHub sends a ping at once: it shows here as the last event and starts nothing."],
+    "Pick the events that start a run, then Add webhook. GitHub sends a ping at once: it shows here as the last event and starts nothing.",
+    "Two events with the same content count once in 7 days, also with Redeliver. One that was dropped before it came here can be sent again."],
   linear: ["In Linear, open Settings → API and add a webhook with the address as its URL. Pick what it sends.",
     "Copy its signing secret from the webhook's page and save it here. Until then every event is refused."],
   slack: ["Open your app on api.slack.com/apps, or make one. Copy Signing Secret from Basic Information and save it here first.",

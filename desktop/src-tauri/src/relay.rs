@@ -83,8 +83,8 @@ fn relay_url(base: &str, computer: Option<&str>) -> Result<url::Url, String> {
     let ws = match u.scheme() { "https" => "wss", "http" => "ws", _ => return Err(format!("not a server address: {base}")) };
     u.set_scheme(ws).map_err(|_| "bad server address".to_string())?;
     u.set_path("/v1/relay");
-    // v2: knows `resend`, `approval.closed` and `at`; the server takes no answer for an older app. v3: `trigger.event`
-    u.set_query(Some("client=desktop&v=3"));
+    // v2: knows `resend`, `approval.closed` and `at`; the server takes no answer for another `v`. `computer` says that the app takes `trigger.event`
+    u.set_query(Some("client=desktop&v=2"));
     if let Some(id) = computer {
         u.query_pairs_mut().append_pair("computer", id);
     }
@@ -349,7 +349,7 @@ fn serve(mut ws: WebSocket<Box<dyn Stream>>, session: &str) -> Result<(), String
             Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
             Err(e) => return Err(e.to_string()),
         }
-        events.work();
+        events.work(clock() + ahead.unwrap_or(0));
         if polled.is_none_or(|t| t.elapsed() >= POLL) {
             polled = Some(Instant::now());
             // also when cloud triggers came to the plan or went: the server hears of this computer when it connects
@@ -554,15 +554,15 @@ mod tests {
         assert_eq!(hello, Message::text(r#"{"type":"hello"}"#));
         ws.send(Message::text("bye")).unwrap();
         let ((uri, auth), got) = server.join().unwrap();
-        assert_eq!((uri.as_str(), auth.as_str(), got), ("/v1/relay?client=desktop&v=3&computer=c1", format!("Bearer {}", "s".repeat(43)).as_str(), Message::text("bye")));
+        assert_eq!((uri.as_str(), auth.as_str(), got), ("/v1/relay?client=desktop&v=2&computer=c1", format!("Bearer {}", "s".repeat(43)).as_str(), Message::text("bye")));
     }
 
     #[test]
     fn run_ids_fit_the_relay_and_hide_the_path_and_urls_follow_the_server() {
         let id = run_id("/Users/me/secret-repo/.practorum/run-1");
         assert!(id.len() == 24 && id.chars().all(|c| c.is_ascii_hexdigit()) && !id.contains("secret"));
-        assert_eq!(relay_url("https://api.practorum.com", None).unwrap().as_str(), "wss://api.practorum.com/v1/relay?client=desktop&v=3");
-        assert_eq!(relay_url("http://localhost:8787", None).unwrap().as_str(), "ws://localhost:8787/v1/relay?client=desktop&v=3");
+        assert_eq!(relay_url("https://api.practorum.com", None).unwrap().as_str(), "wss://api.practorum.com/v1/relay?client=desktop&v=2");
+        assert_eq!(relay_url("http://localhost:8787", None).unwrap().as_str(), "ws://localhost:8787/v1/relay?client=desktop&v=2");
         assert!(relay_url("ftp://x", None).is_err());
     }
 }
