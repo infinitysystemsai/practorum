@@ -74,6 +74,7 @@ A setting with **Set by your organization** is one that your company set on this
   that ends with or has a part token, secret, password, pass, key, auth, bearer, cookie or credential (`GITHUB_TOKEN=…`,
   `MY_API_KEY: …`, `"accessToken": "…"`, `--token …`, a whole `Cookie:` line), whole `-----BEGIN … PRIVATE KEY-----`
   blocks, base64 runs of 24+ characters that look random, long random words, e-mail addresses and the home folder (`~`).
+  Where your organization asks for [audit lines](audit.md) of this computer, it shows how many wait and the last error.
 - **New chat screen** (Settings → Appearance): a built-in look, or a PNG, JPEG, GIF or WebP of 600 KB at most kept as a
   data URL in the app's settings, behind it; and a logo: one of six built-in marks, or your own square PNG, JPEG, GIF or
   WebP of 100 KB at most, kept the same way.

@@ -676,7 +676,7 @@ features that ran again, the builder, the reviewer and its answer, the [rules of
 before and after. Run secrets are masked before the line is signed. `prac verify` checks the file and says which rules
 applied (see [Command line](command-line.md#check-a-merge-record)); checking needs no plan. A run's menu › **Save merge
 record…** saves a copy for somebody else to check. Settings › Account shows the version and the start of the hash of the
-rules that you have, to compare.
+rules that you have, to compare. Where a company asks for [audit lines](audit.md), the line of a merge has the hash and the signature of this one.
 
 The key is made on first use with the system's `ssh-keygen` and kept in `~/.practorum/merge-key/`. Each line also holds
 the hash of the line before it. When a line cannot be signed or written, the merge still lands and the run log gets a
