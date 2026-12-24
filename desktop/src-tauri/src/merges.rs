@@ -79,7 +79,8 @@ pub(crate) fn cards(space: &Path, status: &str) -> Vec<Value> {
 
 /// Write the user's answer to a merge, only for a run this app started in a trusted repo, and only for the commit that
 /// was shown while it still waits. One answer each.
-pub(crate) fn answer_in(state: &Path, space: &str, feature: &str, commit: &str, ok: bool, note: &str) -> Result<(), String> {
+/// `from`: where the user answered (app or phone), for the audit lines (practorum/audit.py).
+pub(crate) fn answer_in(state: &Path, space: &str, feature: &str, commit: &str, ok: bool, note: &str, from: &str) -> Result<(), String> {
     crate::own_run_in(state, space)?;
     if !valid_feature_id(feature) {
         return Err("bad feature".into());
@@ -96,7 +97,7 @@ pub(crate) fn answer_in(state: &Path, space: &str, feature: &str, commit: &str, 
     if answered(sp, &wait).is_some() {
         return Err(format!("{feature} already has an answer"));
     }
-    permissions::write_json(&answer_file(sp, feature).ok_or("bad run space")?, &json!({ "ok": ok, "note": note.trim(), "commit": commit }))
+    permissions::write_json(&answer_file(sp, feature).ok_or("bad run space")?, &json!({ "ok": ok, "note": note.trim(), "commit": commit, "from": from }))
 }
 
 fn set_default_in(state: &Path, value: &str) -> Result<(), String> {
@@ -131,7 +132,7 @@ fn default_in(state: &Path) -> Option<String> {
 /// Merge (`ok`) or Send back, with the note the builder gets.
 #[tauri::command(async)]
 pub fn answer_merge(space: String, feature: String, commit: String, ok: bool, note: Option<String>) -> Result<(), String> {
-    answer_in(&state_dir(), &space, &feature, &commit, ok, note.as_deref().unwrap_or(""))
+    answer_in(&state_dir(), &space, &feature, &commit, ok, note.as_deref().unwrap_or(""), "app")
 }
 
 #[cfg(test)]
@@ -226,9 +227,9 @@ mod tests {
         assert_eq!(shown[0], json!({ "feature": "a", "description": "Sign in", "risk": "high", "reasons": ["touches sign-in: a.py"], "files": 2,
                                      "lines": 40, "base": "b0", "commit": "c1", "warning": null, "answered": null,
                                      "checks": [{ "id": "a1", "kind": "tests_pass", "status": "pass" }] }));
-        answer_in(&state, &sp, "a", "c1", true, "").unwrap();
+        answer_in(&state, &sp, "a", "c1", true, "", "app").unwrap();
         assert_eq!((run_state(&space), open(&space)), ("merge_waiting", vec!["b@c2".into()]), "the other one waits");
-        answer_in(&state, &sp, "b", "c2", false, "use the other table").unwrap();
+        answer_in(&state, &sp, "b", "c2", false, "use the other table", "app").unwrap();
         assert_eq!(run_state(&space), "running", "nothing waits for the user");
         assert_eq!(cards(&space, "running").iter().map(|c| c["answered"].clone()).collect::<Vec<_>>(), [json!(true), json!(false)], "until the engine takes them");
         fs::write(space.join("run.pause"), "1").unwrap();
@@ -250,20 +251,20 @@ mod tests {
         let (state, space, mut engine) = own_run("merge-answer", &[&ask("a", "c1"), &ask("b", "c2")]);
         let sp = space.to_string_lossy().into_owned();
         let file = answer_file(&space, "a").unwrap();
-        let no = |feature: &str, commit: &str| answer_in(&state, &sp, feature, commit, true, "").unwrap_err();
+        let no = |feature: &str, commit: &str| answer_in(&state, &sp, feature, commit, true, "", "app").unwrap_err();
         assert!(no("a", "c0").contains("changed since"), "the card showed an older commit");
         assert!(no("gone", "c1").contains("does not wait"));
         assert!(no("../a", "c1").contains("bad"));
         assert!(!file.exists());
-        answer_in(&state, &sp, "a", "c1", false, "  keep the old name \n").unwrap();
-        assert_eq!(read_json(&file).unwrap(), json!({ "ok": false, "note": "keep the old name", "commit": "c1" }));
+        answer_in(&state, &sp, "a", "c1", false, "  keep the old name \n", "app").unwrap();
+        assert_eq!(read_json(&file).unwrap(), json!({ "ok": false, "note": "keep the old name", "commit": "c1", "from": "app" }));
         assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1, "written beside it and renamed: nothing is left");
         assert!(no("a", "c1").contains("already"), "a second answer");
         assert_eq!(read_json(&file).unwrap()["ok"], false, "the first one stands");
         // the file of an older commit is not an answer to this one
         add(&space, &ask("a", "c3"));
-        answer_in(&state, &sp, "a", "c3", true, "").unwrap();
-        assert_eq!(read_json(&file).unwrap(), json!({ "ok": true, "note": "", "commit": "c3" }));
+        answer_in(&state, &sp, "a", "c3", true, "", "app").unwrap();
+        assert_eq!(read_json(&file).unwrap(), json!({ "ok": true, "note": "", "commit": "c3", "from": "app" }));
         // an engine that ended takes no answer
         let _ = engine.kill();
         let _ = engine.wait();
@@ -275,8 +276,8 @@ mod tests {
         let (state, space, mut engine) = own_run("merge-own", &[&ask("a", "c1")]);
         let sp = space.to_string_lossy().into_owned();
         let other = tmp("merge-other-state");
-        assert!(answer_in(&other, &sp, "a", "c1", true, "").unwrap_err().contains("did not start"));
-        assert!(answer_in(&state, "/etc", "a", "c1", true, "").is_err());
+        assert!(answer_in(&other, &sp, "a", "c1", true, "", "app").unwrap_err().contains("did not start"));
+        assert!(answer_in(&state, "/etc", "a", "c1", true, "", "app").is_err());
         // what an agent that may edit the repo can write
         fs::create_dir_all(space.join("merge")).unwrap();
         fs::write(space.join("merge").join("a.json"), json!({ "ok": true, "note": "", "commit": "c1" }).to_string()).unwrap();
@@ -315,7 +316,7 @@ mod tests {
         assert_eq!((card["feature"].as_str(), card["files"].as_u64(), card["checks"][0]["status"].as_str()), (Some("one"), Some(1), Some("pass")), "{card}");
         assert_eq!(git(&["show", &format!("{}:one.txt", card["commit"].as_str().unwrap())]), "one", "the commit shown is there to read");
         assert!(!repo.join("one.txt").exists(), "not merged before the yes");
-        answer_in(&state, &sp, "one", card["commit"].as_str().unwrap(), false, "call it two").unwrap();
+        answer_in(&state, &sp, "one", card["commit"].as_str().unwrap(), false, "call it two", "app").unwrap();
 
         assert!(wait_for(60, || records("merge_waiting").len() == 2 && run_state(&space) == "merge_waiting"), "{}", why());
         assert!(!repo.join("one.txt").exists(), "a no merges nothing");
@@ -323,7 +324,7 @@ mod tests {
         assert!(records("feature_failed").iter().any(|r| r.to_string().contains("sent it back: call it two")), "the builder gets the note");
         let card = cards(&space, "merge_waiting").remove(0);
         assert_eq!((&card["answered"], &card["warning"]), (&Value::Null, &Value::Null), "a new question");
-        answer_in(&state, &sp, "one", card["commit"].as_str().unwrap(), true, "").unwrap();
+        answer_in(&state, &sp, "one", card["commit"].as_str().unwrap(), true, "", "app").unwrap();
 
         assert!(wait_for(60, || !matches!(run_state(&space), "running" | "merge_waiting")), "{}", why());
         assert_eq!(run_state(&space), "done", "{}", why());
