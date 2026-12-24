@@ -1,6 +1,6 @@
 [package]
 name = "practorum"
-version = "0.2.3"
+version = "0.2.4"
 license = "AGPL-3.0-only"
 description = "Practorum — coding agents, checked before they merge"
 authors = ["you"]
