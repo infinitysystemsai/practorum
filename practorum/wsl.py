@@ -18,13 +18,15 @@ import runpy
 import signal
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 _DRIVE = re.compile(r"([A-Za-z]):[\\/](.*)", re.S)
 _WSL_SHARE = re.compile(r"\\\\wsl(?:\$|\.localhost)\\[^\\]+(\\.*)?", re.I | re.S)
 _OPTION = re.compile(r"(--[\w-]+=)(.*)", re.S)
 MARK = "PRACTORUM_WINDOWS"   # set while a Windows app's engine runs
-HANDED: dict[str, dict] = {}   # "PROVIDERS" and "RUN_SECRETS": taken by providers.py and runsecrets.py; "MANAGED": read by managed.py
+HANDED: dict[str, dict] = {}   # "PROVIDERS" and "RUN_SECRETS": taken by providers.py and runsecrets.py; "MANAGED": read by managed.py, and stays
+LOST = {"damaged": "the settings of your organization did not reach the engine: start Practorum again"}
 LOGIN_WAIT = 4   # seconds a login shell gets to print its PATH, as the app gives one on macOS and Linux
 
 
@@ -90,8 +92,22 @@ def _take_handed() -> dict[str, dict]:
                 finally:
                     Path(path).unlink(missing_ok=True)
     if os.environ.pop("PRACTORUM_MANAGED_SET", "") and not isinstance(got.get("MANAGED"), dict):
-        got["MANAGED"] = {"damaged": "the settings of your organization did not reach the engine: start Practorum again"}
+        got["MANAGED"] = LOST
     return got
+
+
+@contextlib.contextmanager
+def on_fd(var: str, value):
+    """(environment, descriptors to pass on) for one engine that this one starts, so it has a value that was handed over: in a file
+    with no name, never in the environment, which the kernel shows to this user's other programs."""
+    if not value:
+        yield {}, ()
+        return
+    with tempfile.TemporaryFile("w+", encoding="utf-8") as f:
+        json.dump(value, f)
+        f.flush()
+        f.seek(0)
+        yield {var: str(f.fileno())}, (f.fileno(),)
 
 
 def main(argv: list[str]) -> None:

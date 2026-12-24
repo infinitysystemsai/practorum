@@ -5,15 +5,15 @@ them with desktop/src-tauri/src/managed.rs. Both turn the raw values into the sa
 cases that both must pass.
 
 Where they come from: a place only an administrator can write. Nothing in the environment, the home folder, the app's state or a
-repo is asked, so none of it can add to them, replace them or switch them off.
+repo can replace them or switch them off. (What the environment hands over, below, counts only where that place says nothing.)
 
 - macOS: `/Library/Managed Preferences/dev.practorum.desktop.plist`. The system writes what a configuration profile of the
   computer forces there, and only that: `defaults write` goes elsewhere. A profile of one user (a folder with their name beside
   it) does not count, because people may install such a profile themselves. The file is read and not asked for through the
   preferences service: a program in a sandbox may not reach that service, and would then be told that nothing is forced.
 - Linux: `/etc/practorum/managed.json`.
-- WSL: the policies of Windows, asked for with reg.exe. Without it, what the Windows app handed over (wsl.py), then the file
-  of Linux.
+- WSL: the policies of Windows, asked for with reg.exe. Without it, what the Windows app handed over (wsl.py, or the engine that
+  started this one: `given`), then the file of Linux. Where nothing shows that this is WSL, the file comes before what was handed over.
 
 A value that is wrong counts as the strictest one, with a text that says what an administrator must correct. A process reads the
 settings once: a run that is under way keeps the limits it started with.
@@ -38,6 +38,7 @@ AGENTS = ("claude-code", "codex", "grok")
 MAX = 64 * 1024
 ROOT = 0   # who must own the files (a test's are its own)
 MAC, LINUX = Path("/Library/Managed Preferences/dev.practorum.desktop.plist"), Path("/etc/practorum/managed.json")
+WSL_SIGNS = ("/proc/sys/fs/binfmt_misc/WSLInterop", "/proc/sys/fs/binfmt_misc/WSLInterop-late", "/run/WSL")
 REG = "/mnt/c/Windows/System32/reg.exe"   # shortcut: the default mount root, as in wsl.to_wsl
 
 # what counts while a value is wrong; a key that is not in the source at all is not limited
@@ -49,6 +50,26 @@ _URL = re.compile(rf"(?i:https)://((?i:{_LABEL}(?:\.{_LABEL})*))(?::([0-9]{{1,5}
 _DOMAIN = re.compile(rf"(?i:{_LABEL}(?:\.{_LABEL})+)")
 _KEY = re.compile(r"[A-Za-z0-9_-]{43}")
 _HEADER = re.compile(r"([A-Za-z0-9!#$%&'*+.^_`|~-]+):[ \t]*([!-~](?:[ -~]*[!-~])?)")
+
+
+def _take() -> None:
+    """What an engine that has settings from the Windows app gave this one (`given`)."""
+    if fd := os.environ.pop("PRACTORUM_MANAGED_FD", ""):
+        try:
+            with os.fdopen(int(fd), encoding="utf-8") as f:
+                got = json.load(f)
+            wsl.HANDED["MANAGED"] = got if isinstance(got, dict) else wsl.LOST
+        except (OSError, ValueError):
+            wsl.HANDED["MANAGED"] = wsl.LOST
+
+
+_take()
+
+
+def given():
+    """(environment, descriptors to pass on) for every engine this one starts, so it keeps to what the Windows app handed over: it may
+    not be able to ask Windows either."""
+    return wsl.on_fd("PRACTORUM_MANAGED_FD", wsl.HANDED.get("MANAGED"))
 
 
 class Damaged(Exception):
@@ -146,11 +167,12 @@ class Managed:
         return f". The setting {key} is wrong, and an administrator must correct it: {self.problems[key]}" if key in self.problems else ""
 
     def level(self, own: str, agent: str) -> str:
-        """The access level a chat gets when its own is `own`: never above the highest one. A level the agent does not have stays
-        what it is, because the agent takes it for "off"."""
+        """The access level a chat gets when its own is `own`: never above the highest one. One that the agent does not have is "off"."""
         highest = self.values.get("HighestAccessLevel")
-        if highest is None or own not in LEVELS or (own == "full" and agent != "codex"):
+        if highest is None:
             return own
+        if own not in LEVELS or (own == "full" and agent != "codex"):
+            return "off"
         return min(own, highest, key=LEVELS.index)
 
     @property
@@ -212,29 +234,34 @@ def _reg(out: str) -> dict:
 
 
 def _in_wsl() -> bool:
+    """Whether this is WSL, by what only root can make: a kernel of one's own need not have the name."""
     try:
-        return "microsoft" in Path("/proc/sys/kernel/osrelease").read_text().lower()
+        if "microsoft" in Path("/proc/sys/kernel/osrelease").read_text().lower():
+            return True
     except OSError:
-        return False
+        pass
+    return any(os.path.exists(p) for p in WSL_SIGNS)
 
 
 def _windows() -> dict | None:
     try:
         r = subprocess.run([REG, "query", r"HKLM\Software\Policies\Practorum"], capture_output=True, timeout=20, stdin=subprocess.DEVNULL, cwd="/")
-        if raw := _reg(r.stdout.decode("utf-8", "replace")):
-            return raw
+        return _reg(r.stdout.decode("utf-8", "replace")) or None
     except (OSError, ValueError, subprocess.SubprocessError):
-        pass
-    handed = wsl.HANDED.get("MANAGED") or {}   # from the Windows app
-    if handed.get("damaged"):
-        raise Damaged(str(handed["damaged"]))
-    return handed.get("raw") or None
+        return None
 
 
 def _raw() -> dict:
     if sys.platform == "darwin":
         return {k: v for k, v in (_table(MAC, plistlib.loads) or {}).items() if not k.startswith("Payload")}   # the profile's own keys
-    return (_windows() if _in_wsl() else None) or _table(LINUX, lambda b: json.loads(b.decode("utf-8"))) or {}
+    if raw := _windows():   # nothing is there outside WSL
+        return raw
+    handed = wsl.HANDED.get("MANAGED") or {}
+    if handed.get("damaged"):
+        raise Damaged(str(handed["damaged"]))
+    if handed.get("raw") and _in_wsl():
+        return handed["raw"]
+    return _table(LINUX, lambda b: json.loads(b.decode("utf-8"))) or handed.get("raw") or {}
 
 
 @functools.cache
@@ -249,8 +276,13 @@ def load() -> Managed:
 
 NO_CONNECTORS = "Your organization turned connectors off on this computer: the agents got none."
 # what points an agent program at another model service without a model source of the app
-ENDPOINTS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_VERTEX_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
-             "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_FOUNDRY_BASE_URL", "OPENAI_BASE_URL", "CODEX_OSS_BASE_URL", "CODEX_OSS_PORT")
+ENDPOINTS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_UNIX_SOCKET", "CLAUDE_CODE_API_BASE_URL", "CLAUDE_CODE_RUNNER_MODEL_SOCKET", "CLAUDE_CODE_USE_GATEWAY",
+             "CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_BEDROCK_BASE_URL", "CLAUDE_CODE_USE_MANTLE", "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+             "CLAUDE_CODE_USE_ANTHROPIC_AWS", "ANTHROPIC_AWS_BASE_URL", "CLAUDE_CODE_USE_VERTEX", "ANTHROPIC_VERTEX_BASE_URL",
+             "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_FOUNDRY_BASE_URL", "ANTHROPIC_FOUNDRY_RESOURCE",
+             "OPENAI_BASE_URL", "CODEX_OSS_BASE_URL", "CODEX_OSS_PORT", "CODEX_APP_SERVER_CHATGPT_BASE_URL",
+             "GROK_CLI_BASE_URL", "GROK_CLI_CHAT_PROXY_BASE_URL", "GROK_XAI_API_BASE_URL", "GROK_MODELS_BASE_URL", "GROK_LOCAL_ADMISSION_BASE_URL",
+             "GROK_CODE_BACKEND_URL", "GROK_WS_URL", "XAI_API_BASE_URL", "CURSOR_API_ENDPOINT", "CURSOR_API_URL")
 
 
 def check_agent(name: str) -> None:

@@ -1143,8 +1143,9 @@ def _spawn_fire(name: str, body: str | None, home, source: str = "a webhook requ
     `leave`: this process ends now, so the body is handed over before."""
     fh = _practorum_home()
     args = _fire_args(name, home) + (["--input", "-", "--source", source] if body is not None else [])
-    p = subprocess.Popen(args, cwd=fh, env={**os.environ, "PYTHONPATH": fh}, start_new_session=True,
-                         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with managed.given() as (managed_env, fds):
+        p = subprocess.Popen(args, cwd=fh, env={**os.environ, "PYTHONPATH": fh, **managed_env}, start_new_session=True, pass_fds=fds,
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if leave:
         with contextlib.suppress(BrokenPipeError), p.stdin:
             p.stdin.write((body or "").encode())
@@ -2031,11 +2032,11 @@ def _qa_in(entry: dict, log: Path, space: str, number: int, repo: Path, wt: Path
     Path(space).mkdir(parents=True, exist_ok=True)
     args = [sys.executable, "-B", "-m", "practorum.qa", "--engine", entry["engine"], "--cwd", str(wt)]
     args += [f"--model={entry['model']}"] if entry.get("model") else []
-    with open(log, "a") as f, runsecrets.given() as (secrets_env, fds):
+    with open(log, "a") as f, runsecrets.given() as (secrets_env, fds), managed.given() as (managed_env, more):
         f.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} QA of #{number} in {wt}\n")
         # its own group: a pass that hangs is ended with the agent it started, so the lock is freed
-        p = subprocess.Popen(args, cwd=fh, env={**os.environ, "PYTHONPATH": fh, **secrets_env}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, text=True, start_new_session=True, pass_fds=fds)
+        p = subprocess.Popen(args, cwd=fh, env={**os.environ, "PYTHONPATH": fh, **secrets_env, **managed_env}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, start_new_session=True, pass_fds=(*fds, *more))
         try:
             out, err = p.communicate(json.dumps({"title": view.get("title", ""), "body": view.get("body", ""), "diff": diff}),
                                      timeout=QA_TIMEOUT)
@@ -2089,10 +2090,11 @@ def _run_brief(entry: dict, log: Path, space: str, home) -> str:
     if outside:
         env.pop("PRACTORUM_AUTOMATION")
     try:
-        with open(log, "a") as f, contextlib.nullcontext(({}, ())) if outside else runsecrets.given() as (secrets_env, fds):
+        with open(log, "a") as f, managed.given() as (managed_env, more), \
+                contextlib.nullcontext(({}, ())) if outside else runsecrets.given() as (secrets_env, fds):
             f.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} fire {entry['repo']}\n")
             f.flush()
-            r = subprocess.run(args, cwd=fh, env=env | secrets_env, pass_fds=fds, stdout=f, stderr=subprocess.STDOUT,
+            r = subprocess.run(args, cwd=fh, env=env | secrets_env | managed_env, pass_fds=(*fds, *more), stdout=f, stderr=subprocess.STDOUT,
                                input=given.encode() if given else None)
     finally:
         if mcp:

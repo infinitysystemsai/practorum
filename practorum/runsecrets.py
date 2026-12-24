@@ -19,11 +19,10 @@ import json
 import os
 import re
 import sys
-import tempfile
 from pathlib import Path
 
 from . import gateway
-from .wsl import HANDED, to_wsl
+from .wsl import HANDED, on_fd, to_wsl
 
 SERVICE = "practorum.run-secrets"
 KINDS = ("build", "qa", "automation")
@@ -55,18 +54,9 @@ _RESERVED = re.compile(r"^(PATH|HOME|SHELL|USER|LOGNAME|TMPDIR|PWD|IFS|ENV|BASH_
                        r"(LD_|DYLD|PYTHON|GIT_|PRACTORUM|SSH_|GPG_|CLAUDE_|CODEX_|XDG_|NPM_CONFIG_|PIP_|UV_|YARN_).*)$")   # GIT_ but not GITHUB_TOKEN
 
 
-@contextlib.contextmanager
 def given():
-    """(environment, descriptors to pass on) for an engine this one starts, so it has the values the Windows app handed
-    over: in a file with no name, never in the environment, which the kernel shows to this user's other programs."""
-    if not _GIVEN:
-        yield {}, ()
-        return
-    with tempfile.TemporaryFile("w+", encoding="utf-8") as f:
-        json.dump(_GIVEN, f)
-        f.flush()
-        f.seek(0)
-        yield {"PRACTORUM_RUN_SECRETS_FD": str(f.fileno())}, (f.fileno(),)
+    """(environment, descriptors to pass on) for an engine this one starts, so it has the values the Windows app handed over."""
+    return on_fd("PRACTORUM_RUN_SECRETS_FD", _GIVEN)
 
 
 def valid_name(name: str) -> bool:
