@@ -284,10 +284,12 @@ class Runs(TeamCase):
         self.remote("https://ana:gh0-t0ken@github.com/acme/app.git")
         self.rules(checks=[{"command": "git status --short", "repo": ""}], merge_approval="always")
         self.accept("git status --short")
-        self.go(lambda rec, n: answer(self.space, rec, n > 1, "sekret reason"), mode="always", engine=Counting("claude"), validator_engine=FakeEngine(label="codex"))
-        self.assertTrue(self.lines("run.started", "run.ended"))
+        self.go(lambda rec, n: answer(self.space, rec, False, "sekret reason"), mode="always", engine=Counting("claude"), validator_engine=FakeEngine(label="codex"))
+        rep = self.again(self.yes, Counting("claude"), validator_engine=FakeEngine(label="codex"))
+        self.assertEqual(rep.status, "done", rep.reason)
+        self.assertEqual({x["what"] for x in self.lines()}, {"run.started", "run.ended", "merge.rejected", "merge"})
         text = json.dumps(self.lines())
-        for never in ("alpha", "create", "gh0-t0ken", "ana:", "git status", "sekret", "f1", str(self.repo), self.space.name, "s3cr3t", "Acme"):
+        for never in ("alpha", "create", "gh0-t0ken", "ana:", "git status", "sekret", '"f1', str(self.repo), self.space.name, "s3cr3t", "Acme"):
             self.assertNotIn(never, text)
 
     def test_the_users_yes_and_no_to_a_merge(self):
@@ -301,6 +303,17 @@ class Runs(TeamCase):
         self.assertEqual((x["result"], x["details"]["from"]), ("refused", "app"))
         self.assertEqual(self.lines("merge"), [])
         self.assertEqual(self.of_this("run.ended")["result"], "failed")
+
+    def test_a_run_that_the_user_stopped(self):
+        self.go(self.stop, mode="always")
+        end = self.of_this("run.ended")
+        self.assertEqual((end["result"], end["details"]["why"]), ("failed", "interrupted"))
+
+    def test_a_line_that_cannot_be_made_ends_no_run(self):
+        with mock.patch.object(Practorum, "_facts", side_effect=RuntimeError("x")), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.go().status, "done")
+        self.assertEqual([x["what"] for x in self.lines()], ["run.ended"])
+        self.assertIn("an audit line was not kept (merge)", err.getvalue())
 
     def test_the_signed_record_of_a_merge(self):
         body = base64.urlsafe_b64encode(json.dumps({"ent": ["evidence"], "exp": time.time() + 99}).encode()).decode().rstrip("=")
@@ -374,6 +387,15 @@ class Runs(TeamCase):
             chat._tell_level(store, cid, FakeEngine(), level, "low")
         self.assertEqual([(x["what"], x["details"].get("level")) for x in self.lines()], [("agent.level", "low"), ("agent.level", "low"), ("rule.stopped", None)])
 
+    def test_a_side_question_has_its_level_too(self):
+        store = chat.ChatStore(self.repo)
+
+        class Side(FakeEngine):
+            def chat(self, *_, **kw):
+                return "yes", "s1"
+        chat.side_question(store, store.new("fake"), "why?", Side(), autonomy="high")
+        self.assertEqual(self.of_this("agent.level")["details"]["level"], "high")
+
 
 class FromTheTerminal(TeamCase):
     def test_the_next_command_sends_what_waits(self):
@@ -393,6 +415,16 @@ class FromTheTerminal(TeamCase):
         code, out, err = _cli("merge", "--space", str(self.space), "--feature", "f1")
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(merge_answer(self.space, "f1").read_text())["from"], "terminal")
+
+
+class Bwrap(AuditCase):
+    def test_on_linux_the_lines_and_the_settings_are_hidden_also_before_there_are_any(self):
+        etc = self.state / "managed.json"
+        etc.write_text(SECRET)
+        with mock.patch.object(sandbox, "kind", return_value="bwrap"), mock.patch.object(managed, "LINUX", etc):
+            argv = sandbox.wrap(["make"], ["/w"])
+        self.assertEqual(argv[argv.index(os.path.realpath(self.state / "audit")) - 1], "--tmpfs")
+        self.assertEqual(argv[argv.index(os.path.realpath(etc)) - 1], "/dev/null")
 
 
 @unittest.skipUnless(sandbox.kind(), "needs a sandbox")

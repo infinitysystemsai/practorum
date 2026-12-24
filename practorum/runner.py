@@ -341,12 +341,12 @@ class Practorum:
         self._approved = None
         self._asks = {}
         self._ended = "failed"   # why the run did not finish, one word for the audit line
-        audit.line("run.started", audit.repo_name(self.repo), **self._facts(space), again=title != "planner")
         orch = "orchestrator"   # used only when the session tree itself cannot be written
         reason = feature = waiting = None
         acking = False
         try:
             _write_pid(space.root)
+            self._tell(space, "run.started", more=lambda: {**self._facts(), "again": title != "planner"})
             for marker in ("run.stopped", "run.pause"):   # a resumed run is neither stopped nor paused
                 (space.root / marker).unlink(missing_ok=True)
             space.stamp_engine()   # the engine that works on it now, also for a run an older engine started
@@ -430,18 +430,26 @@ class Practorum:
             pass   # nowhere left to write; the report still carries the reason
         status = ("awaiting_approval" if waiting is not None else "awaiting_ack" if acking
                   else "done" if reason is None else "failed")
-        audit.line("run.ended", audit.repo_name(self.repo), {"done": "ok", "failed": "failed"}.get(status, "waiting"), run=audit.run_name(space.root),
+        self._tell(space, "run.ended", {"done": "ok", "failed": "failed"}.get(status, "waiting"),
                    **({"why": self._ended} if status == "failed" else {}), usd=round(self.budget.used_usd, 2))
         return Report(status, str(space.root),
                       features=self._summ(contract) if contract else [],
                       failed_feature=feature, reason=reason,
                       budget_remaining=self.budget.remaining())
 
-    def _facts(self, space) -> dict:
+    def _tell(self, space, what: str, result: str = "ok", more=dict, **details) -> None:
+        """An audit line about this run, where the company wants them; `more` gives details that take work. It never ends the run."""
+        try:
+            if audit.on():
+                audit.line(what, audit.repo_name(self.repo), result, run=audit.run_name(space.root), **details, **more())
+        except Exception as e:
+            print(f"an audit line was not kept ({what}): {type(e).__name__}", file=sys.stderr)
+
+    def _facts(self) -> dict:
         """What the audit line of a start says about the run: how it is set up, nothing of what it is about."""
         def agent(e) -> dict | None:
             return {"agent": e.name, "vendor": team.maker(e)} if e else None
-        return {"run": audit.run_name(space.root), "builder": agent(self.engine), "reviewer": agent(self.validator_engine),
+        return {"builder": agent(self.engine), "reviewer": agent(self.validator_engine),
                 "sandbox": bool(self.sandbox and sandboxing.kind()), "merge_approval": self.merge_approval,
                 "automation": bool(self.config.get("automation")), "team_rules": self.team.version}
 
@@ -524,7 +532,7 @@ class Practorum:
         except (OSError, ValueError, KeyError, TypeError):
             raise RunFailed("nothing to revise: the run has no plan yet")
         space.append_record(orch, {"event": "plan_revise", "feedback": _line(feedback)})
-        audit.line("plan.rejected", audit.repo_name(self.repo), run=audit.run_name(space.root), **{"from": self.origin}, changes_asked=True)
+        self._tell(space, "plan.rejected", **{"from": self.origin}, changes_asked=True)
         shown = "\n".join(f"- {f.id}: {f.description} (checks: "
                           + ", ".join(f"{c.kind} {json.dumps(c.params)}" for c in f.checks if c.kind != "judge") + ")"
                           for f in old.features)
@@ -589,7 +597,7 @@ class Practorum:
                 # never shown, or a command in it never was: it waits for the user's go-ahead first
                 raise AwaitingApproval(_commands(contract.features, contract.final_checks), contract.user_tests)
         if _waiting(records):   # this start is the user's yes to the plan
-            audit.line("plan.approved", audit.repo_name(self.repo), run=audit.run_name(space.root), **{"from": self.origin})
+            self._tell(space, "plan.approved", **{"from": self.origin})
         done_ids = {f.id for f in contract.features if f.status == "validated"}
         skipped = {f.id for f in contract.features if f.status == "skipped"}   # the user's choice stands
         asks = {r["feature"]: r for r in records if r.get("event") == "merge_waiting"}   # the newest of each
@@ -645,8 +653,7 @@ class Practorum:
                 space.append_record(orch, {"event": "merge_answer", "feature": fid, "ok": got["ok"], "note": note})
                 ask["from"] = got.get("from") if got.get("from") in ("app", "phone") else "terminal"
                 if not got["ok"]:
-                    audit.line("merge.rejected", audit.repo_name(self.repo), "refused", run=audit.run_name(space.root),
-                               commit=ask["commit"], **{"from": ask["from"]})
+                    self._tell(space, "merge.rejected", "refused", commit=ask["commit"], **{"from": ask["from"]})
                 out.append((remaining[fid], got["ok"], "" if got["ok"] else
                             "the user looked at the change and sent it back" + (f": {note}" if note else "")))
         return out
@@ -777,7 +784,7 @@ class Practorum:
                                 builder=self.engine, reviewer=self.validator_engine,
                                 approved_by_user=True if answered else None, rules=self.team)
                             with gitutil._stop_waits():
-                                self._tell_merge(space, contract, f, answer_from, signed)
+                                self._tell(space, "merge", more=lambda: self._merge_facts(contract, f, answer_from, signed))
                             gitutil.discard_work(self.repo, worktree, branch)
                         failed = failed or self._milestone_check(space, orch, contract, f.milestone,
                                                                  done_ids, remaining)
@@ -835,21 +842,17 @@ class Practorum:
         if self.block_notes and any(n["kind"] == "left_undone" and not n["acked"] for n in _notes(contract, space)):
             raise AwaitingAck()   # like a plan that waits: the app acknowledges each note, then resumes the run
 
-    def _tell_merge(self, space, contract, f: Feature, answer_from: str, signed: dict | None) -> None:
-        """The audit line of a merge. A part of the plan is only its number and a check only its kind: their names come from the brief."""
-        if not audit.on():
-            return
+    def _merge_facts(self, contract, f: Feature, answer_from: str, signed: dict | None) -> dict:
+        """What the audit line of a merge says. A part of the plan is only its number and a check only its kind: their names come from the brief."""
         judge = next((c for c in f.checks if c.kind == "judge"), None)
-        checks = [{"kind": c.kind, "team": c.params.get("command") in self.team.commands, "result": "ok" if c.status == "pass" else "failed"}
-                  for c in f.checks if c.kind != "judge"]
-        audit.line("merge", audit.repo_name(self.repo), run=audit.run_name(space.root), part=contract.features.index(f) + 1, commit=f.commit_id,
-                   head=gitutil.run(self.repo, "rev-parse", "HEAD").stdout.strip(), checks=checks[:50], checks_count=len(checks),
-                   builder=self._facts(space)["builder"],
-                   reviewer={"agent": judge.params.get("by", ""), "vendor": (judge.params.get("makers") or ["", ""])[1],
-                             "result": "ok" if judge.status == "pass" else "failed"} if judge else None,
-                   approved=bool(answer_from), approved_from=answer_from,
-                   commands_approved=self._approved is not None and set(_commands([f])) <= self._approved,
-                   team=self.team.org, team_rules=self.team.version, record=audit.signed(signed))
+        result = lambda c: "ok" if c.status == "pass" else "failed"
+        checks = [{"kind": c.kind, "team": c.params.get("command") in self.team.commands, "result": result(c)} for c in f.checks if c.kind != "judge"]
+        return {"part": contract.features.index(f) + 1, "commit": f.commit_id, "head": gitutil.head(self.repo), "checks": checks[:50], "checks_count": len(checks),
+                "builder": self._facts()["builder"],
+                "reviewer": {"agent": judge.params["by"], "vendor": judge.params["makers"][1], "result": result(judge)} if judge else None,
+                "approved": bool(answer_from), "approved_from": answer_from,
+                "commands_approved": self._approved is not None and set(_commands([f])) <= self._approved,
+                "team": self.team.org, "team_rules": self.team.version, "record": audit.signed(signed)}
 
     def _skip(self, space, orch, contract, remaining, done_ids) -> None:
         """Skip the features the user marked (a file `skip/<id>` in the run folder), and those that wait on them.

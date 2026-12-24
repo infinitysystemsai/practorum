@@ -84,7 +84,7 @@ a terminal, for automations while the app is closed, and inside WSL.
 | `merge` | A change landed in the user's branch | the repo | see below |
 | `merge.rejected` | The user sent a finished change back | the repo | `run`, `commit`, `from` |
 | `agent.level` | The first turn of a chat, and each change of its level | the agent | `level` (`off`, `low`, `medium`, `high`, `full`), `vendor` |
-| `rule.stopped` | A rule of the team, or a managed setting, stopped something | the rule or the key | `run` and `repo`, or `agent`; never which command failed |
+| `rule.stopped` | A rule of the team, or a managed setting, stopped something | the rule or the key | of a run: `run`, `repo`, `team`, `team_rules`; of an agent: `agent`. Never which command failed |
 | `audit.lines_lost` | Too many lines waited here | | `count` |
 
 `rule.stopped` names a managed setting (`AllowedAgents`, `HighestAccessLevel`, `DisableModelSources`, `DisableConnectors`) or a rule of the team: `checks` (a check of the team

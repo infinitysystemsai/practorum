@@ -494,6 +494,7 @@ def side_question(store: ChatStore, cid: str, question: str, engine, attachments
             engine.max_usd = max_usd if max_usd > 0 else 0.0
         main = meta.get("session_id") or ""
         level = "off" if meta.get("track") else autonomy
+        _tell_level(store, cid, engine, level, managed.load().level(level, getattr(engine, "name", "")))
         reply, sid = engine.chat(prompt, cwd=meta.get("cwd") or None, sink=put, resume_id=own or main or None,
                                  fork=bool(main) and not own, autonomy=level, untrusted=bool(meta.get("untrusted")),
                                  attachments=attachments)
