@@ -258,6 +258,15 @@ class Runs(MergeCase):
         self.assertFalse(Practorum(self.repo, FakeEngine(), space_root=self.space, sandbox=False).sandbox)
 
 
+class Sandboxed(unittest.TestCase):
+    def test_no_containers_where_the_sandbox_is_the_limit(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"PRACTORUM_STATE": d}):
+            (Path(d) / "sandbox.json").write_text('{"docker": true}')
+            for raw, docker in (({}, True), ({"HighestAccessLevel": "high"}, True), ({"HighestAccessLevel": "medium"}, False)):
+                with company(raw):
+                    self.assertIs(sandbox.settings()["docker"], docker)
+
+
 class Sources(unittest.TestCase):
     def test_model_sources_are_refused_and_no_variable_brings_one_back(self):
         source = {"mine": {"kind": "anthropic", "name": "Mine", "base_url": "https://m.example.com"}}

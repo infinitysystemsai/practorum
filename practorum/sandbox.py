@@ -50,7 +50,7 @@ import urllib.parse
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from . import connectors, gateway, gitutil, runsecrets
+from . import connectors, gateway, gitutil, managed, runsecrets
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 
@@ -297,7 +297,8 @@ def settings() -> dict:
             raise ValueError("docker is not true or false")
         return {"network": net, "hosts": [host_port(x) for x in data.get("hosts") or []],
                 "writable": [f for f in map(_as_saved, data.get("writable") or []) if f],
-                "hidden": [_user_folder(x, False) for x in data.get("hidden") or []], "docker": data.get("docker", False)}
+                "hidden": [_user_folder(x, False) for x in data.get("hidden") or []],
+                "docker": data.get("docker", False) and not managed.load().boxed}   # a container is a way out of the sandbox
     except (ValueError, AttributeError, TypeError, OSError) as e:
         raise ValueError(f"{p} is not valid: {e}") from None
 
