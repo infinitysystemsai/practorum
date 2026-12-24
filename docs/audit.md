@@ -22,7 +22,7 @@ One line is one JSON object, sent by itself in a `POST` with `Content-Type: appl
 | `timestamp` | When it happened, in UTC: `2026-12-24T21:05:00Z`, with or without parts of a second. |
 | `from` | `server` or `computer` |
 | `org` | The id of the team; empty from a computer. |
-| `who` | Who did it: a GitHub name or a work email. From a computer: the account signed in to the app there, or the computer's user when nobody is. `Stripe` for a change of the plan, `Practorum` for what the server did by itself. |
+| `who` | Who did it: a GitHub name or a work email. From a computer: the account signed in to the app there, or the computer's user when nobody is. `Stripe` for a change of the plan, `SCIM` for what your company's sign-in provider did, `Practorum` for what the server did by itself. |
 | `who_id` | The id of the account, which stays when the name changes. Empty without one. |
 | `computer` | `user@computer name`; empty from the server. |
 | `what` | What happened: see below. |
@@ -43,15 +43,21 @@ One line is one JSON object, sent by itself in a `POST` with `Content-Type: appl
 | `member.joined`, `member.left` | Somebody came in, or went by themselves | the member | |
 | `member.removed` | The owner or an admin took a member, or an invite (`invite`), away | the member | `invite` |
 | `member.let_in` | A removed member may come back | the member | |
-| `member.role_changed` | | the member | `role` |
+| `member.role_changed` | By the owner, or by the group `Practorum Admins` of your provider (`who` is `SCIM`) | the member | `role` |
 | `rules.changed` | The [rules for runs](teams.md#rules-for-runs) | | `fields` that changed, `version`, `budget_usd`, `merge_approval`, `other_vendor`, and how many `checks` |
 | `library.changed` | The address of the shared library | the address | |
 | `company_sign_in.changed`, `.removed`, `.domain_proven` | The settings of the company sign-in | the domain | `fields` that changed, `issuer`, `company_only` |
+| `scim.turned_on`, `scim.token_replaced`, `scim.turned_off` | [SCIM](enterprise.md#people-added-and-removed-by-your-provider-scim), by the owner. A change of the domain, issuer or client ID turns it off too: that is only the line `company_sign_in.changed` or `.removed` | | |
+| `scim.person_added`, `scim.person_removed` | Your provider added a person, or deleted one | the user name there | `external_id`; added: `active` |
+| `scim.person_switched_off`, `scim.person_switched_on` | Your provider ended a person's access, or gave it back | the user name there | `external_id` |
 | `trigger.made`, `trigger.removed` | A cloud trigger of a member | its id | `source` |
 | `plan.changed` | | | what changed: the state, the plan, the seats, or the features `added` and `removed` |
 | `audit.address_changed`, `audit.address_removed` | Where these lines go | the host name | |
 | `audit.downloaded` | Somebody downloaded lines: one for each 1,000 of them | | `from`, `to`, `format`, `lines` |
 | `audit.lines_skipped` | Too many lines waited for the address | | `count` |
+
+A sync of your provider that changes nothing writes no line, and neither does a new name or email. A sign-in of somebody whom your provider did not send is a
+refused `sign_in` with `why`: `scim_missing`.
 
 Anybody can cause refused sign-ins, so at most 100 of them an hour are written; the last one says so (`more`).
 
