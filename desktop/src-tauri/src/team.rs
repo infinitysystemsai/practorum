@@ -67,7 +67,12 @@ fn keep(answer: &Value, key: &[u8], account: &str) -> Result<(), String> {
             return Err("The server sent older rules of the team than the ones that are here, so they were not taken.".into());
         }
     }
-    write_json(&rules_file(), &json!({ "token": token }))
+    write_json(&rules_file(), &json!({ "token": token }))?;
+    let from = crate::read_json(&library_dir().join("library.json")).map(|v| v["address"].clone()).unwrap_or_default();
+    if from != p["library"] {
+        drop_library();   // the team names another repo, or none: what agents had from the old one goes
+    }
+    Ok(())
 }
 
 fn kept(key: &[u8]) -> Option<Value> {
@@ -92,6 +97,7 @@ pub(crate) fn refresh() -> Result<(), String> {
 /// Signed out, or out of the team: its rules go, and what was accepted stays for the next time.
 pub(crate) fn forget() {
     let _ = std::fs::remove_file(rules_file());
+    drop_library();
 }
 
 fn accept_id(org: &str, repo: &str, command: &str) -> String {
@@ -103,11 +109,14 @@ fn accepted() -> Vec<String> {
     serde_json::from_value(list).unwrap_or_default()
 }
 
+fn engine(module: &str, input: &Value) -> Result<Value, String> {
+    let out = crate::run_with_stdin(crate::engine_module(&crate::practorum_home(), module), &input.to_string()).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&out.stdout).map_err(|_| format!("The engine could not look at the repo: {}", String::from_utf8_lossy(&out.stderr).trim()))
+}
+
 /// The engine's answer about folders and a command: {"ids": {folder: [hash]}, "shell"}.
 fn ask_engine(salt: &str, repos: &[String], command: &str) -> Result<Value, String> {
-    let input = json!({ "salt": salt, "repos": repos, "command": command }).to_string();
-    let out = crate::run_with_stdin(crate::engine_module(&crate::practorum_home(), "practorum.team"), &input).map_err(|e| e.to_string())?;
-    serde_json::from_slice(&out.stdout).map_err(|_| format!("The engine could not look at the repo: {}", String::from_utf8_lossy(&out.stderr).trim()))
+    engine("practorum.team", &json!({ "salt": salt, "repos": repos, "command": command }))
 }
 
 /// The projects on this computer.
@@ -195,12 +204,16 @@ fn accept(key: &[u8], repo: &str, command: &str, ask: impl FnOnce(&str, String) 
         return Err("The team's rules changed meanwhile. Look at them again.".into());
     }
     if ask(p["name"].as_str().unwrap_or("Your team"), command.to_string()) {
-        let mut all = accepted();
-        let id = accept_id(p["org"].as_str().unwrap_or_default(), repo, command);
-        if !all.contains(&id) {
-            all.push(id);
-            write_json(&accepted_file(), &json!({ "commands": all }))?;
-        }
+        note_yes(accept_id(p["org"].as_str().unwrap_or_default(), repo, command))?;
+    }
+    Ok(())
+}
+
+fn note_yes(id: String) -> Result<(), String> {
+    let mut all = accepted();
+    if !all.contains(&id) {
+        all.push(id);
+        write_json(&accepted_file(), &json!({ "commands": all }))?;
     }
     Ok(())
 }
@@ -213,6 +226,115 @@ pub fn team_rules_forget() -> Result<Value, String> {
     }
     forget();
     Ok(team_rules())
+}
+
+// ---------- the shared skills and templates (practorum/team_library.py) ----------
+
+/// One at a time: a fetch in the background, and what the user does in Settings.
+static LIBRARY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn library_dir() -> PathBuf {
+    crate::state_dir().join("team-library")
+}
+
+fn drop_library() {
+    let _ = std::fs::remove_dir_all(library_dir());
+}
+
+/// The address of the team's library, and whether the user agreed that git on this computer contacts it. None: the team has none.
+fn library(key: &[u8]) -> Option<(String, bool)> {
+    let p = kept(key)?;
+    let address = p["library"].as_str().filter(|a| !a.is_empty())?.to_string();
+    let yes = accepted().contains(&library_id(&p, &address));
+    Some((address, yes))
+}
+
+/// No check has "library" as its repo, so this yes never counts for a command.
+fn library_id(p: &Value, address: &str) -> String {
+    accept_id(p["org"].as_str().unwrap_or_default(), "library", address)
+}
+
+/// One call to the engine about the library, once the user agreed to its address.
+fn library_do(op: &str, path: &str, hash: &str) -> Result<Value, String> {
+    let _one = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+    let (address, yes) = library(&public_key()).ok_or("Your team has no shared skills.")?;
+    if !yes {
+        return Err("Accept the address of the team's repo first.".into());
+    }
+    let said = engine("practorum.team_library", &json!({ "op": op, "address": address, "path": path, "hash": hash }))?;
+    match said["error"].as_str() {
+        Some(e) => Err(e.to_string()),
+        None => Ok(said),
+    }
+}
+
+/// Quietly, at launch and every 6 hours: what is new then waits in Settings → Account.
+pub(crate) fn fetch_library() {
+    if library(&public_key()).is_some_and(|(_, yes)| yes) {
+        let _ = library_do("fetch", "", "");
+    }
+}
+
+/// {address, accepted, fetched, items: [{path, kind, name, status, hash, about, own, problem}], error}; null when the team has none.
+#[tauri::command(async)]
+pub fn team_library(fetch: bool) -> Value {
+    let Some((address, accepted)) = library(&public_key()) else { return Value::Null };
+    let mut out = json!({ "address": address, "accepted": accepted, "fetched": 0, "items": [] });
+    if accepted {
+        let failed = if fetch { library_do("fetch", "", "").err() } else { None };
+        match library_do("list", "", "") {
+            Ok(v) => { out["fetched"] = v["fetched"].clone(); out["items"] = v["items"].clone(); out["error"] = json!(failed); }
+            Err(e) => out["error"] = json!(failed.unwrap_or(e)),
+        }
+    }
+    out
+}
+
+/// Owner and admins: the repo with the team's skills and templates; "" for none. The server checks its form.
+#[tauri::command(async)]
+pub fn team_library_set(base: u64, address: String) -> Result<Value, String> {
+    save(json!({ "base": base, "library": address.trim() }))
+}
+
+/// The user's yes to the address: from now on git contacts it with the user's own sign-in.
+#[tauri::command(async)]
+pub fn team_library_use(app: tauri::AppHandle) -> Result<Value, String> {
+    use_library(&public_key(), |name, address| crate::permissions::confirm_new(&app, ["Read your team's skills from this repo?",
+        &format!("{name} keeps shared skills and templates in this git repo. Practorum will read it, and never write to it, with git and your own sign-in on this \
+                  computer. Our server can read this address, and nothing in the repo:"), "Read it"], &[address]))?;
+    Ok(team_library(true))
+}
+
+fn use_library(key: &[u8], ask: impl FnOnce(&str, String) -> bool) -> Result<(), String> {
+    let p = kept(key).ok_or("The team's rules are not here any more.")?;
+    let (address, _) = library(key).ok_or("Your team has no shared skills.")?;
+    if ask(p["name"].as_str().unwrap_or("Your team"), address.clone()) {
+        note_yes(library_id(&p, &address))?;
+    }
+    Ok(())
+}
+
+/// Every line that a yes to this skill or template would change, and the hash that the yes is for: {hash, diff}.
+#[tauri::command(async)]
+pub fn team_library_diff(path: String) -> Result<Value, String> {
+    library_do("diff", &path, "")
+}
+
+/// The user's yes to the content with this hash, which the page showed.
+#[tauri::command(async)]
+pub fn team_library_accept(app: tauri::AppHandle, path: String, hash: String) -> Result<Value, String> {
+    let yes = crate::permissions::confirm_new(&app, ["Let agents use this?",
+        "Agents and new automations on this computer can use it from now on, as you have just seen it. A later change asks again:", "Accept"], &[path.clone()]);
+    if yes {
+        library_do("accept", &path, &hash)?;
+    }
+    Ok(team_library(false))
+}
+
+/// The accepted templates of the team, for New from template.
+#[tauri::command(async)]
+pub fn team_templates() -> Value {
+    library_do("templates", "", "").map(|v| v["templates"].clone()).unwrap_or(json!([]))
 }
 
 #[cfg(test)]
@@ -273,7 +395,21 @@ mod tests {
         let p = kept(key).unwrap();
         let shown = checks(&p, &serde_json::from_str(p["rules"].as_str().unwrap()).unwrap(), &HashMap::new(), &accepted());
         assert_eq!(shown[0]["accepted"], true);
-        put(&rules(3, later, "make test all"), "me").unwrap();
+        let mut with = rules(3, later, "make test all");
+        with["library"] = json!("git@h:a/b");
+        std::fs::create_dir_all(library_dir()).unwrap();
+        std::fs::write(library_dir().join("library.json"), r#"{"address":"git@h:a/b"}"#).unwrap();
+        put(&with, "me").unwrap();
+        assert!(library_dir().exists(), "the same repo keeps what was accepted");
+        assert_eq!(library(key), Some(("git@h:a/b".into(), false)));
+        use_library(key, |_, _| false).unwrap();
+        assert_eq!(library(key), Some(("git@h:a/b".into(), false)));
+        use_library(key, |_, address| address == "git@h:a/b").unwrap();
+        assert_eq!(library(key), Some(("git@h:a/b".into(), true)));
+        with["library"] = json!("git@h:a/c");
+        put(&with, "me").unwrap();
+        assert_eq!(library(key), Some(("git@h:a/c".into(), false)), "another address asks again");
+        assert!(!library_dir().exists());
         assert!(!accepted().contains(&accept_id("o1", "", "make test all")), "a changed command asks again");
         forget();
     }

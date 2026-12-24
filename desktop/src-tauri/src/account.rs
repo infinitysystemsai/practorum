@@ -256,6 +256,7 @@ pub fn start() {
     std::thread::spawn(|| loop {
         if session().is_some() {
             let _ = refresh();
+            crate::team::fetch_library();
         }
         std::thread::sleep(Duration::from_secs(6 * 3600));
     });

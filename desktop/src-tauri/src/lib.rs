@@ -3250,6 +3250,7 @@ pub fn run() {
             telemetry::telemetry_get, telemetry::telemetry_set,
             team::team_invite, team::team_remove, team::team_set_role,
             team::team_rules, team::team_rules_save, team::team_accept, team::team_rules_forget,
+            team::team_library, team::team_library_set, team::team_library_use, team::team_library_diff, team::team_library_accept, team::team_templates,
             // end of paid features
         ])
         .build(context())

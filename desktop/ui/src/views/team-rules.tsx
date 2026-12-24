@@ -10,6 +10,7 @@ import { t } from "@/lib/i18n"
 import { MERGE_ASK } from "@/lib/settings"
 import { invoke, type Project } from "@/lib/tauri"
 import { useTeamRules, type TeamCheck, type TeamRules as Rules } from "@/lib/team"
+import { TeamLibrary } from "@/views/team-library"
 import { Pick, Row, Section, Seg } from "@/views/settings-view"
 
 const WRONG: Partial<Record<Rules["state"], string>> = {
@@ -52,7 +53,7 @@ export function TeamRules({ manages, signedIn, loaded }: { manages: boolean; sig
   const where = (c: TeamCheck) =>
     !c.repo ? t("Every repo") : projects.find((p) => p.repo === c.folder)?.name || c.folder?.split("/").pop() || t("A repo that is not on this computer")
 
-  return (
+  return (<>
     <Section title="Team rules" vars={{ name, version: r.version }}
       description="{name}, version {version}. They count for every run on this computer, from the app, the terminal, a track or an automation. Where your own setting is stricter, yours counts.">
       {r.state === "expired" && <p role="alert" className="text-sm text-destructive">{t(WRONG.expired!)}</p>}
@@ -99,5 +100,6 @@ export function TeamRules({ manages, signedIn, loaded }: { manages: boolean; sig
       </div>
       <p id="team-rules-hash" className="font-mono text-xs text-muted-foreground">{t("Version {version}", { version: r.version })} · {r.hash.slice(0, 12)}</p>
     </Section>
-  )
+    <TeamLibrary rules={r} manages={manages} onRules={setRules} />
+  </>)
 }

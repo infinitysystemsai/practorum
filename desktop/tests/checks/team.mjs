@@ -9,6 +9,13 @@ export const stub = `
     case "team_rules_save": if (args.base !== cfg.teamRules.version) throw "Somebody else changed the team's rules. Look at them again, then save.";
       { const { checks, ...rules } = args.rules; cfg.teamRules = { ...cfg.teamRules, version: args.base + 1, rules, checks: checks.map((c) => ({ folder: null, accepted: false, ...c })) }; } return cfg.teamRules;
     case "team_accept": cfg.teamRules = { ...cfg.teamRules, checks: cfg.teamRules.checks.map((c) => c.command === args.command ? { ...c, accepted: true } : c) }; return cfg.teamRules;
+    case "team_library": return cfg.library || null;
+    case "team_library_set": cfg.teamRules = { ...cfg.teamRules, version: args.base + 1, library: args.address };
+      cfg.library = args.address ? { address: args.address, accepted: false, fetched: 0, items: [] } : null; return cfg.teamRules;
+    case "team_library_use": return cfg.library = { ...cfg.library, accepted: true, fetched: 1, items: cfg.shared };
+    case "team_library_diff": return { hash: "h-" + args.path, diff: "=== SKILL.md\\n@@ -1 +1 @@\\n-old <b>rule</b>\\n+new <U+200B> rule" };
+    case "team_library_accept": return cfg.library = { ...cfg.library, items: cfg.library.items.map((i) => i.path === args.path ? { ...i, status: "accepted" } : i) };
+    case "team_templates": return cfg.sharedTemplates || [];
     case "team_rules_forget": cfg.teamRules = null; return { state: "none" };
 `;
 export const rules = (over = {}) => ({ state: "ok", org: "o", name: "Acme", version: 3, exp: 2e9, hash: "ab12cd34ef56ab12cd34", library: "",
@@ -22,6 +29,9 @@ export const as = (login, role, entitlements) => ({ signedIn: true, signingIn: f
 const ROLES = ["evidence_record", "relay", "roles", "shared_library", "team_policies"];
 const members = () => ({ seats: 4, members: [{ login: "ann", role: "owner", joined: true }, { login: "bob", role: "admin", joined: true }, { login: "cid", role: "member", joined: true }] });
 const ROW = `const row = (l, s) => __q('#account-members [data-login="' + l + '"] ' + s);`;
+
+const SHARED = [{ path: "skills/lint", kind: "skill", name: "lint", status: "new", hash: "x", about: "How we lint", own: true },
+  { path: "skills/bad", kind: "skill", name: "bad", status: "left_out", own: false, problem: "it holds a link or a submodule" }];
 
 export default () => [
   { name: "team: an admin changes the rules, adds a check and removes it", cfg: { account: as("bob", "admin", ROLES), members: members(), teamRules: rules() }, body: `
@@ -50,6 +60,25 @@ export default () => [
     await __until(() => __q("#team-rules-forget")); __click("#team-rules-forget");
     const gone = await __until(() => !__q("#team-rules-left"));
     return { ok: old && gone && __count("team_rules_forget") === 1, detail: JSON.stringify({ old, gone }) };` },
+
+  { name: "team: the address of the shared skills needs a yes, then each skill does, for what was shown", cfg: { account: as("bob", "admin", ROLES), members: members(), teamRules: rules(), shared: SHARED }, body: `
+    ${TO_ACCOUNT}
+    await __until(() => __q("#team-library-address"));
+    __set(__q("#team-library-address"), "git@h:acme/skills.git"); await __sleep(20); __click("#team-library-save");
+    await __until(() => __q("#team-library-use")); const none = !__q("#team-library") && last("team_library_set").base === 3 && text("#team-library-ask").includes("git@h:acme/skills.git");
+    __click("#team-library-use"); await __until(() => __q("#team-library"));
+    const row = (p, s) => __q('#team-library [data-path="' + p + '"] ' + s);
+    const rows = !!row("skills/lint", ".team-look") && !row("skills/bad", ".team-look") && text('#team-library [data-path="skills/bad"]').includes("a link") && text('#team-library [data-path="skills/lint"]').includes("yours is the one");
+    row("skills/lint", ".team-look").click(); await __until(() => __q("#team-diff"));
+    const shown = text("#team-diff").includes("-old <b>rule</b>") && text("#team-diff").includes("+new <U+200B> rule") && !__q("#team-diff b") && __count("team_library_accept") === 0;
+    __click("#team-look-yes"); const used = await __until(() => text('#team-library [data-path="skills/lint"]').includes("In use") && !__q("#team-look")) && last("team_library_accept").hash === "h-skills/lint";
+    return { ok: none && rows && shown && used, detail: JSON.stringify({ none, rows, shown, used }) };` },
+
+  { name: "team: an accepted template of the team is offered for a new automation", cfg: { sharedTemplates: [{ id: "weekly", name: "Weekly look", kind: "cron", schedule: { at: "09:00", days: ["mon"] }, summary: "", brief: "Look at it" }] }, body: `
+    practorum.setRepo("/demo");    __click('.mtab[data-mode="automations"]'); await __until(() => __q("#auto-template")); __click("#auto-template");
+    const there = await __until(() => (__q('#auto-templates [data-id="weekly"]') || {}).textContent?.includes("from your team"));
+    __click('#auto-templates [data-id="weekly"]'); const brief = await __until(() => [...document.querySelectorAll("textarea")].some((x) => x.value === "Look at it"));
+    return { ok: there && brief, detail: JSON.stringify({ there, brief }) };` },
 
   { name: "team: a setting that the team has a rule for says so, and nothing without a team", cfg: { teamRules: rules() }, body: `
     __click('.mtab[data-mode="settings"]'); await __until(() => __q('[data-tab="general"]')); __click('[data-tab="general"]');

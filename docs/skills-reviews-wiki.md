@@ -9,6 +9,7 @@
 - `codex`: `~/.codex/skills/` (and its own `skills/.system/`) and plugins in `~/.codex/plugins/cache/`.
 
 Grok Build loads the project's skills (`.grok/skills/`, `.claude/skills/`) and Practorum's own; this list does not show them.
+The skills that your team shares are in Settings → Account ([Teams](teams.md#shared-skills-and-templates)).
 
 View shows a SKILL.md; Show in Finder reveals it. A user or project skill is turned off with
 `"skillOverrides": {"<name>": "off"}` in `~/.claude/settings.json` (the switch writes it and keeps the other settings);

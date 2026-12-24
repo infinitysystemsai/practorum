@@ -49,3 +49,29 @@ can test whether a guess is right.
 **What this is not.** Practorum is open source and runs on the member's computer. Somebody who changes the code or the files, or signs out, can
 run without the rules. They keep a team from doing something by mistake; they do not lock a member out. To enforce a check, also protect the
 branch at your git host.
+
+## Shared skills and templates
+
+An owner or admin names one git repo in **Settings → Account**. The app reads these from it, and nothing else:
+
+- `skills/<name>/SKILL.md`, with other text files in that folder: a skill, as in [Skills](skills-reviews-wiki.md#skills). The name in `SKILL.md` is the
+  folder's name.
+- `templates/<name>.json`: an automation template, with the fields of `practorum/automation_templates.json`. It shows in **Automations → From
+  template**.
+
+**The address** may be `https://…` or ssh (`git@host:team/repo.git`, `ssh://…`). Our server keeps it and can read it, and it gets nothing of
+what is in the repo. Nothing is contacted until you accept the address on your computer; another address asks again. Then git reads the repo
+with your own sign-in: when you accept it, when you choose **Look for changes**, at launch and every 6 hours. Practorum never writes to it.
+
+**Nothing reaches an agent without your yes.** A new or changed skill or template shows its full difference, with characters that you would not
+see written out as `<U+200B>`. The yes is for exactly that content: when the repo changes, agents keep the version that you accepted until you
+accept the new one. What the team removes from the repo goes at the next look.
+
+**Your own skill wins.** When you have one of the same name, agents use yours, and the list says so.
+
+**What is left out:** a skill with a link, a submodule or a file that is not text, more than 60 files, a file over 128 KB or 512 KB together;
+the list says why. A repo with more than 60 skills and templates, or more than 50 MB for its newest version, is not read at all. The repo is never
+checked out, so its hooks do not run.
+
+The planner of a run offers an accepted skill to the builders, as it does with your own. A chat does not load them by itself. The files are in
+`~/.practorum/team-library/accepted`. They go when you leave the team, sign out, or the team loses the plan.
