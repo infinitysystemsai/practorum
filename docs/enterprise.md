@@ -29,7 +29,8 @@ company's page does not work.
 
 1. **Prove the domain.** Enter the part of your work emails after the @. Add the TXT record that the page shows (`_practorum.<domain>`) to your
    DNS, then choose **Check the record**. Until then the domain does nothing, also for others who enter it. One domain belongs to one team, and
-   a domain below it (`eu.example.com`) is another domain. Keep the record.
+   a domain below it (`eu.example.com`) is another domain. The record is checked once and not again: **remove the company sign-in before you
+   give a domain up**, or it goes on counting for your team.
 2. **Connect the provider.** Make a client there (see below) with the redirect address of the page. Copy the issuer, the client ID and the client
    secret back. The issuer must be exactly as your provider writes it, with or without the `/` at its end. Our server keeps the secret
    encrypted and never shows it again.
@@ -39,7 +40,11 @@ company's page does not work.
 
 **What a change does.** Another domain, issuer or client ID signs out everybody who came through the company, frees their seats, and admins among
 them must be made admins again. Their accounts are kept under the old issuer: they come back if you return to it, and no other issuer can get
-them. A new client secret alone signs nobody out. **Remove** does the same and gives the domain free.
+them. A new client secret alone signs nobody out. **Remove** does the same as another domain and gives the domain free.
+
+**People whom you removed can come back after such a change.** After another issuer, or another client ID at a provider that gives each client
+other ids (Microsoft Entra ID), Practorum sees everybody as new, also somebody whom the team had removed. Take them off the app at your provider
+first, or turn SCIM on again: then only people whom your provider sends can sign in.
 
 **When the plan ends** or no longer has company sign-in: nobody new can sign in this way. Who is signed in keeps their account and what is on their
 computer, and gets nothing of the team. **Only company sign-in** stays in force until the owner turns it off, so nobody comes back in by
@@ -100,6 +105,7 @@ themselves and become an admin: keep it like a password.
 - **A person takes a seat when they are added**, not at the first sign-in. Without a free seat the provider gets a refusal that says so, and its log
   shows it. Somebody who is switched on again gets a seat if one is free.
 - **Company members from before** keep their seat and stay signed in, for 30 days at most. When your provider sends them, it takes over their seat.
+  In the rare case that Practorum does not know somebody's id at the provider, they are signed out when you turn SCIM on.
   Look through the list after the first sync: who is not marked **From your provider** cannot sign in again, and you can remove them by hand.
 - **People from your provider are removed there.** Practorum does not remove them by hand, since the next sync would add them again.
 - **You, the owner, are never touched**, and sign in with GitHub as before. So are **members from GitHub**: SCIM does not end them. Turn on **Only
