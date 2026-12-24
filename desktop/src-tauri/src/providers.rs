@@ -286,6 +286,7 @@ pub fn env_value(path: &Path, kc: &dyn Keychain) -> Option<String> {
 /// The same; an `env:NAME` source whose variable this app lacks (started from the Dock: no shell variables) gets the
 /// value `shell` finds for it (the login shell's) as its key.
 pub fn env_value_with(path: &Path, kc: &dyn Keychain, shell: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    crate::managed::sources().ok()?;
     let list = load(path);
     if list.is_empty() {
         return None;
@@ -323,7 +324,6 @@ pub fn forget_saved_claude_token() {
 }
 
 pub fn engine_env() -> Option<String> {
-    crate::managed::sources().ok()?;
     let (path, kc) = store();
     env_value_with(&path, kc, &shell_var)
 }
@@ -548,6 +548,9 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert!(!text.contains("claude_token") && load(&path).len() == 1, "{text}");
         let env: Value = serde_json::from_str(&env_value(&path, &kc).unwrap()).unwrap();
+        crate::managed::tests::company(json!({ "DisableModelSources": true }));
+        assert_eq!(env_value(&path, &kc), None, "the company turned them off");
+        crate::managed::tests::company(json!({}));
         assert!(env.get("@claude_token").is_none() && env.get("router").is_some());
         assert!(!valid_name(CLAUDE_TOKEN.split('/').next().unwrap()), "no source id can name its account");
     }

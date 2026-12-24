@@ -332,6 +332,8 @@ mod tests {
     fn a_loop_turn_runs_with_settings_engine_location() {
         crate::tracks::set_engine_home_for_test("/Users/me/practorum-engine");
         assert_eq!(turn_home(), Some("/Users/me/practorum-engine".to_string()));
+        crate::managed::tests::company(serde_json::json!({ "DisableUpdates": true }));
+        assert_eq!(crate::tracks::engine_home(), "", "where a company set anything, the engine is the app's own");
     }
 
     #[test]

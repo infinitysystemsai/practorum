@@ -468,6 +468,7 @@ pub fn set_chat_off(chat: &Path, name: &str, off: bool) -> Result<Vec<String>, S
 }
 
 fn config_for_engine(path: &Path, kc: &dyn Keychain, dir: &Path, off: &[String]) -> Option<PathBuf> {
+    crate::managed::connectors().ok()?;
     let mut cfg = load(path, kc).map_err(|e| eprintln!("connectors not read: {e}")).ok()?;
     servers_mut(&mut cfg).retain(|name, _| !off.contains(name));   // left out before any secret is read
     // a signed-in server whose renewal was refused: kept for its sign-in error panel, as a failed sign-in is; no network
@@ -498,7 +499,6 @@ pub fn engine_config() -> Option<PathBuf> {
 
 /// The same, without the connectors in `off` (a chat's own choice, chat_off).
 pub fn engine_config_without(off: &[String]) -> Option<PathBuf> {
-    crate::managed::connectors().ok()?;
     let (path, kc) = store();
     // in the one folder of the app's state that no sandboxed command may read: the engine makes the agent CLI's own file
     // from it, without the keys, and deletes it (hide_keys in practorum/connectors.py)
@@ -1165,6 +1165,9 @@ mod tests {
             .set_modified(SystemTime::now() - Duration::from_secs(4 * 86400)).unwrap();
         let _ = fs::remove_file(&f);
         let f2 = config_for_engine(&path, &kc, &tdir, &[]).unwrap();
+        crate::managed::tests::company(json!({ "DisableConnectors": true }));
+        assert_eq!(config_for_engine(&path, &kc, &tdir, &[]), None, "the company turned them off");
+        crate::managed::tests::company(json!({}));
         assert!(!stale.exists() && f2.exists());
         let elsewhere = dir.join("elsewhere");
         fs::create_dir_all(&elsewhere).unwrap();

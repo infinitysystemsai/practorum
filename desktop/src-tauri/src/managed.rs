@@ -454,7 +454,6 @@ pub(crate) mod tests {
         off(crate::connectors::oauth::connect_connector("x".into()));
         assert!(!crate::connectors::set_connector_enabled("x".into(), false).is_err_and(|e| e.contains("organization")), "off is always allowed");
         off(crate::providers::test_provider("x".into()).map(drop));
-        assert_eq!((crate::connectors::engine_config_without(&[]), crate::providers::engine_env()), (None, None));
     }
 
     #[test]
@@ -463,7 +462,6 @@ pub(crate) mod tests {
         assert_eq!(crate::engine_home_of(own.clone()), Ok("/tmp/own".into()));
         company(json!({ "DisableUpdates": true }));
         assert_eq!(crate::engine_home_of(own), Ok(crate::practorum_home()));
-        assert_eq!(crate::tracks::engine_home(), "");
     }
 
     #[test]
