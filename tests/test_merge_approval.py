@@ -234,7 +234,9 @@ class AnswerTest(MergeCase):
                    json.dumps({**good, "note": 5}), json.dumps({"ok": True, "note": ""}), json.dumps({**good, "commit": head}),
                    json.dumps({**good, "commit": rec["commit"][:12]})]
             for text in bad:
-                f.write_text(text)
+                tmp = f.with_name("answer.tmp")   # as the app does: the engine never sees half an answer
+                tmp.write_text(text)
+                tmp.rename(f)
                 end = time.monotonic() + 10
                 while f.exists() and time.monotonic() < end:
                     time.sleep(0.02)

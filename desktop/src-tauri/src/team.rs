@@ -467,7 +467,7 @@ mod tests {
 
     #[test]
     fn the_engine_names_a_repo_by_its_hash_and_knows_a_shell_command() {
-        let dir = crate::tests::tmp("team-ids");
+        let dir = std::env::temp_dir().join(format!("practorum-test-team-ids-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(args).status().unwrap().success());
         git(&["init", "-q"]);
@@ -477,7 +477,10 @@ mod tests {
         assert_eq!(said["ids"][&folder][0], hex("s\ngithub.com/acme/app"));
         assert!(said["shell"].is_string());
         // the app of Windows: the engine is told its own name for the folder, and the answer has the app's
-        let windows = format!(r"\\wsl.localhost\Ubuntu{}", folder.replace('/', r"\"));
-        assert_eq!(ask_engine("s", &[windows.clone()], "").unwrap()["ids"][&windows][0], hex("s\ngithub.com/acme/app"));
+        #[cfg(unix)]
+        {
+            let windows = format!(r"\\wsl.localhost\Ubuntu{}", folder.replace('/', r"\"));
+            assert_eq!(ask_engine("s", &[windows.clone()], "").unwrap()["ids"][&windows][0], hex("s\ngithub.com/acme/app"));
+        }
     }
 }
