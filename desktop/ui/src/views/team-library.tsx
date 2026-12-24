@@ -75,7 +75,7 @@ export function TeamLibrary({ rules, manages, onRules }: { rules: Extract<TeamRu
           {look && !look.error && look.diff === undefined && <Loader2 className="size-4 animate-spin" />}
           {look?.diff !== undefined && <pre id="team-diff" tabIndex={0} aria-label={t("Changes")} className="max-h-[60vh] overflow-auto rounded-md border bg-muted/40 py-2 font-mono text-xs">
             {look.diff.split("\n").map((line, n) => (
-              <div key={n} className={cn("px-3 break-words whitespace-pre-wrap", line[0] === "+" && "bg-success/10", line[0] === "-" && "bg-destructive/10", line[0] === "=" && "pt-2 font-semibold")}>{line || " "}</div>
+              <div key={n} className={cn("px-3 break-words whitespace-pre-wrap", line[0] === "+" && "bg-brand/10", line[0] === "-" && "bg-destructive/10", line[0] === "=" && "pt-2 font-semibold")}>{line || " "}</div>
             ))}
           </pre>}
           <DialogFooter>
