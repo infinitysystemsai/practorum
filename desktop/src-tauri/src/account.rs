@@ -362,6 +362,12 @@ pub fn account_portal() -> Result<(), String> {
     open_https(&authed("POST", "/v1/portal", None)?["url"])
 }
 
+/// Signs out every phone and browser that can answer for this account (a lost phone); this app stays signed in.
+#[tauri::command(async)]
+pub fn account_sign_out_phones() -> Result<(), String> {
+    authed("POST", "/v1/auth/logout-phones", None).map(|_| ())
+}
+
 /// The team's seats: {org, seats, members: [{login, role, joined}]}.
 #[tauri::command(async)]
 pub fn account_members() -> Result<Value, String> {

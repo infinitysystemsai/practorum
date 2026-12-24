@@ -8,7 +8,7 @@ export const stub = `
       return cfg.account || { signedIn: false, signingIn: !!window.__signingIn, login: null, org: null, plan: "free", entitlements: [], relay: "off" };
     case "account_sign_in": window.__signingIn = true; return null;
     case "account_cancel_sign_in": window.__signingIn = false; return null;
-    case "account_checkout": case "account_portal": return null;
+    case "account_checkout": case "account_portal": case "account_sign_out_phones": return null;
     case "account_members": return cfg.members || null;
     case "telemetry_get": case "telemetry_set": if (cmd === "telemetry_set") window.__tel = args.on;
       return { on: !!window.__tel, report: { install_id: window.__tel ? "${"i".repeat(43)}" : "(made when you turn this on)", os: "macos",
@@ -62,7 +62,8 @@ export default () => [
     const plan = text("#account-plan") === "Team" && text("#account-relay") === "Connected" && !__q("#account-upgrade-pro");
     const seats = await __until(() => __q("#account-members")) && document.querySelectorAll("#account-members li").length === 2
       && text("#account-members").includes("Invited") && text("#account-seats") === "2 of 3 seats used";
+    __click("#account-sign-out-phones"); const phones = await __until(() => __count("account_sign_out_phones") === 1) && !!__q("#account-sign-out");
     __click("#account-portal"); const portal = await __until(() => __count("account_portal") === 1);
     __click("#account-sign-out"); const out = await __until(() => __q("#account-sign-in")) && !__q("#account-members") && text("#account-plan") === "Free";
-    return { ok: plan && seats && portal && out, detail: JSON.stringify({ plan, seats, portal, out, plan_: text("#account-plan"), seats_: text("#account-seats") }) };` },
+    return { ok: plan && seats && phones && portal && out, detail: JSON.stringify({ plan, seats, phones, portal, out, plan_: text("#account-plan"), seats_: text("#account-seats") }) };` },
 ];

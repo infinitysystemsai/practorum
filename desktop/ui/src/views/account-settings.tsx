@@ -55,6 +55,12 @@ export function AccountSettings() {
     try { setA(await invoke<Account | null>("account_sign_out")); setMembers(null); toast.success(t("Signed out")) } catch (e) { toastError(e, t("Could not sign out")) }
   }
 
+  async function signOutPhones() {
+    setBusy("phones")
+    try { await invoke("account_sign_out_phones"); toast.success(t("All phones are signed out")) } catch (e) { toastError(e, t("Could not sign out the phones")); load() }
+    setBusy("")
+  }
+
   const plan = a?.signedIn ? a.plan : "free"
   return (
     <div className="flex flex-col gap-10">
@@ -84,8 +90,11 @@ export function AccountSettings() {
             </div>
           </Row>
           {a?.signedIn && a.entitlements.includes("relay") && (
-            <Row label="Phone and web approvals" hint="Plans waiting here can be approved from your phone or the web while this app runs.">
-              <span id="account-relay" className="text-sm text-muted-foreground">{t(RELAY[a.relay] || "Off")}</span>
+            <Row label="Phone and web approvals" hint="Open app.practorum.com on your phone to approve plans and merges while this app runs. Lost a phone? Sign out all phones here, and end its session on github.com too, or it can sign in again.">
+              <div className="flex items-center gap-2">
+                <span id="account-relay" className="text-sm text-muted-foreground">{t(RELAY[a.relay] || "Off")}</span>
+                <Button id="account-sign-out-phones" size="sm" variant="outline" disabled={busy === "phones"} onClick={signOutPhones}>{t("Sign out phones")}</Button>
+              </div>
             </Row>
           )}
         </div>
