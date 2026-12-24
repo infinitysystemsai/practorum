@@ -209,6 +209,19 @@ class Checks(TeamCase):
         self.assertEqual((got.commands, got.problem, got.note), ([], "", ""))
 
 
+class SharedSkill(TeamCase):
+    def test_a_run_says_that_it_builds_without_a_skill_that_is_no_longer_the_accepted_one(self):
+        class Planned(Counting):
+            def plan(self, brief, cwd=None, sink=None):
+                c = super().plan(brief, cwd, sink)
+                c.features[0].spec["skill"] = {"name": "lint", "path": str(team.state_dir() / "team-library/accepted/skills/lint/SKILL.md")}
+                return c
+        rep = self.go(engine=Planned())
+        self.assertEqual(rep.status, "done", rep.reason)
+        said = [r["text"] for r in ContextSpace(self.space).all_records() if r.get("event") == "warning"]
+        self.assertTrue([t for t in said if "without your team's skill lint" in t], said)
+
+
 class OtherVendor(TeamCase):
     def test_who_reviews(self):
         self.rules(other_vendor=True)
@@ -219,6 +232,22 @@ class OtherVendor(TeamCase):
             self.assertEqual(self.engine.builds, 0)
         rep = self.go(engine=Counting("codex"), validator_engine=Counting("grok"))
         self.assertEqual(rep.status, "done", rep.reason)
+
+    def test_a_merge_that_waits_and_a_resume_without_a_reviewer(self):
+        """No team at all: who reviewed does not matter then, and nobody is there to ask."""
+        self.go(self.stop, mode="always", engine=Counting("codex"), validator_engine=Counting("grok"))
+        rep = self.again(self.yes, Counting("codex"), max_attempts=1)
+        self.assertEqual((rep.status, self.engine.builds), ("done", 0), rep.reason)
+
+    def test_a_merge_that_waits_was_reviewed_by_another_vendor_than_its_own_builder(self):
+        """The rule comes while the merge waits, and the resume has other agents than those that built and reviewed it."""
+        for builder, reviewer, now, builds in (("codex", "codex", ("grok", "codex"), 1), ("codex", "grok", ("grok", "codex"), 0)):
+            with self.subTest(builder=builder, reviewer=reviewer):
+                (self.state / "team-rules.json").unlink(missing_ok=True)
+                self.go(self.stop, mode="always", engine=Counting(builder), validator_engine=Counting(reviewer))
+                self.rules(other_vendor=True)
+                rep = self.again(self.yes, Counting(now[0]), validator_engine=Counting(now[1]), max_attempts=1)
+                self.assertEqual((rep.status, self.engine.builds), ("done", builds), rep.reason)
 
     def test_the_model_says_who_makes_it(self):
         def engine(name, model):

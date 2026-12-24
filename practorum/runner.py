@@ -29,7 +29,7 @@ from . import connectors, gateway, gitutil, procs, runsecrets
 from . import readiness as ready
 from . import risk, tester_apps
 from . import sandbox as sandboxing
-from . import services, team
+from . import services, team, team_library
 from .budget import Budget, BudgetExceeded
 from .contract import Contract, Feature, Check, safe_id
 from .engine import UsageLimit
@@ -578,8 +578,8 @@ class Practorum:
             return "its finished work is no longer there"
         passed = {c.params.get("command") for c in f.checks if c.kind == "tests_pass" and c.status == "pass"
                   and (c.params.get("team") or not self.workdir)}
-        judged = any(c.kind == "judge" and c.status == "pass" and c.params.get("by") == self.validator_engine.name for c in f.checks)
-        if set(self.team.commands) - passed or (self.team.other_vendor and not judged):
+        by_other = any(c.kind == "judge" and c.status == "pass" and (m := c.params.get("makers")) and all(m) and m[0] != m[1] for c in f.checks)
+        if set(self.team.commands) - passed or (self.team.other_vendor and not by_other):
             return "your team's rules changed meanwhile, and it has not passed them"
         try:   # back to what the user was shown: a run that ended after a yes may have moved it up already
             gitutil._git(wt, *gitutil.NO_HOOKS, "reset", "--hard", rec["commit"])
@@ -1118,6 +1118,10 @@ class Practorum:
             # the repo's services run while the agent builds too (on their own ports), and stop before the commit
             build_logs = _evidence(space, f"{feature.id}-a{attempt}-build") if services.load(self.repo) else None
             feature.checks = self.team.checks(feature.id, feature.checks, bool(self.workdir))   # before the build, so that the builder knows them
+            skill = feature.spec.get("skill")
+            if isinstance(skill, dict) and not team_library.usable(skill):   # the builder's prompt leaves it out too
+                space.append_record(orch, {"event": "warning", "feature": feature.id, "text":
+                                           f"{feature.id} is built without your team's skill {skill['name']}: its copy here is no longer what you accepted"})
             res = run_worker(feature, repo=self.repo, base=base, space=space, tree=tree,
                              orchestrator_sid=orch, engine=self.engine,
                              attempt=attempt, author=self.author,
@@ -1161,7 +1165,8 @@ class Practorum:
                     jok, note = run_judge(self.validator_engine, feature, self._at(wt),
                                           sink=lambda ev: space.append_record(res.session_id, {**ev, "feature": feature.id}))
                     feature.checks.append(Check(id=f"{feature.id}-judge", kind="judge",
-                                                params={"by": self.validator_engine.name},
+                                                params={"by": self.validator_engine.name,
+                                                        "makers": [team.maker(self.engine), team.maker(self.validator_engine)]},
                                                 status="pass" if jok else "fail", detail=note))
                     space.append_record(res.session_id, {"event": "judge", "feature": feature.id,
                                                          "by": self.validator_engine.name,

@@ -8,6 +8,8 @@ from pathlib import Path
 from unittest import mock
 
 from practorum import skills, team_library as lib
+from practorum.contract import Feature
+from practorum.engine.cli_agent import build_prompt
 
 ADDRESS = "https://git.test/acme/skills.git"
 SKILL = "---\nname: {0}\ndescription: How we do {0}\n---\nDo it.\n"
@@ -163,10 +165,58 @@ class Library(unittest.TestCase):
         self.items()
         self.assertFalse(ran.exists())
 
+    def test_a_repo_that_is_too_large_leaves_nothing(self):
+        self.items()
+        before = lib.listing(ADDRESS)
+        for n in range(6):   # many small files, none of them over the limit
+            self.put(f"other/{n}", os.urandom(20_000))
+        self.commit()
+        with mock.patch.object(lib, "MAX_FETCH", 60_000), self.assertRaisesRegex(lib.LibraryError, "larger than|too large|pack|index"):
+            lib.fetch(ADDRESS)
+        self.assertEqual(sorted(p.name for p in lib._dir().iterdir()), ["library.json", "repo.git"])
+        self.assertLess(sum(f.stat().st_size for f in lib._dir().rglob("*") if f.is_file()), 60_000)
+        self.assertEqual(lib.listing(ADDRESS), before, "the last good state stays")
+
+    def test_older_states_of_the_repo_do_not_add_up(self):
+        for _ in range(3):
+            self.put("other/x", os.urandom(20_000))
+            self.commit()
+            self.items()
+        self.assertLess(sum(f.stat().st_size for f in lib._dir().rglob("*") if f.is_file()), 40_000)
+
+    def test_programs_are_what_the_yes_noted_not_what_the_disk_says(self):
+        """WSL shows every file on a Windows drive as a program."""
+        self.put("skills/lint/run.sh", "echo\n")
+        (self.repo / "skills/lint/run.sh").chmod(0o755)
+        self.commit()
+        self.items()
+        self.yes("skills/lint")
+        for mode in (0o777, 0o644):
+            for f in (lib._dir() / "accepted/skills/lint").rglob("*.*"):
+                f.chmod(mode)
+            self.assertEqual(self.names(), ["lint"], oct(mode))
+        (self.repo / "skills/lint/run.sh").chmod(0o644)
+        self.commit()
+        self.assertEqual(self.items()["skills/lint"]["status"], "changed")
+
+    def test_a_skill_of_a_plan_is_asked_again_before_each_build(self):
+        self.items()
+        self.yes("skills/lint")
+        skill = {k: lib.accepted_skills()[0][k] for k in ("name", "path")}
+        f = Feature(id="f1", description="x", spec={"skill": skill}, checks=[])
+        self.assertIn(skill["path"], build_prompt(f))
+        (Path(skill["path"]).parent / "more/rules.txt").write_text("other")
+        self.assertNotIn(skill["path"], build_prompt(f))
+        f.spec["skill"] = {"name": "own", "path": "/home/me/own/SKILL.md"}
+        self.assertIn("/home/me/own/SKILL.md", build_prompt(f))
+
     def test_what_a_reader_would_not_see_is_shown(self):
         self.put("skills/lint/SKILL.md", SKILL.format("lint") + "ok\u200b\u202e\U000e0041 \x1b[8m\u2028hidden\r\n")
         self.commit()
         self.items()
+        self.assertEqual(lib._visible("a\ufe0f\U000e0100\u034f\u115f\u3164\uffa0\u2800\u180b\u00a0\u3000\u0378"),
+                         "a<U+FE0F><U+E0100><U+034F><U+115F><U+3164><U+FFA0><U+2800><U+180B><U+00A0><U+3000><U+0378>")
+        self.assertEqual(lib._visible("Žđ é 日本 \t𝛼 🙂"), "Žđ é 日本 \t𝛼 🙂")
         self.assertIn("+ok<U+200B><U+202E><U+E0041> <U+001B>[8m<U+2028>hidden<U+000D>", lib.diff("skills/lint")["diff"].split("\n"))
 
     def test_templates(self):
@@ -181,6 +231,8 @@ class Library(unittest.TestCase):
         self.assertEqual(lib.templates(), [])
         self.yes("templates/weekly")
         self.assertEqual(lib.templates(), [{"summary": "", "id": "weekly", **good}])
+        with mock.patch.object(lib.json, "loads", side_effect=RecursionError), self.assertRaises(lib.LibraryError):
+            lib._template("deep", "[[[[")   # how deep is too deep depends on the Python: it leaves out this one, not all
 
 
 if __name__ == "__main__":

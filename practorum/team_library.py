@@ -22,7 +22,6 @@ import sys
 import tempfile
 import threading
 import time
-import unicodedata
 from pathlib import Path
 
 from . import automations, skills
@@ -63,9 +62,9 @@ def _save(note: dict) -> None:
     tmp.replace(_dir() / "library.json")
 
 
-def _git(*args: str, network: bool = False, most: int = MAX_FILE) -> bytes:
-    """git in the library's own bare repo, and at most `most` bytes of what it prints. Nothing from the caller's git environment
-    points it at another repo."""
+def _git(*args: str, repo: Path | None = None, network: bool = False, most: int = MAX_FILE) -> bytes:
+    """git in the library's own bare repo (or in `repo`), and at most `most` bytes of what it prints. Nothing from the caller's
+    git environment points it at another repo."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k.startswith(("GIT_SSH", "GIT_ASKPASS", "GIT_CONFIG_GLOBAL"))}
     env.update(GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL=PROTOCOLS, GIT_NO_REPLACE_OBJECTS="1")
     limit = None
@@ -76,7 +75,7 @@ def _git(*args: str, network: bool = False, most: int = MAX_FILE) -> bytes:
             resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_FETCH, MAX_FETCH))
     with tempfile.TemporaryFile() as err:
         p = subprocess.Popen(["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
-                              "--git-dir", str(_dir() / "repo.git"), *args],
+                              "-c", "fetch.unpackLimit=1", "--git-dir", str(repo or _dir() / "repo.git"), *args],
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err, env=env, preexec_fn=limit, start_new_session=True)
         late = threading.Timer(SECONDS, _kill, [p])
         late.start()
@@ -113,13 +112,22 @@ def fetch(address: str) -> None:
     if _note().get("address") != address:   # another repo: nothing that was accepted for the old one counts
         shutil.rmtree(_dir(), ignore_errors=True)
     _dir().mkdir(parents=True, exist_ok=True)
-    if not (_dir() / "repo.git").is_dir():
-        _git("init", "-q", "--bare", "--template=", str(_dir() / "repo.git"))
-    _git("fetch", "-q", "--depth=1", "--no-tags", "--no-recurse-submodules", "--force", "--end-of-options", address, f"HEAD:{BRANCH}", network=True)
+    # a new repo each time: older packs do not add up, and one that fails leaves nothing. As one pack (fetch.unpackLimit), so that
+    # the limit of a file is that of the whole
+    with tempfile.TemporaryDirectory(dir=_dir()) as tmp:
+        fresh = Path(tmp) / "repo.git"
+        _git("init", "-q", "--bare", "--template=", str(fresh), repo=fresh)
+        _git("fetch", "-q", "--depth=1", "--no-tags", "--no-recurse-submodules", "--force", "--end-of-options", address, f"HEAD:{BRANCH}",
+             repo=fresh, network=True)
+        if sum(f.stat().st_size for f in fresh.rglob("*") if f.is_file()) > MAX_FETCH:
+            raise LibraryError(f"the team's repo is larger than {MAX_FETCH >> 20} MB")
+        shutil.rmtree(_dir() / "repo.git", ignore_errors=True)
+        fresh.rename(_dir() / "repo.git")
     note = {**_note(), "address": address, "fetched": int(time.time())}
     there = {i["path"] for i in _items()}
     for path in [p for p in note["yes"] if p not in there]:
         del note["yes"][path]
+        note.get("programs", {}).pop(path, None)
         _drop(path)
     _save(note)
 
@@ -207,26 +215,28 @@ def _template(name: str, text: str) -> dict:
         need(isinstance(trigger, dict) and all(k in ("event", "label", "body", "on") and isinstance(v, bool if k == "body" else str) and len(str(v)) <= 100
                                                for k, v in trigger.items()), "a trigger that is not known")
         return {"summary": "", **t}
-    except (ValueError, TypeError) as e:
-        raise LibraryError(f"it is not a template: {e}")
+    except (ValueError, TypeError, RecursionError) as e:   # the last: lists in lists without an end
+        raise LibraryError(f"it is not a template: {str(e)[:200]}")
 
 
 def _hash(path: str, files: dict[str, tuple[bool, str]]) -> str:
     return hashlib.sha256(json.dumps([path, sorted((n, e, t) for n, (e, t) in files.items())]).encode()).hexdigest()
 
 
-def _accepted(path: str, yes: dict) -> dict[str, tuple[bool, str]]:
-    """The accepted copy, as long as it is still the content that got the yes; {} otherwise."""
-    root, files = _dir() / "accepted" / path, {}
+def _accepted(path: str, note: dict) -> dict[str, tuple[bool, str]]:
+    """The accepted copy, as long as it is still the content that got the yes; {} otherwise. Which files are programs is what the
+    yes noted, not what the disk says: on a Windows drive WSL shows every file as one."""
+    root, files, programs = _dir() / "accepted" / path, {}, note.get("programs", {}).get(path, [])
     try:
         for f in sorted(root.rglob("*")):
             if f.is_symlink():
                 return {}
             if f.is_file():
-                files[f.relative_to(root).as_posix()] = (bool(f.stat().st_mode & 0o100), f.read_bytes().decode("utf-8"))
+                name = f.relative_to(root).as_posix()
+                files[name] = (name in programs, f.read_bytes().decode("utf-8"))
     except (OSError, ValueError):
         return {}
-    return files if files and _hash(path, files) == yes.get(path) else {}
+    return files if files and _hash(path, files) == note["yes"].get(path) else {}
 
 
 def _own_names() -> set[str]:
@@ -248,16 +258,20 @@ def listing(address: str) -> dict:
             out.append({**row, "status": "left_out", "problem": str(e)})
             continue
         now = _hash(item["path"], files)
-        have = bool(_accepted(item["path"], note["yes"]))
+        have = bool(_accepted(item["path"], note))
         about = _template(name, files["template.json"][1])["summary"] if kind == "templates" else skills._front_matter(files["SKILL.md"][1]).get("description", "")
         out.append({**row, "status": "accepted" if have and note["yes"][item["path"]] == now else "changed" if have else "new",
                     "hash": now, "about": _visible(about)[:300]})
     return {"fetched": note.get("fetched", 0), "items": out}
 
 
+# Unicode's Default_Ignorable_Code_Point (characters that show nothing) as far as Python calls them printable, and the empty braille sign
+_NO_SIGN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0000-\U000e0fff]")
+
+
 def _visible(text: str) -> str:
     """Characters that a reader would not see, or that turn the text around, as `<U+200B>`: a yes is for what is really there."""
-    return "".join(c if c in "\t " or unicodedata.category(c) not in ("Cc", "Cf", "Zl", "Zp", "Co", "Cs", "Cn") else f"<U+{ord(c):04X}>" for c in text)
+    return "".join(c if c == "\t" or c.isprintable() and not _NO_SIGN.match(c) else f"<U+{ord(c):04X}>" for c in text)
 
 
 def _one(path: str) -> dict[str, tuple[bool, str]]:
@@ -269,7 +283,7 @@ def _one(path: str) -> dict[str, tuple[bool, str]]:
 
 def diff(path: str) -> dict:
     """{"hash", "diff"}: every line that a yes would add or take away, against the copy that was accepted before."""
-    new, old = _one(path), _accepted(path, _note()["yes"])
+    new, old = _one(path), _accepted(path, _note())
     out = []
     for name in sorted({*new, *old}):
         a, b = (side.get(name) for side in (old, new))
@@ -299,15 +313,16 @@ def accept(path: str, content: str) -> None:
             target.rename(Path(tmp) / "old")
         fresh.rename(target)
     note["yes"][path] = content
+    note.setdefault("programs", {})[path] = [name for name, (exe, _) in files.items() if exe]
     _save(note)
 
 
 def accepted_skills() -> list[dict]:
     """The accepted skills, as skills.py lists them. One whose copy is not what got the yes is not there."""
-    yes = _note()["yes"]
+    note = _note()
     out = []
-    for path in sorted(p for p in yes if p.startswith("skills/")):
-        files = _accepted(path, yes)
+    for path in sorted(p for p in note["yes"] if p.startswith("skills/")):
+        files = _accepted(path, note)
         if files:
             fm = skills._front_matter(files["SKILL.md"][1])
             out.append({"name": path.partition("/")[2], "description": " ".join(fm.get("description", "").split())[:skills.DESC_MAX],
@@ -315,10 +330,15 @@ def accepted_skills() -> list[dict]:
     return out
 
 
+def usable(skill: dict) -> bool:
+    """False for a shared skill that a plan chose and whose copy is no longer what got the yes. Others are not asked about."""
+    return not Path(skill["path"]).is_relative_to(_dir() / "accepted") or skill["path"] in [s["path"] for s in accepted_skills()]
+
+
 def templates() -> list[dict]:
-    yes = _note()["yes"]
-    return [_template(p.partition("/")[2], files["template.json"][1]) for p in sorted(yes)
-            if p.startswith("templates/") and (files := _accepted(p, yes))]
+    note = _note()
+    return [_template(p.partition("/")[2], files["template.json"][1]) for p in sorted(note["yes"])
+            if p.startswith("templates/") and (files := _accepted(p, note))]
 
 
 def main() -> int:
