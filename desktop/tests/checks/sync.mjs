@@ -7,7 +7,7 @@ export const stub = `
     case "sync_status": return window.__syncOn || cfg.sync || { on: false };
     case "sync_look": return { exists: !!cfg.syncExists };
     case "sync_begin": case "sync_new_code": case "sync_remove": return "ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789";
-    case "sync_code_kept": case "sync_join": window.__syncOn = { on: true, name: "Laptop", last: Date.now(), computers: [{ id: "a", name: "Laptop", os: "macos", seen: Date.now(), me: true }], log: [], left: [] }; return null;
+    case "sync_code_kept": case "sync_join": window.__syncOn = { on: true, name: "Laptop", last: Date.now(), computers: [{ id: "a", name: "Laptop", os: "macos", seen: Date.now(), me: true }], log: [], left: [] }; return cmd === "sync_join" ? Date.UTC(2026, 11, 20, 12) : null;
     case "sync_pair": return { new: args.new, stage: "wait", code: null, tries: 3 };
     case "sync_pair_look": return (cfg.pair || []).length > 1 ? cfg.pair.shift() : (cfg.pair || [])[0];
     case "sync_pair_code": return args.code.replace(/\\D/g, "") === "123456" ? { stage: "done" } : { new: true, stage: "type", tries: 2 };
@@ -71,11 +71,19 @@ export default () => [
     const done = await __until(() => !__q("#sync-dialog"));
     return { ok: wait && show && gone && wrong && done, detail: JSON.stringify({ wait, show, gone, wrong, done }) };` },
 
+  { name: "sync: after joining with the recovery code the date of the data shows until the user has read it", cfg: { account: account(["sync"]), syncExists: true }, body: `
+    ${TO_ACCOUNT}
+    await __until(() => __q("#sync-on")); __click("#sync-on"); await __until(() => __q("#sync-recovery"));
+    __set(__q("#sync-name"), "Laptop"); __set(__q("#sync-recovery"), "abcd"); await __sleep(50); __click("#sync-by-code");
+    const dated = await __until(() => /2026/.test(text("#sync-joined")) && /20/.test(text("#sync-joined"))) && last("sync_join").code === "abcd";
+    __click("#sync-cancel"); const on = await __until(() => !__q("#sync-dialog") && __q("#sync-now"));
+    return { ok: dated && !!on && !__count("sync_code_cancel"), detail: JSON.stringify({ dated, on: !!on, t: text("#sync-joined") }) };` },
+
   { name: "sync: on shows the computers, a problem and what happened; a lost computer and deleting ask first", cfg: { account: account(["sync"]), sync: ON }, body: `
     ${TO_ACCOUNT}
     await __until(() => __q("#sync-now"));
     const says = text("#sync-computers").includes("Desk PC") && text("#sync-problem").includes("older data") && text("#sync-log").includes("Skill hunt changed, from Desk PC")
-      && text("#sync-log").includes("2 settings changed") && text("#sync-left").includes("it says which tools may run") && text("#sync-what").includes("4 settings, 2 skills, 9 runs");
+      && text("#sync-log").includes("2 settings changed") && text("#sync-left").includes("its header says which tools may run") && text("#sync-what").includes("4 settings, 2 skills, 9 runs");
     __click("#sync-remove"); await __until(() => __q("#sync-confirm-yes")); const asked = !__count("sync_remove"); __click("#sync-confirm-yes");
     const code = await __until(() => __q("#sync-code")); __click("#sync-cancel"); await __until(() => !__q("#sync-dialog"));
     __click("#sync-delete"); await __until(() => __q("#sync-confirm-yes")); const asked2 = !__count("sync_delete"); __click("#sync-confirm-yes");

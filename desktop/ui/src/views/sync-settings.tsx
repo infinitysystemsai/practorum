@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { useConfirm } from "@/components/confirm-dialog"
 import { CopyButton } from "@/components/markdown"
-import { t, tn } from "@/lib/i18n"
+import { locale, t, tn } from "@/lib/i18n"
 import { age } from "@/lib/format"
 import { errorText, toastError } from "@/lib/errors"
 import { invoke, onEvent } from "@/lib/tauri"
@@ -18,13 +18,14 @@ type Status = { on: boolean; name?: string; last?: number; problem?: string; lef
   computers?: { id: string; name: string; os: string; seen: number; me: boolean }[]; settings?: number; skills?: number; runs?: number }
 type Pair = { new?: boolean; stage: "wait" | "show" | "type" | "done"; code?: string | null; tries?: number }
 /** What the dialog shows: a first computer's name, the ways to add this one, a new code to write down, or the exchange. */
-type Step = { is: "start" } | { is: "join" } | { is: "code"; code: string; done: string } | { is: "pair"; view: Pair }
+type Step = { is: "start" } | { is: "join" } | { is: "code"; code: string; done: string } | { is: "pair"; view: Pair } | { is: "joined"; at: number }
 
 const WHY: Record<string, string> = {
   name: "a file has a name that not every system can keep", link: "it has or is a link", large: "it is too large", unreadable: "it could not be read",
-  tools: "it says which tools may run", shape: "it is not complete", refused: "what came from the other computer was not safe to take",
+  tools: "its header says which tools may run, or has a line that is not a simple one that syncs", place: "it could not be put into your skills folder, which may be a link to another place", shape: "it is not complete", refused: "what came from the other computer was not safe to take",
 }
 const OS: Record<string, string> = { macos: "Mac", windows: "Windows", linux: "Linux" }
+const date = (ms: number) => new Date(ms).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" })
 const happened = (e: Event) => {
   const v = { name: e.name, from: e.from || t("another computer") }
   switch (e.what) {
@@ -33,6 +34,8 @@ const happened = (e: Event) => {
     case "skill_changed": return t("Skill {name} changed, from {from}. The one before is in the app's sync/kept folder.", v)
     case "skill_gone": return t("Skill {name} removed, by {from}. A copy is in the app's sync/kept folder.", v)
     case "runs": return tn(Number(e.name), "{n} run came or changed", "{n} runs came or changed")
+    case "joined": return t("Added with the recovery code. The data was from {when}.", { when: date(Number(e.name)) })
+    case "copy": return t("Another computer has this one's identity, as after a copy of the disk. This one now counts as its own computer, {name}.", v)
     case "new_key": return t("New key made. The other computers were signed out.")
     default: return e.name
   }
@@ -132,10 +135,10 @@ function SyncDialog({ step, setStep, onDone }: { step: Step | null; setStep: (s:
     if (v.stage === "type") { setTyped(""); setErr(tn(v.tries || 0, "This is not the code. {n} try left.", "This is not the code. {n} tries left.")) }
     return { is: "pair", view: v }
   })
-  const title = is === "code" ? "Keep your recovery code" : is === "start" ? "Turn on sync" : "Add a computer"
+  const title = is === "code" ? "Keep your recovery code" : is === "start" ? "Turn on sync" : is === "joined" ? "This computer syncs now" : "Add a computer"
   const about = is === "code" ? "Write it down or keep it in a password manager. It is shown only now. Without it and without a computer that syncs, nobody can open your data, and we cannot help."
     : is === "start" ? "Your other computers show runs from here under this name." : is === "join" ? "Your account has synced data. To open it, this computer needs the key from a computer that syncs, or your recovery code. It takes over the synced settings."
-    : view?.new ? "On a computer that syncs, open Settings, Account, and choose Add a computer." : "On the new computer, sign in, open Settings, Account, turn on Sync, and choose Use another computer."
+    : is === "joined" ? "Check the date of the data that the server gave." : view?.new ? "On a computer that syncs, open Settings, Account, and choose Add a computer." : "On the new computer, sign in, open Settings, Account, turn on Sync, and choose Use another computer."
   const nameField = <div className="flex flex-col gap-1.5"><Label htmlFor="sync-name">{t("Name of this computer")}</Label>
     <Input id="sync-name" value={name} maxLength={60} placeholder={t("Work laptop")} onChange={(e) => setName(e.target.value)} /></div>
   return (
@@ -148,11 +151,12 @@ function SyncDialog({ step, setStep, onDone }: { step: Step | null; setStep: (s:
           <Button id="sync-by-computer" disabled={!name.trim() || busy} onClick={() => run(async () => ({ is: "pair", view: await invoke<Pair>("sync_pair", { new: true, name }) }))}>{t("Use another computer")}</Button>
           <div className="flex flex-col gap-1.5"><Label htmlFor="sync-recovery">{t("Or type your recovery code")}</Label>
             <div className="flex gap-2"><Input id="sync-recovery" value={typed} autoComplete="off" spellCheck={false} className="font-mono text-xs" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" onChange={(e) => setTyped(e.target.value)} />
-              <Button id="sync-by-code" variant="outline" disabled={!name.trim() || !typed.trim() || busy} onClick={() => run(async () => { await invoke("sync_join", { name, code: typed }); toast.success(t("This computer syncs now")); return null })}>{t("Open")}</Button></div></div>
+              <Button id="sync-by-code" variant="outline" disabled={!name.trim() || !typed.trim() || busy} onClick={() => run(async () => { const at = await invoke<number>("sync_join", { name, code: typed }); toast.success(t("This computer syncs now")); return at ? { is: "joined", at } : null })}>{t("Open")}</Button></div></div>
           <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">{t("I have neither")}</summary>
             <p className="py-2">{t("Then nobody can open what is on the server. You can delete it and start again from this computer. Your other computers must be added again.")}</p>
             <Button id="sync-again" size="sm" variant="outline" disabled={!name.trim() || busy} onClick={() => begin(true)}>{t("Start again")}</Button></details>
         </>}
+        {step?.is === "joined" && <p id="sync-joined" className="text-sm">{t("It was last changed on {when}. A recovery code cannot tell whether the server kept newer data back. If you used sync on another computer after that date, turn sync off here and add this computer with the other one instead.", { when: date(step.at) })}</p>}
         {step?.is === "code" && <>
           <Code id="sync-code">{step.code}</Code>
           <div className="flex items-center justify-between gap-2"><label className="flex items-center gap-2 text-sm"><input type="checkbox" id="sync-kept" className="accent-brand" checked={kept} onChange={(e) => setKept(e.target.checked)} />{t("I have kept the code")}</label>
@@ -166,7 +170,7 @@ function SyncDialog({ step, setStep, onDone }: { step: Step | null; setStep: (s:
           <p className="text-xs text-muted-foreground">{t("Read it on the other computer's screen. Do not take a code from a message or a call.")}</p></div>}
         {err && <p role="alert" id="sync-error" className="text-sm text-destructive">{err}</p>}
         <DialogFooter>
-          <Button id="sync-cancel" variant="outline" onClick={close}>{view?.stage === "show" && !view.new ? t("Done") : t("Cancel")}</Button>
+          <Button id="sync-cancel" variant="outline" onClick={close}>{is === "joined" || (view?.stage === "show" && !view.new) ? t("Done") : t("Cancel")}</Button>
           {is === "start" && <Button id="sync-begin" disabled={!name.trim() || busy} onClick={() => begin(false)}>{t("Continue")}</Button>}
           {step?.is === "code" && <Button id="sync-code-kept" disabled={!kept || busy} onClick={() => run(async () => { await invoke("sync_code_kept"); toast.success(t(step.done)); return null })}>{t("Continue")}</Button>}
           {view?.stage === "type" && <Button id="sync-pair-send" disabled={typed.replace(/\D/g, "").length !== 6 || busy} onClick={send}>{t("Check the code")}</Button>}
