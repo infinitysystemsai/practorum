@@ -9,9 +9,10 @@ export type TeamRules = { state: "none" | "missing" | "damaged" } | {
   rules: { budget_usd: number; merge_approval: string; other_vendor: boolean }; checks: TeamCheck[]
 }
 
-export function useTeamRules() {
+/** `repos`: with the project that each check is for, which takes longer. */
+export function useTeamRules(repos = false) {
   const [rules, setRules] = useState<TeamRules>({ state: "none" })
-  const load = useCallback(() => invoke<TeamRules | null>("team_rules").then((r) => setRules(r ?? { state: "none" }), () => {}), [])
+  const load = useCallback(() => invoke<TeamRules | null>("team_rules", { repos }).then((r) => setRules(r ?? { state: "none" }), () => {}), [repos])
   useEffect(() => { load() }, [load])
   return { rules, setRules, load }
 }

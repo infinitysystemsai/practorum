@@ -22,7 +22,7 @@ const WRONG: Partial<Record<Rules["state"], string>> = {
 /** Settings → Account: the team's rules for runs. Owner and admins change them; everybody sees them and accepts new commands.
  *  `loaded` changes when the account was refreshed, and with it the rules. */
 export function TeamRules({ manages, signedIn, loaded }: { manages: boolean; signedIn: boolean; loaded: unknown }) {
-  const { rules: r, setRules, load } = useTeamRules()
+  const { rules: r, setRules, load } = useTeamRules(true)
   const [projects, setProjects] = useState<Project[]>([]), [command, setCommand] = useState(""), [repo, setRepo] = useState(""), [busy, setBusy] = useState(false)
   useEffect(() => { load() }, [load, loaded])
   useEffect(() => { if (manages) invoke<Project[] | null>("list_projects").then((p) => setProjects((p || []).filter((x) => x.repo && !x.archived)), () => {}) }, [manages])

@@ -79,6 +79,12 @@ fn kept(key: &[u8]) -> Option<Value> {
     verify(crate::read_json(&rules_file())?["token"].as_str()?, key)
 }
 
+/// Whether the server says that there are no rules for this account, in its own words: a page of something in between (HTTP 403
+/// without a message of the server) says nothing about the team.
+fn says_none(code: u16, said: &str) -> bool {
+    matches!(code, 403 | 404) && !said.starts_with("Practorum answered HTTP")
+}
+
 /// The team's rules from the server. Only an answer that says there are none removes the ones that are here.
 pub(crate) fn refresh() -> Result<(), String> {
     let ent = entitlement().ok_or("The server sent no plan.")?;
@@ -86,7 +92,7 @@ pub(crate) fn refresh() -> Result<(), String> {
     let got = if has("team_policies") || has("shared_library") { call("GET", "/v1/team/rules", session().as_deref(), None) } else { Err((404, String::new())) };
     match got {
         Ok(answer) => keep(&answer, &public_key(), ent["sub"].as_str().unwrap_or_default()),
-        Err((403 | 404, _)) => {
+        Err((code, said)) if says_none(code, &said) => {
             forget();
             crate::account::no_team_rules()
         }
@@ -135,16 +141,17 @@ fn checks(p: &Value, rules: &Value, folders: &HashMap<String, String>, accepted:
     }).collect()
 }
 
-/// {state: "none" | "ok" | "expired" | "damaged" | "missing", …the rules when they can be read}.
+/// {state: "none" | "ok" | "expired" | "damaged" | "missing", …the rules when they can be read}. `repos`: also which project a
+/// rule for one repo is about, which asks git in every project.
 #[tauri::command(async)]
-pub fn team_rules() -> Value {
+pub fn team_rules(repos: bool) -> Value {
     let Some(p) = kept(&public_key()) else {
         let due = rules_file().exists() || crate::read_json(&crate::state_dir().join("account.json")).is_some_and(|c| c["teamRules"] == true);
         return json!({ "state": if rules_file().exists() { "damaged" } else if due { "missing" } else { "none" } });
     };
     let text = p["rules"].as_str().unwrap_or_default();
     let rules: Value = serde_json::from_str(text).unwrap_or_default();
-    let named = rules["checks"].as_array().is_some_and(|a| a.iter().any(|c| c["repo"] != ""));
+    let named = repos && rules["checks"].as_array().is_some_and(|a| a.iter().any(|c| c["repo"] != ""));
     let mut folders = HashMap::new();
     if named {
         let ids = ask_engine(p["salt"].as_str().unwrap_or_default(), &projects(), "").map(|v| v["ids"].clone()).unwrap_or_default();
@@ -186,7 +193,7 @@ pub fn team_rules_save(base: u64, mut rules: Value) -> Result<Value, String> {
 fn save(body: Value) -> Result<Value, String> {
     let answer = authed("PUT", "/v1/team/rules", Some(&body))?;
     keep(&answer, &public_key(), entitlement().ok_or("Sign in first.")?["sub"].as_str().unwrap_or_default())?;
-    Ok(team_rules())
+    Ok(team_rules(true))
 }
 
 /// The user's yes to one command of the team, asked in a native dialog that shows it whole.
@@ -194,7 +201,7 @@ fn save(body: Value) -> Result<Value, String> {
 pub fn team_accept(app: tauri::AppHandle, repo: String, command: String) -> Result<Value, String> {
     accept(&public_key(), &repo, &command, |name, shown| crate::permissions::confirm_new(&app, ["Run this check of your team?",
         &format!("{name} wants this command to pass before a run merges. It runs on this computer, in the run's own copy of the repo:"), "Accept"], &[shown]))?;
-    Ok(team_rules())
+    Ok(team_rules(true))
 }
 
 fn accept(key: &[u8], repo: &str, command: &str, ask: impl FnOnce(&str, String) -> bool) -> Result<(), String> {
@@ -225,7 +232,7 @@ pub fn team_rules_forget() -> Result<Value, String> {
         return Err("Leave the team first: its rules count while you are in it.".into());
     }
     forget();
-    Ok(team_rules())
+    Ok(team_rules(true))
 }
 
 // ---------- the shared skills and templates (practorum/team_library.py) ----------
@@ -355,6 +362,14 @@ mod tests {
     fn rules(version: u64, exp: u64, command: &str) -> Value {
         json!({ "typ": "team_rules", "sub": "me", "org": "o1", "name": "Acme", "version": version, "salt": "s", "library": "", "exp": exp,
             "rules": json!({ "budget_usd": 0, "checks": [{ "command": command, "repo": "" }], "merge_approval": "high", "other_vendor": false }).to_string() })
+    }
+
+    #[test]
+    fn only_the_servers_own_no_removes_the_rules() {
+        assert!(says_none(404, "You are not in a team.") && says_none(403, "Team rules need the Team plan."));
+        for (code, said) in [(403, "Practorum answered HTTP 403."), (0, "Could not reach Practorum: x"), (500, "Internal error"), (401, "Session expired.")] {
+            assert!(!says_none(code, said), "{code}");
+        }
     }
 
     #[test]

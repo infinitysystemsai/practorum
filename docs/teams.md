@@ -35,7 +35,9 @@ Settings and the New run dialog say what the team asks for, and the run's log sa
 when it starts or resumes, so a change counts from the next start.
 
 **A check of the team is code on your computer**, so each command waits for your yes in **Settings → Account**. A changed command is a new
-one. Until you accept it, a run in a repo that it is for stops before it plans or builds anything, and says so.
+one. Until you accept it, a run in a repo that it is for stops before it plans or builds anything, and says so. A command that starts a script
+of the repo runs that script as the change left it, so a build that edits its own tests can still pass: that is for the reviewer and for Ask
+before a merge.
 
 **Offline.** The server signs the rules for each member, the app checks the signature and keeps them, and they are good for 14 days. After
 that there may be newer ones, so no run starts until the app has been online. It is the same when the file is damaged or missing: it never
