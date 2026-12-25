@@ -1,7 +1,8 @@
-// Updates: the check at launch and once a day, the sidebar footer's button that lights up when a newer version waits, and the
+// Updates: the check at launch and once a day, the message and the sidebar footer's button that say a newer version waits, and the
 // dialog "Check for Updates…" opens. Nothing here runs or shows while the build has no updater (updater_configured).
 import { useEffect, useState, useSyncExternalStore } from "react"
 import { ArrowUp } from "lucide-react"
+import { toast } from "sonner"
 import { PractorumMark } from "@/components/new-chat-hero"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -42,14 +43,22 @@ export async function openUpdates() {
   put({ open: true }); checkUpdate()
 }
 
-const DAY = 24 * 3600 * 1000
-/** The background check: at launch and then daily, while `auto` is on. */
+const DAY = 24 * 3600 * 1000, RETRY = 60_000
+/** The background check: at launch and then daily, while `auto` is on; one that failed (no network yet) runs again after a minute.
+ *  A newer version is told once, in a message that stays until it is answered. */
 export function useUpdateChecks(auto: boolean) {
   useEffect(() => {
     if (!auto) return
-    let timer = 0, gone = false
-    updaterOn().then((on) => { if (on && !gone) { checkUpdate(); timer = window.setInterval(() => checkUpdate(), DAY) } })
-    return () => { gone = true; clearInterval(timer) }
+    let timer = 0, gone = false, told = ""
+    const look = async () => {
+      await checkUpdate()
+      if (gone) return
+      if (state.version && state.version !== told && !state.open) toast(t("Version {v} is available", { v: told = state.version }), {
+        id: "update", duration: Infinity, closeButton: true, action: { label: t("Update"), onClick: () => put({ open: true }) } })
+      timer = window.setTimeout(look, state.error ? RETRY : DAY)
+    }
+    updaterOn().then((on) => { if (on && !gone) look() })
+    return () => { gone = true; clearTimeout(timer) }
   }, [auto])
 }
 

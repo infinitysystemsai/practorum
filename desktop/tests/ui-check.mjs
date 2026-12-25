@@ -178,7 +178,7 @@ window.__TAURI__ = { opener: { openUrl: async (u) => { window.__opened.push(u); 
         : { python: "3.9.6", ok: false, message: "Practorum needs Python 3.11 or newer; this Mac has Python 3.9.6. Install Python 3.11 or newer from python.org or with brew install python, then click Retry.",
             claude: true, codex: true, git: true, gh: true, grok: true, min: { claude: "2.1.86", codex: "0.46.0", grok: "2.0.25" } };
     case "running_work": return cfg.work || { runs: 0, chats: 0 };
-    case "check_update": if (args.install && cfg.installError) throw cfg.installError; if (args.install) return cfg.installing ? new Promise(() => {}) : "0.2.0"; if (cfg.updateError) throw cfg.updateError; return cfg.update || null;
+    case "check_update": if (args.install && cfg.installError) throw cfg.installError; if (args.install) return cfg.installing ? new Promise(() => {}) : "0.2.0"; if (cfg.updateError) throw cfg.updateError; if (cfg.updateBadChecks-- > 0) throw "no network"; return cfg.update || null;
     case "list_files": return cfg.files || ["README.md", "src/app.tsx", "src/lib/util.ts"];
     case "read_file": return args.path.endsWith(".md") ? "# Read me\\n\\nSome **bold** text.\\n" : "const a = 1\\nexport default a\\n";
     case "read_image": return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg";

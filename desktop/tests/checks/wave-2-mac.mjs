@@ -2,7 +2,8 @@
 // this part's checks. `stub`: `case "cmd": return …;` lines the fake core answers for its new commands.
 // cfg.updater: the build has an updater (updater_configured); without it every update control stays hidden and idle.
 export const stub = `
-    case "updater_configured": return !!cfg.updater;
+    case "updater_configured": if (cfg.updateBadChecks) { const real = window.setTimeout; window.setTimeout = (f, ms, ...a) => real(f, ms === 60000 ? 50 : ms, ...a); }   // the minute before the next try
+      return !!cfg.updater;
     case "take_deep_link": { const l = cfg.link || null; cfg.link = null; return l; }`;
 
 // the app menu sends an id to the UI (shell::on_menu)
@@ -48,6 +49,14 @@ export default (h) => [
     await __until(() => __calls.some((x) => x.cmd === "check_update" && x.args.install));
     const calls = __calls.filter((x) => x.cmd === "check_update").map((x) => x.args.install);
     return { ok: !!label?.includes("1.2.0") && JSON.stringify(calls) === "[false,true]", detail: "label=" + label + " calls=" + JSON.stringify(calls) };` },
+  { name: "a newer version is told in a message, and its Update button opens the dialog without installing", cfg: { updater: true, update: "1.2.0" }, body: `
+    const said = await __until(() => [...document.querySelectorAll("[data-sonner-toast]")].find((x) => x.textContent.includes("Version 1.2.0 is available")));
+    said.querySelector("[data-action]").click(); const install = await __until(() => __q("#update-dialog-install"));
+    const calls = __calls.filter((x) => x.cmd === "check_update").map((x) => x.args.install);
+    return { ok: !!install && JSON.stringify(calls) === "[false]", detail: "calls=" + JSON.stringify(calls) };` },
+  { name: "a check for updates that fails at launch runs again and then tells the newer version", cfg: { updater: true, update: "1.2.0", updateBadChecks: 1 }, body: `
+    const button = await __until(() => __q("#update-button:not([aria-disabled])")); await __sleep(300);
+    return { ok: !!button && __count("check_update") === 2, detail: "checks=" + __count("check_update") };` },
   { name: "with no newer version the footer's update button is off and a click opens nothing", cfg: { updater: true }, body: `
     const button = await __until(() => __q("#update-button")); await __until(() => __count("check_update") > 0); await __sleep(200); button.click(); await __sleep(200);
     return { ok: button.getAttribute("aria-disabled") === "true" && !__q("#update-dialog"), detail: button.outerHTML.slice(0, 200) };` },
