@@ -53,7 +53,7 @@ themselves. Nothing is deleted.
 
 ### Okta
 
-1. Admin console → **Applications → Create App Integration** → **OIDC - OpenID Connect**, **Web Application**.
+1. Admin console → **Applications → Create App Integration** → **OIDC - OpenID Connect**, **Web Application**, then **Use Okta-generated client ID**.
 2. Grant type: **Authorization Code**. Sign-in redirect URI: the one from Practorum.
 3. Under **Assignments** choose who may sign in.
 4. Issuer: your Okta address, such as `https://example.okta.com`. With a custom authorization server it is the **Issuer URI** under
@@ -86,8 +86,8 @@ Whoever types a domain can learn whether it has company sign-in, since the next 
 
 ### Not tried yet
 
-These steps come from the providers' documentation. The server read the live descriptions of Google and Microsoft, and the rest was
-tested with a provider made for the tests: **no real sign-in with Okta, Entra ID or Google Workspace was made yet**.
+Tried with a real Okta (2026-12-25): the DNS record, **Try it** and the sign-in on the phone page. The steps for Entra ID and Google Workspace come
+from their documentation, and the server read their live descriptions: **no real sign-in with these two was made yet**.
 
 ## People added and removed by your provider (SCIM)
 
@@ -172,5 +172,6 @@ Other attributes, also a password that Okta sends, are not kept. The list goes w
 
 ### Not tried yet
 
-The requests come from the public documentation of Okta and Microsoft, and the tests send them as written there: **no real Okta, Entra ID or
-Google Workspace has called it yet**. The names of menus above come from the same pages and can be different.
+Tried with a real Okta (2026-12-25): a person added, switched off, refused at the next sign-in, and added again; not groups and admins. The requests
+of Entra ID come from its public documentation, and the tests send them as written there: **no real Entra ID or Google Workspace has called it
+yet**. The names of their menus above come from the same pages and can be different.
