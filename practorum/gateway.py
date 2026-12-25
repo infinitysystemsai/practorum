@@ -491,8 +491,8 @@ class Answer:
                 continue
             elif low == b"location" and self.moved and (value + b"/").startswith(self.moved[0].encode() + b"/"):
                 line = name + b": " + self.moved[1].encode() + value[len(self.moved[0]):]
-            charset = re.search(rb"charset\s*=\s*[\"']?([^\"';,\s]*)", value.lower()) if low == b"content-type" else None
-            if charset and not _ASCII.fullmatch(charset[1]):
+            charsets = re.findall(rb"charset\*?\s*=\s*[\"']?([^\"';,\s]*)", value.lower()) if low == b"content-type" else []
+            if any(not _ASCII.fullmatch(c) for c in charsets):   # every one: a tool may read another than the first
                 raise Refused(502, "the service's answer is written in a way (UTF-16) that cannot be checked for the key")
             self._events |= low == b"content-type" and value.lower().startswith(b"text/event-stream")
             out.append(line)

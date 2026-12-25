@@ -727,7 +727,8 @@ class AnswerTest(unittest.TestCase):
 
     def test_an_answer_in_utf_16_is_refused(self):   # no form of the key here is in it
         for kind in (b"text/plain; charset=utf-16", b'application/json; charset="UTF-32LE"', b"text/html;charset=ucs-2",
-                     b"text/plain; charset = 'utf-16'", b"text/plain; charset=utf-7", b"text/plain; charset=cp037"):
+                     b"text/plain; charset = 'utf-16'", b"text/plain; charset=utf-7", b"text/plain; charset=cp037",
+                     b"text/plain; charset=utf-8; charset=utf-16", b"text/plain; xcharset=utf-8; charset*=utf-16''x"):
             with self.assertRaises(Refused):
                 Answer([]).feed(b"HTTP/1.1 200 OK\r\nContent-Type: " + kind + b"\r\n\r\n")
         for kind in (b"text/plain; charset=utf-8", b'application/json; charset="UTF-8"', b"text/html; charset=ISO-8859-1", b"text/plain"):
