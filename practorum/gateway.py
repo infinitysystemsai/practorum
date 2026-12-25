@@ -266,6 +266,7 @@ def request_head(head: bytes, to: Origin, hosts: set[str], keys: list[tuple[str,
     if not _REQUEST.fullmatch(lines[0]) or re.search(rb"[\r\n\0]", b"".join(lines)):
         raise Refused(400, "this request cannot be read")
     out, used, pairs, seen = [], [], [], {}
+    mine_ = {h.encode().replace(b"_", b"-") for h, _ in keys}   # the keys' headers, as `same` is
     for line in lines[1:]:
         name, colon, value = line.partition(b":")
         low, value = name.lower(), value.strip(b" \t")
@@ -273,7 +274,7 @@ def request_head(head: bytes, to: Origin, hosts: set[str], keys: list[tuple[str,
         if not colon or not _NAME.fullmatch(name):   # a folded line starts with a space
             raise Refused(400, "this request has a header line that cannot be read")
         seen.setdefault(same, []).append(value)
-        if same == b"host" or same in _DROPPED or (_OTHER_HOST.search(same) and all(h.encode() != same for h, _ in keys)):
+        if same == b"host" or same in _DROPPED or (_OTHER_HOST.search(same) and same not in mine_):
             continue
         sent = value
         for header, key in keys:
@@ -291,7 +292,7 @@ def request_head(head: bytes, to: Origin, hosts: set[str], keys: list[tuple[str,
             value = new
             used.append(key)
         out.append(name + b": " + value)
-    if used and any(len(seen.get(h.encode(), [])) > 1 for h, _ in keys):
+    if used and any(len(seen.get(h, [])) > 1 for h in mine_):
         raise Refused(400, "this request has the header of the key twice")
     if [h.decode("latin-1").lower() for h in seen.get(b"host", [])] not in [[h] for h in hosts]:
         raise Refused(421, "this request names another host than the one it was sent to")
@@ -305,6 +306,9 @@ def request_head(head: bytes, to: Origin, hosts: set[str], keys: list[tuple[str,
 
 
 # ---------- the answer ----------
+
+# ways to write text in which a key's characters are the same bytes as in ASCII; an answer in another one is refused
+_ASCII = re.compile(rb"utf-?8|(?:us-)?ascii|iso-?8859-\d+|latin-?\d|(?:windows|cp)-?125\d|shift_jis|sjis|euc-\w+|gb2312|gbk|gb18030|big5|koi8-\w")
 
 _HTML = {b"&": b"&amp;", b"<": b"&lt;", b">": b"&gt;", b'"': b"&quot;", b"'": b"&#39;", b"/": b"&#x2F;", b"+": b"&#x2B;",
          b"=": b"&#x3D;", b"`": b"&#x60;"}
@@ -487,7 +491,8 @@ class Answer:
                 continue
             elif low == b"location" and self.moved and (value + b"/").startswith(self.moved[0].encode() + b"/"):
                 line = name + b": " + self.moved[1].encode() + value[len(self.moved[0]):]
-            if low == b"content-type" and re.search(rb"charset=\"?(?:utf-?(?:16|32)|ucs-?[24]|unicode)", value.lower()):
+            charset = re.search(rb"charset\s*=\s*[\"']?([^\"';,\s]*)", value.lower()) if low == b"content-type" else None
+            if charset and not _ASCII.fullmatch(charset[1]):
                 raise Refused(502, "the service's answer is written in a way (UTF-16) that cannot be checked for the key")
             self._events |= low == b"content-type" and value.lower().startswith(b"text/event-stream")
             out.append(line)

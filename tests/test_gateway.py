@@ -319,9 +319,10 @@ class LocalAddressTest(Case):
         ask(self.url, "/v1/a", {**self.auth, **hosts})
         self.assertFalse({h.lower() for h in hosts} & {h.lower() for h in self.service.asked[0]["headers"]})
         key = Key(KEY)
-        for head, header in ((b"X-Api-Key: %s\r\nX_Api_Key: x", "x-api-key"), (b"X-Host-Key: %s", "x-host-key")):
+        for head, header in ((b"X-Api-Key: %s\r\nX_Api_Key: x", "x-api-key"), (b"X_Api_Key: %s\r\nX-Api-Key: x", "x_api_key"),
+                             (b"X-Host-Key: %s", "x-host-key")):
             head = b"GET / HTTP/1.1\r\nHost: a.test\r\n" + head % key.placeholder.encode()
-            if header == "x-api-key":   # read by some servers as the key's header twice
+            if "api" in header:   # read by some servers as the key's header twice
                 self.assertRaises(Refused, gateway.request_head, head, ("https", "a.test", 443), {"a.test"}, [(header, key)])
             else:   # the key's own header stays, whatever its name
                 self.assertIn(KEY.encode(), gateway.request_head(head, ("https", "a.test", 443), {"a.test"}, [(header, key)])[0])
@@ -725,10 +726,12 @@ class AnswerTest(unittest.TestCase):
         return b"".join(a.feed(data[i:i + step]) for i in range(0, len(data), step)) + a.end()
 
     def test_an_answer_in_utf_16_is_refused(self):   # no form of the key here is in it
-        for kind in (b"text/plain; charset=utf-16", b'application/json; charset="UTF-32LE"', b"text/html;charset=ucs-2"):
+        for kind in (b"text/plain; charset=utf-16", b'application/json; charset="UTF-32LE"', b"text/html;charset=ucs-2",
+                     b"text/plain; charset = 'utf-16'", b"text/plain; charset=utf-7", b"text/plain; charset=cp037"):
             with self.assertRaises(Refused):
                 Answer([]).feed(b"HTTP/1.1 200 OK\r\nContent-Type: " + kind + b"\r\n\r\n")
-        self.assertTrue(Answer([]).feed(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"))
+        for kind in (b"text/plain; charset=utf-8", b'application/json; charset="UTF-8"', b"text/html; charset=ISO-8859-1", b"text/plain"):
+            self.assertTrue(Answer([]).feed(b"HTTP/1.1 200 OK\r\nContent-Type: " + kind + b"\r\n\r\n"))
 
     def test_the_same_result_for_every_way_the_network_cuts_it(self):
         swaps = [(b"SECRETKEY", b"placehold", b"?????????", 9)]

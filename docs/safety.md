@@ -70,7 +70,7 @@ record. The rules:
 - The address answers only to a request that holds the placeholder. Once the engine ends, the placeholder is worth nothing.
 - When the service repeats the key in an answer, the agent sees the placeholder: in plain text, in base64 and with the usual
   escapes. Another way to write it (reversed, in capitals, with spaces in it) is not seen, and an answer that says it is in
-  UTF-16 is refused. So give a key only to a service you
+  a way to write text where letters are not plain bytes (UTF-16, for example) is refused. So give a key only to a service you
   trust with it.
 - When an answer has only a part of the key, 10 or more of its secret characters (13 for a key of `0-9` and `a-f`), the answer
   ends there, the run's records say so, and the key is not used again in this run. A service that repeats what a tool sends could else tell it, guess by guess, what the key is. Fewer
