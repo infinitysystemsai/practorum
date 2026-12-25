@@ -245,11 +245,12 @@ def _in_wsl() -> bool:
 
 
 def _windows() -> dict | None:
-    """The policies of Windows; None when there are none, or when Windows cannot be asked."""
+    """The policies of Windows; None when there are none, or when Windows cannot be asked. Damaged: they are there and cannot be read."""
     policies = r"HKLM\Software\Policies"   # always there: an answer without our key says that there are none
     ask = lambda key, env: subprocess.run([REG, "query", key], capture_output=True, timeout=5, stdin=subprocess.DEVNULL, cwd="/", env=env)   # noqa: E731
     # the way to Windows is a socket that the environment names: an old or a wrong name there must not hide the policies
     ways = sorted(glob.glob(f"{WSL_SIGNS[-1]}/*_interop"), key=lambda p: os.stat(p).st_mtime if os.path.exists(p) else 0, reverse=True)
+    seen = False
     for env in [None, *({**os.environ, "WSL_INTEROP": w} for w in ways[:2])]:
         try:
             r = ask(policies, env)
@@ -257,20 +258,28 @@ def _windows() -> dict | None:
                 continue
             if not re.search(rb"(?im)\\Policies\\Practorum\r?$", r.stdout):
                 return None
+            seen = True
             r = ask(policies + r"\Practorum", env)
             if not r.returncode:
                 return _reg(r.stdout.decode("utf-8", "replace")) or None
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
+    if seen:
+        raise Damaged(rf"the policies in {policies}\Practorum are there and cannot be read")
     return None
 
 
 def _raw() -> dict:
     if sys.platform == "darwin":
         return {k: v for k, v in (_table(MAC, plistlib.loads) or {}).items() if not k.startswith("Payload")}   # the profile's own keys
-    if _in_wsl() and (raw := _windows()):   # elsewhere a user could put a reg.exe of their own there
-        return raw
     handed = wsl.HANDED.get("MANAGED") or {}
+    if _in_wsl():   # elsewhere a user could put a reg.exe of their own there
+        try:
+            if raw := _windows():
+                return raw
+        except Damaged:
+            if not handed.get("raw"):   # the app read them
+                raise
     if handed.get("damaged"):
         raise Damaged(str(handed["damaged"]))
     if handed.get("raw") and _in_wsl():

@@ -849,6 +849,8 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
             + '(deny user-preference-write)\n'
             # and it would read out the organization's settings, whose file is closed (wrap)
             + f'(deny user-preference-read (preference-domain "{managed.MAC.stem}"))\n'
+            # what is in that folder, also when it comes while the program runs. Whether something is there stays to be seen: see wrap
+            + f"(deny file-read-data (subpath {_quote(os.path.realpath(managed.MAC.parent))}))\n"
             # and so would these, which list every profile of the Mac (system_profiler, profiles)
             + '(deny mach-lookup (global-name-regex #"^com\\.apple\\.(mdmclient|ManagedClient)"))\n'
             # launchd would run a job it is given outside the sandbox (macOS 27 refuses a sandboxed process already)
@@ -910,7 +912,7 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     # a later command is given these folders again, by their paths: none may move one, or a folder above it, and leave a link there
     above = [d for h in [*roots, *protect, *closed, *terminals, *net["hidden"]] for d in _on_the_way(h, roots, prefixes)]
     # the settings of the user's organization hold the secret header of the audit lines. macOS keeps them there once more, all in one file.
-    # Without any the folder stays open: an engine inside (a check that starts `prac`) would take the closed door for settings it cannot read
+    # Without any an engine inside (a check that starts `prac`) must see that there are none: only the reading is closed then (profile)
     hide = _hidden(Path.home()) + net["hidden"] + closed
     if k != "sandbox-exec" or os.path.lexists(managed.MAC):
         hide.append(os.path.realpath(managed.MAC.parent if k == "sandbox-exec" else managed.LINUX))

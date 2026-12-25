@@ -496,8 +496,13 @@ class Sandboxed(AuditCase):
         self.tree = Path(tempfile.mkdtemp())
         with mock.patch.object(managed, "MAC", self.state / "Managed" / "com.example.app.plist"):
             managed.MAC.parent.mkdir()
-            r = self.sh(f"ls '{managed.MAC.parent}' && echo open")
-        self.assertEqual(r.stdout, "open\n", r.stderr)
+            r = self.sh(f"stat '{managed.MAC}'")
+            self.assertIn("No such file", r.stderr)
+            argv = sandbox.wrap(["/bin/sh", "-c", f"cat '{managed.MAC}'; echo end"], [self.tree])
+            managed.MAC.write_text(SECRET)   # they come after the program's sandbox was made
+            r = subprocess.run(argv, capture_output=True, text=True)
+        self.assertEqual(r.stdout, "end\n")
+        self.assertIn("not permitted", r.stderr)
 
 
 if __name__ == "__main__":

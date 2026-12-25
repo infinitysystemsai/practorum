@@ -197,6 +197,12 @@ class Source(unittest.TestCase):
             os.environ["WSL_INTEROP"] = good
             reg.write_text(script % (said, good, "Practorum Two"))
             self.assertEqual(asks(), ({}, [f"{top} {good}"]))
+            # they are there and cannot be read: closed, unless the app handed them over
+            reg.write_text("#!/bin/sh\ncase $2 in *Practorum) exit 1;; esac\nprintf 'HKEY_LOCAL_MACHINE\\\\Software\\\\Policies\\\\Practorum\\r\\n'\n")
+            self.damaged("are there and cannot be read")
+            with mock.patch.dict(wsl.HANDED, {"MANAGED": {"raw": {"HighestAccessLevel": "low"}}}):
+                managed.load.cache_clear()
+                self.assertEqual(managed.load().values, {"HighestAccessLevel": "low"})
 
     def test_a_reg_exe_outside_wsl_is_not_asked(self):
         self.write('{"HighestAccessLevel": "low"}')
