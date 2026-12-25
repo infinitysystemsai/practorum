@@ -21,6 +21,7 @@ settings once: a run that is under way keeps the limits it started with.
 from __future__ import annotations
 
 import functools
+import glob
 import json
 import os
 import plistlib
@@ -244,11 +245,24 @@ def _in_wsl() -> bool:
 
 
 def _windows() -> dict | None:
-    try:
-        r = subprocess.run([REG, "query", r"HKLM\Software\Policies\Practorum"], capture_output=True, timeout=20, stdin=subprocess.DEVNULL, cwd="/")
-        return _reg(r.stdout.decode("utf-8", "replace")) or None
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
+    """The policies of Windows; None when there are none, or when Windows cannot be asked."""
+    policies = r"HKLM\Software\Policies"   # always there: an answer without our key says that there are none
+    ask = lambda key, env: subprocess.run([REG, "query", key], capture_output=True, timeout=5, stdin=subprocess.DEVNULL, cwd="/", env=env)   # noqa: E731
+    # the way to Windows is a socket that the environment names: an old or a wrong name there must not hide the policies
+    ways = sorted(glob.glob(f"{WSL_SIGNS[-1]}/*_interop"), key=lambda p: os.stat(p).st_mtime if os.path.exists(p) else 0, reverse=True)
+    for env in [None, *({**os.environ, "WSL_INTEROP": w} for w in ways[:2])]:
+        try:
+            r = ask(policies, env)
+            if r.returncode:
+                continue
+            if not re.search(rb"(?im)\\Policies\\Practorum\r?$", r.stdout):
+                return None
+            r = ask(policies + r"\Practorum", env)
+            if not r.returncode:
+                return _reg(r.stdout.decode("utf-8", "replace")) or None
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    return None
 
 
 def _raw() -> dict:

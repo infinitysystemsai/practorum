@@ -88,11 +88,15 @@ def line(what: str, on_what: str = "", result: str = "ok", **details) -> None:
         if len(_queue()) < MAX_QUEUE:
             _put(what, on_what, result, details)
         else:
-            with (folder() / "lost").open("ab") as f:   # one byte for each: several engines may add at once
-                f.write(b".")
+            _count_lost()
         start()
     except Exception as e:
         print(f"an audit line was not kept ({what}): {type(e).__name__}", file=sys.stderr)
+
+
+def _count_lost() -> None:
+    with (folder() / "lost").open("ab") as f:   # one byte for each: several engines may add at once
+        f.write(b".")
 
 
 _said: set[tuple] = set()
@@ -107,12 +111,16 @@ def stopped(rule: str, **details) -> None:
 
 
 def repo_name(repo) -> str:
-    """`host/owner/name` of the repo's `origin`, without a user name or a token; "" for one that has no address, or when the company wants no lines."""
+    """`host/owner/name` of the repo's `origin`, without a user name or a token; "" for one that has no address, or when the company wants no lines.
+    Never raises, as `line`."""
     from . import gitutil
     if not on():   # nobody asks for it: no git for nothing
         return ""
-    r = gitutil.run(repo, "remote", "get-url", "origin")
-    return next(iter(team.addresses(r.stdout.strip())), "") if r.returncode == 0 else ""
+    try:
+        r = gitutil.run(repo, "remote", "get-url", "origin")
+        return next(iter(team.addresses(r.stdout.strip())), "") if r.returncode == 0 else ""
+    except Exception:   # an address that is no text, no git
+        return ""
 
 
 def run_name(root) -> str:
@@ -208,6 +216,13 @@ def _tell_lost() -> None:
         mine.unlink()
 
 
+def _whole(data: bytes) -> bool:
+    try:
+        return isinstance(json.loads(data), dict)
+    except ValueError:
+        return False
+
+
 def send(address: str, header: str | None, wait=time.sleep) -> None:
     """Send what waits, in order, until nothing does or the tries are over."""
     tries = 0
@@ -217,7 +232,12 @@ def send(address: str, header: str | None, wait=time.sleep) -> None:
                 return
             while names := _queue():
                 f = folder() / "queue" / names[0]
-                why = _post(address, header, f.read_bytes())
+                data = f.read_bytes()
+                if not _whole(data):   # the computer went off while it was written: no address takes it, and it would keep back all others
+                    _count_lost()
+                    f.unlink()
+                    continue
+                why = _post(address, header, data)
                 if why:
                     _note(error=why)
                     if tries == len(WAITS):

@@ -1254,13 +1254,13 @@ fn approve(home: &Path, space: &Path, from: &str) -> Result<(), String> {
     }
     fs::write(space.join("run.approved"), "1").map_err(|e| e.to_string())?;
     let mut cmd = engine_py(home);
-    cmd.arg("approve").arg(format!("--space={}", space.display())).arg(format!("--from={from}"));
+    cmd.arg("approve").arg(format!("--space={}", space.display())).env("PRACTORUM_FROM", from);
     spawn_engine(cmd, space, "run.pid", None, env)
 }
 
 /// Reject a waiting plan: the engine records the end of the run; nothing is built.
 fn reject(home: &Path, space: &Path, from: &str) -> Result<String, String> {
-    let out = practorum_py(home).arg("approve").arg(format!("--space={}", space.display())).arg("--reject").arg(format!("--from={from}"))
+    let out = practorum_py(home).arg("approve").arg(format!("--space={}", space.display())).arg("--reject").env("PRACTORUM_FROM", from)
         .no_grants().output().map_err(|e| format!("could not reject the plan: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
@@ -1385,7 +1385,7 @@ fn revise(home: &Path, space: &Path, feedback: &str, from: &str) -> Result<(), S
         return Err("say what to change".into());
     }
     let mut cmd = engine_py(home);
-    cmd.arg("revise").arg(format!("--space={}", space.display())).arg("--feedback=-").arg(format!("--from={from}"));
+    cmd.arg("revise").arg(format!("--space={}", space.display())).arg("--feedback=-").env("PRACTORUM_FROM", from);
     spawn_engine(cmd, space, "run.pid", Some(feedback.to_string()), env)
 }
 

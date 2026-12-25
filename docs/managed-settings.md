@@ -68,7 +68,7 @@ The values are in `HKEY_LOCAL_MACHINE\Software\Policies\Practorum`. Nothing unde
 - **Intune**: Devices → Configuration → Import ADMX, with both files, then a profile from **Imported Administrative templates**.
 
 The engine works inside WSL there. It asks Windows for the policies itself, with `reg.exe`, so `prac` in a WSL terminal keeps to them too. Where
-WSL cannot start Windows programs, the app hands them to the engine, and that one to each engine it starts; `prac` without the app then sees only `/etc/practorum/managed.json` of that distribution. Whoever is root in
+WSL cannot start Windows programs (`interop` is off in `/etc/wsl.conf`), the app hands them to the engine, and that one to each engine it starts; `prac` without the app then sees only `/etc/practorum/managed.json` of that distribution. Whoever is root in
 their own WSL can get around all of this: if that matters, do not let people use a distribution of their own.
 
 ## Linux

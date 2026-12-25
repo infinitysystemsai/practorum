@@ -112,7 +112,8 @@ themselves and become an admin: keep it like a password.
 - **You, the owner, are never touched**, and sign in with GitHub as before. So are **members from GitHub**: SCIM does not end them. Turn on **Only
   company sign-in** if nobody may stay that way. Somebody who is in the team both ways has two seats.
 - **Admins:** people in a group with the name `Practorum Admins` are admins. Once your provider sends that group, it alone decides which of its
-  people are; until then the owner does. Nobody becomes the owner. Other groups are accepted and change nothing.
+  people are; until then the owner does. Nobody becomes the owner. Other groups are accepted and change nothing. One call may be 256 KB,
+  about 2,600 people: a larger one is refused, so do not push a group of everybody.
 - **When the plan ends**, nobody can be added or switched on, and your provider can still remove people.
 - **Turn off:** who is in the team stays, seats that nobody signed in to are free, and people who were removed stay out until you let them in.
   Another domain, issuer or client ID turns SCIM off too.

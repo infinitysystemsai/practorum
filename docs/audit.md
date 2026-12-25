@@ -39,6 +39,7 @@ One line is one JSON object, sent by itself in a `POST` with `Content-Type: appl
 | `what` | When | `on` | `details` |
 |---|---|---|---|
 | `sign_in` | Somebody signed in. `refused`: a [company sign-in](enterprise.md) was refused | | `with` (`github`, `company`, on [your own server](self-hosting.md) also `owner_code`), `client`; refused: `why`, sometimes `note` |
+| `phones.signed_out` | A member signed out all of their phones | | |
 | `member.invited`, `member.declined` | An invite, and a no to it | the GitHub name | |
 | `member.joined`, `member.left` | Somebody came in, or went by themselves | the member | |
 | `member.removed` | The owner or an admin took a member, or an invite (`invite`), away | the member | `invite` |
@@ -47,10 +48,10 @@ One line is one JSON object, sent by itself in a `POST` with `Content-Type: appl
 | `rules.changed` | The [rules for runs](teams.md#rules-for-runs) | | `fields` that changed, `version`, `budget_usd`, `merge_approval`, `other_vendor`, and how many `checks` |
 | `library.changed` | The address of the shared library | the address | |
 | `company_sign_in.changed`, `.removed`, `.domain_proven` | The settings of the company sign-in | the domain | `fields` that changed, `issuer`, `company_only` |
-| `scim.turned_on`, `scim.token_replaced`, `scim.turned_off` | [SCIM](enterprise.md#people-added-and-removed-by-your-provider-scim), by the owner. A change of the domain, issuer or client ID turns it off too: that is only the line `company_sign_in.changed` or `.removed` | | |
+| `scim.turned_on`, `scim.token_replaced`, `scim.turned_off` | [SCIM](enterprise.md#people-added-and-removed-by-your-provider-scim), by the owner. A change of the domain, issuer or client ID turns it off too: that is only the line `company_sign_in.changed` or `.removed` | | `seats_ended`: people who must sign in again, as their id at the provider was not known |
 | `scim.person_added`, `scim.person_removed` | Your provider added a person, or deleted one | the user name there | `external_id`; added: `active` |
 | `scim.person_switched_off`, `scim.person_switched_on` | Your provider ended a person's access, or gave it back | the user name there | `external_id` |
-| `trigger.made`, `trigger.removed` | A cloud trigger of a member | its id | `source` |
+| `trigger.made`, `trigger.secret_changed`, `trigger.removed` | A cloud trigger of a member | its id | `source` |
 | `plan.changed` | | | what changed: the state, the plan, the seats, or the features `added` and `removed` |
 | `audit.address_changed`, `audit.address_removed` | Where these lines go | the host name | changed: `fields` (`address`, `header`) |
 | `audit.downloaded` | Somebody downloaded lines: one for each 1,000 of them | | `from`, `to`, `format`, `lines` |
@@ -70,8 +71,8 @@ cell that a spreadsheet would run as a formula has a `'` in front.
 
 ### Send them on
 
-In the same place, the team's owner writes an address and, if it needs one, a header as `Name: value`; admins see where the lines go. The address must be https on port 443 with a public host name. A redirect is
-not followed. The header is kept encrypted, opens only for the address it was given for, and is never shown again.
+In the same place, the team's owner writes an address and, if it needs one, a header as `Name: value`; admins see where the lines go. The address must be https on port 443 with a public host name;
+[your own server](self-hosting.md#hosts-inside-your-network) also sends to the hosts that you allow there. A redirect is not followed. The header is kept encrypted, opens only for the address it was given for, and is never shown again.
 
 - **Save and send a line** sends the line about this change at once, so you see if it works. Lines from before that stay for the download.
 - The lines go one at a time, the oldest first. When the address does not answer with a 2xx, the same line is tried again after a minute, then at growing
@@ -93,8 +94,8 @@ a terminal, for automations while the app is closed, and inside WSL.
 | `merge` | A change landed in the user's branch | the repo | see below |
 | `merge.rejected` | The user sent a finished change back | the repo | `run`, `commit`, `from` |
 | `agent.level` | The first turn of a chat, and each change of its level | the agent | `level` (`off`, `low`, `medium`, `high`, `full`), `vendor` |
-| `rule.stopped` | A rule of the team, or a managed setting, stopped something | the rule or the key | of a run: `run`, `repo`, `team`, `team_rules`; of an agent: `agent`. Never which command failed |
-| `audit.lines_lost` | Too many lines waited here | | `count` |
+| `rule.stopped` | A rule of the team, or a managed setting, stopped something | the rule or the key | of a run: `run`, `repo`, `team`, `team_rules`; of an agent: `agent`; of an access level that was too high: `highest` (the one you allow), in a chat also `asked`. Never which command failed |
+| `audit.lines_lost` | Too many lines waited here, or the computer went off while it wrote one | | `count` |
 
 `rule.stopped` names a managed setting (`AllowedAgents`, `HighestAccessLevel`, `DisableModelSources`, `DisableConnectors`) or a rule of the team: `checks` (a check of the team
 failed, or the user has not accepted it), `other_vendor`, `budget_usd`, or `team_rules` when the rules were missing, damaged or too old. What the app's own screens do not
@@ -124,6 +125,7 @@ again has the same `id`.
 
 **10,000 lines may wait.** When the queue is full, new lines are **not kept**: they are counted, and `audit.lines_lost` says how many once the address takes
 lines again. The lines from before stay, because they say how it began. A run is never stopped for it.
+A line that the address refuses is sent again and keeps back the ones after it, because a wrong token or index refuses all of them: the error stands in Diagnostics.
 
 **Settings → Diagnostics** shows how many lines wait, when the last one was sent and the last error, where these settings are on. With a wrong `AuditAddress` or `AuditHeader` the lines are
 written and wait until an administrator corrected it.
@@ -160,7 +162,7 @@ Header:  Authorization: Splunk <token>
 ```
 
 For an address that ends in `/services/collector/raw`, Practorum also sends the channel that Splunk asks for there (`X-Splunk-Request-Channel`). Splunk Enterprise and free trials
-of Splunk Cloud listen on port 8088: that works in `AuditAddress`, but the server sends only to port 443.
+of Splunk Cloud listen on port 8088: that works in `AuditAddress`, but our server sends only to port 443.
 [Splunk's documentation](https://help.splunk.com/en/splunk-enterprise/get-started/get-data-in/9.4/get-data-with-http-event-collector/format-events-for-http-event-collector)
 
 ### Datadog

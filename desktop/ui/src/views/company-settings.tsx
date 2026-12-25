@@ -57,12 +57,12 @@ function Step({ n, title, done, children }: { n: number; title: string; done: bo
 }
 
 /** SCIM: the provider adds and removes the members by itself (practorum-cloud's scim.ts). The token shows once, right after it was made. */
-function Scim({ s, busy, act, ask, onChange }: { s: Sso; busy: boolean; act: (cmd: string) => Promise<unknown>; ask: (q: { title: string; description: string; confirm: string; run: () => unknown }) => void; onChange: () => void }) {
+function Scim({ s, own, busy, act, ask, onChange }: { s: Sso; own: boolean; busy: boolean; act: (cmd: string) => Promise<unknown>; ask: (q: { title: string; description: string; confirm: string; run: () => unknown }) => void; onChange: () => void }) {
   const [token, setToken] = useState(""), on = s.scim
   const make = async () => { const made = await act("scim_token"); if (made) { setToken((made as { token: string }).token); onChange() } }
   const start = () => ask(on ? { title: t("Make a new token?"), confirm: t("Make a new token"), run: make, description: t("The token of now stops at once. Your provider adds and removes nobody until you give it the new one.") }
     : { title: t("Let your provider add and remove people?"), confirm: t("Turn on"), run: make,
-      description: t("From now on only people whom your provider sends can sign in with the company. Who is signed in now stays for up to 30 days. Members from GitHub are not touched, and you keep GitHub as your way in.") })
+      description: t("From now on only people whom your provider sends can sign in with the company. Who is signed in now stays for up to 30 days. Members from GitHub are not touched, and you keep {way} as your way in.", { way: own ? "the owner code" : "GitHub" }) })
   const end = () => ask({ title: t("Turn this off?"), confirm: t("Turn off"), run: async () => { if (await act("scim_off")) { setToken(""); onChange() } },
     description: t("Your provider adds and removes nobody any more: whoever it lets sign in takes a free seat again, and you remove people here by hand. Who is in the team stays, and who was removed stays out until you let them in.") })
   return (
@@ -82,7 +82,8 @@ function Scim({ s, busy, act, ask, onChange }: { s: Sso; busy: boolean; act: (cm
 }
 
 /** Settings → Account, for the owner of a team whose plan has it, or that still has it set after the plan lost it. */
-export function CompanySettings({ onChange }: { onChange: () => void }) {
+/** `own`: on the company's own server, where the owner signs in with a code. */
+export function CompanySettings({ own, onChange }: { own: boolean; onChange: () => void }) {
   const [s, setS] = useState<Sso | null>(null), [busy, setBusy] = useState(false), [why, setWhy] = useState("")
   const [domain, setDomain] = useState<string | null>(null), [form, setForm] = useState<{ issuer?: string; client_id?: string; secret?: string }>({})
   const [ask, dialog] = useConfirm("sso-confirm")
@@ -114,9 +115,9 @@ export function CompanySettings({ onChange }: { onChange: () => void }) {
     description: t("Everybody who signed in with the company is signed out and gives their seat back. Members from GitHub count again. The domain is free for another team."),
     run: async () => { if (await act("sso_remove")) { setS(null); load(); onChange() } } })
   const setOnly = async (on: boolean) => { if (await act("sso_save", { change: { company_only: on } })) onChange() }
-  const scim = <Scim s={s} busy={busy} act={act} ask={ask} onChange={onChange} />
+  const scim = <Scim s={s} own={own} busy={busy} act={act} ask={ask} onChange={onChange} />
   const only = (
-    <Row label="Only company sign-in" htmlFor="sso-only" hint={s.plan ? "Members from GitHub get nothing of the team until they sign in with the company, and nobody is invited by GitHub name. You, the owner, keep GitHub as the way in when your company's page does not work."
+    <Row label="Only company sign-in" htmlFor="sso-only" hint={s.plan ? `Members from GitHub get nothing of the team until they sign in with the company, and nobody is invited by GitHub name. You, the owner, keep ${own ? "the owner code" : "GitHub"} as the way in when your company's page does not work.`
       : "Still on: members from GitHub get nothing of the team. Turn it off to let them back in."}>
       <Switch id="sso-only" checked={s.company_only} disabled={busy || (!s.company_only && !(s.proven && s.tried?.ok))} onCheckedChange={(on) => on ? ask({
         title: t("Take only company sign-in?"), confirm: t("Turn on"), run: () => setOnly(true),

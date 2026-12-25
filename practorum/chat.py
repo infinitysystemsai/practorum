@@ -343,7 +343,7 @@ def _tell_level(store: ChatStore, cid: str, engine, asked: str, level: str) -> N
     store.set_meta(cid, audit_level=now)
     audit.line("agent.level", engine.name, vendor=team.maker(engine), level=level)
     if level != asked:
-        audit.line("rule.stopped", "HighestAccessLevel", "refused", agent=engine.name, asked=asked, highest=level)
+        audit.line("rule.stopped", "HighestAccessLevel", "refused", agent=engine.name, asked=asked, highest=managed.load().values.get("HighestAccessLevel", ""))
 
 
 def _error(store: ChatStore, cid: str, e: Exception) -> None:

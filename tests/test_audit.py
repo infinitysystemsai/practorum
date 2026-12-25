@@ -179,6 +179,24 @@ class Send(AuditCase):
         self.assertEqual(r.ids, [ids[0]] * 3 + [ids[1]])
         self.assertEqual(waits, [2, 10])
 
+    def test_a_line_that_was_cut_off_is_counted_and_keeps_back_no_other(self):
+        ids = self.fill(3)
+        q = self.state / "audit" / "queue"
+        for name, was in zip(audit._queue(), ("", None, '{"v": 1')):
+            if was is not None:
+                (q / name).write_text(was)
+        with Receiver() as r, company(r.url):
+            audit.send(r.url, None)
+        self.assertEqual(r.ids[0], ids[1])
+        self.assertEqual([(x["what"], x["details"]) for _, _, x in r.got], [("run.started", {}), ("audit.lines_lost", {"count": 1}), ("audit.lines_lost", {"count": 1})])
+        self.assertEqual(audit._queue(), [])
+
+    def test_a_line_that_the_address_refuses_waits_as_the_address_may_be_set_wrong(self):
+        ids = self.fill(2)
+        with Receiver(400, 413) as r:
+            audit.send(r.url, None, lambda s: None)
+        self.assertEqual(r.ids, [ids[0]] * 3 + [ids[1]])
+
     def test_it_gives_up_for_now_and_says_why_without_the_answer(self):
         ids = self.fill(1)
         with Receiver(*[403] * 9) as r:
@@ -309,6 +327,10 @@ class Runs(TeamCase):
         end = self.of_this("run.ended")
         self.assertEqual((end["result"], end["details"]["why"]), ("failed", "interrupted"))
 
+    def test_an_address_of_the_repo_that_is_no_text_ends_no_run(self):
+        with company(), mock.patch("practorum.gitutil.run", side_effect=UnicodeDecodeError("utf-8", b"\xff", 0, 1, "x")):
+            self.assertEqual(audit.repo_name(self.repo), "")
+
     def test_a_line_that_cannot_be_made_ends_no_run(self):
         with mock.patch.object(Practorum, "_facts", side_effect=RuntimeError("x")), contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(self.go().status, "done")
@@ -405,6 +427,14 @@ class FromTheTerminal(TeamCase):
             _cli("merge", "--space", str(self.space))
         self.assertEqual(p.call_args[0][0][-2:], ["-m", "practorum.audit"])
 
+    def test_the_app_says_where_a_plan_was_answered_and_no_agent_sees_it(self):
+        for given, said in (("phone", "phone"), ("app", "app"), ("", "terminal"), ("x", "terminal")):
+            seen = []
+            with mock.patch.dict(os.environ, {"PRACTORUM_FROM": given}), \
+                    mock.patch("practorum.runner.reject_plan", side_effect=lambda _s, origin: seen.extend([origin, "PRACTORUM_FROM" in os.environ])):
+                _cli("approve", "--space", str(self.space), "--reject")
+            self.assertEqual(seen, [said, False])
+
     def test_the_answer_to_a_merge_says_where_it_came_from(self):
         self.rules(merge_approval="always")
         brief = self.root / "brief.txt"
@@ -452,6 +482,22 @@ class Sandboxed(AuditCase):
             managed.MAC.write_text(SECRET)
             r = self.sh(f"cat '{managed.MAC}' '{managed.MAC.parent}'/*; echo end")
         self.assertEqual(r.stdout, "end\n")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS lists the settings there too")
+    def test_an_agent_cannot_ask_macos_for_the_profiles(self):
+        self.tree = Path(tempfile.mkdtemp())
+        rule = "(deny mach-lookup (global-name-regex"
+        argv = sandbox.wrap(["/usr/bin/profiles", "status", "-type", "enrollment"], [self.tree])
+        self.assertTrue(any(rule in a for a in argv))
+        self.assertEqual(self.sh("/usr/sbin/system_profiler SPConfigurationProfileDataType 2>/dev/null").stdout.strip(), "")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS keeps the settings there")
+    def test_without_settings_an_engine_inside_sees_that_there_are_none(self):
+        self.tree = Path(tempfile.mkdtemp())
+        with mock.patch.object(managed, "MAC", self.state / "Managed" / "com.example.app.plist"):
+            managed.MAC.parent.mkdir()
+            r = self.sh(f"ls '{managed.MAC.parent}' && echo open")
+        self.assertEqual(r.stdout, "open\n", r.stderr)
 
 
 if __name__ == "__main__":

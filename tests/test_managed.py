@@ -165,7 +165,7 @@ class Source(unittest.TestCase):
             self.assertEqual(level(), "high", "outside WSL the file of root comes first")
             with mock.patch.object(managed, "_in_wsl", lambda: True):
                 self.assertEqual(level(), "medium")
-                reg.write_text("#!/bin/sh\nprintf '\\r\\nHKEY_LOCAL_MACHINE\\\\Software\\\\Policies\\\\Practorum\\r\\n"
+                reg.write_text("#!/bin/sh\nprintf '\\r\\nHKEY_LOCAL_MACHINE\\\\Software\\\\Policies\\\\Practorum\\r\\n"   # to both questions
                                "    HighestAccessLevel    REG_SZ    low\\r\\n    DisableUpdates    REG_DWORD    0x1\\r\\n"
                                "    AllowedAgents    REG_MULTI_SZ    codex\\\\0grok\\r\\n    AuditHeader    REG_SZ    A: b  c\\r\\n"
                                "    AuditAddress    REG_SZ    https://a.example.com\\r\\n    Odd    REG_BINARY    00\\r\\n    CompanyDomain    REG_SZ    \\r\\n\\r\\n'\n")
@@ -181,10 +181,27 @@ class Source(unittest.TestCase):
                 wsl.HANDED["MANAGED"] = {"raw": {}}
                 self.assertEqual(level(), "high")
 
+    def test_a_wrong_way_to_windows_hides_no_policy_and_no_policy_costs_one_question(self):
+        reg, said, ways = self.dir / "reg.exe", self.dir / "said", self.dir / "WSL"
+        ways.mkdir()
+        (ways / "7_interop").touch()
+        asks = lambda: (managed.load.cache_clear(), managed.load().values, said.read_text().split("\n")[:-1], said.unlink())[1:3]   # noqa: E731
+        script = ("#!/bin/sh\necho \"$2 $WSL_INTEROP\" >> '%s'\n[ \"$WSL_INTEROP\" = '%s' ] || { echo 'WSL ERROR' >&2; exit 1; }\n"
+                  "printf 'HKEY_LOCAL_MACHINE\\\\Software\\\\Policies\\\\%s\\r\\n    DisableUpdates    REG_DWORD    0x1\\r\\n'\n")
+        good, top = str(ways / "7_interop"), r"HKLM\Software\Policies"
+        with mock.patch.object(managed, "REG", str(reg)), mock.patch.object(managed, "_in_wsl", lambda: True), \
+                mock.patch.object(managed, "WSL_SIGNS", (str(ways),)), mock.patch.dict(os.environ, {"WSL_INTEROP": "/old"}):
+            reg.write_text(script % (said, good, "Practorum"))
+            reg.chmod(0o755)
+            self.assertEqual(asks(), ({"DisableUpdates": True}, [f"{top} /old", f"{top} {good}", rf"{top}\Practorum {good}"]))
+            os.environ["WSL_INTEROP"] = good
+            reg.write_text(script % (said, good, "Practorum Two"))
+            self.assertEqual(asks(), ({}, [f"{top} {good}"]))
+
     def test_a_reg_exe_outside_wsl_is_not_asked(self):
         self.write('{"HighestAccessLevel": "low"}')
         reg = self.dir / "reg.exe"
-        reg.write_text("#!/bin/sh\nprintf '    HighestAccessLevel    REG_SZ    full\\r\\n'\n")
+        reg.write_text("#!/bin/sh\nprintf 'HKEY_LOCAL_MACHINE\\\\Software\\\\Policies\\\\Practorum\\r\\n    HighestAccessLevel    REG_SZ    full\\r\\n'\n")
         reg.chmod(0o755)
         with mock.patch.object(managed, "REG", str(reg)):
             managed.load.cache_clear()

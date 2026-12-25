@@ -22,7 +22,7 @@ use std::time::Duration;
 pub(crate) const NO_WINDOW: u32 = 0x0800_0000;
 
 /// The variables an engine gets inside WSL (unset ones are skipped); /p: a path, translated.
-const WSLENV: &str = "PYTHONPATH/p:PRACTORUM_STATE/p:PRACTORUM_HOME/p:PRACTORUM_WSL_PID:PRACTORUM_PROVIDERS_FILE:PRACTORUM_RUN_SECRETS_FILE:PRACTORUM_INTAKE_FILE:PRACTORUM_MANAGED_FILE:PRACTORUM_MANAGED_SET:PRACTORUM_CLOUD_ADDRESS";
+const WSLENV: &str = "PYTHONPATH/p:PRACTORUM_STATE/p:PRACTORUM_HOME/p:PRACTORUM_WSL_PID:PRACTORUM_PROVIDERS_FILE:PRACTORUM_RUN_SECRETS_FILE:PRACTORUM_INTAKE_FILE:PRACTORUM_MANAGED_FILE:PRACTORUM_MANAGED_SET:PRACTORUM_CLOUD_ADDRESS:PRACTORUM_FROM";
 
 /// Where the engine writes its pid inside WSL, beside the app's pid file of its wsl.exe (`run.pid` -> `run.pid.wsl`).
 pub(crate) fn linux_pid_file(pid_file: &std::path::Path) -> std::path::PathBuf {

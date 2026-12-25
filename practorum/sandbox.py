@@ -849,6 +849,8 @@ def profile(folders: list[str], prefixes: list[str] = (), protect: list[str] = (
             + '(deny user-preference-write)\n'
             # and it would read out the organization's settings, whose file is closed (wrap)
             + f'(deny user-preference-read (preference-domain "{managed.MAC.stem}"))\n'
+            # and so would these, which list every profile of the Mac (system_profiler, profiles)
+            + '(deny mach-lookup (global-name-regex #"^com\\.apple\\.(mdmclient|ManagedClient)"))\n'
             # launchd would run a job it is given outside the sandbox (macOS 27 refuses a sandboxed process already)
             + '(deny job-creation)\n' + _LATER
             + "(deny network-outbound" + "".join(f' (remote ip "localhost:{p}")' for p in PREVIEW_PORTS) + ")\n"
@@ -907,8 +909,11 @@ def wrap(argv: list[str], writable: list, hosts: list[str] = (), signin: bool = 
     terminals = _shut(_terminals() + (_containers(Path.home()) if k == "sandbox-exec" and (runsecrets.HIDING or not net.get("docker")) else []), roots)
     # a later command is given these folders again, by their paths: none may move one, or a folder above it, and leave a link there
     above = [d for h in [*roots, *protect, *closed, *terminals, *net["hidden"]] for d in _on_the_way(h, roots, prefixes)]
-    # the settings of the user's organization hold the secret header of the audit lines. macOS keeps them there once more, all in one file
-    hide = _hidden(Path.home()) + net["hidden"] + closed + [os.path.realpath(managed.MAC.parent if k == "sandbox-exec" else managed.LINUX)]
+    # the settings of the user's organization hold the secret header of the audit lines. macOS keeps them there once more, all in one file.
+    # Without any the folder stays open: an engine inside (a check that starts `prac`) would take the closed door for settings it cannot read
+    hide = _hidden(Path.home()) + net["hidden"] + closed
+    if k != "sandbox-exec" or os.path.lexists(managed.MAC):
+        hide.append(os.path.realpath(managed.MAC.parent if k == "sandbox-exec" else managed.LINUX))
     private = _private_roots()
     keychains = _real(Path.home() / "Library/Keychains")
     hide += [] if signin or not os.path.isdir(keychains) else [keychains]
