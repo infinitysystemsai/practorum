@@ -81,5 +81,6 @@ the list says why. A repo with more than 60 skills and templates, or more than 5
 checked out, so its hooks do not run.
 
 The planner of a run offers an accepted skill to the builders, as it does with your own. Before each build the run looks again: a copy
-that is no longer what you accepted is left out, and the run says so. A chat does not load them by itself. The files are in
+that is no longer what you accepted is left out, and the run says so. A chat is told their names and what each one is for, and reads
+one when it fits your task or when you name it ("use the lint skill"); `/lint` works only for your own skills. The files are in
 `~/.practorum/team-library/accepted`. They go when you leave the team, sign out, or the team loses the plan.

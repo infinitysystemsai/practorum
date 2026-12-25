@@ -240,7 +240,7 @@ def _accepted(path: str, note: dict) -> dict[str, tuple[bool, str]]:
 
 
 def _own_names() -> set[str]:
-    return {s["name"] for e in ("claude-code", "codex") for s in skills.available(e, shared=False) if not s["path"].startswith(str(skills.STARTER))}
+    return {s["name"] for e in ("claude-code", "codex") for s in skills.available(e, shared=False)}
 
 
 def listing(address: str) -> dict:
@@ -330,9 +330,14 @@ def accepted_skills() -> list[dict]:
     return out
 
 
+def shared(skill: dict) -> bool:
+    """One of the team's, not the user's own."""
+    return Path(skill["path"]).is_relative_to(_dir() / "accepted")
+
+
 def usable(skill: dict) -> bool:
     """False for a shared skill that a plan chose and whose copy is no longer what got the yes. Others are not asked about."""
-    return not Path(skill["path"]).is_relative_to(_dir() / "accepted") or skill["path"] in [s["path"] for s in accepted_skills()]
+    return not shared(skill) or skill["path"] in [s["path"] for s in accepted_skills()]
 
 
 def templates() -> list[dict]:
