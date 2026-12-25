@@ -223,10 +223,11 @@ def _netloc(to: Origin) -> str:
 _NAME = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _REQUEST = re.compile(rb"[A-Z]{1,20} (/[!-~\x80-\xff]*) HTTP/1\.[01]")
 # what belongs to one connection, what would bring an answer that cannot be read through, and ours instead; another way to
-# write the answer (UTF-16), which nothing here would see the key in; another host, as a front server may send the request there
+# write the answer (UTF-16), which nothing here would see the key in; and (`_OTHER_HOST`) any name with another host in it, as
+# a front server may send the request there. Some servers read `_` as `-`
 _DROPPED = {b"connection", b"keep-alive", b"proxy-connection", b"proxy-authorization", b"upgrade", b"http2-settings", b"te",
-            b"accept-encoding", b"accept-charset", b"forwarded", b"x-forwarded-host", b"x-forwarded-server", b"x-host",
-            b"x-original-host"}
+            b"accept-encoding", b"accept-charset"}
+_OTHER_HOST = re.compile(rb"host|forwarded|x-original-")
 
 
 def _basic(value: bytes) -> bytes | None:
@@ -268,10 +269,11 @@ def request_head(head: bytes, to: Origin, hosts: set[str], keys: list[tuple[str,
     for line in lines[1:]:
         name, colon, value = line.partition(b":")
         low, value = name.lower(), value.strip(b" \t")
+        same = low.replace(b"_", b"-")
         if not colon or not _NAME.fullmatch(name):   # a folded line starts with a space
             raise Refused(400, "this request has a header line that cannot be read")
-        seen.setdefault(low, []).append(value)
-        if low == b"host" or low in _DROPPED:
+        seen.setdefault(same, []).append(value)
+        if same == b"host" or same in _DROPPED or (_OTHER_HOST.search(same) and all(h.encode() != same for h, _ in keys)):
             continue
         sent = value
         for header, key in keys:
@@ -485,6 +487,8 @@ class Answer:
                 continue
             elif low == b"location" and self.moved and (value + b"/").startswith(self.moved[0].encode() + b"/"):
                 line = name + b": " + self.moved[1].encode() + value[len(self.moved[0]):]
+            if low == b"content-type" and re.search(rb"charset=\"?(?:utf-?(?:16|32)|ucs-?[24]|unicode)", value.lower()):
+                raise Refused(502, "the service's answer is written in a way (UTF-16) that cannot be checked for the key")
             self._events |= low == b"content-type" and value.lower().startswith(b"text/event-stream")
             out.append(line)
         if chunked:

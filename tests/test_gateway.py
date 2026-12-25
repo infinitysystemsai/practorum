@@ -314,9 +314,17 @@ class LocalAddressTest(Case):
 
     def test_no_other_host_goes_out_beside_the_key(self):   # a front server may send the request where these name
         hosts = {"X-Forwarded-Host": "other.test", "Forwarded": "host=other.test", "X-Host": "other.test",
-                 "X-Original-Host": "other.test", "X-Forwarded-Server": "other.test"}
+                 "X-Original-Host": "other.test", "X-Forwarded-Server": "other.test", "X_Forwarded_Host": "other.test",
+                 "X-HTTP-Host-Override": "other.test"}
         ask(self.url, "/v1/a", {**self.auth, **hosts})
         self.assertFalse({h.lower() for h in hosts} & {h.lower() for h in self.service.asked[0]["headers"]})
+        key = Key(KEY)
+        for head, header in ((b"X-Api-Key: %s\r\nX_Api_Key: x", "x-api-key"), (b"X-Host-Key: %s", "x-host-key")):
+            head = b"GET / HTTP/1.1\r\nHost: a.test\r\n" + head % key.placeholder.encode()
+            if header == "x-api-key":   # read by some servers as the key's header twice
+                self.assertRaises(Refused, gateway.request_head, head, ("https", "a.test", 443), {"a.test"}, [(header, key)])
+            else:   # the key's own header stays, whatever its name
+                self.assertIn(KEY.encode(), gateway.request_head(head, ("https", "a.test", 443), {"a.test"}, [(header, key)])[0])
 
     def test_a_compressed_answer_is_refused(self):
         status, text, _ = ask(self.url, "/zip", self.auth)
@@ -715,6 +723,12 @@ class AnswerTest(unittest.TestCase):
     def whole(self, data: bytes, swaps, step: int) -> bytes:
         a = Answer(swaps)
         return b"".join(a.feed(data[i:i + step]) for i in range(0, len(data), step)) + a.end()
+
+    def test_an_answer_in_utf_16_is_refused(self):   # no form of the key here is in it
+        for kind in (b"text/plain; charset=utf-16", b'application/json; charset="UTF-32LE"', b"text/html;charset=ucs-2"):
+            with self.assertRaises(Refused):
+                Answer([]).feed(b"HTTP/1.1 200 OK\r\nContent-Type: " + kind + b"\r\n\r\n")
+        self.assertTrue(Answer([]).feed(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"))
 
     def test_the_same_result_for_every_way_the_network_cuts_it(self):
         swaps = [(b"SECRETKEY", b"placehold", b"?????????", 9)]
