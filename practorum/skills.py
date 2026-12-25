@@ -90,7 +90,7 @@ def _json(p: Path) -> dict:
 
 def available(engine: str, repo: str | Path | None = None, shared: bool = True) -> list[dict]:
     """[{name, description, path}] of the skills `engine`'s CLI can load in `repo`; names are unique. `shared`: with those of the
-    team that the user accepted (team_library.py), where no skill of the user's own has the name."""
+    team that the user accepted (team_library.py), where no skill of the user's own has the name; without: all of the user's own."""
     found: list[dict] = []
     if engine == "claude-code":
         home = _home("PRACTORUM_CLAUDE_HOME", default=".claude")
@@ -118,11 +118,11 @@ def available(engine: str, repo: str | Path | None = None, shared: bool = True) 
         if s["name"] not in seen:
             seen.add(s["name"])
             out.append(s)
-    if shared:
-        from . import team_library   # here: it reads skills with this module
-        own = len(out)
-        out += [s for s in team_library.accepted_skills() if s["name"] not in seen]
-        seen.update(s["name"] for s in out[own:])
-    # the starter skills always make the list (a user's own skill of the same name wins); the cap cuts the user's
+    if not shared:
+        return out
+    from . import team_library   # here: it reads skills with this module
+    team = [s for s in team_library.accepted_skills() if s["name"] not in seen]
+    seen.update(s["name"] for s in team)
+    # the team's and the starter skills always make the list (a user's own skill of the same name wins); the cap cuts the user's
     starters = [s for s in _scan(STARTER, {}) if s["name"] not in seen]
-    return out[:MAX_SKILLS - len(starters)] + starters
+    return out[:MAX_SKILLS - len(starters)] + team + starters

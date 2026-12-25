@@ -8,11 +8,22 @@ from pathlib import Path
 from unittest import mock
 
 from practorum import skills, team_library as lib
+from practorum.chat import ChatStore, chat_turn, compact, side_question
 from practorum.contract import Feature
 from practorum.engine.cli_agent import build_prompt
 
 ADDRESS = "https://git.test/acme/skills.git"
 SKILL = "---\nname: {0}\ndescription: How we do {0}\n---\nDo it.\n"
+
+
+class _Chat:
+    """An engine that keeps what a chat sent it."""
+    def __init__(self):
+        self.prompts, self.read_dirs = [], []
+
+    def chat(self, prompt, **kw):
+        self.prompts.append(prompt)
+        return "ok", "s1"
 
 
 class Library(unittest.TestCase):
@@ -122,6 +133,20 @@ class Library(unittest.TestCase):
         self.yes("skills/lint")
         self.assertEqual([s["path"] for s in skills.available("claude-code") if s["name"] == "lint"], [str(own)])
 
+    def test_many_skills_of_the_users_own_push_none_of_the_teams_out(self):
+        for n in range(skills.MAX_SKILLS + 5):
+            own = self.home / "skills" / f"own{n:03}" / "SKILL.md"
+            own.parent.mkdir(parents=True)
+            own.write_text(SKILL.format(own.parent.name))
+        last = f"own{skills.MAX_SKILLS + 4:03}"
+        self.put(f"skills/{last}/SKILL.md", SKILL.format(last))
+        self.commit()
+        items = self.items()
+        self.assertTrue(items[f"skills/{last}"]["own"], "the user's own skill counts though the list for the planner is cut before it")
+        self.yes("skills/lint")
+        self.yes(f"skills/{last}")
+        self.assertEqual([s["name"] for s in skills.available("claude-code") if lib.shared(s)], ["lint"])
+
     def test_links_submodules_and_bad_names_are_left_out(self):
         (self.repo / "skills/link").mkdir()
         self.put("skills/link/SKILL.md", SKILL.format("link"))
@@ -209,6 +234,61 @@ class Library(unittest.TestCase):
         self.assertNotIn(skill["path"], build_prompt(f))
         f.spec["skill"] = {"name": "own", "path": "/home/me/own/SKILL.md"}
         self.assertIn("/home/me/own/SKILL.md", build_prompt(f))
+
+    def test_a_chat_is_told_once_and_again_when_the_list_changes(self):
+        store, eng = ChatStore(self.root / "chats"), _Chat()
+        cid = store.new("claude-code", "", str(self.repo))
+
+        def say(text="hello"):
+            chat_turn(store, cid, text, eng)
+            return eng.prompts[-1]
+        self.items()
+        self.assertNotIn("shares", say(), "nothing was accepted yet")
+        self.yes("skills/lint")
+        path = lib.accepted_skills()[0]["path"]
+        self.assertEqual(say("/compact"), "/compact", "a CLI command stays alone")
+        first = say()
+        self.assertIn(f"- lint: How we do lint ({path})", first)
+        self.assertEqual(eng.read_dirs, [str(Path(path).parent)], "it reads the skill's folder without asking, and no other")
+        self.assertEqual([m["text"] for m in store.messages(cid) if m["event"] == "user"][-1], "hello", "the thread shows only the message")
+        self.assertEqual(say(), "hello", "the session knows them")
+        self.assertEqual(eng.read_dirs, [str(Path(path).parent)], "every turn may read them")
+        side_question(store, cid, "and here?", side := _Chat())
+        self.assertEqual(side.read_dirs, [str(Path(path).parent)])
+
+        store.set_meta(cid, resume_at="m1")   # a rewind: the note may be in the part that was cut off
+        self.assertIn(path, say())
+        compact(store, cid, eng)
+        self.assertIn(path, say(), "a compacted session may have lost it")
+
+        (Path(path).parent / "more/rules.txt").write_text("other")   # no longer what got the yes
+        gone = say()
+        self.assertNotIn(path, gone)
+        self.assertIn("no skills any more", gone)
+        self.assertEqual(eng.read_dirs, [])
+        self.assertEqual(say(), "hello")
+
+    def test_a_failed_chat_turn_does_not_count_as_told(self):
+        store, eng = ChatStore(self.root / "chats"), _Chat()
+        cid = store.new("claude-code", "", str(self.repo))
+        self.items()
+        self.yes("skills/lint")
+        chat_turn(store, cid, "/status", eng)
+        with mock.patch.object(eng, "chat", side_effect=RuntimeError("no network")), self.assertRaises(RuntimeError):
+            chat_turn(store, cid, "hello", eng)
+        chat_turn(store, cid, "hello", eng)
+        self.assertIn("- lint:", eng.prompts[-1])
+
+    def test_the_users_own_skill_wins_in_a_chat_and_an_untrusted_folder_has_no_say(self):
+        store, eng = ChatStore(self.root / "chats"), _Chat()
+        self.items()
+        self.yes("skills/lint")
+        self.put(".claude/skills/lint/SKILL.md", SKILL.format("lint"))
+        for untrusted in (False, True):
+            cid = store.new("claude-code", "", str(self.repo))
+            store.set_meta(cid, untrusted=untrusted)
+            chat_turn(store, cid, "hello", eng)
+            self.assertEqual("- lint:" in eng.prompts[-1], untrusted)
 
     def test_what_a_reader_would_not_see_is_shown(self):
         self.put("skills/lint/SKILL.md", SKILL.format("lint") + "ok\u200b\u202e\U000e0041 \x1b[8m\u2028hidden\r\n")

@@ -29,9 +29,9 @@ type Telemetry = { on: boolean; report: Record<string, string | number> }
 const PLAN_NAMES: Record<Account["plan"], string> = { free: "Free", pro: "Pro", team: "Team", enterprise: "Enterprise" }
 const PLANS: [plan: "pro" | "team", name: string, price: Record<"month" | "year", string>, what: string][] = [
   ["pro", "Pro", { month: "$10 a month", year: "$96 a year" },
-   "Server features (coming soon): approve plans and watch runs from your phone or the web, push and email notifications, sync across machines and cloud triggers."],
+   "Approve plans and watch runs from your phone or the web, notifications, sync across machines and cloud triggers."],
   ["team", "Team", { month: "$50 a seat a month", year: "$480 a seat a year" },
-   "Everything in Pro and one bill for the team. Team features (coming soon): shared policies, a record of each merge, shared skills and roles."],
+   "Everything in Pro and one bill for the team: shared policies, a record of each merge, shared skills and roles."],
 ]
 const RELAY: Record<Account["relay"], string> = { off: "Off", connecting: "Connecting", connected: "Connected" }
 

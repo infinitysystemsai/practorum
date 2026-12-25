@@ -291,6 +291,14 @@ def chat_turn(store: ChatStore, cid: str, message: str, engine, spec: bool = Fal
             prompt = meta["seed"] + "\n\n---\n\n" + prompt
         _point_questions(store, cid, engine)
         _point_track(store, meta, engine)
+        listed = _point_team_skills(meta, engine)
+        told = str(meta.get("team_skills") or "")
+        if message.startswith("/"):   # a CLI command must stay alone
+            listed = told
+        elif listed and (listed != told or not meta.get("session_id") or meta.get("resume_at")):   # a rewind may cut the note off
+            prompt += listed
+        elif told and not listed and meta.get("session_id"):
+            prompt += NO_TEAM_SKILLS
         prompt += _point_computer(store, cid, engine, spec, autonomy, shared_apps)
         prompt += _point_browser(store, cid, engine, spec, autonomy)
         if meta.get("track") and not message.startswith("/"):   # a CLI command must stay alone
@@ -313,7 +321,7 @@ def chat_turn(store: ChatStore, cid: str, message: str, engine, spec: bool = Fal
             resume_id=meta.get("session_id") or None, spec=spec,
             autonomy=autonomy, effort=effort, attachments=attachments, **once)
         at = getattr(engine, "last_message_id", "") or ""
-        new = {"session_id": session_id or meta.get("session_id", ""), "fork": False, "resume_at": ""}
+        new = {"session_id": session_id or meta.get("session_id", ""), "fork": False, "resume_at": "", "team_skills": listed}
         now = store.meta(cid)   # read again: a rename, or a seed set while the agent worked (a track's new goal), must win
         if now.get("seed") == meta.get("seed"):
             new["seed"] = ""
@@ -420,6 +428,25 @@ def _point_track(store: ChatStore, meta: dict, engine) -> None:
         engine.track = {"dir": str(state_dir() / "tracks" / ws), "chats": str(store.root)}
 
 
+NO_TEAM_SKILLS = "\n\n(From the app: there are no skills any more that the user's team shares. Do not use the ones named before.)"
+
+
+def _point_team_skills(meta: dict, engine) -> str:
+    """The turn reads the team's skills that the user accepted (team_library.py) without asking; returns what its session has to
+    know about them. The CLI loads only the skills in its own folders, so it is told where these are."""
+    from . import skills, team_library
+    # an untrusted folder's own skills are not loaded, so one of them takes no shared skill's place
+    folder = None if meta.get("untrusted") else meta.get("cwd") or None
+    found = [s for s in skills.available(str(meta.get("engine") or ""), folder) if team_library.shared(s)]
+    if hasattr(engine, "read_dirs"):
+        engine.read_dirs = [*engine.read_dirs, *(str(Path(s["path"]).parent) for s in found)]
+    if not found:
+        return ""
+    return ("\n\n(From the app: the user's team shares these skills, and only these. When one fits the task or the user names it, "
+            "read its file and follow it; read it again at each use, as it can change.\n"
+            + "\n".join(f"- {s['name']}: {s['description']} ({s['path']})" for s in found) + ")")
+
+
 def computer_allowed(meta: dict, spec: bool = False, autonomy: str = "high") -> bool:
     """Computer use (practorum/desk_mcp.py) only where the user turned it on for this chat, never in an untrusted folder,
     and never in a read-only turn (spec mode, autonomy Off)."""
@@ -490,6 +517,7 @@ def side_question(store: ChatStore, cid: str, question: str, engine, attachments
             engine = engine()
         if hasattr(engine, "side"):
             engine.side = True
+        _point_team_skills(meta, engine)   # the fork knows them already
         if hasattr(engine, "max_usd"):
             engine.max_usd = max_usd if max_usd > 0 else 0.0
         main = meta.get("session_id") or ""
@@ -592,6 +620,7 @@ def compact(store: ChatStore, cid: str, engine) -> None:
         engine.chat("/compact", cwd=meta.get("cwd") or None, resume_id=meta["session_id"], autonomy="off", untrusted=bool(meta.get("untrusted")), raw=True,
                     # it needs no tools of ours: which ones are hidden is for the next message to say
                     sink=lambda rec: store.append(cid, rec) if rec.get("event") in ("usage", "notice") and rec.get("kind") != "hidden_tools" else None)
+        store.set_meta(cid, team_skills="")   # the summary may have dropped them: the next message tells again
         return
     text = summarize(store, cid, engine)
     store.set_meta(cid, session_id="", fork=False, resume_at="", seed=_track_intro(meta)
