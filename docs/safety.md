@@ -73,7 +73,8 @@ record. The rules:
   trust with it.
 - When an answer has only a part of the key, 10 or more of its secret characters (13 for a key of `0-9` and `a-f`), the answer
   ends there, the run's records say so, and the key is not used again in this run. A service that repeats what a tool sends could else tell it, guess by guess, what the key is. Fewer
-  characters, such as the last 4 that many services show, come through. A connector's or a model source's key with fewer than 20
+  characters, such as the last 4 that many services show, come through. So a service that gives back the piece of the key a
+  tool asks for (its first 5 characters, then the next 5) can tell all of it, piece by piece: nothing here sees that. A connector's or a model source's key with fewer than 20
   letters and digits has less: only all of it is hidden, a part comes through, and one under 8 characters is not hidden in answers.
 - The placeholder must stand alone in its header: after one word such as `Bearer`, or as the user or the password of `Basic`.
   Any other text beside it is refused.

@@ -309,6 +309,14 @@ class LocalAddressTest(Case):
     def test_a_part_of_an_answer_is_never_asked_for_with_the_key(self):
         ask(self.url, "/v1/a", {**self.auth, "Range": "bytes=0-3", "If-Range": "x", "Upgrade": "websocket"})
         self.assertFalse({"Range", "If-Range", "Upgrade"} & set(self.service.asked[0]["headers"]))
+        ask(self.url, "/v1/a", {**self.auth, "Request-Range": "bytes=0-3", "Accept-Charset": "utf-16"})
+        self.assertFalse({"request-range", "accept-charset"} & {h.lower() for h in self.service.asked[1]["headers"]})
+
+    def test_no_other_host_goes_out_beside_the_key(self):   # a front server may send the request where these name
+        hosts = {"X-Forwarded-Host": "other.test", "Forwarded": "host=other.test", "X-Host": "other.test",
+                 "X-Original-Host": "other.test", "X-Forwarded-Server": "other.test"}
+        ask(self.url, "/v1/a", {**self.auth, **hosts})
+        self.assertFalse({h.lower() for h in hosts} & {h.lower() for h in self.service.asked[0]["headers"]})
 
     def test_a_compressed_answer_is_refused(self):
         status, text, _ = ask(self.url, "/zip", self.auth)
