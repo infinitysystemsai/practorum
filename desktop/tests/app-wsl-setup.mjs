@@ -39,6 +39,9 @@ const until = async (expression, seconds, what) => {
 try {
   await until("!!document.querySelector('#runtime-setup')", 90, "no setup button")
   await shot("start")
+  // Windows 11 without WSL opens a window of its own when an app starts wsl.exe, so nothing may start it before the click
+  const early = spawnSync("tasklist", ["/FI", "IMAGENAME eq wsl.exe"], { encoding: "utf8" }).stdout
+  if (/wsl\.exe/i.test(early)) throw new Error(`the app started wsl.exe with no distribution there: ${early}`)
   const t = Date.now()
   await run("document.querySelector('#runtime-setup').click()")
   await until("!!document.querySelector('#runtime-running')", 10, "the button did nothing")

@@ -191,7 +191,7 @@ fn distro() -> Option<Distro> {
     d.clone()
 }
 
-/// What `sh -c <script>` printed inside WSL (None: no wsl.exe), and whether it succeeded.
+/// What `sh -c <script>` printed inside WSL (None: no distribution), and whether it succeeded.
 #[cfg(windows)]
 fn ask(script: &str) -> Option<(bool, String)> {
     let mut cmd = wsl();
@@ -236,10 +236,37 @@ pub(crate) fn hand(cmd: &mut Command, var: &str, secrets: &Value) {
     }
 }
 
-/// `wsl.exe` in the default distribution, with no console window and its own messages in UTF-8.
+/// Whether this Windows user has a distribution, as WSL keeps them in the registry. Never ask wsl.exe that: Windows 11
+/// without WSL has one that opens a window ("Press any key to install") and waits there for a minute.
+#[cfg(windows)]
+fn registered() -> bool {
+    use windows::core::{w, PWSTR};
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ};
+    let mut key = HKEY::default();
+    // SAFETY: the key opened here is closed here; the name buffer's size is passed with it
+    unsafe {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, w!(r"Software\Microsoft\Windows\CurrentVersion\Lxss"), None, KEY_READ, &mut key) != ERROR_SUCCESS { return false }
+        let found = (0..).map_while(|i| {
+            let mut name = [0u16; 256];
+            let mut len = name.len() as u32;
+            (RegEnumKeyExW(key, i, Some(PWSTR(name.as_mut_ptr())), &mut len, None, None, None, None) == ERROR_SUCCESS).then_some(name[0])
+        }).any(|first| first == u16::from(b'{'));   // one key per distribution, named by its GUID
+        let _ = RegCloseKey(key);
+        found
+    }
+}
+
+/// `wsl.exe` in the default distribution. With no distribution it is a program that is not there, so nothing starts.
 #[cfg(windows)]
 fn wsl() -> Command {
-    let mut cmd = Command::new("wsl.exe");
+    wsl_exe(if registered() { "wsl.exe" } else { "no-wsl-distribution" })
+}
+
+/// With no console window and its own messages in UTF-8.
+#[cfg(windows)]
+fn wsl_exe(program: &str) -> Command {
+    let mut cmd = Command::new(program);
     cmd.creation_flags(NO_WINDOW).env("WSL_UTF8", "1");
     cmd
 }
@@ -260,13 +287,13 @@ const SLOW: &str = "Keep projects in the Linux file system (such as \\\\wsl.loca
                     projects on the Windows drive (C:\\, /mnt/c inside WSL) work but are slow.";
 const GUIDE: &str = "https://learn.microsoft.com/windows/wsl/install";
 
-/// check_runtime on Windows: what the probe printed (None: wsl.exe did not start; else whether it succeeded and its
+/// check_runtime on Windows: what the probe printed (None: no distribution, or no wsl.exe; else whether it succeeded and its
 /// output) -> the same fields as elsewhere, plus a title and a guide for the start screen, and `setup`: what `wsl_setup`
 /// can do about it ("wsl": WSL 2 with a distribution, "tools": python3 and bubblewrap), or null.
 pub(crate) fn runtime(out: Option<(bool, String)>) -> Value {
     let block = |title: &str, message: String, setup: Option<&str>| json!({ "setup": setup, "python": null, "ok": false, "title": title, "url": GUIDE,
         "message": format!("{message} {SLOW}"), "claude": false, "codex": false, "grok": false, "git": false, "gh": false, "sandbox": null, "note": SLOW });
-    const NO_WSL: &str = "Practorum runs its engine and the agents inside WSL 2, which is not installed. In PowerShell as \
+    const NO_WSL: &str = "Practorum runs its engine and the agents inside WSL 2, which is not ready here. In PowerShell as \
                           administrator run `wsl --install`, restart Windows, create the Linux user it asks for, then click Retry.";
     let Some((ran, text)) = out else { return block("Practorum needs WSL 2", NO_WSL.into(), Some("wsl")) };
     let low = text.to_lowercase();
@@ -387,14 +414,14 @@ pub fn wsl_setup() -> Result<Value, String> {
 #[cfg(windows)]
 fn set_up() -> Result<bool, String> {
     let missing = || runtime(probe())["setup"].as_str().map(String::from);
-    let run = |args: &[&str]| { let mut c = wsl(); c.args(args); done(c) };
+    let run = |args: &[&str]| { let mut c = wsl_exe("wsl.exe"); c.args(args); done(c) };
     match missing().as_deref() {
         None => return Ok(false),
         Some("wsl") => {
             // as the user, never as the administrator: a distribution belongs to the account that adds it. WSL asks for the
             // administrator's yes itself; the wsl.exe of older Windows cannot, so there the app asks, for WSL alone
             let add = ["--install", "-d", OURS, "--no-launch"];
-            let root = || run(&["-d", OURS, "--exec", "id", "-u"]).map(|id| id.trim() == "0");
+            let root = || if registered() { run(&["-d", OURS, "--exec", "id", "-u"]).map(|id| id.trim() == "0") } else { Err("no distribution".into()) };
             if root().is_err() && run(&add).is_err() {
                 let mut ask = quiet(Command::new("powershell.exe"));
                 ask.args(["-NoProfile", "-NonInteractive", "-Command",
