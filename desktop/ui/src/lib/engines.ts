@@ -10,6 +10,9 @@ export const ENGINES = [
 ]
 /** Where each agent CLI's install steps are. */
 export const INSTALL_URL: Record<string, string> = { "claude-code": "https://docs.anthropic.com/en/docs/claude-code/setup", codex: "https://github.com/openai/codex", grok: "https://docs.grok.com/build/overview" }
+/** Windows: the command that installs each agent CLI inside WSL, where the agents run (their install pages lead to the Windows one). */
+export const INSTALL_IN_WSL: Record<string, string> = { "claude-code": "curl -fsSL https://claude.ai/install.sh | bash",
+  codex: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", grok: "curl -fsSL https://x.ai/cli/install.sh | bash" }
 /** The command that signs each agent CLI in. */
 export const SIGN_IN: Record<string, string> = { "claude-code": "claude auth login", codex: "codex login", grok: "grok login" }
 type Model = { id: string; label: string; deprecated?: string }

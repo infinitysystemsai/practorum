@@ -43,14 +43,24 @@ jobs:
           Get-ChildItem "$env:LOCALAPPDATA\Practorum" | ft Name,Length
           (Get-ItemProperty 'HKCU:\Software\Classes\practorum\shell\open\command').'(default)'
 
-      - name: WSL 2 with Ubuntu and bubblewrap, and two repos
+      - name: The app sets up WSL 2 itself
+        shell: pwsh
+        env:
+          OUT: ${{ runner.temp }}\shots
+        run: |
+          # WebView2 reads its debug port from here for an app that runs as administrator, as on this machine
+          $k = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Force $k | Out-Null
+          Set-ItemProperty $k practorum.exe '--remote-debugging-port=9222 --remote-allow-origins=*'
+          $env:APP = "$env:LOCALAPPDATA\Practorum\practorum.exe"
+          node desktop/tests/app-wsl-setup.mjs
+
+      - name: Two repos
         shell: pwsh
         env:
           WSL_UTF8: 1
         run: |
-          wsl --install -d Ubuntu-24.04 --no-launch
-          wsl -d Ubuntu-24.04 -u root -- sh -c "useradd -m -s /bin/bash dev && printf '\n[user]\ndefault=dev\n' >> /etc/wsl.conf && apt-get update -qq && apt-get install -y -qq bubblewrap git python3 lsof curl openssl >/dev/null"
-          wsl --terminate Ubuntu-24.04
+          "REPOS=C:\work\demo;\\wsl.localhost\Ubuntu-24.04\home\$(wsl -- id -un)\demo" >> $env:GITHUB_ENV
           wsl -- sh -c "git config --global user.name ci; git config --global user.email ci@example.test; git config --global core.autocrlf input; mkdir ~/demo; cd ~/demo; git init -qb main; echo '# demo' > README.md; git add -A; git commit -qm First; whoami; bwrap --version"
           git config --global user.name ci; git config --global user.email ci@example.test
           # made by Windows git with its default line endings, as most repos on C: are
@@ -71,12 +81,7 @@ jobs:
         env:
           WSL_UTF8: 1
           OUT: ${{ runner.temp }}\shots
-          REPOS: C:\work\demo;\\wsl.localhost\Ubuntu-24.04\home\dev\demo
         run: |
-          # WebView2 reads its debug port from here for an app that runs as administrator, as on this machine
-          $k = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
-          New-Item -Force $k | Out-Null
-          Set-ItemProperty $k practorum.exe '--remote-debugging-port=9222 --remote-allow-origins=*'
           $env:APP = "$env:LOCALAPPDATA\Practorum\practorum.exe"
           # the app an agent works in, which prints what was done to it
           New-Item -ItemType Directory -Force C:\desk | Out-Null

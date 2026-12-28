@@ -173,10 +173,14 @@ window.__TAURI__ = { opener: { openUrl: async (u) => { window.__opened.push(u); 
     case "watch_run": case "watch_runs": case "watch_chat": return cfg.push ? true : null;   // true: the core pushes changes
     case "check_runtime": if (cfg.runtimeDelay) await __sleep(cfg.runtimeDelay);   // a slow check: the loading screen shows
       window.__runtimeChecks = (window.__runtimeChecks || 0) + 1;
+      if (cfg.wslSetup && window.__runtimeChecks <= (cfg.runtimeBadChecks || 0))
+        return { python: null, ok: false, title: "Practorum needs WSL 2", message: "In PowerShell as administrator run wsl --install.", url: "https://learn.microsoft.com/windows/wsl/install", setup: cfg.wslSetup, claude: false, codex: false, git: false, gh: false };
       return window.__runtimeChecks > (cfg.runtimeBadChecks || 0)
         ? { python: "3.12.1", ok: true, message: "", claude: true, codex: false, git: true, gh: true }
         : { python: "3.9.6", ok: false, message: "Practorum needs Python 3.11 or newer; this Mac has Python 3.9.6. Install Python 3.11 or newer from python.org or with brew install python, then click Retry.",
             claude: true, codex: true, git: true, gh: true, grok: true, min: { claude: "2.1.86", codex: "0.46.0", grok: "2.0.25" } };
+    case "wsl_setup": await __until(() => window.__setupGo, 20000); if (cfg.setupError && !window.__setupFailed) { window.__setupFailed = 1; throw cfg.setupError; } return { restart: !!cfg.setupRestart };
+    case "restart_windows": return null;
     case "running_work": return cfg.work || { runs: 0, chats: 0 };
     case "check_update": if (args.install && cfg.installError) throw cfg.installError; if (args.install) return cfg.installing ? new Promise(() => {}) : "0.2.0"; if (cfg.updateError) throw cfg.updateError; if (cfg.updateBadChecks-- > 0) throw "no network"; return cfg.update || null;
     case "list_files": return cfg.files || ["README.md", "src/app.tsx", "src/lib/util.ts"];
@@ -3611,6 +3615,30 @@ const CHECKS = [
                && !__q("#runtime-block") && !!__q('.mtab[data-mode="runs"]') && __count("check_runtime") === 2,
              detail: "block=" + block + " msg=" + JSON.stringify(msg.slice(0, 60)) + " appBefore=" + appBefore + " list_runs before=" + runsBefore
                + " checks=" + __count("check_runtime") };` },
+  { name: "on Windows one button sets up WSL 2, says so while it works, and the app starts after it", cfg: { platform: "Win32", runtimeBadChecks: 1, wslSetup: "wsl", axe: true }, body: axeScan + `
+    const label = __q("#runtime-setup").textContent, note = __q("#runtime-setup-note").textContent, own = __q("#runtime-message").textContent;
+    await scan("setup"); __q("#runtime-setup").click(); await __until(() => __q("#runtime-running")); await scan("running");
+    const held = __q("#runtime-setup").disabled && __q("#runtime-retry").disabled && !__q("#runtime-message");
+    window.__setupGo = 1; const started = await __until(() => !__q("#runtime-block") && !!__q('.mtab[data-mode="runs"]'));
+    const r = ${axeResult.replace("return ", "")};
+    return { ok: label === "Set up WSL 2 for me" && note.includes("Ubuntu 24.04") && own.includes("wsl --install") && held && started && __count("wsl_setup") === 1 && __count("restart_windows") === 0 && r.ok,
+             detail: JSON.stringify({ label, note, own, held, started, axe: r.detail }) };` },
+  { name: "when Windows must restart first, the setup asks and restarts only on a click", cfg: { platform: "Win32", runtimeBadChecks: 9, wslSetup: "wsl", setupRestart: true }, body: `
+    window.__setupGo = 1; __q("#runtime-setup").click(); await __until(() => __q("#runtime-restart"));
+    const text = __q("#runtime-restart-note").textContent, before = __count("restart_windows"), gone = !__q("#runtime-setup");
+    __q("#runtime-restart").click(); await __until(() => __count("restart_windows") === 1);
+    return { ok: text.includes("Save your work") && before === 0 && gone && __count("restart_windows") === 1, detail: JSON.stringify({ text, before, gone }) };` },
+  { name: "on Windows the setup list copies commands that run inside WSL", cfg: { platform: "Win32", setup: { gh: { installed: true, signedIn: false }, claude: { installed: true, signedIn: false }, codex: { installed: false, signedIn: false } } }, body: `
+    const clips = []; navigator.clipboard.writeText = async (t) => { clips.push(t); };
+    __q("#help-menu").click(); await __until(() => __q("#help-setup")); __q("#help-setup").click(); await __until(() => __q("#setup-checklist"));
+    for (const b of document.querySelectorAll("#setup-checklist button")) if (/^Copy/.test(b.textContent)) b.click();
+    await __until(() => clips.length === 3);
+    return { ok: clips.includes('wsl bash -ilc "gh auth login"') && clips.includes('wsl bash -ilc "claude auth login"') && clips.some((c) => c.startsWith('wsl bash -ilc "curl -fsSL https://chatgpt.com/codex/install.sh')) && __count("plugin:opener|open_url") === 0, detail: JSON.stringify(clips) };` },
+  { name: "a setup that stops says why and can be tried again", cfg: { platform: "Win32", runtimeBadChecks: 1, wslSetup: "tools", setupError: "no network" }, body: `
+    window.__setupGo = 1; const label = __q("#runtime-setup").textContent; __q("#runtime-setup").click();
+    const err = (await __until(() => __q("#runtime-error"))) && __q("#runtime-error").textContent;
+    __q("#runtime-setup").click(); const started = await __until(() => !__q("#runtime-block"));
+    return { ok: label === "Install what is missing" && err.includes("no network") && started && __count("wsl_setup") === 2, detail: JSON.stringify({ label, err, started }) };` },
   { name: "Retry keeps the block while Python is still too old", cfg: { runtimeBadChecks: 9 }, body: `
     __q("#runtime-retry").click(); await __until(() => __count("check_runtime") === 2); await __sleep(100);
     return { ok: !!__q("#runtime-block") && __count("list_runs") === 0, detail: "block=" + !!__q("#runtime-block") + " checks=" + __count("check_runtime") };` },

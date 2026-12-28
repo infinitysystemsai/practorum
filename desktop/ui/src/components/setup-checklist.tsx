@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button"
 import { t, tn } from "@/lib/i18n"
 import { invoke, openUrl } from "@/lib/tauri"
 import { PRESETS, ROLES, pickConnectorLater, setupPicks } from "@/lib/connectors"
-import { INSTALL_URL, SIGN_IN } from "@/lib/engines"
+import { INSTALL_IN_WSL, INSTALL_URL, SIGN_IN } from "@/lib/engines"
+import { WINDOWS } from "@/lib/platform"
 
 type Cli = { installed: boolean; signedIn: boolean; version?: string; min?: string; old?: boolean }   // old: below the version the engine needs
 const AGENTS = ["claude", "codex", "grok"]
@@ -15,7 +16,9 @@ type Status = { gh: Cli; claude: Cli; codex: Cli; grok: Cli; glab?: Cli & { need
 type Item = { id: string; label: string; done: boolean; hint: string; fix?: [string, () => void]; optional?: boolean }
 const notifier = () => (window as unknown as { __TAURI__?: { notification?: { isPermissionGranted: () => Promise<boolean>; requestPermission: () => Promise<string> } } }).__TAURI__?.notification
 
-export async function copyCommand(cmd: string) {
+export async function copyCommand(command: string) {
+  // Windows: the agent CLIs and gh are inside WSL, and a terminal opens outside it
+  const cmd = WINDOWS ? `wsl bash -ilc "${command}"` : command
   try { await navigator.clipboard.writeText(cmd); toast.success(t("Copied {cmd}: run it in Terminal, then check again", { cmd })) }
   catch { toast(t("Run {cmd} in Terminal, then check again", { cmd })) }
 }
@@ -46,12 +49,12 @@ export function SetupChecklist({ projects, onAddProject, onDismiss, onConnect, p
     addEventListener("practorum:did", on); return () => removeEventListener("practorum:did", on)
   }, [load])
   if (!st) return null
-  const cli = (id: "claude" | "codex" | "grok", name: string, install: string, login: string): Item => ({
+  const cli = (id: "claude" | "codex" | "grok", name: string, engine: string): Item => ({
     id, label: t("Set up {name}", { name }), done: st[id].installed && st[id].signedIn && !st[id].old,
     hint: !st[id].installed ? t("Not installed") : st[id].old ? t("Update needed: {version} is older than {min}", { version: st[id].version || "?", min: st[id].min || "" })
       : st[id].signedIn ? t("Signed in") : t("Not signed in"),
-    fix: !st[id].installed ? [t("Install"), () => openUrl(install)] : st[id].old ? [t("Update"), () => openHelp("diagnostics")]
-      : !st[id].signedIn ? [t("Copy sign-in command"), () => copyCommand(login)] : undefined })
+    fix: !st[id].installed ? WINDOWS ? [t("Copy install command"), () => copyCommand(INSTALL_IN_WSL[engine])] : [t("Install"), () => openUrl(INSTALL_URL[engine])] : st[id].old ? [t("Update"), () => openHelp("diagnostics")]
+      : !st[id].signedIn ? [t("Copy sign-in command"), () => copyCommand(SIGN_IN[engine])] : undefined })
   const items: Item[] = [
     { id: "gh", label: t("Sign in to GitHub"), done: st.gh.installed && st.gh.signedIn, hint: !st.gh.installed ? t("gh is not installed") : st.gh.signedIn ? t("Signed in") : t("Not signed in"),
       fix: !st.gh.installed ? [t("Install"), () => openUrl("https://cli.github.com")] : !st.gh.signedIn ? [t("Copy sign-in command"), () => copyCommand("gh auth login")] : undefined },
@@ -59,9 +62,9 @@ export function SetupChecklist({ projects, onAddProject, onDismiss, onConnect, p
       hint: !st.glab.installed ? t("glab is not installed") : st.glab.signedIn ? t("Signed in") : t("Not signed in"),
       fix: !st.glab.installed ? [t("Install"), () => openUrl("https://gitlab.com/gitlab-org/cli")] as [string, () => void]
         : !st.glab.signedIn ? [t("Copy sign-in command"), () => copyCommand("glab auth login")] as [string, () => void] : undefined }] : []),
-    cli("claude", "Claude Code", INSTALL_URL["claude-code"], SIGN_IN["claude-code"]),
-    cli("codex", "Codex", INSTALL_URL.codex, SIGN_IN.codex),
-    ...(st.grok ? [cli("grok", "Grok Build", INSTALL_URL.grok, SIGN_IN.grok)] : []),
+    cli("claude", "Claude Code", "claude-code"),
+    cli("codex", "Codex", "codex"),
+    ...(st.grok ? [cli("grok", "Grok Build", "grok")] : []),
     { id: "project", label: t("Add a project"), done: projects > 0, hint: projects ? t("{n} projects", { n: projects }) : t("A folder on this Mac for agents to work in"),
       fix: projects ? undefined : [t("Add project"), onAddProject] },
     { id: "notify", label: t("Allow notifications"), done: !!notes, hint: notes ? t("Allowed") : t("Tells you when a plan or a question waits"),

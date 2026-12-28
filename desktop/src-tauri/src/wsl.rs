@@ -261,25 +261,26 @@ const SLOW: &str = "Keep projects in the Linux file system (such as \\\\wsl.loca
 const GUIDE: &str = "https://learn.microsoft.com/windows/wsl/install";
 
 /// check_runtime on Windows: what the probe printed (None: wsl.exe did not start; else whether it succeeded and its
-/// output) -> the same fields as elsewhere, plus a title and a guide for the start screen.
+/// output) -> the same fields as elsewhere, plus a title and a guide for the start screen, and `setup`: what `wsl_setup`
+/// can do about it ("wsl": WSL 2 with a distribution, "tools": python3 and bubblewrap), or null.
 pub(crate) fn runtime(out: Option<(bool, String)>) -> Value {
-    let block = |title: &str, message: String| json!({ "python": null, "ok": false, "title": title, "url": GUIDE,
+    let block = |title: &str, message: String, setup: Option<&str>| json!({ "setup": setup, "python": null, "ok": false, "title": title, "url": GUIDE,
         "message": format!("{message} {SLOW}"), "claude": false, "codex": false, "grok": false, "git": false, "gh": false, "sandbox": null, "note": SLOW });
     const NO_WSL: &str = "Practorum runs its engine and the agents inside WSL 2, which is not installed. In PowerShell as \
                           administrator run `wsl --install`, restart Windows, create the Linux user it asks for, then click Retry.";
-    let Some((ran, text)) = out else { return block("Practorum needs WSL 2", NO_WSL.into()) };
+    let Some((ran, text)) = out else { return block("Practorum needs WSL 2", NO_WSL.into(), Some("wsl")) };
     let low = text.to_lowercase();
     if !ran {
         if low.contains("no installed distributions") || low.contains("distro_not_found") {
             return block("Practorum needs a Linux distribution in WSL 2", "WSL 2 has no Linux distribution yet. Run \
-                `wsl --install -d Ubuntu` in PowerShell, create the Linux user it asks for, then click Retry.".into());
+                `wsl --install -d Ubuntu` in PowerShell, create the Linux user it asks for, then click Retry.".into(), Some("wsl"));
         }
         if text == SILENT {
             return block("WSL 2 does not answer", format!("WSL gave no answer within {} seconds. Run `wsl --shutdown` in \
-                PowerShell, then click Retry.", ANSWER_LIMIT.as_secs()));
+                PowerShell, then click Retry.", ANSWER_LIMIT.as_secs()), None);
         }
         let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no answer");
-        return block("Practorum needs WSL 2", format!("WSL did not start ({first}). {NO_WSL}"));
+        return block("Practorum needs WSL 2", format!("WSL did not start ({first}). {NO_WSL}"), Some("wsl"));
     }
     let field = |k: &str| text.lines().find_map(|l| l.trim().strip_prefix(&format!("{k}="))).unwrap_or("").to_string();
     let has = |t: &str| text.lines().any(|l| l.trim() == format!("has={t}"));
@@ -288,7 +289,12 @@ pub(crate) fn runtime(out: Option<(bool, String)>) -> Value {
     // WSL 1 kernels say "4.4.0-19041-Microsoft"; WSL 2 ones "…-microsoft-standard-WSL2"
     if kernel.contains("Microsoft") && !kernel.to_lowercase().contains("microsoft-standard") {
         return block("Practorum needs WSL 2", format!("{distro} runs on WSL 1, and builds need WSL 2. Run \
-            `wsl --set-version {distro} 2` in PowerShell, then click Retry."));
+            `wsl --set-version {distro} 2` in PowerShell, then click Retry."), None);
+    }
+    if others(&distro) {
+        return block("Practorum needs a Linux distribution in WSL 2", format!("Your default distribution, {distro}, belongs to another \
+            program, so the agents cannot work in it. Run `wsl --install -d Ubuntu`, then `wsl --set-default Ubuntu` in PowerShell, then \
+            click Retry."), Some("wsl"));
     }
     let (python, ok, _) = crate::python_status(Some(&field("python")));
     if !ok {
@@ -297,13 +303,14 @@ pub(crate) fn runtime(out: Option<(bool, String)>) -> Value {
             Some(v) => format!("Practorum needs Python 3.11 or newer; {distro} has Python {v}. {FIX}"),
             None => format!("python3 is not installed in {distro}. {FIX}"),
         };
-        return json!({ "python": python, "ok": false, "title": "Practorum needs Python 3.11 or newer in WSL", "url": GUIDE,
+        // an old python3 is the distribution's own: a newer one means a newer distribution, which is the user's to choose
+        return json!({ "setup": python.is_none().then_some("tools"), "python": python, "ok": false, "title": "Practorum needs Python 3.11 or newer in WSL", "url": GUIDE,
             "message": format!("{message} {SLOW}"), "claude": has("claude"), "codex": has("codex"), "grok": has("grok"), "git": has("git"), "gh": has("gh"),
             "sandbox": null, "note": SLOW });
     }
     if !has("bwrap") {
         return block("Practorum needs bubblewrap in WSL", format!("bubblewrap (bwrap) is not installed in {distro}, and it keeps \
-            each agent to its worktree. Run `wsl sudo apt install -y bubblewrap openssl` in PowerShell (Ubuntu, Debian), then click Retry."));
+            each agent to its worktree. Run `wsl sudo apt install -y bubblewrap openssl` in PowerShell (Ubuntu, Debian), then click Retry."), Some("tools"));
     }
     let sandbox = if text.lines().any(|l| l.trim() == "bwrap=ok") { String::new() } else {
         format!("bwrap could not make its namespace in {distro}, so agents are not kept to their worktree. Run `wsl --update` in \
@@ -311,6 +318,115 @@ pub(crate) fn runtime(out: Option<(bool, String)>) -> Value {
     };
     json!({ "python": python, "ok": true, "message": "", "claude": has("claude"), "codex": has("codex"), "grok": has("grok"), "git": has("git"),
             "gh": has("gh"), "sandbox": sandbox, "note": SLOW })
+}
+
+/// A distribution another program made for itself (Docker Desktop, Rancher Desktop, Podman).
+fn others(distro: &str) -> bool {
+    ["docker-desktop", "rancher-desktop", "podman-"].iter().any(|n| distro.starts_with(n))
+}
+
+/// The distribution `wsl_setup` adds: it has Python 3.12 and bubblewrap.
+const OURS: &str = "Ubuntu-24.04";
+
+/// The Linux user for the Windows user `name`: what `useradd` takes, else `dev`.
+fn linux_user(name: &str) -> String {
+    let n: String = name.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(32).collect();
+    if n.starts_with(|c: char| c.is_ascii_alphabetic()) { n } else { "dev".into() }
+}
+
+/// As root in a new distribution, `$1`: the user's name. They have no password: `wsl -u root` is how Windows' user
+/// becomes root there. A name the system has already becomes `dev`; a user from an earlier try is kept.
+const ADD_USER: &str = r#"set -e
+n=$(awk -F: '$3>=1000 && $3<65000 {print $1; exit}' /etc/passwd)
+if [ -z "$n" ]; then
+  n=$1
+  if getent passwd "$n" >/dev/null || getent group "$n" >/dev/null; then n=dev; fi
+  useradd -m -s /bin/bash "$n"
+fi
+printf '\n[user]\ndefault=%s\n' "$n" >> /etc/wsl.conf"#;
+
+/// As root: what the engine needs (docs/desktop-app.md). An old or broken extra source must not stop it, and gh is not in
+/// every distribution.
+const ADD_TOOLS: &str = r#"command -v apt-get >/dev/null || { echo "this distribution has no apt-get: install python3 and bubblewrap with its own tool"; exit 1; }
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq python3 bubblewrap git openssl lsof curl ca-certificates || exit 1
+apt-get install -y -qq gh || true"#;
+
+/// The end of what a program said, for the start screen.
+#[cfg(any(windows, test))]
+fn said(text: &str) -> String {
+    let t = text.replace('\0', "");
+    let lines: Vec<&str> = t.split(['\n', '\r']).map(str::trim).filter(|l| !l.is_empty()).collect();
+    lines[lines.len().saturating_sub(4)..].join(" ")
+}
+
+/// `cmd` to its end: Err with what it said when it failed or took longer than half an hour (a download is in it).
+#[cfg(windows)]
+fn done(cmd: Command) -> Result<String, String> {
+    let out = crate::codehost::output_within(cmd, None, Duration::from_secs(1800)).map_err(|e| e.to_string())?
+        .ok_or("no end after 30 minutes: check the network, then try again")?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if out.status.success() { Ok(text) } else { Err(said(&text)) }
+}
+
+/// The start screen's "Set up WSL 2 for me": the next missing piece, then what comes after it. `restart`: Windows must
+/// restart first, and then the same button goes on.
+#[tauri::command(async)]
+pub fn wsl_setup() -> Result<Value, String> {
+    #[cfg(windows)]
+    {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.try_lock().map_err(|_| "the setup is already running")?;
+        return set_up().map(|restart| json!({ "restart": restart }));
+    }
+    #[cfg(not(windows))]
+    Err("only on Windows".into())
+}
+
+#[cfg(windows)]
+fn set_up() -> Result<bool, String> {
+    let missing = || runtime(probe())["setup"].as_str().map(String::from);
+    let run = |args: &[&str]| { let mut c = wsl(); c.args(args); done(c) };
+    match missing().as_deref() {
+        None => return Ok(false),
+        Some("wsl") => {
+            // as the user, never as the administrator: a distribution belongs to the account that adds it. WSL asks for the
+            // administrator's yes itself; the wsl.exe of older Windows cannot, so there the app asks, for WSL alone
+            let add = ["--install", "-d", OURS, "--no-launch"];
+            let root = || run(&["-d", OURS, "--exec", "id", "-u"]).map(|id| id.trim() == "0");
+            if root().is_err() && run(&add).is_err() {
+                let mut ask = quiet(Command::new("powershell.exe"));
+                ask.args(["-NoProfile", "-NonInteractive", "-Command",
+                    "$ErrorActionPreference='Stop'; exit (Start-Process wsl.exe -ArgumentList '--install','--no-distribution' -Verb RunAs -Wait -PassThru).ExitCode"]);
+                done(ask)?;
+                run(&add)?;
+            }
+            // WSL ends well without the distribution when Windows has to restart first
+            let Ok(root) = root() else { return Ok(true) };
+            if root {
+                run(&["-d", OURS, "-u", "root", "--exec", "sh", "-c", ADD_USER, "sh", &linux_user(&std::env::var("USERNAME").unwrap_or_default())])?;
+                run(&["--terminate", OURS])?;   // it reads wsl.conf when it starts
+            }
+            run(&["--set-default", OURS])?;
+        }
+        _ => {}
+    }
+    if missing().is_some() { run(&["-u", "root", "--exec", "sh", "-c", ADD_TOOLS])?; }
+    Ok(false)
+}
+
+/// The start screen's "Restart now", after `wsl_setup` asked for it. Windows lets an app with unsaved work stop it.
+#[tauri::command(async)]
+pub fn restart_windows() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let mut c = quiet(Command::new("shutdown.exe"));
+        c.args(["/r", "/t", "0"]);
+        return done(c).map(|_| ());
+    }
+    #[cfg(not(windows))]
+    Err("only on Windows".into())
 }
 
 #[cfg(windows)]
@@ -450,6 +566,39 @@ mod tests {
         assert!(!ok && m.contains("3.10.12"), "{m}");
         let (ok, m) = msg(runtime(Some((true, GOOD.replace("has=bwrap\nbwrap=ok\n", "")))));
         assert!(!ok && m.contains("`wsl sudo apt install -y bubblewrap openssl`"), "{m}");
+    }
+
+    #[test]
+    fn the_button_offers_only_what_it_can_do() {
+        let setup = |o: Option<(bool, &str)>| runtime(o.map(|(ran, t)| (ran, t.to_string())))["setup"].as_str().map(String::from);
+        let wsl = Some("wsl".to_string());
+        assert_eq!(setup(None), wsl);
+        assert_eq!(setup(Some((false, "Windows Subsystem for Linux has no installed distributions."))), wsl);
+        assert_eq!(setup(Some((false, "The Windows Subsystem for Linux is not installed."))), wsl);
+        assert_eq!(setup(Some((true, &GOOD.replace("distro=Ubuntu", "distro=docker-desktop")))), wsl, "another program's distribution");
+        assert_eq!(setup(Some((true, &GOOD.replace("Python 3.12.3", "sh: 1: python3: not found")))).as_deref(), Some("tools"));
+        assert_eq!(setup(Some((true, &GOOD.replace("has=bwrap\nbwrap=ok\n", "")))).as_deref(), Some("tools"));
+        // the user's own Linux: only the written command
+        assert_eq!(setup(Some((true, "kernel=4.4.0-19041-Microsoft\ndistro=Debian\n"))), None);
+        assert_eq!(setup(Some((true, &GOOD.replace("Python 3.12.3", "Python 3.10.12")))), None);
+        assert_eq!(setup(Some((false, SILENT))), None);
+        assert_eq!(setup(Some((true, GOOD))), None);
+    }
+
+    #[test]
+    fn a_windows_name_becomes_a_linux_user() {
+        for (win, linux) in [("Ana Marić", "anamari"), ("dev.user", "devuser"), ("42", "dev"), ("", "dev"), ("名前", "dev"), ("x; rm -rf /", "xrm-rf"), ("-a", "dev")] {
+            assert_eq!(linux_user(win), linux, "{win}");
+        }
+        assert_eq!(said("a\0b\r\n\r\n10%\r20%\r\nError: x\r\n"), "ab 10% 20% Error: x");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_setup_scripts_are_right_for_sh() {
+        for s in [ADD_USER, ADD_TOOLS] {
+            assert!(Command::new("sh").args(["-n", "-c", s]).status().unwrap().success(), "{s}");
+        }
     }
 
     #[test]

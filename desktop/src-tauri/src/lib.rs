@@ -3172,7 +3172,7 @@ pub fn run() {
             worktrees::read_worktree_profiles, worktrees::write_worktree_profiles, worktrees::list_worktrees,
             worktrees::remove_worktrees, worktrees::delete_run, worktrees::run_unmerged,
             preview::preview_proxy, preview::preview_snapshot,
-            check_runtime, check_update,
+            check_runtime, wsl::wsl_setup, wsl::restart_windows, check_update,
             // wave 2 frame: its own commands
             // end of wave 2 frame
             // wave 2 palette: its own commands

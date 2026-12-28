@@ -9,13 +9,19 @@ Install on any Mac (Apple Silicon):
 
 Install on Windows 10 or 11 (beta). The engine, git and the agents run inside WSL 2:
 
-1. In PowerShell as administrator run `wsl --install`, restart, and create the Linux user it asks for.
-2. In WSL (the Ubuntu app) run `sudo apt install -y git python3 bubblewrap lsof openssl`, and install the agent CLI you use there
-   (`claude`, `codex` or `grok`) and `gh`. The ones installed on Windows itself are not used. The app needs Python 3.11 or newer:
-   Ubuntu 24.04 has it.
-3. Run the `.exe` from a release. Keep projects in the Linux file system (`\\wsl.localhost\Ubuntu\home\you\code`):
+1. Run the `.exe` from a release and open Practorum. If WSL 2 is not ready, click **Set up WSL 2 for me**. It adds Ubuntu 24.04 with
+   python3, bubblewrap, git, gh, openssl, lsof and curl, and a Linux user without a password, named after your Windows user.
+   Windows can ask for your permission, and for a restart: after it, open Practorum and click the button again. In a Linux you
+   have already, the button (**Install what is missing**) adds only the tools (Ubuntu, Debian).
+2. Install the agent CLI you use inside WSL: Help → Set up this computer copies the command, and the one that signs you in. The ones
+   installed on Windows itself are not used.
+3. Keep projects in the Linux file system (`\\wsl.localhost\Ubuntu-24.04\home\you\code`):
    projects on `C:` work, but are slow. For those, run `git config --global core.autocrlf input` once in WSL: Git for
    Windows writes Windows line ends, and without it git in WSL shows every file as changed.
+
+By hand instead: `wsl --install` in PowerShell as administrator, a restart, the Linux user it asks for, then
+`sudo apt install -y git python3 bubblewrap lsof openssl` in WSL. The app needs Python 3.11 or newer: Ubuntu 24.04 has it. For
+`sudo` in a Linux the app set up, give the user a password once: `wsl -u root passwd <name>` in PowerShell.
 
 On Windows and Linux the shortcuts are with Ctrl where this page writes ⌘, and Alt with a digit opens a row of the list.
 In the terminal panel Ctrl is the shell's: Ctrl+Shift+C copies and Ctrl+Shift+V pastes.

@@ -149,6 +149,7 @@ export async function notify(kind: NotifyKind | "test", title: string, body?: st
 export type Runtime = { python: string | null; ok: boolean; message: string; claude: boolean; codex: boolean; grok?: boolean; git: boolean; gh: boolean
   min?: { claude: string; codex: string; grok: string }
   sandbox?: string | null   // Linux, and WSL on Windows: "" when bwrap sandboxes the agents, else what to do; null elsewhere
+  setup?: "wsl" | "tools" | null   // Windows: what the start screen's button can put in place (wsl_setup)
   title?: string; url?: string; note?: string }   // Windows: the start screen's heading and guide, and where projects belong   // the oldest agent CLI versions the engine works with
 export type RunSummary = { space: string; status: string; features: number; done?: number; modified: number
   title?: string   // the brief's first line
