@@ -391,17 +391,23 @@ def _open_questions(space: Path) -> dict[str, dict]:
 
 
 def _question_text(space: Path, qid: str, r: dict) -> str:
-    """One question for the terminal, with all of what would run and how to answer."""
+    """One question for the terminal: all of what would run, then how to answer. The agent wrote the first part, so each
+    line of it has a bar in front, and no control character may hide a part of it."""
+    from .ask_mcp import shown
     inp = r.get("input") if isinstance(r.get("input"), dict) else {}
-    lines = [f"{r.get('feature') or r.get('role') or 'the agent'} asks: {r.get('text')}" + (f" ({r['risk']})" if r.get("risk") else "")]
-    if r.get("kind") == "permission":
-        lines += str(inp["command"] if set(inp) <= {"command", "description"} and "command" in inp else json.dumps(inp, ensure_ascii=False)).splitlines()
+    permission = r.get("kind") == "permission"
+    said = [f"{r.get('text')}" + (f" ({r['risk']})" if r.get("risk") else "")]
+    if r.get("hidden"):
+        said.append("(this call hides what it carries)")
+    elif permission:
+        said.append(str(inp["command"]) if "command" in inp and set(inp) <= {"command", "description"} else json.dumps(inp, ensure_ascii=False))
     elif r.get("options"):
-        lines.append("choices: " + " | ".join(map(str, r["options"])))
-    how = f"python3 -m practorum.cli answer --space {shlex.quote(str(space))} --id {qid} --text"
-    lines += [f"yes: {how} allow", f"no:  {how} deny"] if r.get("kind") == "permission" else [f"answer: {how} '...'"]
-    # the agent wrote this text: no control character may hide a part of it
-    return "\n  ".join("".join(c if c.isprintable() or c == "\t" else "\ufffd" for c in runsecrets.mask(x)) for x in lines)
+        said.append("choices: " + " | ".join(map(str, r["options"])))
+    clean = lambda x: "".join(c if c.isprintable() or c == "\t" else "\ufffd" for c in x)
+    how = f"python3 -m practorum.cli answer --space {shlex.quote(str(space))} --id {qid}.{shown(r)} --text"
+    return "\n".join([f"{clean(str(r.get('feature') or r.get('role') or 'the agent'))} asks:"]
+                     + ["  | " + clean(line) for x in said for line in runsecrets.mask(x).splitlines()]
+                     + ([f"yes: {how} allow", f"no:  {how} deny"] if permission else [f"answer: {how} '...'"]))
 
 
 @contextlib.contextmanager
@@ -422,7 +428,7 @@ def _questions_shown(space, every: float = 2.0):
             for qid, r in _open_questions(space).items():
                 if qid not in told:
                     told.add(qid)
-                    print(f"\nThe run waits for you. {_question_text(space, qid, r)}\n", file=sys.stderr, flush=True)
+                    print(f"\nThe run waits for you: {_question_text(space, qid, r)}\n", file=sys.stderr, flush=True)
 
     t = None if app() else threading.Thread(target=watch, daemon=True)
     if t:
@@ -437,6 +443,7 @@ def _questions_shown(space, every: float = 2.0):
 
 def _cmd_answer(a: argparse.Namespace) -> int:
     """Show the questions of a run's agents that wait for the user, or answer one."""
+    from .ask_mcp import shown
     from .space import write_atomic
     space = Path(a.space)
     if not is_own_run(space):
@@ -447,14 +454,15 @@ def _cmd_answer(a: argparse.Namespace) -> int:
         print("an answer needs both --id and --text", file=sys.stderr)
         return 2
     if not a.id:
-        print("\n\n".join(f"{q}: {_question_text(space, q, r)}" for q, r in waits.items()) or "no open questions")
+        print("\n\n".join(_question_text(space, q, r) for q, r in waits.items()) or "no open questions")
         return 0
-    if a.id not in waits:
-        print(f"{a.id} is not an open question of this run", file=sys.stderr)
+    qid, _, seen = a.id.partition(".")
+    if qid not in waits or shown(waits[qid]) != seen:
+        print(f"{a.id} is not an open question of this run, or it changed since you saw it", file=sys.stderr)
         return 2
     (space / "answers").mkdir(exist_ok=True)
-    write_atomic(space / "answers" / f"{a.id}.json", json.dumps({"text": a.text}))
-    print(f"answered {a.id}")
+    write_atomic(space / "answers" / f"{qid}.json", json.dumps({"text": a.text, "shown": seen}))
+    print(f"answered {qid}")
     return 0
 
 

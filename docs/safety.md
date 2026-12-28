@@ -322,6 +322,8 @@ Records (in the builder's session log, or in the chat's `messages.jsonl`):
 
 A question with no answer record of the same id is open. The app answers with
 `answer_question(space | chat, id, text)`, which writes `<run or chat folder>/answers/<id>.json`.
+The terminal's `answer` also writes `shown`, a code of the question it showed; with another code than the waiting question's
+the answer counts as none.
 
 **The planner asks first.** A run the app starts passes `--questions`: its planner gets the same tool and may ask up
 to 3 short clarifying questions before it writes the plan (each waits 5 minutes at most; the plan call then has the

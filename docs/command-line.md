@@ -124,7 +124,8 @@ keep it. An answer you give while the run is stopped counts after a resume. The 
 ### Questions from the agents
 
 An agent asks you before some commands, a delete for example, or when a decision is yours. The run waits. In a terminal it
-prints the question, the whole command and how to answer it. From another terminal:
+prints the question, the whole command and how to answer it. Lines with a bar (`|`) in front are the agent's own words. The
+end of the id stands for what you saw: an answer to a changed command does not count. From another terminal:
 
     python3 -m practorum.cli answer --space <repo>/.practorum/run-*                          # the open questions
     python3 -m practorum.cli answer --space <repo>/.practorum/run-* --id <id> --text allow   # yes to a command

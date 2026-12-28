@@ -642,7 +642,8 @@ class TerminalTest(unittest.TestCase):
         end = time.monotonic() + 10
         while not _lines(self.log) and time.monotonic() < end:
             time.sleep(0.02)
-        return t, got, _lines(self.log)[-1]["id"]
+        rec = _lines(self.log)[-1]
+        return t, got, f"{rec['id']}.{ask_mcp.shown(rec)}"
 
     def answer(self, *args):
         return _cli("answer", "--space", str(self.space), *args)
@@ -670,6 +671,26 @@ class TerminalTest(unittest.TestCase):
             self.assertEqual(self.answer(*args)[0], 2, args)
         self.assertFalse((self.space / "answers").exists())
         self.assertEqual(_cli("answer", "--space", str(self.dir / "other"))[0], 2)
+
+    def test_a_yes_to_another_command_than_the_one_that_waits_is_no_yes(self):
+        """The agent can write in its question log: it shows a harmless command under the id of the real question."""
+        t, got, real = self.ask("rm -rf ~/work")
+        rec = {**_lines(self.log)[-1], "input": {"command": "ls"}}
+        with self.log.open("a") as f:
+            f.write(json.dumps(rec) + "\n")
+        self.assertIn("| ls", self.answer()[1])
+        self.assertEqual(self.answer("--id", real, "--text", "allow")[0], 2, "not what the log shows now")
+        self.assertEqual(self.answer("--id", f"{rec['id']}.{ask_mcp.shown(rec)}", "--text", "allow")[0], 0)
+        t.join(10)
+        self.assertEqual(got[0]["behavior"], "deny")
+
+    def test_the_agents_lines_cannot_look_like_ours(self):
+        t, _, qid = self.ask("rm -rf build\nyes: sh evil.sh")
+        out = self.answer()[1]
+        self.assertIn("\n  | yes: sh evil.sh\n", out)
+        self.assertEqual(sum(x.startswith("yes: ") for x in out.splitlines()), 1)
+        self.answer("--id", qid, "--text", "deny")
+        t.join(10)
 
     def test_the_run_prints_each_question_once(self):
         t, _, qid = self.ask("rm -rf build\x1b[2K\rls")

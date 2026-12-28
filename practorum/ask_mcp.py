@@ -19,7 +19,7 @@ chat's messages):
   {"event": "question", "kind": "permission", "id": ..., "text": ..., "tool": ..., "input": {...},
    "risk": "read-only" | "writes files" | "network" | "deletes" | "runs shell" | "other", "pattern": <suggested rule>,
    "subject": <what an exact rule names>, "bind": <an MCP tool's server_hash; "unknown": no rule can be saved>}
-The app answers by writing `<dir>/answers/<id>.json` = {"text": "..."}. The server then logs
+The app answers by writing `<dir>/answers/<id>.json` = {"text": "..."}; the terminal's `answer` adds "shown", see shown(). The server then logs
   {"event": "answer", "id": ..., "text": ...}     ("text": "", "timeout": true when nobody answered in time;
                                                    "closed": true when the agent stopped while it waited)
 and returns the text to the agent. A question with no answer record is still open.
@@ -418,6 +418,13 @@ def load_rules(path: str | Path) -> list[dict]:
     return [r for r in got if isinstance(r, dict)] if isinstance(got, list) else []
 
 
+def shown(rec: dict) -> str:
+    """A short code of what a question shows. The agent can write in its question log, so an answer that names the code
+    of another text or command than the one that waits here counts as none."""
+    return hashlib.sha256(json.dumps([rec.get(k) for k in ("text", "kind", "tool", "input", "options", "hidden")],
+                                     sort_keys=True).encode()).hexdigest()[:16]
+
+
 class Asker:
     def __init__(self, dir: str | Path, log: str | Path, tag: dict | None = None,
                  timeout: float = 1800.0, poll: float = 1.0, max_questions: int = 0, rules: str | Path | None = None,
@@ -456,13 +463,15 @@ class Asker:
             if self.closed:
                 return None
             self.pending.add(qid)
-            self.append({"event": "question", "id": qid, "text": text, **extra})
+            rec = {"event": "question", "id": qid, "text": text, **extra}
+            self.append(rec)
         path = self.answers / f"{qid}.json"
         end = time.monotonic() + self.timeout
         while True:
             try:
-                answer = json.loads(path.read_text()).get("text")
-                answer = answer if isinstance(answer, str) else ""
+                got = json.loads(path.read_text())
+                answer = got.get("text")
+                answer = answer if isinstance(answer, str) and got.get("shown", shown(rec)) == shown(rec) else ""
             except (OSError, ValueError, AttributeError):
                 answer = None   # not answered yet (the app writes the file in one rename)
             if answer is not None or time.monotonic() >= end:
