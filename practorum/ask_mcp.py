@@ -419,10 +419,9 @@ def load_rules(path: str | Path) -> list[dict]:
 
 
 def shown(rec: dict) -> str:
-    """A short code of what a question shows. The agent can write in its question log, so an answer that names the code
-    of another text or command than the one that waits here counts as none."""
-    return hashlib.sha256(json.dumps([rec.get(k) for k in ("text", "kind", "tool", "input", "options", "hidden")],
-                                     sort_keys=True).encode()).hexdigest()[:16]
+    """A code of a question's whole record. The agent can write in its question log, so an answer that names the code of
+    another record than the one that waits here counts as none. The id is in it, made here just before the question shows."""
+    return hashlib.sha256(json.dumps({k: v for k, v in rec.items() if k != "ts"}, sort_keys=True).encode()).hexdigest()
 
 
 class Asker:
@@ -463,7 +462,7 @@ class Asker:
             if self.closed:
                 return None
             self.pending.add(qid)
-            rec = {"event": "question", "id": qid, "text": text, **extra}
+            rec = {**self.tag, "event": "question", "id": qid, "text": text, **extra}
             self.append(rec)
         path = self.answers / f"{qid}.json"
         end = time.monotonic() + self.timeout

@@ -396,7 +396,7 @@ def _question_text(space: Path, qid: str, r: dict) -> str:
     from .ask_mcp import shown
     inp = r.get("input") if isinstance(r.get("input"), dict) else {}
     permission = r.get("kind") == "permission"
-    said = [f"{r.get('text')}" + (f" ({r['risk']})" if r.get("risk") else "")]
+    said = [f"{r.get('feature') or r.get('role') or 'agent'}: {r.get('text')}" + (f" ({r['risk']})" if r.get("risk") else "")]
     if r.get("hidden"):
         said.append("(this call hides what it carries)")
     elif permission:
@@ -405,7 +405,7 @@ def _question_text(space: Path, qid: str, r: dict) -> str:
         said.append("choices: " + " | ".join(map(str, r["options"])))
     clean = lambda x: "".join(c if c.isprintable() or c == "\t" else "\ufffd" for c in x)
     how = f"python3 -m practorum.cli answer --space {shlex.quote(str(space))} --id {qid}.{shown(r)} --text"
-    return "\n".join([f"{clean(str(r.get('feature') or r.get('role') or 'the agent'))} asks:"]
+    return "\n".join(["An agent asks:"]
                      + ["  | " + clean(line) for x in said for line in runsecrets.mask(x).splitlines()]
                      + ([f"yes: {how} allow", f"no:  {how} deny"] if permission else [f"answer: {how} '...'"]))
 
@@ -428,7 +428,7 @@ def _questions_shown(space, every: float = 2.0):
             for qid, r in _open_questions(space).items():
                 if qid not in told:
                     told.add(qid)
-                    print(f"\nThe run waits for you: {_question_text(space, qid, r)}\n", file=sys.stderr, flush=True)
+                    print(f"\nThe run waits for you. {_question_text(space, qid, r)}\n", file=sys.stderr, flush=True)
 
     t = None if app() else threading.Thread(target=watch, daemon=True)
     if t:
