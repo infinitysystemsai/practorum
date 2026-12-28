@@ -50,7 +50,7 @@ try {
   await shot("end")
   if (end !== "started") throw new Error(end)
   console.log(`the app started ${Math.round((Date.now() - t) / 1000)} s after the click`)
-  const [user, tools] = [wsl("--", "id", "-un"), wsl("--", "sh", "-c", "for t in python3 bwrap git openssl lsof curl gh; do command -v $t; done")]
+  const [user, tools] = [wsl("--exec", "id", "-un"), wsl("--exec", "sh", "-c", "for t in python3 bwrap git openssl lsof curl gh; do command -v $t; done")]
   console.log(wsl("-l", "-v"), "\nuser:", user, "\n" + tools)
   if (user === "root" || user.includes(" ") || tools.split("\n").length !== 7) throw new Error("not the user or the tools it should have")
 } finally {
