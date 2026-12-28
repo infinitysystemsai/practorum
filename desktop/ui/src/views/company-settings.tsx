@@ -130,7 +130,7 @@ export function CompanySettings({ own, onChange }: { own: boolean; onChange: () 
       action={s.domain ? <Button id="sso-remove" size="sm" variant="ghost" disabled={busy} onClick={remove}>{t("Remove…")}</Button> : undefined}>
       {why && <p role="alert" id="sso-error" className="text-sm text-destructive">{why}</p>}
       {!s.plan && <p id="sso-ended" className="text-sm">{t("Your plan does not have company sign-in any more. Nobody can sign in this way, and who did keeps their account and gets nothing of the team.")}</p>}
-      {!s.plan ? <div className="rounded-lg border bg-card">{only}{s.scim && <div id="scim" className="flex flex-col gap-3 border-t px-4 py-3.5">{scim}</div>}</div> : (
+      {!s.plan ? (s.company_only || s.scim) && <div className="divide-y rounded-lg border bg-card">{s.company_only && only}{s.scim && <div id="scim" className="flex flex-col gap-3 px-4 py-3.5">{scim}</div>}</div> : (
         <ol id="sso" className="flex flex-col rounded-lg border bg-card">
           <Step n={1} title="Prove your company's domain" done={s.proven}>
             <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); warned(saveDomain) }}>

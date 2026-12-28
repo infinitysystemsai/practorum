@@ -80,7 +80,7 @@ export default () => [
   { name: "company: after the plan lost it, the owner can only turn it off or remove it; without it nothing shows", cfg: { account: owner(), members: LIST, sso: { ...NEW, plan: false, domain: "acme.com", proven: true, issuer: "https://a.com", company_only: true } }, body: `
     ${TO_ACCOUNT}
     await __until(() => __q("#sso-ended")); const little = !__q("#sso") && !!__q("#sso-remove") && __sw("#sso-only") === "true";
-    __click("#sso-only"); const off = await __until(() => __sw("#sso-only") === "false") && last("sso_save").change.company_only === false;
+    __click("#sso-only"); const off = await __until(() => !__q("#sso-only")) && last("sso_save").change.company_only === false && !document.body.textContent.includes("Still on");
     __cfg.account = ${JSON.stringify(owner(false))}; __click('[data-tab="general"]'); await __until(() => __q("#set-budget-usd")); const n = __count("sso_get"); __click('[data-tab="account"]'); await __until(() => __q("#account-members"));
     return { ok: little && off && !__q("#sso-only") && !__q("#sso-remove") && __count("sso_get") === n, detail: JSON.stringify({ little, off }) };` },
 
@@ -111,7 +111,7 @@ export default () => [
 
   { name: "company: without the plan SCIM can only be turned off", cfg: { account: owner(), members: LIST, sso: { ...READY, plan: false, scim: { address: "https://api.practorum.com/scim/v2", last_at: 1, refused: null } } }, body: `
     ${TO_ACCOUNT}
-    await __until(() => __q("#scim-off")); const only = !__q("#scim-token-new");
+    await __until(() => __q("#scim-off")); const only = !__q("#scim-token-new") && !__q("#sso-only") && !document.body.textContent.includes("Still on");
     __click("#scim-off"); await __until(() => __q("#sso-confirm-yes")); __click("#sso-confirm-yes"); const ended = await __until(() => !__q("#scim"));
     return { ok: only && ended, detail: JSON.stringify({ only, ended }) };` },
 
