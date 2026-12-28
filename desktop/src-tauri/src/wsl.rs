@@ -469,6 +469,7 @@ pub(crate) fn probe() -> Option<(bool, String)> {
 pub(crate) fn keep_up() {
     static UP: std::sync::OnceLock<std::process::Child> = std::sync::OnceLock::new();
     use std::process::Stdio;
+    if UP.get().is_some() { return }
     if let Ok(c) = wsl().args(["--exec", "cat"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         let _ = UP.set(c);
     }

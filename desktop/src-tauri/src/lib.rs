@@ -308,6 +308,7 @@ fn check_runtime() -> Value {
     #[cfg(windows)]
     {
         let mut v = wsl::runtime(wsl::probe());
+        if v["ok"] == true { wsl::keep_up() }   // not there yet when the app started: the start screen set it up
         v["min"] = json!({ "claude": diagnostics::MIN_CLAUDE, "codex": diagnostics::MIN_CODEX, "grok": diagnostics::MIN_GROK });
         return v;
     }
