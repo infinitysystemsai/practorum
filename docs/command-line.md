@@ -104,6 +104,7 @@ Inspect, continue, or open a pull request for a run:
     python3 -m practorum.cli resume --repo <repo> --space <repo>/.practorum/run-* --engine claude-code
     python3 -m practorum.cli pr --repo <repo> --space <repo>/.practorum/run-*
     python3 -m practorum.cli pr --repo <repo> --space <repo>/.practorum/run-* --draft   # as a draft PR
+    python3 -m practorum.cli pr --repo <repo> --space <repo>/.practorum/run-* --no-line # without "opened with Practorum" at its end
 
 ### Ask before merge
 

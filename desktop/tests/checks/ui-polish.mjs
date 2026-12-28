@@ -66,6 +66,13 @@ export default (h) => [
     const named = !!__q("#set-autopr").previousElementSibling.getAttribute("aria-labelledby");
     return { ok: afterLabel === before && afterSwitch && named, detail: JSON.stringify({ before, afterLabel, afterSwitch, named }) };` },
 
+  { name: "a run's pull request names Practorum by default, and not when the switch in Settings is off", cfg: {}, body: `
+    ${toSettings} const sw = await __until(() => __q("#set-prline")), on = __sw("#set-prline"); sw.previousElementSibling.click();
+    const off = await __until(() => __sw("#set-prline") !== on);
+    practorum.setRepo("/demo"); practorum.selectRun("/demo/.practorum/run-old"); (await __until(() => __q("#open-pr"))).click();
+    const c = await __until(() => __calls.find((x) => x.cmd === "open_pr"));
+    return { ok: on === "true" && off && !!c && c.args.line === false, detail: JSON.stringify({ on, off, args: c && c.args }) };` },
+
   { name: "a segmented control's mark slides under the picked button", cfg: { inbox: [] }, body: `
     __q('.mtab[data-mode="inbox"]').click(); const all = await __until(() => __q('#inbox-scope [data-scope="all"]'));
     const pill = __q("#inbox-scope .seg-pill"), at = () => Math.round(pill.getBoundingClientRect().left);

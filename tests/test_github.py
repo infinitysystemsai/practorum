@@ -90,6 +90,7 @@ class GithubTest(unittest.TestCase):
         try:
             plain = github.open_pr("/tmp/repo", space)
             draft = github.open_pr("/tmp/repo", space, draft=True)
+            github.open_pr("/tmp/repo", space, line=False)
         finally:
             github.shutil.which, github.subprocess.run = orig_which, orig_run
         self.assertEqual((plain, draft), ("https://github.com/o/r/pull/3",) * 2)
@@ -101,6 +102,10 @@ class GithubTest(unittest.TestCase):
         self.assertEqual(gh[0][gh[0].index("--body-file") + 1], "-")
         self.assertNotIn("--body", gh[0])
         self.assertTrue(inputs[at] and "to-do" in inputs[at], inputs[at])
+        self.assertTrue(inputs[at].endswith("\n\n— opened with [Practorum](https://practorum.com)"), inputs[at])
+        off = inputs[-1]   # the third call has the same argv as the first
+        self.assertIn("to-do", off)
+        self.assertNotIn("ractorum", off, "the line is off: no name and no link")
 
     def test_cli_pr_passes_draft(self):
         import contextlib

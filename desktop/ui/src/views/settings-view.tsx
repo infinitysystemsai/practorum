@@ -214,6 +214,9 @@ function General({ s, set }: { s: Settings; set: (p: Partial<Settings>) => void 
           <Row label="PR base branch" htmlFor="set-base">
             <Input id="set-base" defaultValue={s.prBase || "main"} onBlur={(e) => set({ prBase: e.target.value.trim() || "main" })} className="h-8 w-40 font-mono text-xs" spellCheck={false} />
           </Row>
+          <Row label="Name Practorum in pull requests" hint="A run's pull request ends with the line “opened with Practorum” and a link to practorum.com." htmlFor="set-prline">
+            <Switch id="set-prline" checked={s.prLine !== false} onCheckedChange={(v) => set({ prLine: v })} />
+          </Row>
         </div>
         <SandboxSettings />
       </Section>

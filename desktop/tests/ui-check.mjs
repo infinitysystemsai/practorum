@@ -2435,7 +2435,7 @@ const CHECKS = [
     practorum.setRepo("/other"); practorum.selectRun("/demo/.practorum/run-old"); await __sleep(400);
     __q("#open-pr").click(); await __sleep(250);
     const c = __calls.find((x) => x.cmd === "open_pr");
-    return { ok: !!c && c.args.repo === "/demo", detail: "repo=" + (c ? c.args.repo : "no call") };` },
+    return { ok: !!c && c.args.repo === "/demo" && c.args.line === true, detail: "repo=" + (c ? c.args.repo + " line=" + c.args.line : "no call") };` },
   { name: "the keyboard shortcut cannot start the same run twice", cfg: { startDelay: 300 }, body: `
     practorum.setRepo("/demo"); __q("#new").click(); await __sleep(300); __set(__q("#brief"), "x"); await __sleep(20);
     __key(__q("#brief"), "Enter", true); __key(__q("#brief"), "Enter", true); await __sleep(700);

@@ -479,7 +479,7 @@ def _cmd_wiki(a: argparse.Namespace) -> int:
 
 def _cmd_pr(a: argparse.Namespace) -> int:
     from . import github
-    print(github.open_pr(a.repo, a.space, base=a.base, remote=a.remote, draft=a.draft))
+    print(github.open_pr(a.repo, a.space, base=a.base, remote=a.remote, draft=a.draft, line=not a.no_line))
     return 0
 
 
@@ -887,6 +887,7 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--base", default="main", help="base branch for the PR")
     pr.add_argument("--remote", default="origin")
     pr.add_argument("--draft", action="store_true", help="open it as a draft PR")
+    pr.add_argument("--no-line", action="store_true", help="leave out the last line, `opened with Practorum`")
     pr.set_defaults(fn=_cmd_pr)
 
     from .automations import KINDS as _AU_KINDS, ON as _AU_ON, GITHUB_EVENTS as _AU_EVENTS

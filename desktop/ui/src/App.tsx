@@ -170,7 +170,7 @@ export default function App() {
     const sp = spaceRef.current; if (!sp) return
     const s = settingsRef.current
     try {
-      const msg = await invoke<string>("open_pr", { repo: repoOf(sp), space: sp, base: base || s.prBase || "main", draft, homeOverride: s.practorumHome || "" })
+      const msg = await invoke<string>("open_pr", { repo: repoOf(sp), space: sp, base: base || s.prBase || "main", draft, line: s.prLine !== false, homeOverride: s.practorumHome || "" })
       if (/^https?:\/\//.test(msg)) { setPrLinks((m) => ({ ...m, [sp]: msg })); toast.success(t("PR opened")) }
       else toast.error(msg)
     } catch (e) { toast.error(t("Could not open PR: {error}", { error: errorText(e) })) }

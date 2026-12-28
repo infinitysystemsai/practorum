@@ -28,8 +28,8 @@ def _title_from_brief(brief: str) -> str:
     return first[:72]
 
 
-def pr_title_body(space) -> tuple[str, str]:
-    """Title from the brief; body lists the run's validated features + commits."""
+def pr_title_body(space, line: bool = True) -> tuple[str, str]:
+    """Title from the brief; body lists the run's validated features + commits, and ends with our line unless it is off."""
     c = _contract(space)
     title = _title_from_brief(c.brief)
     validated = [f for f in c.features if f.status == "validated"]
@@ -43,7 +43,8 @@ def pr_title_body(space) -> tuple[str, str]:
     behaviour = _behaviour(space)
     if behaviour:
         lines += ["", "## What changes in behaviour", "", behaviour]
-    lines += ["", "— opened with practorum"]
+    if line:
+        lines += ["", "— opened with [Practorum](https://practorum.com)"]
     return title, "\n".join(lines)
 
 
@@ -84,7 +85,8 @@ def _keep_url(space, url: str) -> None:
         pass
 
 
-def open_pr(repo, space, *, base: str = "main", remote: str = "origin", draft: bool = False) -> str:
+def open_pr(repo, space, *, base: str = "main", remote: str = "origin", draft: bool = False,
+            line: bool = True) -> str:
     """Point the run branch at HEAD, push it, and open a PR (or a draft PR) via `gh`.
 
     Returns only the PR URL when there is one (also when the PR already existed
@@ -102,7 +104,7 @@ def open_pr(repo, space, *, base: str = "main", remote: str = "origin", draft: b
         return "GitHub CLI `gh` not found — install it and run `gh auth login`, then try again."
     branch = pr_branch(space)
     try:
-        title, body = pr_title_body(space)
+        title, body = pr_title_body(space, line)
     except (OSError, ValueError, KeyError, TypeError):
         return (f"No plan in {space}: documents/features.json is missing or unreadable, "
                 "so there is nothing to open a PR for.")

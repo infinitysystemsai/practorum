@@ -13,6 +13,7 @@ export type Settings = {
   // the readiness gate also blocks on a failing test command; a run ends without waiting for left-undone notes
   readinessTests?: boolean; allowNotes?: boolean
   practorumHome?: string; prBase?: string; recentRepos?: string[]
+  prLine?: boolean   // a run's pull request ends with "opened with Practorum" (unset: yes)
   chatWorkspace?: string   // where a new chat works unless picked: place, branch, worktree, worktree:<profile> (Settings → Worktrees)
   project?: string; projectsMigrated?: boolean  // the open project; recent repos were copied into projects once
   chatDefaultSet?: boolean  // the new-chat level default was settled once: existing installs kept High, new ones start at Medium

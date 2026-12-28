@@ -42,7 +42,7 @@ pub(super) const SETTINGS: &[(&str, Kind)] = &[
     ("sidebarGroup", Kind::One(&["none", "status", "project", "time"])), ("railOrder", Kind::Names), ("railHidden", Kind::Names), ("listLook", Kind::Look),
     // diffs, chats, shortcuts
     ("diffWrap", Kind::Flag), ("diffMarkers", Kind::One(&["signs", "color"])), ("diffWhitespace", Kind::Flag),
-    ("confirmStop", Kind::Flag), ("modelRecap", Kind::Flag), ("shortcutsOff", Kind::Names), ("shortcutKeys", Kind::Texts),
+    ("confirmStop", Kind::Flag), ("modelRecap", Kind::Flag), ("prLine", Kind::Flag), ("shortcutsOff", Kind::Names), ("shortcutKeys", Kind::Texts),
 ];
 
 fn name(v: &Value, max: usize) -> bool {

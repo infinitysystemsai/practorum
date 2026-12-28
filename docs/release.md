@@ -102,3 +102,6 @@ and names the command that fixes what is missing. Loops, goals and automations r
 winget: `packaging/winget/` holds the three manifests as a template. Per release, set the version and the installer's
 SHA-256 (`winget hash <installer>`), validate with `winget validate --manifest packaging/winget`, and submit them to
 microsoft/winget-pkgs (`wingetcreate submit`).
+
+Homebrew: `Casks/practorum.rb` in infinitysystemsai/homebrew-tap. Per release, after publishing, set `version` and the
+`sha256` of the `aarch64.dmg` there and push.

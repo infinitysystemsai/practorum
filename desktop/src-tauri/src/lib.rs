@@ -1940,7 +1940,7 @@ fn stop_run(space: String) -> Result<(), String> {
 /// Returns the PR URL on success, or a clear one-line message (no gh, no remote, …).
 /// `async`: git push + gh take seconds; a plain command would freeze the window.
 #[tauri::command(async)]
-fn open_pr(repo: String, space: String, base: Option<String>, draft: Option<bool>,
+fn open_pr(repo: String, space: String, base: Option<String>, draft: Option<bool>, line: Option<bool>,
            home_override: Option<String>) -> Result<String, String> {
     if !valid_space(&space) {
         return Err("bad run space".into());
@@ -1958,6 +1958,9 @@ fn open_pr(repo: String, space: String, base: Option<String>, draft: Option<bool
     }
     if draft.unwrap_or(false) {
         cmd.arg("--draft");
+    }
+    if line == Some(false) {
+        cmd.arg("--no-line");
     }
     // it pushes from the repo, as a run starts there: only in a folder the user trusts (a remote at a local path runs
     // that repo's own hooks)
@@ -3661,9 +3664,9 @@ pub(crate) mod tests {
         }
         assert!(read_run("/etc".into(), None, None).is_err());
         assert!(stop_run("/etc".into()).is_err());
-        assert!(open_pr("/repo".into(), "/repo/.practorum/..".into(), None, None, None).is_err());
+        assert!(open_pr("/repo".into(), "/repo/.practorum/..".into(), None, None, None, None).is_err());
         for bad in ["--repo=evil/x", "-b", "a..b", "a b"] {
-            assert_eq!(open_pr("/repo".into(), "/repo/.practorum/run-1".into(), Some(bad.into()), None, None).unwrap_err(), "bad base branch", "{bad}");
+            assert_eq!(open_pr("/repo".into(), "/repo/.practorum/run-1".into(), Some(bad.into()), None, None, None).unwrap_err(), "bad base branch", "{bad}");
         }
         // a folder nobody trusted: the engine never starts (its stand-in would leave a mark)
         let (repo, home) = (tmp("pr-untrusted"), tmp("pr-untrusted-home"));
@@ -3672,7 +3675,7 @@ pub(crate) mod tests {
         fs::write(home.join("practorum/cli.py"), "open('ran', 'w').write('x')\nprint('https://x')\n").unwrap();
         let space = repo.join(".practorum/run-1").to_string_lossy().into_owned();
         fs::create_dir_all(&space).unwrap();
-        let e = open_pr(repo.to_string_lossy().into(), space, None, None, Some(home.to_string_lossy().into())).unwrap_err();
+        let e = open_pr(repo.to_string_lossy().into(), space, None, None, None, Some(home.to_string_lossy().into())).unwrap_err();
         assert!(e.starts_with(permissions::ASK) || e.contains("not trusted"), "{e}");
         assert!(!home.join("ran").exists() && !repo.join("ran").exists());
     }
