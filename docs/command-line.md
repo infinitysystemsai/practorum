@@ -121,6 +121,18 @@ say. With `--merge-approval high` a run waits for your yes before it merges a ri
 The answer is for the change the run shows at that moment. The setting is saved with the run, so `approve` and `resume`
 keep it. An answer you give while the run is stopped counts after a resume. The app shows the same merges as cards.
 
+### Questions from the agents
+
+An agent asks you before some commands, a delete for example, or when a decision is yours. The run waits. In a terminal it
+prints the question, the whole command and how to answer it. From another terminal:
+
+    python3 -m practorum.cli answer --space <repo>/.practorum/run-*                          # the open questions
+    python3 -m practorum.cli answer --space <repo>/.practorum/run-* --id <id> --text allow   # yes to a command
+    python3 -m practorum.cli answer --space <repo>/.practorum/run-* --id <id> --text deny    # no; or write why not
+
+With no answer in half of the build's time limit, a command is not allowed, and the agent decides a question on its own. The
+app shows the same questions as cards. A `compare` and an automation do not print them: use `answer` with the run's folder.
+
 ### Check a merge record
 
 With the Team plan, a run signs one line in `<run>/merges.jsonl` for each merge (what it holds and proves:

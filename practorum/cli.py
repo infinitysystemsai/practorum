@@ -5,8 +5,10 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import signal
 import sys
+import threading
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -117,7 +119,8 @@ def _cmd_run(a: argparse.Namespace) -> int:
                       worktree_profile=a.worktree_profile, block_tests=a.readiness_block_tests,
                       block_notes=not a.allow_notes, workdir=a.workdir or "", skip_user_tests=a.no_user_tests,
                       merge_approval=merge_approval)
-    report = practorum.run(brief, approve=a.approve_plan)
+    with _questions_shown(out):
+        report = practorum.run(brief, approve=a.approve_plan)
     print(runsecrets.mask(json.dumps(asdict(report), indent=2)))
     return 0 if report.status in ("done", "awaiting_approval", "awaiting_ack") else 1
 
@@ -365,9 +368,94 @@ def _cmd_approve(a: argparse.Namespace) -> int:
     if practorum is None:
         return 2
     practorum.origin = a.origin
-    report = practorum.resume(space)
+    with _questions_shown(space):
+        report = practorum.resume(space)
     print(runsecrets.mask(json.dumps(asdict(report), indent=2)))
     return 0 if report.status in ("done", "awaiting_ack") else 1
+
+
+def _open_questions(space: Path) -> dict[str, dict]:
+    """The questions of a run's agents (practorum/ask_mcp.py) that have no answer yet, by id."""
+    asked, done = {}, set()
+    for f in space.glob("sessions/*/ask.jsonl"):
+        with contextlib.suppress(OSError):
+            for line in f.read_text(errors="replace").splitlines():
+                with contextlib.suppress(ValueError, AttributeError):   # the last line can be half written
+                    r = json.loads(line)
+                    qid = str(r.get("id") or "")
+                    if r.get("event") == "answer":
+                        done.add(qid)
+                    elif r.get("event") == "question" and re.fullmatch(r"q-[a-z0-9]{1,62}", qid):
+                        asked[qid] = r
+    return {q: r for q, r in asked.items() if q not in done and not (space / "answers" / f"{q}.json").exists()}
+
+
+def _question_text(space: Path, qid: str, r: dict) -> str:
+    """One question for the terminal, with all of what would run and how to answer."""
+    inp = r.get("input") if isinstance(r.get("input"), dict) else {}
+    lines = [f"{r.get('feature') or r.get('role') or 'the agent'} asks: {r.get('text')}" + (f" ({r['risk']})" if r.get("risk") else "")]
+    if r.get("kind") == "permission":
+        lines += str(inp["command"] if set(inp) <= {"command", "description"} and "command" in inp else json.dumps(inp, ensure_ascii=False)).splitlines()
+    elif r.get("options"):
+        lines.append("choices: " + " | ".join(map(str, r["options"])))
+    how = f"python3 -m practorum.cli answer --space {shlex.quote(str(space))} --id {qid} --text"
+    lines += [f"yes: {how} allow", f"no:  {how} deny"] if r.get("kind") == "permission" else [f"answer: {how} '...'"]
+    # the agent wrote this text: no control character may hide a part of it
+    return "\n  ".join("".join(c if c.isprintable() or c == "\t" else "\ufffd" for c in runsecrets.mask(x)) for x in lines)
+
+
+@contextlib.contextmanager
+def _questions_shown(space, every: float = 2.0):
+    """While a run works, print each question of its agents on stderr: without the app nobody else shows it, and the
+    agent waits. Not for the app, which shows cards and keeps stderr as the run's log, and not for an automation."""
+    space, over, told = Path(space), threading.Event(), set()
+
+    def app() -> bool:
+        if os.environ.get("PRACTORUM_WSL_PID") or os.environ.get("PRACTORUM_AUTOMATION"):
+            return True
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            return os.path.samestat(os.fstat(sys.stderr.fileno()), os.stat(space / "engine.log"))
+        return False
+
+    def watch() -> None:
+        while not over.wait(every):
+            for qid, r in _open_questions(space).items():
+                if qid not in told:
+                    told.add(qid)
+                    print(f"\nThe run waits for you. {_question_text(space, qid, r)}\n", file=sys.stderr, flush=True)
+
+    t = None if app() else threading.Thread(target=watch, daemon=True)
+    if t:
+        t.start()
+    try:
+        yield
+    finally:
+        over.set()
+        if t:
+            t.join()
+
+
+def _cmd_answer(a: argparse.Namespace) -> int:
+    """Show the questions of a run's agents that wait for the user, or answer one."""
+    from .space import write_atomic
+    space = Path(a.space)
+    if not is_own_run(space):
+        print(f"cannot answer for {space}: this app did not start that run (a repo can ship its own run folders)", file=sys.stderr)
+        return 2
+    waits = _open_questions(space)
+    if bool(a.id) != bool(a.text.strip()):
+        print("an answer needs both --id and --text", file=sys.stderr)
+        return 2
+    if not a.id:
+        print("\n\n".join(f"{q}: {_question_text(space, q, r)}" for q, r in waits.items()) or "no open questions")
+        return 0
+    if a.id not in waits:
+        print(f"{a.id} is not an open question of this run", file=sys.stderr)
+        return 2
+    (space / "answers").mkdir(exist_ok=True)
+    write_atomic(space / "answers" / f"{a.id}.json", json.dumps({"text": a.text}))
+    print(f"answered {a.id}")
+    return 0
 
 
 def _cmd_merge(a: argparse.Namespace) -> int:
@@ -438,7 +526,8 @@ def _cmd_resume(a: argparse.Namespace) -> int:
     practorum = Practorum(a.repo, engine, space_root=a.space, validator_engine=validator, planner_engine=planner,
                       budget=budget, max_attempts=a.max_attempts, max_parallel=a.max_parallel,
                       sandbox=not a.no_sandbox, readiness=a.readiness, merge_approval=risk.approval(kept.get("merge_approval")) or risk.default_approval(a.repo, state_dir()))
-    report = practorum.resume(a.space)
+    with _questions_shown(a.space):
+        report = practorum.resume(a.space)
     print(runsecrets.mask(json.dumps(asdict(report), indent=2)))
     return 0 if report.status == "done" else 1
 
@@ -820,6 +909,12 @@ def main(argv: list[str] | None = None) -> int:
     mg.add_argument("--reject", action="store_true", help="do not merge it: it is built again")
     mg.add_argument("--note", default="", help="what to change, for the next build")
     mg.set_defaults(fn=_cmd_merge)
+
+    aq = sub.add_parser("answer", help="show the questions of a run's agents that wait for you, or answer one")
+    aq.add_argument("--space", required=True, help="the run dir")
+    aq.add_argument("--id", default="", help="the question to answer (without it: show the open questions)")
+    aq.add_argument("--text", default="", help="your answer; for a command that asks first: allow, deny, or why not")
+    aq.set_defaults(fn=_cmd_answer)
 
     rv = sub.add_parser("revise", help="plan again for a waiting plan, with the changes you ask for")
     rv.add_argument("--space", required=True, help="the run dir that waits for approval")

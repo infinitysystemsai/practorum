@@ -263,7 +263,7 @@ tested.
 A build or chat agent that is blocked on a real decision can ask you. `practorum/ask_mcp.py` is a small MCP
 server the agent CLIs start next to your connectors, with a tool `ask_user(question, options?)`. The question
 appears as a card at the top of the run or chat (with a macOS notification); your answer goes back to the
-agent. With no answer in time (half the turn's timeout), the agent is told to decide and say what it
+agent. A run that you start in a terminal [prints it there](command-line.md#questions-from-the-agents). With no answer in time (half the turn's timeout), the agent is told to decide and say what it
 assumed. In chats below Full access, the `claude` CLI's permission prompts come to you the same way, with a rough
 risk label (read-only, writes files, network, deletes, runs shell): allow once, for this chat, or always
 (a saved rule), or deny. A rule is a tool and a pattern where `*` stands for any text (`Bash` `git status *`,

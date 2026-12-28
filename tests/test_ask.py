@@ -14,11 +14,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from practorum import ask_mcp
+from practorum import ask_mcp, cli
 from practorum.chat import ChatStore, chat_turn
 from practorum.contract import Feature
 from practorum.engine import cli_agent
 from practorum.engine.cli_agent import ASK, CliAgentEngine, CLAUDE_CODE, CODEX
+from tests.test_approval import _cli, _own
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -618,6 +619,78 @@ class RiskBasedTest(unittest.TestCase):
                     "git show", "git diff", "git log -p", "git log --stat", "git log -G token"):
             behavior, asked = self.approve(cmd)
             self.assertTrue(asked, f"{cmd!r} must reach the user")
+
+
+class TerminalTest(unittest.TestCase):
+    """A run started in a terminal: its questions are printed there, and `answer` answers them."""
+    CMD = 'D=$(mktemp -d); rm -rf "$D"'
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.space = self.dir / ".practorum" / "run-1"
+        self.log = self.space / "sessions" / "s1" / "ask.jsonl"
+        self.log.parent.mkdir(parents=True)
+        _own(self.space)
+
+    def ask(self, cmd=CMD) -> tuple:
+        """The agent's permission prompt, waiting in a thread. (thread, its results, the question's id)"""
+        asker, got = ask_mcp.Asker(self.space, self.log, {"feature": "login"}, 20.0, 0.05), []
+        t = threading.Thread(target=lambda: got.append(json.loads(ask_mcp.call_tool(asker, "approve", {"tool_name": "Bash", "input": {"command": cmd}})
+                                                                  ["content"][0]["text"])), daemon=True)
+        t.start()
+        end = time.monotonic() + 10
+        while not _lines(self.log) and time.monotonic() < end:
+            time.sleep(0.02)
+        return t, got, _lines(self.log)[-1]["id"]
+
+    def answer(self, *args):
+        return _cli("answer", "--space", str(self.space), *args)
+
+    def test_it_shows_the_whole_command_and_takes_the_yes(self):
+        t, got, qid = self.ask()
+        code, out, _ = self.answer()
+        self.assertEqual(code, 0)
+        for part in (qid, "login", "deletes", self.CMD, "--text allow", "--text deny"):
+            self.assertIn(part, out)
+        self.assertEqual(self.answer("--id", qid, "--text", "allow")[0], 0)
+        t.join(10)
+        self.assertEqual(got[0]["behavior"], "allow")
+        self.assertIn("no open questions", self.answer()[1])
+        self.assertEqual(self.answer("--id", qid, "--text", "deny")[0], 2, "answered already")
+
+    def test_a_no_with_words_reaches_the_agent(self):
+        t, got, qid = self.ask()
+        self.answer("--id", qid, "--text", "keep the folder")
+        t.join(10)
+        self.assertEqual((got[0]["behavior"], got[0]["message"]), ("deny", "The user denied this: keep the folder"))
+
+    def test_only_an_open_question_of_an_own_run_is_answered(self):
+        for args in (("--id", "q-000000000000", "--text", "allow"), ("--id", "../../x", "--text", "allow"), ("--text", "allow"), ("--id", "q-1")):
+            self.assertEqual(self.answer(*args)[0], 2, args)
+        self.assertFalse((self.space / "answers").exists())
+        self.assertEqual(_cli("answer", "--space", str(self.dir / "other"))[0], 2)
+
+    def test_the_run_prints_each_question_once(self):
+        t, _, qid = self.ask("rm -rf build\x1b[2K\rls")
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err), cli._questions_shown(self.space, every=0.05):
+            time.sleep(0.5)
+        self.assertEqual(err.getvalue().count(f"--id {qid} --text allow"), 1)
+        self.assertIn("rm -rf build", err.getvalue())
+        self.assertNotIn("\x1b", err.getvalue())   # an agent's text cannot hide a part of its command
+        self.assertNotIn("\r", err.getvalue())
+        self.answer("--id", qid, "--text", "deny")
+        t.join(10)
+
+    def test_the_app_shows_its_own_cards_so_its_log_stays_clean(self):
+        t, _, qid = self.ask()
+        with open(self.space / "engine.log", "w") as log:   # the app starts a run with this file as its stderr
+            with mock.patch("sys.stderr", log), cli._questions_shown(self.space, every=0.05):
+                time.sleep(0.3)
+        self.assertEqual((self.space / "engine.log").read_text(), "")
+        self.answer("--id", qid, "--text", "deny")
+        t.join(10)
 
 
 def secrets_hex():
