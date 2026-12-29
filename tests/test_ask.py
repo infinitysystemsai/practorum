@@ -34,7 +34,8 @@ class Server:
     def __init__(self, argv):
         self.proc = subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.out: queue.Queue = queue.Queue()
-        threading.Thread(target=lambda: [self.out.put(json.loads(x)) for x in self.proc.stdout], daemon=True).start()
+        self.reader = threading.Thread(target=lambda: [self.out.put(json.loads(x)) for x in self.proc.stdout], daemon=True)
+        self.reader.start()
         self.n = 0
 
     def send(self, method, params=None) -> int:
@@ -50,6 +51,8 @@ class Server:
         if self.proc.poll() is None:
             self.proc.stdin.close()
             self.proc.wait(5)
+        self.reader.join(5)
+        self.proc.stdout.close()
 
 
 class AskServerTest(unittest.TestCase):

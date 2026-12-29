@@ -322,9 +322,12 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(cli("pause", "--name=ghost").returncode, 2)
 
     def test_cli_installs_github_automations_with_and_without_an_action(self):
-        import contextlib, io
+        import contextlib, io, warnings
         from unittest import mock
         from practorum import cli
+        # Python tells about files that another test left open at a time of its own: not in this test's stderr
+        self.enterContext(warnings.catch_warnings())
+        warnings.simplefilter("ignore", ResourceWarning)
         real = au.install_automation
         fake_launchd = lambda *a, **k: real(*a, **{**k, "launch_agents": self.la, "activate": False})
         def run(*args):
