@@ -83,7 +83,7 @@ Brief  →  Plan  →  Build  →  Check  →  Merge
 | System | Status | |
 |---|---|---|
 | macOS, Apple Silicon | First release | `.dmg` from [Releases](https://github.com/infinitysystemsai/practorum/releases), or `brew install --cask infinitysystemsai/tap/practorum` |
-| Windows 10 and 11 | Beta, needs WSL 2 | `.exe` from [Releases](https://github.com/infinitysystemsai/practorum/releases) |
+| Windows 10 and 11 | Beta, needs WSL 2 | `.exe` from [Releases](https://github.com/infinitysystemsai/practorum/releases), or `winget install InfinitySystems.Practorum` |
 | Linux, x86-64 | Beta | `.deb` or `.rpm` from [Releases](https://github.com/infinitysystemsai/practorum/releases) |
 
 You also need:
