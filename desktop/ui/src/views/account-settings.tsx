@@ -30,7 +30,7 @@ const PLAN_NAMES: Record<Account["plan"], string> = { free: "Free", pro: "Pro", 
 const PLANS: [plan: "pro" | "team", name: string, price: Record<"month" | "year", string>, what: string][] = [
   ["pro", "Pro", { month: "$10 a month", year: "$96 a year" },
    "Approve plans and watch runs from your phone or the web, notifications, sync across machines and cloud triggers."],
-  ["team", "Team", { month: "$50 a seat a month", year: "$480 a seat a year" },
+  ["team", "Team", { month: "$30 a seat a month", year: "$288 a seat a year" },
    "Everything in Pro and one bill for the team: shared policies, a record of each merge, shared skills and roles."],
 ]
 const RELAY: Record<Account["relay"], string> = { off: "Off", connecting: "Connecting", connected: "Connected" }
