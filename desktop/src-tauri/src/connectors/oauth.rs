@@ -246,7 +246,7 @@ pub(crate) fn wait_for_code(listener: &TcpListener, state: &str, found: Option<&
             continue;
         };
         let get = |k: &str| u.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
-        let refused_unnamed = found.is_none() && get("state").is_none() && get("error").is_some();
+        let refused_unnamed = found.is_none() && get("state").is_none() && get("code").is_none();
         if get("state").as_deref() != Some(state) && !refused_unnamed {
             answer(&mut stream, "400 Bad Request", "This sign-in link is not the one Practorum is waiting for.");
             continue;
@@ -256,7 +256,7 @@ pub(crate) fn wait_for_code(listener: &TcpListener, state: &str, found: Option<&
             answer(&mut stream, "400 Bad Request", "Sign-in failed. You can close this tab.");
             return Err("the sign-in answer came from another server".into());
         }
-        if let Some(e) = get("error") {
+        if let Some(e) = get("error").or_else(|| refused_unnamed.then(|| "no permission given".into())) {
             answer(&mut stream, "200 OK", "Sign-in failed. You can close this tab.");
             return Err(format!("the sign-in was refused: {}", e.chars().take(100).collect::<String>()));
         }

@@ -216,6 +216,10 @@ mod tests {
         let e = connect(&path, &kc, "http://127.0.0.1:1", &browser(&["error=access_denied"], Seen::default()), &|| false, LONG).unwrap_err();
         assert!(e.contains("refused") && start.elapsed() < Duration::from_secs(5), "{e}");
         assert!(!path.exists());
+        // OpenRouter's rules do not name what a "no" carries, only that it has no state: a bare call back is one too
+        let start = Instant::now();
+        let e = connect(&path, &kc, "http://127.0.0.1:1", &browser(&[""], Seen::default()), &|| false, Duration::from_secs(8)).unwrap_err();
+        assert!(e.contains("refused") && start.elapsed() < Duration::from_secs(5), "{e}");
     }
 
     #[test]
