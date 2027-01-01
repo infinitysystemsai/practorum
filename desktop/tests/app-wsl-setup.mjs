@@ -11,8 +11,12 @@ import { setTimeout as sleep } from "node:timers/promises"
 const { APP, OUT } = process.env
 if (!process.env.CI || !APP || !OUT) throw new Error("for the app workflow: set APP and OUT")
 fs.mkdirSync(OUT, { recursive: true })
-const wsl = (...args) => { const r = spawnSync("wsl.exe", args, { encoding: "utf8", env: { ...process.env, WSL_UTF8: "1" } }); return (r.stdout + r.stderr).trim() }
+const wsl = (...args) => { const r = spawnSync("wsl.exe", args, { encoding: "utf8", env: { ...process.env, WSL_UTF8: "1" } }); if (r.stderr) console.log("wsl.exe said:", r.stderr.trim()); return r.stdout.trim() }
 console.log("before:", wsl("-l", "-v"))
+// WSL warns on stderr about a setting it does not know: what it says beside an answer must not change the setup
+const config = path.join(os.homedir(), ".wslconfig")
+if (fs.existsSync(config)) throw new Error(`${config} is there already`)
+fs.writeFileSync(config, "[wsl2]\r\nnosuchsetting=1\r\n")
 
 const app = spawn(APP, [], { stdio: "inherit", env: { ...process.env, PRACTORUM_STATE: fs.mkdtempSync(path.join(os.tmpdir(), "practorum-setup-")),
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9222 --remote-allow-origins=*" } })
@@ -56,4 +60,5 @@ try {
 } finally {
   ws.close()
   spawnSync("taskkill", ["/PID", String(app.pid), "/T", "/F"])
+  fs.rmSync(config)
 }
