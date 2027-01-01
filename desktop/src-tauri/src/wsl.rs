@@ -422,9 +422,13 @@ pub fn wsl_setup() -> Result<Value, String> {
 fn set_up() -> Result<bool, String> {
     let missing = || runtime(probe())["setup"].as_str().map(String::from);
     let run = |args: &[&str]| { let mut c = wsl_exe("wsl.exe"); c.args(args); done(c) };
+    // a file that is there from before the app adds its distribution until that has its user: the agents must not work as root
+    // in it, also when a try stops in the middle. Someone's own distribution of this name keeps the user it has
+    let begun = crate::state_dir().join("wsl-setup");
     let add_user = || {
         run(&["-d", OURS, "-u", "root", "--exec", "sh", "-c", ADD_USER, "sh", &linux_user(&std::env::var("USERNAME").unwrap_or_default())])?;
-        run(&["--terminate", OURS])   // it reads wsl.conf when it starts
+        run(&["--terminate", OURS])?;   // it reads wsl.conf when it starts
+        std::fs::remove_file(&begun).map_err(|e| e.to_string())
     };
     match missing().as_deref() {
         None => return Ok(false),
@@ -433,20 +437,22 @@ fn set_up() -> Result<bool, String> {
             // administrator's yes itself; the wsl.exe of older Windows cannot, so there the app asks, for WSL alone
             let add = ["--install", "-d", OURS, "--no-launch"];
             let user = || if registered() { user_id(&run(&["-d", OURS, "--exec", "id", "-u"])?) } else { Err("no distribution".into()) };
-            if user().is_err() && run(&add).is_err() {
-                let mut ask = quiet(Command::new("powershell.exe"));
-                ask.args(["-NoProfile", "-NonInteractive", "-Command",
-                    "$ErrorActionPreference='Stop'; exit (Start-Process wsl.exe -ArgumentList '--install','--no-distribution' -Verb RunAs -Wait -PassThru).ExitCode"]);
-                done(ask)?;
-                run(&add)?;
+            if user().is_err() {
+                std::fs::create_dir_all(crate::state_dir()).and_then(|_| std::fs::write(&begun, "")).map_err(|e| e.to_string())?;
+                if run(&add).is_err() {
+                    let mut ask = quiet(Command::new("powershell.exe"));
+                    ask.args(["-NoProfile", "-NonInteractive", "-Command",
+                        "$ErrorActionPreference='Stop'; exit (Start-Process wsl.exe -ArgumentList '--install','--no-distribution' -Verb RunAs -Wait -PassThru).ExitCode"]);
+                    done(ask)?;
+                    run(&add)?;
+                }
             }
             // WSL ends well without the distribution when Windows has to restart first
             if !registered() { return Ok(true) }
-            if user()? == 0 { add_user()?; }
+            if user()? == 0 && begun.exists() { add_user()?; }
             run(&["--set-default", OURS])?;
         }
-        // an earlier try stopped before it made the user: the agents must not work as root
-        _ => if distro().is_some_and(|d| d.name == OURS && d.home == "/root") { add_user()?; }
+        _ => if begun.exists() && distro().is_some_and(|d| d.name == OURS && d.home == "/root") { add_user()?; }
     }
     if missing().is_some() { run(&["-u", "root", "--exec", "sh", "-c", ADD_TOOLS])?; }
     Ok(false)

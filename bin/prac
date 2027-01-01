@@ -1,5 +1,6 @@
 #!/bin/sh
 # `prac`: the Practorum command line (same as `python3 -m practorum.cli`). Link it into your PATH, e.g.
 #   ln -s "$PWD/bin/prac" /usr/local/bin/prac
+# -P: never a file of the folder this is called in, such as a repo's own json.py
 here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
-PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m practorum.cli "$@"
+PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec python3 -P -m practorum.cli "$@"

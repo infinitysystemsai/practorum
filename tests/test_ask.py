@@ -722,6 +722,7 @@ class TerminalTest(unittest.TestCase):
         line = next(x for x in self.answer()[1].splitlines() if x.startswith("answer: "))
         cmd = line.removeprefix("answer: ").replace("'...'", "red")
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        (Path(self.dir) / "json.py").write_text("raise SystemExit('a file of the folder ran')")   # a repo's own file is never run
         r = subprocess.run(["sh", "-c", cmd], cwd=self.dir, env=env, capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout), (0, "answered q-1\n"), cmd + r.stderr)
 
