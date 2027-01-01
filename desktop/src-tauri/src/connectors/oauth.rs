@@ -60,10 +60,8 @@ pub(crate) fn b64url(bytes: &[u8]) -> String {
     }).collect()
 }
 
-fn random(n: usize) -> Result<String, String> {
-    let mut buf = vec![0u8; n];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).map_err(|e| format!("no random bytes: {e}"))?;
-    Ok(b64url(&buf))
+fn random<const N: usize>() -> Result<String, String> {
+    Ok(b64url(&crate::account::random_bytes::<N>()?))
 }
 
 fn challenge(verifier: &str) -> String {
@@ -352,7 +350,7 @@ fn sign_in(path: &Path, kc: &dyn Keychain, name: &str, open: &dyn Fn(&str) -> Re
     *step = "register";
     let client_id = register(&found, &redirect)?;
     *step = "browser";
-    let (verifier, state) = (random(32)?, random(16)?);
+    let (verifier, state) = (random::<32>()?, random::<16>()?);
     let mut auth = found.endpoint("authorization_endpoint")?.ok_or("no authorization endpoint")?;
     {
         let mut q = auth.query_pairs_mut();
@@ -528,7 +526,7 @@ mod tests {
         // RFC 7636, appendix B
         assert_eq!(challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
         assert_eq!((b64url(b"f"), b64url(b"fo"), b64url(b"foo"), b64url(&[0xfb, 0xff])), ("Zg".into(), "Zm8".into(), "Zm9v".into(), "-_8".into()));
-        assert_eq!(random(32).unwrap().len(), 43);
+        assert_eq!(random::<32>().unwrap().len(), 43);
         let h = r#"Bearer error="invalid_token", resource_metadata="https://x.test/.well-known/oauth-protected-resource/mcp", scope=read"#;
         assert_eq!(auth_param(h, "resource_metadata").as_deref(), Some("https://x.test/.well-known/oauth-protected-resource/mcp"));
         assert_eq!(auth_param(h, "scope").as_deref(), Some("read"));
@@ -841,5 +839,17 @@ mod tests {
         let found = discover(&url, "").unwrap();
         assert!(found.meta["registration_endpoint"].is_string(), "{found:?}");
         assert!(found.resource.starts_with("https://mcp.linear.app"), "{found:?}");
+    }
+}
+
+#[cfg(test)]
+mod every_system {
+    #[test]
+    fn random_codes_need_no_unix_file() {
+        let (a, b) = (super::random::<32>().unwrap(), super::random::<32>().unwrap());
+        assert_eq!(a.len(), 43);
+        assert_ne!(a, b);
+        let code = include_str!("oauth.rs").split("mod every_system").next().unwrap();
+        assert!(!code.contains("/dev/"), "Windows has no such file");
     }
 }
