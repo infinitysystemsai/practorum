@@ -3140,6 +3140,7 @@ pub fn run() {
             run_settings::read_services, run_settings::write_services, run_settings::read_permissions,
             run_settings::write_permissions, run_settings::read_evidence_image,
             providers::read_providers, providers::save_provider, providers::remove_provider, providers::test_provider,
+            providers::openrouter::connect_openrouter, providers::openrouter::cancel_openrouter,
             list_automations, create_automation, save_app_task, app_task_report, delete_automation,
             set_automation_paused, automation_history, run_automation, preview_schedule, rotate_automation_secret,
             automation_health, automation_dashboard, automation_agent, cancel_agent_call, ci_workflow,

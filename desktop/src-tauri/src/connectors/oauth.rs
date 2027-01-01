@@ -47,7 +47,7 @@ fn deadline() -> Instant {
     Instant::now() + TEST_TIMEOUT
 }
 
-fn http_error((status, _, body): &Reply) -> String {
+pub(crate) fn http_error((status, _, body): &Reply) -> String {
     let body: String = body.trim().chars().take(200).collect();
     format!("HTTP {status}{}", if body.is_empty() { String::new() } else { format!(": {body}") })
 }
@@ -60,11 +60,11 @@ pub(crate) fn b64url(bytes: &[u8]) -> String {
     }).collect()
 }
 
-fn random<const N: usize>() -> Result<String, String> {
+pub(crate) fn random<const N: usize>() -> Result<String, String> {
     Ok(b64url(&crate::account::random_bytes::<N>()?))
 }
 
-fn challenge(verifier: &str) -> String {
+pub(crate) fn challenge(verifier: &str) -> String {
     b64url(&Sha256::digest(verifier.as_bytes()))
 }
 
@@ -97,7 +97,7 @@ fn get_json(u: &Url) -> Result<Option<Value>, String> {
 
 /// What the flow needs to know about a server and its authorization server.
 #[derive(Debug)]
-struct Found {
+pub(crate) struct Found {
     resource: String,
     scope: Option<String>,
     issuer: String,
@@ -219,10 +219,11 @@ fn request_target(stream: &mut TcpStream) -> Option<String> {
 }
 
 /// Wait for the one callback that carries our `state`; answer every request, ignore the others.
-fn wait_for_code(listener: &TcpListener, state: &str, found: &Found, cancelled: &dyn Fn() -> bool, wait: Duration) -> Result<String, String> {
+/// `found` is None for OpenRouter (providers/openrouter.rs): it sends no `iss`, and its "no" comes without the `state`.
+pub(crate) fn wait_for_code(listener: &TcpListener, state: &str, found: Option<&Found>, cancelled: &dyn Fn() -> bool, wait: Duration) -> Result<String, String> {
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let end = Instant::now() + wait;
-    let iss_required = found.meta.get("authorization_response_iss_parameter_supported") == Some(&json!(true));
+    let iss_required = found.is_some_and(|f| f.meta.get("authorization_response_iss_parameter_supported") == Some(&json!(true)));
     loop {
         if cancelled() {
             return Err("sign-in cancelled".into());
@@ -245,12 +246,13 @@ fn wait_for_code(listener: &TcpListener, state: &str, found: &Found, cancelled: 
             continue;
         };
         let get = |k: &str| u.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
-        if get("state").as_deref() != Some(state) {
+        let refused_unnamed = found.is_none() && get("state").is_none() && get("error").is_some();
+        if get("state").as_deref() != Some(state) && !refused_unnamed {
             answer(&mut stream, "400 Bad Request", "This sign-in link is not the one Practorum is waiting for.");
             continue;
         }
         // RFC 9207: a present `iss` must match exactly; it must be present when the server says it sends one
-        if get("iss").map_or(iss_required, |i| i != found.issuer) {
+        if found.is_some_and(|f| get("iss").map_or(iss_required, |i| i != f.issuer)) {
             answer(&mut stream, "400 Bad Request", "Sign-in failed. You can close this tab.");
             return Err("the sign-in answer came from another server".into());
         }
@@ -317,7 +319,7 @@ fn status_in(e: &str) -> Option<u16> {
 }
 
 /// An error as the user may read it: no secrets, no home folder, not too long.
-pub(super) fn readable(e: &str) -> String {
+pub(crate) fn readable(e: &str) -> String {
     crate::diagnostics::redact(e, &std::env::var("HOME").unwrap_or_default()).chars().take(400).collect()
 }
 
@@ -362,7 +364,7 @@ fn sign_in(path: &Path, kc: &dyn Keychain, name: &str, open: &dyn Fn(&str) -> Re
         }
     }
     open(auth.as_str())?;
-    let code = wait_for_code(&listener, &state, &found, cancelled, wait)?;
+    let code = wait_for_code(&listener, &state, Some(&found), cancelled, wait)?;
     drop(listener);
     *step = "token";
     let token_endpoint = found.endpoint("token_endpoint")?.ok_or("no token endpoint")?.to_string();

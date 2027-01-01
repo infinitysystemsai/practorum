@@ -453,6 +453,7 @@ pub(crate) mod tests {
         off(crate::connectors::oauth::connect_connector("x".into()));
         assert!(!crate::connectors::set_connector_enabled("x".into(), false).is_err_and(|e| e.contains("organization")), "off is always allowed");
         off(crate::providers::test_provider("x".into()).map(drop));
+        off(crate::providers::openrouter::connect_openrouter().map(drop));
     }
 
     #[test]
