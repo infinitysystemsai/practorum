@@ -441,6 +441,21 @@ await check("a page in the preview gets its cookie back, and another program doe
     return JSON.stringify(seen)
   } finally { srv.close() }
 })
+await check("a page in the preview and the app hear each other", async () => {
+  const srv = createServer((q, a) => { a.setHeader("Content-Type", "text/html"); a.end("<title>e2e</title><p>needle</p><script>console.log('from the page')</script>") })
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r))
+  try {
+    const url = await invoke("preview_proxy", { target: `http://127.0.0.1:${srv.address().port}/` })
+    await app.run(`window.__e2eHeard = []; addEventListener("message", (e) => { if (e.data?.practorumPreview === 1) window.__e2eHeard.push(e.data) });
+      const f = document.createElement("iframe"); f.id = "e2e-heard"; f.src = ${JSON.stringify(url)}; document.body.append(f)`)
+    const heard = (kind) => until(() => app.run(`return JSON.stringify(window.__e2eHeard.find((m) => m.kind === ${JSON.stringify(kind)}) || null)`).then(JSON.parse), Boolean, 30, `the page's "${kind}" did not reach the app`)
+    want((await heard("console")).text.includes("from the page"), "another console line")
+    await app.run(`document.getElementById("e2e-heard").contentWindow.postMessage({ practorumPreview: 1, kind: "find", q: "needle" }, "*")`)
+    const found = await heard("find-result")
+    await app.run(`document.getElementById("e2e-heard").remove()`)
+    return JSON.stringify(found)
+  } finally { srv.close() }
+})
 await check("Ctrl+K opens the search", async () => {
   await app.key("k", 75)
   await until(() => app.run("return !!document.querySelector('[cmdk-input]')"), Boolean, 10, "it did not open")

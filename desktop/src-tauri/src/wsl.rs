@@ -306,8 +306,9 @@ pub(crate) fn runtime(out: Option<(bool, String)>) -> Value {
             return block("WSL 2 does not answer", format!("WSL gave no answer within {} seconds. Run `wsl --shutdown` in \
                 PowerShell, then click Retry.", ANSWER_LIMIT.as_secs()), None);
         }
+        // a distribution is there (`wsl`), and the button would put ours in its place
         let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no answer");
-        return block("Practorum needs WSL 2", format!("WSL did not start ({first}). {NO_WSL}"), Some("wsl"));
+        return block("Practorum needs WSL 2", format!("WSL did not start ({first}). {NO_WSL}"), None);
     }
     let field = |k: &str| text.lines().find_map(|l| l.trim().strip_prefix(&format!("{k}="))).unwrap_or("").to_string();
     let has = |t: &str| text.lines().any(|l| l.trim() == format!("has={t}"));
@@ -388,6 +389,12 @@ fn said(text: &str) -> String {
     lines[lines.len().saturating_sub(4)..].join(" ")
 }
 
+/// The user id in what `id -u` printed. WSL can print warnings of its own beside it; with no id in it, Err with what it said.
+#[cfg(any(windows, test))]
+fn user_id(text: &str) -> Result<u32, String> {
+    text.lines().find_map(|l| l.trim().parse().ok()).ok_or_else(|| said(text))
+}
+
 /// `cmd` to its end: Err with what it said when it failed or took longer than half an hour (a download is in it).
 #[cfg(windows)]
 fn done(cmd: Command) -> Result<String, String> {
@@ -415,29 +422,37 @@ pub fn wsl_setup() -> Result<Value, String> {
 fn set_up() -> Result<bool, String> {
     let missing = || runtime(probe())["setup"].as_str().map(String::from);
     let run = |args: &[&str]| { let mut c = wsl_exe("wsl.exe"); c.args(args); done(c) };
+    // a file that is there from before the app adds its distribution until that has its user: the agents must not work as root
+    // in it, also when a try stops in the middle. Someone's own distribution of this name keeps the user it has
+    let begun = crate::state_dir().join("wsl-setup");
+    let add_user = || {
+        run(&["-d", OURS, "-u", "root", "--exec", "sh", "-c", ADD_USER, "sh", &linux_user(&std::env::var("USERNAME").unwrap_or_default())])?;
+        run(&["--terminate", OURS])?;   // it reads wsl.conf when it starts
+        std::fs::remove_file(&begun).map_err(|e| e.to_string())
+    };
     match missing().as_deref() {
         None => return Ok(false),
         Some("wsl") => {
             // as the user, never as the administrator: a distribution belongs to the account that adds it. WSL asks for the
             // administrator's yes itself; the wsl.exe of older Windows cannot, so there the app asks, for WSL alone
             let add = ["--install", "-d", OURS, "--no-launch"];
-            let root = || if registered() { run(&["-d", OURS, "--exec", "id", "-u"]).map(|id| id.trim() == "0") } else { Err("no distribution".into()) };
-            if root().is_err() && run(&add).is_err() {
-                let mut ask = quiet(Command::new("powershell.exe"));
-                ask.args(["-NoProfile", "-NonInteractive", "-Command",
-                    "$ErrorActionPreference='Stop'; exit (Start-Process wsl.exe -ArgumentList '--install','--no-distribution' -Verb RunAs -Wait -PassThru).ExitCode"]);
-                done(ask)?;
-                run(&add)?;
+            let user = || if registered() { user_id(&run(&["-d", OURS, "--exec", "id", "-u"])?) } else { Err("no distribution".into()) };
+            if user().is_err() {
+                std::fs::create_dir_all(crate::state_dir()).and_then(|_| std::fs::write(&begun, "")).map_err(|e| e.to_string())?;
+                if run(&add).is_err() {
+                    let mut ask = quiet(Command::new("powershell.exe"));
+                    ask.args(["-NoProfile", "-NonInteractive", "-Command",
+                        "$ErrorActionPreference='Stop'; exit (Start-Process wsl.exe -ArgumentList '--install','--no-distribution' -Verb RunAs -Wait -PassThru).ExitCode"]);
+                    done(ask)?;
+                    run(&add)?;
+                }
             }
             // WSL ends well without the distribution when Windows has to restart first
-            let Ok(root) = root() else { return Ok(true) };
-            if root {
-                run(&["-d", OURS, "-u", "root", "--exec", "sh", "-c", ADD_USER, "sh", &linux_user(&std::env::var("USERNAME").unwrap_or_default())])?;
-                run(&["--terminate", OURS])?;   // it reads wsl.conf when it starts
-            }
+            if !registered() { return Ok(true) }
+            if user()? == 0 && begun.exists() { add_user()?; }
             run(&["--set-default", OURS])?;
         }
-        _ => {}
+        _ => if begun.exists() && distro().is_some_and(|d| d.name == OURS && d.home == "/root") { add_user()?; }
     }
     if missing().is_some() { run(&["-u", "root", "--exec", "sh", "-c", ADD_TOOLS])?; }
     Ok(false)
@@ -602,15 +617,25 @@ mod tests {
         let wsl = Some("wsl".to_string());
         assert_eq!(setup(None), wsl);
         assert_eq!(setup(Some((false, "Windows Subsystem for Linux has no installed distributions."))), wsl);
-        assert_eq!(setup(Some((false, "The Windows Subsystem for Linux is not installed."))), wsl);
         assert_eq!(setup(Some((true, &GOOD.replace("distro=Ubuntu", "distro=docker-desktop")))), wsl, "another program's distribution");
         assert_eq!(setup(Some((true, &GOOD.replace("Python 3.12.3", "sh: 1: python3: not found")))).as_deref(), Some("tools"));
         assert_eq!(setup(Some((true, &GOOD.replace("has=bwrap\nbwrap=ok\n", "")))).as_deref(), Some("tools"));
-        // the user's own Linux: only the written command
+        // the user's own Linux: only the written command. One that did not start is there, and ours must not take its place
+        assert_eq!(setup(Some((false, "The attempted operation is not supported for the type of object referenced."))), None);
         assert_eq!(setup(Some((true, "kernel=4.4.0-19041-Microsoft\ndistro=Debian\n"))), None);
         assert_eq!(setup(Some((true, &GOOD.replace("Python 3.12.3", "Python 3.10.12")))), None);
         assert_eq!(setup(Some((false, SILENT))), None);
         assert_eq!(setup(Some((true, GOOD))), None);
+    }
+
+    #[test]
+    fn a_warning_of_wsl_beside_the_user_id_does_not_hide_root() {
+        const WARNING: &str = "wsl: A localhost proxy configuration was detected but not mirrored into WSL.\r\n";
+        for (said, is) in [("0\n".to_string(), Ok(0)), (format!("0\n{WARNING}"), Ok(0)), (format!("{WARNING}0\n"), Ok(0)), (format!("1000\n{WARNING}"), Ok(1000))] {
+            assert_eq!(user_id(&said), is, "{said}");
+        }
+        // not known is not "no root": the setup stops and says what WSL said
+        assert_eq!(user_id("wsl: Error 0\r\n"), Err("wsl: Error 0".into()));
     }
 
     #[test]

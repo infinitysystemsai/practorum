@@ -25,11 +25,15 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 const AGENT_JS: &str = include_str!("preview_agent.js");
-/// The script with the app's origins it talks to: the bundled app's, and in a dev build the dev server's too.
+/// The script with the app's origins it talks to.
 static AGENT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    let origins = if cfg!(debug_assertions) { r#"["tauri://localhost","http://localhost:5173"]"# } else { r#"["tauri://localhost"]"# };
-    AGENT_JS.replacen(r#"/*APP_ORIGINS*/["tauri://localhost"]"#, origins, 1)
+    AGENT_JS.replacen(r#"/*APP_ORIGINS*/["tauri://localhost"]"#, &app_origins(cfg!(windows), cfg!(debug_assertions)), 1)
 });
+/// The bundled app's origin (Windows serves it over http://<scheme>.localhost), and in a dev build the dev server's too.
+fn app_origins(windows: bool, dev: bool) -> String {
+    let app = if windows { "http://tauri.localhost" } else { "tauri://localhost" };
+    format!(r#"["{app}"{}]"#, if dev { r#","http://localhost:5173""# } else { "" })
+}
 const AGENT_PATH: &str = "/__practorum/agent.js";
 const UP_PATH: &str = "/__practorum/up";
 const COOKIE_PATH: &str = "/__practorum/cookie";
@@ -1468,7 +1472,11 @@ mod tests {
         assert_eq!(frames, "frame-src http://localhost:* http://127.0.0.1:*");
         assert!(!AGENT.contains("__TAURI") && !AGENT.contains("invoke"), "the page's script never touches the bridge");
         // it talks only to the app: messages go to and come from the app's origins, never "*"
-        assert!(AGENT.contains(r#"["tauri://localhost""#) && !AGENT.contains("/*APP_ORIGINS*/") && !AGENT.contains(r#", "*")"#), "{}", &AGENT[..400]);
+        assert!(AGENT.contains(&format!("const APP = {}", app_origins(cfg!(windows), cfg!(debug_assertions)))) && !AGENT.contains("/*APP_ORIGINS*/")
+            && !AGENT.contains(r#", "*")"#), "{}", &AGENT[..400]);
+        assert_eq!(app_origins(false, false), r#"["tauri://localhost"]"#);
+        assert_eq!(app_origins(true, false), r#"["http://tauri.localhost"]"#, "where Windows serves the app's page");
+        assert_eq!(app_origins(true, true), r#"["http://tauri.localhost","http://localhost:5173"]"#);
         assert!(AGENT.contains("APP.includes(e.origin)"));
         // the windows win-* names are the app's own: made only by New Window, from the app's bundle
         let menu = include_str!("menu.rs");

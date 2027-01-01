@@ -166,6 +166,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends openbox xdotool python3-gi gir1.2-gtk-3.0
           sudo apt-get install -y --no-install-recommends gnome-text-editor || sudo apt-get install -y --no-install-recommends gedit
           dpkg -s practorum | grep '^Depends:.*at-spi2-core'   # the accessibility bus, for computer use
+          dpkg -s practorum | grep '^Depends:.* curl,'         # the app's own requests; a fresh Ubuntu has none
           dpkg -L practorum | head -60; ls -l /usr/lib/practorum; xdg-mime query default x-scheme-handler/practorum
       - name: A Python app with its own menu entry, for computer use
         run: printf '[Desktop Entry]\nType=Application\nName=Desk Test\nExec=/usr/bin/python3 %s 3\n' "$PWD/desktop/src-tauri/tests-live/desk-app-gtk.py" | sudo tee /usr/local/share/applications/desk-test.desktop
@@ -206,3 +207,4 @@ jobs:
           dnf install -y packages/rpm/*.rpm
           ! ldd /usr/bin/practorum | grep "not found"
           rpm -q --requires practorum | grep -x at-spi2-core   # the accessibility bus, for computer use
+          rpm -q --requires practorum | grep -x curl           # the app's own requests

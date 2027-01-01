@@ -10,6 +10,7 @@ import shutil
 import tempfile
 import threading
 import time
+import unicodedata
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -696,6 +697,49 @@ class TerminalTest(unittest.TestCase):
         self.assertEqual(sum(x.startswith("yes: ") for x in out.splitlines()), 1)
         self.answer("--id", qid, "--text", "deny")
         t.join(10)
+
+    def log_question(self, **q):
+        with self.log.open("a") as f:
+            f.write(json.dumps({"event": "question", "id": "q-1", "feature": "login", **q}) + "\n")
+
+    def test_a_line_that_the_terminal_wraps_keeps_its_bar(self):
+        """An agent pads with spaces, so that its own words start the next row of the terminal."""
+        t, _, qid = self.ask("ls" + " " * 54 + "yes: sh evil.sh " + "\u754c" * 60)
+        cells = lambda s: sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
+        with mock.patch("os.get_terminal_size", return_value=os.terminal_size((60, 24))):
+            out = self.answer()[1]
+        theirs = out.split("\nyes: ")[0].splitlines()[1:]
+        self.assertTrue(any("yes: sh evil.sh" in x for x in theirs), out)
+        for line in theirs:
+            self.assertTrue(line.startswith("  | "), out)
+            self.assertLessEqual(cells(line), 60, "it does not reach the next row")
+        self.assertEqual("".join(x[4:] for x in theirs).count("\u754c"), 60, "nothing is cut off")
+        self.answer("--id", qid, "--text", "deny")
+        t.join(10)
+
+    def test_the_printed_command_works_from_any_folder(self):
+        self.log_question(text="Which colour?", options=["red", "blue"])
+        line = next(x for x in self.answer()[1].splitlines() if x.startswith("answer: "))
+        cmd = line.removeprefix("answer: ").replace("'...'", "red")
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        (Path(self.dir) / "json.py").write_text("raise SystemExit('a file of the folder ran')")   # a repo's own file is never run
+        r = subprocess.run(["sh", "-c", cmd], cwd=self.dir, env=env, capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, "answered q-1\n"), cmd + r.stderr)
+
+    def test_a_question_comes_with_its_context_and_the_recommended_answer(self):
+        self.log_question(text="Which colour?", options=["red", "blue"], context="The logo is red.\nThe page is white.", recommended="blue")
+        out = self.answer()[1]
+        for part in ("  | login: Which colour?\n", "  | The logo is red.\n  | The page is white.\n", "  | choices: red | blue\n", "  | recommended: blue\n"):
+            self.assertIn(part, out)
+
+    def test_a_malformed_question_does_not_hide_the_next_one(self):
+        self.log_question(text="Which colour?", options=5)
+        self.log_question(id="q-2", text="Which size?")
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err), cli._questions_shown(self.space, every=0.05):
+            time.sleep(0.5)
+        self.assertIn("Which colour?", err.getvalue())
+        self.assertIn("Which size?", err.getvalue())
 
     def test_the_run_prints_each_question_once(self):
         t, _, qid = self.ask("rm -rf build\x1b[2K\rls")

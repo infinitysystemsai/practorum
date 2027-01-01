@@ -10,6 +10,7 @@ import signal
 import sys
 import threading
 import time
+import unicodedata
 from dataclasses import asdict
 from pathlib import Path
 
@@ -390,9 +391,25 @@ def _open_questions(space: Path) -> dict[str, dict]:
     return {q: r for q, r in asked.items() if q not in done and not (space / "answers" / f"{q}.json").exists()}
 
 
+def _rows(line: str) -> list[str]:
+    """`line` in pieces that fit the terminal beside the bar: a row that the terminal itself wraps would have none."""
+    wide = 80
+    with contextlib.suppress(OSError):   # stderr is no terminal
+        wide = os.get_terminal_size(2).columns or wide
+    rows, used = [""], 0
+    for c in line:
+        cells = 2 if unicodedata.east_asian_width(c) in "WFA" else 1
+        if used + cells > max(wide - 4, 2):
+            rows.append("")
+            used = 0
+        rows[-1] += c
+        used += cells
+    return rows
+
+
 def _question_text(space: Path, qid: str, r: dict) -> str:
     """One question for the terminal: all of what would run, then how to answer. The agent wrote the first part, so each
-    line of it has a bar in front, and no control character may hide a part of it."""
+    row of it has a bar in front, and no control character may hide a part of it."""
     from .ask_mcp import shown
     inp = r.get("input") if isinstance(r.get("input"), dict) else {}
     permission = r.get("kind") == "permission"
@@ -401,12 +418,18 @@ def _question_text(space: Path, qid: str, r: dict) -> str:
         said.append("(this call hides what it carries)")
     elif permission:
         said.append(str(inp["command"]) if "command" in inp and set(inp) <= {"command", "description"} else json.dumps(inp, ensure_ascii=False))
-    elif r.get("options"):
-        said.append("choices: " + " | ".join(map(str, r["options"])))
-    clean = lambda x: "".join(c if c.isprintable() or c == "\t" else "\ufffd" for c in x)
-    how = f"python3 -m practorum.cli answer --space {shlex.quote(str(space))} --id {qid}.{shown(r)} --text"
+    else:
+        if r.get("context"):
+            said.append(str(r["context"]))
+        if isinstance(r.get("options"), list) and r["options"]:
+            said.append("choices: " + " | ".join(map(str, r["options"])))
+        if r.get("recommended"):
+            said.append(f"recommended: {r['recommended']}")
+    clean = lambda x: "".join(c if c.isprintable() else "\ufffd" for c in x.expandtabs(4))
+    prac = Path(__file__).resolve().parents[1] / "bin" / "prac"   # the whole path: the user may be in any folder
+    how = f"{shlex.quote(str(prac))} answer --space {shlex.quote(str(space.resolve()))} --id {qid}.{shown(r)} --text"
     return "\n".join(["An agent asks:"]
-                     + ["  | " + clean(line) for x in said for line in runsecrets.mask(x).splitlines()]
+                     + ["  | " + row for x in said for line in runsecrets.mask(x).splitlines() for row in _rows(clean(line))]
                      + ([f"yes: {how} allow", f"no:  {how} deny"] if permission else [f"answer: {how} '...'"]))
 
 

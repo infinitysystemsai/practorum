@@ -11,10 +11,11 @@ import { setTimeout as sleep } from "node:timers/promises"
 const { APP, OUT } = process.env
 if (!process.env.CI || !APP || !OUT) throw new Error("for the app workflow: set APP and OUT")
 fs.mkdirSync(OUT, { recursive: true })
-const wsl = (...args) => { const r = spawnSync("wsl.exe", args, { encoding: "utf8", env: { ...process.env, WSL_UTF8: "1" } }); return (r.stdout + r.stderr).trim() }
+const wsl = (...args) => { const r = spawnSync("wsl.exe", args, { encoding: "utf8", env: { ...process.env, WSL_UTF8: "1" } }); if (r.stderr) console.log("wsl.exe said:", r.stderr.trim()); return r.stdout.trim() }
 console.log("before:", wsl("-l", "-v"))
+const state = fs.mkdtempSync(path.join(os.tmpdir(), "practorum-setup-"))
 
-const app = spawn(APP, [], { stdio: "inherit", env: { ...process.env, PRACTORUM_STATE: fs.mkdtempSync(path.join(os.tmpdir(), "practorum-setup-")),
+const app = spawn(APP, [], { stdio: "inherit", env: { ...process.env, PRACTORUM_STATE: state,
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9222 --remote-allow-origins=*" } })
 let page
 for (let i = 0; i < 120 && !page; i++) {
@@ -53,6 +54,7 @@ try {
   const [user, tools] = [wsl("--exec", "id", "-un"), wsl("--exec", "sh", "-c", "for t in python3 bwrap git openssl lsof curl gh; do command -v $t; done")]
   console.log(wsl("-l", "-v"), "\nuser:", user, "\n" + tools)
   if (user === "root" || user.includes(" ") || tools.split("\n").length !== 7) throw new Error("not the user or the tools it should have")
+  if (fs.existsSync(path.join(state, "wsl-setup"))) throw new Error("the app still takes its setup for unfinished")
 } finally {
   ws.close()
   spawnSync("taskkill", ["/PID", String(app.pid), "/T", "/F"])
