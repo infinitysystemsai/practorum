@@ -6,7 +6,7 @@ import { ModelPicker } from "@/components/model-picker"
 import { FallbackModels } from "@/components/fallback-models"
 import { SandboxSettings } from "@/components/sandbox-settings"
 import { keyFields, keyProvider, ProviderKey, type KeyFields } from "@/components/provider-key"
-import { Bell, BookOpen, Boxes, Waypoints, Check, Cpu, Download, FileDiff, FolderGit2, KeyRound, Puzzle, Stethoscope, Inbox, Keyboard, LayoutGrid, MessageSquare, Monitor, MoreHorizontal, Palette, Pencil, Plug, Plus, Server, ShieldCheck, SlidersHorizontal, SquarePen, Trash2, UserRound, Wrench, X } from "lucide-react"
+import { Bell, BookOpen, Boxes, Waypoints, Check, Cpu, Download, FileDiff, FolderGit2, KeyRound, Puzzle, Stethoscope, Inbox, Keyboard, LayoutGrid, Loader2, MessageSquare, Monitor, MoreHorizontal, Palette, Pencil, Plug, Plus, Server, ShieldCheck, SlidersHorizontal, SquarePen, Trash2, UserRound, Wrench, X } from "lucide-react"
 import { toast } from "sonner"
 import { WINDOWS } from "@/lib/platform"
 import { Button } from "@/components/ui/button"
@@ -868,6 +868,7 @@ function ModelSources() {
   const off = isManaged("DisableModelSources")   // as with the connectors
   const [draft, setDraft] = useState<SourceDraft | null>(null)
   const [tests, setTests] = useState<Record<string, ProviderTest | "running">>({})
+  const [connecting, setConnecting] = useState(false)
   async function save() {
     if (!draft) return
     let d = draft
@@ -877,6 +878,14 @@ function ModelSources() {
       const r = await invoke<{ providers: Provider[] }>("save_provider", { provider, key: d.k.src === "keychain" && !signsInItself(d.kind) ? d.key : "", original: d.original || null })
       setProviders(r.providers); toast.success(draft.original ? t("Model source saved") : t("Model source added")); setDraft(null)
     } catch (e) { toast.error(t("Could not save: {error}", { error: errorText(e) })) }
+  }
+  async function connect() {
+    setConnecting(true)
+    try {
+      const r = await invoke<{ providers: Provider[]; id: string }>("connect_openrouter")
+      setProviders(r.providers); toast.success(t("{name} is connected", { name: "OpenRouter" })); test(r.id)
+    } catch (e) { if (String(e) !== "sign-in cancelled") toast.error(t("Could not connect: {error}", { error: errorText(e) })) }
+    finally { setConnecting(false) }
   }
   async function remove(id: string) {
     try { setProviders((await invoke<{ providers: Provider[] }>("remove_provider", { id })).providers); toast.success(t("Model source removed")) }
@@ -908,7 +917,14 @@ function ModelSources() {
   const info = draft ? kindInfo(draft.kind) : null
   return (
     <Section title="Model sources"
-      action={<Button id="prov-new" size="sm" disabled={off} onClick={() => setDraft(newSource("openrouter"))}><Plus />{t("Add model source")}</Button>}>
+      description="Connect OpenRouter to use many models with one account. You sign in to your own account and pay OpenRouter. Works with the Codex engine."
+      action={<div className="flex shrink-0 items-center gap-2">
+        {connecting
+          ? <><span className="flex items-center gap-1.5 text-xs text-muted-foreground" role="status"><Loader2 className="size-3.5 animate-spin" />{t("Waiting for the browser…")}</span>
+              <Button id="prov-connect-cancel" variant="outline" size="sm" onClick={() => invoke("cancel_openrouter")}>{t("Cancel")}</Button></>
+          : <Button id="prov-connect" size="sm" disabled={off} onClick={connect}>{t("Connect OpenRouter")}</Button>}
+        <Button id="prov-new" variant="outline" size="sm" disabled={off} onClick={() => setDraft(newSource("openrouter"))}><Plus />{t("Add model source")}</Button>
+      </div>}>
       {removeDialog}
       <ManagedNote k="DisableModelSources" />
       <div id="prov-list" className="grid grid-cols-1 gap-3 md:grid-cols-2">

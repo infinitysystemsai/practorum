@@ -271,6 +271,10 @@ window.__TAURI__ = { opener: { openUrl: async (u) => { window.__opened.push(u); 
     case "read_providers": return { providers: cfg.providers || [] };
     case "save_provider": { const l = (cfg.providers || []).filter((p) => p.id !== (args.original || args.provider.id));
       l.push({ ...args.provider, ...(args.key ? { key: { keychain: true } } : {}) }); cfg.providers = l; return { providers: l }; }
+    case "connect_openrouter": { const no = await new Promise((done) => { window.__signIn = done; }); if (no) throw no;
+      cfg.providers = [...(cfg.providers || []), { id: "openrouter", name: "OpenRouter", kind: "openrouter", base_url: "https://openrouter.ai/api/v1", models: ["~z-ai/glm-latest"], key: { keychain: true } }];
+      return { providers: cfg.providers, id: "openrouter" }; }
+    case "cancel_openrouter": window.__signIn("sign-in cancelled"); return null;
     case "remove_provider": cfg.providers = (cfg.providers || []).filter((p) => p.id !== args.id); return { providers: cfg.providers };
     case "test_provider": await __sleep(100); return args.id === "openrouter" ? { ok: true, detail: "2 models available", error: "" }
       : { ok: false, detail: "", error: "HTTP 401: Bearer ••••" };
@@ -3009,6 +3013,19 @@ const CHECKS = [
                && JSON.stringify(a.provider.models) === '["qwen/qwen3-coder","openai/gpt-oss-120b"]' && tested.includes("2 models available")
                && label === "OpenRouter" && JSON.parse(s).model === "@openrouter/qwen/qwen3-coder" && !s.includes("sk-or-test") && !__q("#prov-key"),
              detail: "url=" + url + " saved=" + JSON.stringify(a) + " test=" + tested + " groups=" + label + " model=" + JSON.parse(s).model };` },
+  { name: "OpenRouter is connected from one button, with a cancel, and tested at once", cfg: {}, body: `
+    __q('.mtab[data-mode="settings"]').click(); await __sleep(100); __q('[data-tab="models"]').click(); await __until(() => __q("#prov-connect"));
+    __q("#prov-connect").click(); await __until(() => __q("#prov-connect-cancel"));
+    const waiting = !__q("#prov-connect");
+    __q("#prov-connect-cancel").click(); await __until(() => __q("#prov-connect")); await __sleep(150);
+    const quiet = !document.querySelector("[data-sonner-toast]");
+    __q("#prov-connect").click(); await __until(() => __q("#prov-connect-cancel")); __signIn("HTTP 403"); await __until(() => document.querySelector("[data-sonner-toast]"));
+    const said = document.querySelector("[data-sonner-toast]").textContent;
+    await __until(() => __q("#prov-connect")); __q("#prov-connect").click(); await __until(() => __q("#prov-connect-cancel")); __signIn(); await __until(() => __q(".prov-row"));
+    await __until(() => __q(".prov-test-result").textContent.includes("models available"));
+    const tests = __calls.filter((x) => x.cmd === "test_provider").map((x) => x.args.id).join(), rows = document.querySelectorAll(".prov-row").length;
+    return { ok: waiting && quiet && said.includes("Could not connect: HTTP 403") && tests === "openrouter" && rows === 1 && !!__q("#prov-connect"),
+             detail: JSON.stringify({ waiting, quiet, said, tests, rows }) };` },
   { name: "editing a model source keeps its saved key unless it is replaced", cfg: { providers: [
       { id: "gw", name: "Gateway", kind: "anthropic", base_url: "https://gw.example.test", models: ["m1"], key: { keychain: true } }] }, body: `
     __q('.mtab[data-mode="settings"]').click(); await __sleep(100); __q('[data-tab="models"]').click(); await __sleep(200);
