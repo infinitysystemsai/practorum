@@ -171,7 +171,7 @@ class RequestTest(DeskCase):
         self.assertEqual(list(self.req.iterdir()), [])
 
     def test_a_taken_request_without_an_answer_is_not_known(self):
-        done = self.call("press", {"id": "1-2"}, desk_mcp.Desk(self.dir, wait=0.8, pickup=0.1))
+        done = self.call("press", {"id": "1-2"}, desk_mcp.Desk(self.dir, wait=2.5, pickup=2.0))
         rid, _ = self.take()
         (self.req / f"{rid}.tmp").write_text("")   # no sign that the app did not take it
         r, text = done()
@@ -179,9 +179,9 @@ class RequestTest(DeskCase):
         self.assertEqual(text, "It is not known whether this was done. Look before you try again.")
 
     def test_a_question_to_the_user_may_take_longer_than_the_pickup(self):
-        done = self.call("see", {"app": "Notes"}, desk_mcp.Desk(self.dir, wait=10.0, pickup=0.05))
+        done = self.call("see", {"app": "Notes"}, desk_mcp.Desk(self.dir, wait=10.0, pickup=2.0))   # a busy computer may look late
         rid, _ = self.take()
-        time.sleep(0.3)
+        time.sleep(2.2)
         self.answer(rid, {"ok": True, "text": "late"})
         self.assertEqual(done()[1], "late")
 
