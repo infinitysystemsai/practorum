@@ -61,7 +61,7 @@ pub(super) fn setting_ok(key: &str, v: &Value) -> bool {
         Kind::Flag => v.is_boolean(),
         Kind::One(of) => v.as_str().is_some_and(|s| of.contains(&s)),
         Kind::Name => name(v, 100),
-        Kind::Model => v.as_str().is_some_and(|s| s.len() <= 100 && !s.starts_with('-') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/[]@-".contains(&b))),
+        Kind::Model => v.as_str().is_some_and(|s| s.len() <= 100 && !s.starts_with('-') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/[]@~-".contains(&b))),
         Kind::Num(least, most) => v.as_f64().is_some_and(|n| (*least..=*most).contains(&n)),
         Kind::Names => names(v, 100),
         Kind::Flags => all(v, Value::is_boolean),
@@ -470,7 +470,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_setting_is_taken_only_with_a_value_of_its_kind() {
-        for (k, v) in [("theme", json!("dark")), ("vibrancy", json!(true)), ("uiFont", json!("mac:SF Pro")), ("model", json!("claude-x-5[1m]")), ("notifyVolume", json!(0.5)),
+        for (k, v) in [("theme", json!("dark")), ("vibrancy", json!(true)), ("uiFont", json!("mac:SF Pro")), ("model", json!("claude-x-5[1m]")), ("model", json!("@openrouter/~z-ai/glm-latest")), ("notifyVolume", json!(0.5)),
                        ("notify", json!({"plan": false})), ("railOrder", json!(["runs", "chat"])), ("shortcutKeys", json!({"stop": "Ctrl+/"})),
                        ("listLook", json!({"runs": {"sort": "name", "hide": ["project"]}})), ("theme", Value::Null)] {
             assert!(setting_ok(k, &v), "{k} {v}");

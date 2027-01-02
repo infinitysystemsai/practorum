@@ -22,6 +22,8 @@
 // - The app never keeps a Claude account sign-in: Claude Code signs in through its own flow (`claude`), and its
 //   builds use that. An older version kept a `claude setup-token` token here; `forget_claude_token` removes it.
 
+pub mod openrouter;
+
 use std::fs;
 use std::io::Write as _;
 #[cfg(unix)]

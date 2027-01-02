@@ -134,6 +134,10 @@ They are saved in `~/.practorum/providers.json` (mode 0600), which never holds a
 | `ollama` (on this Mac) | codex | `--oss --local-provider ollama`, `CODEX_OSS_BASE_URL=<base_url>/v1` |
 | `anthropic` (Anthropic-compatible URL) | claude-code | `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` (a Bearer token), the model aliases set to the chosen model |
 
+**Connect OpenRouter** signs you in to your own OpenRouter account in the browser and adds it as a source, with no key to
+copy. OpenRouter makes a key for Practorum and bills you; you can set a limit for that key on OpenRouter's page. To change
+the models, test the source, then edit it. To end the access, remove the source and delete the key at OpenRouter.
+
 Buttons in the form fill in the address, and mostly a model id, of Z.ai (GLM), DeepSeek, Kimi, MiniMax, xAI (Grok), LM Studio
 and Vercel AI Gateway. A model id may end in `[1m]`: it tells Claude Code that the model takes a million tokens, and is not sent.
 

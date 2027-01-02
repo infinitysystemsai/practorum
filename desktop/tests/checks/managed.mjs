@@ -23,7 +23,7 @@ export default (h) => [
     const agents = await options("#set-engine"); r.agents = agents.every((o) => o.off === !o.text.startsWith("Codex")) && agents.length > 2;
     await tab("chats"); r.level = note("HighestAccessLevel") && __q("#chat-claude-code-auto").textContent.includes("Safe commands");
     const levels = await options("#chat-claude-code-auto"); r.levels = levels.length === 3 && !levels.some((o) => o.text.includes("Full access"));
-    await tab("models"); r.sources = note("DisableModelSources") && off("#prov-new") && off(".prov-test");
+    await tab("models"); r.sources = note("DisableModelSources") && off("#prov-connect") && off("#prov-new") && off(".prov-test");
     await tab("connectors"); await __until(() => __q('[data-name="github"]'));
     r.connectors = note("DisableConnectors") && ["#conn-new", "#conn-browse", "#conn-import", '[data-name="github"] .conn-switch', '[data-name="github"] .conn-test'].every(off) && __sw('[data-name="github"] .conn-switch') === "false" && !__q(".conn-connect");
     await tab("advanced"); r.home = off("#set-home") && __q("#set-home").value === "" && note("engine");
