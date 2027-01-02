@@ -253,6 +253,7 @@ fn status() -> Value {
         "entitlements": ent.as_ref().map_or(json!([]), |p| p["ent"].clone()),
         "relay": crate::relay::state(),
         "paidOpen": me["paid_plans"] == true,
+        "billing": me["billing"],   // null: a server that does not say it yet
         "ownServer": own_server(crate::managed::server().is_ok_and(|s| s.is_some()), &me),
     })
 }
@@ -628,6 +629,20 @@ pub(crate) mod tests {
         keep_cache(c, json!({ "domain": "example.com", "me": { "account": { "company": true } } })).unwrap();
         assert_eq!(session(), None, "what the user writes in the file is no proof");
         forget(c);
+    }
+
+    #[test]
+    fn billing_is_told_apart_from_the_plan() {
+        let _files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+        let d = "https://d.example.com";
+        company(json!({ "ServerAddress": d, "ServerKey": b64url(keypair().public_key().as_ref()) }));
+        set_session(d, Some(&"s".repeat(43))).unwrap();
+        keep_cache(d, json!({ "me": { "account": {}, "billing": true } })).unwrap();
+        let s = status();
+        assert_eq!((&s["plan"], &s["billing"]), (&json!("free"), &json!(true)), "a payment that failed: no plan, but billing to open");
+        keep_cache(d, json!({ "me": { "account": {} } })).unwrap();
+        assert_eq!(status()["billing"], Value::Null, "an older server says nothing of it");
+        forget(d);
     }
 
     #[test]

@@ -18,9 +18,9 @@ import { CompanySettings, CompanySignIn } from "@/views/company-settings"
 
 // account.rs: the plan and entitlements come from the server's signed token, checked in the core
 type Org = { id: string; name: string; role: "owner" | "admin" | "member"; seats: number; sso?: boolean }
-/** `company`: signed in through a company, which pays. `companyWanted`: the team that takes only that, and this account is from GitHub. */
+/** `billing`: this account pays for a plan, also after a payment that failed. `company`: signed in through a company, which pays. `companyWanted`: the team that takes only that, and this account is from GitHub. */
 export type Account = { signedIn: boolean; signingIn: boolean; login: string | null; company?: boolean; companyWanted?: string | null; org: Org | null; invites?: Invite[] | null
-  plan: "free" | "pro" | "team" | "enterprise"; entitlements: string[]; relay: "off" | "connecting" | "connected"; paidOpen: boolean; ownServer?: OwnServer | null }
+  plan: "free" | "pro" | "team" | "enterprise"; entitlements: string[]; relay: "off" | "connecting" | "connected"; paidOpen: boolean; billing?: boolean | null; ownServer?: OwnServer | null }
 /** The company's own server (docs/self-hosting.md): no billing. `licence` is only for who manages the team. */
 type OwnServer = { phone?: string; github?: boolean; licence?: { ok: boolean; note: string; seats?: number; end?: string } }
 export type Invite = { org: string; name: string; by: string }
@@ -111,7 +111,7 @@ export function AccountSettings() {
           <Row label="Plan" hint={plan === "free" ? "Everything on this computer: runs, checks, merges, automations." : undefined}>
             <div className="flex items-center gap-2">
               <Badge id="account-plan" variant={plan === "free" ? "outline" : "secondary"}>{t(PLAN_NAMES[plan])}</Badge>
-              {a?.signedIn && plan !== "free" && !a.company && !own && <Button id="account-portal" size="sm" variant="outline" disabled={busy === "portal"}
+              {a?.signedIn && (a.billing ?? plan !== "free") && !a.company && !own && <Button id="account-portal" size="sm" variant="outline" disabled={busy === "portal"}
                 onClick={() => act("portal", "account_portal", undefined, "Could not open billing")}>{t("Manage billing")}</Button>}
             </div>
           </Row>
@@ -149,7 +149,7 @@ export function AccountSettings() {
               </div>
             ))}
           </div>
-          <p className="text-xs text-muted-foreground">{t("Checkout opens in your browser. The first 14 days are free.")}</p>
+          <p className="text-xs text-muted-foreground">{t("Checkout opens in your browser. New to this plan? The first 14 days are free.")}</p>
         </Section>
       )}
 

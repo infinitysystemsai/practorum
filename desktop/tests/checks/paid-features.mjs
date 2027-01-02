@@ -54,6 +54,22 @@ export default () => [
     return { ok: who && yearly && asked?.plan === "pro" && asked?.interval === "month" && !__q("#account-portal") && !__q("#account-relay"),
              detail: JSON.stringify({ who, yearly, asked }) };` },
 
+  { name: "after a payment that failed, a Free account still opens billing, and checkout promises a free trial only for a new plan", cfg: {
+      account: { signedIn: true, signingIn: false, login: "ann", org: null, plan: "free", entitlements: [], relay: "off", paidOpen: true, billing: true } }, body: `
+    ${TO_ACCOUNT}
+    const button = !!(await __until(() => __q("#account-portal"))) && !!__q("#account-upgrade-pro");
+    if (button) __click("#account-portal");
+    const portal = button && await __until(() => __count("account_portal") === 1);
+    const trial = document.body.textContent.includes("New to this plan? The first 14 days are free.");
+    return { ok: button && portal && trial, detail: JSON.stringify({ button, portal, trial }) };` },
+
+  { name: "a Team member who does not pay sees no Manage billing", cfg: {
+      account: { signedIn: true, signingIn: false, login: "bob", org: { id: "o", name: "Acme", role: "member", seats: 3 }, plan: "team",
+                 entitlements: ["relay", "team_policies"], relay: "connected", paidOpen: true, billing: false } }, body: `
+    ${TO_ACCOUNT}
+    const plan = await __until(() => text("#account-plan") === "Team");
+    return { ok: !!plan && !!__q("#account-sign-out") && !__q("#account-portal"), detail: text("#account") };` },
+
   { name: "a Team owner sees the plan, relay state, billing and seats with no upgrade offer, and signing out goes back to Sign in", cfg: {
       account: { signedIn: true, signingIn: false, login: "ann", org: { id: "o", name: "Acme", role: "owner", seats: 3 }, plan: "team",
                  entitlements: ["relay", "team_policies"], relay: "connected" },
